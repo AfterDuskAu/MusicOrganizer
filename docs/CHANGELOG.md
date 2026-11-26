@@ -3373,3 +3373,10 @@ and Back came back to the series scrolled to its row.
 documentation shows them); the language filter and a child's ratings on this row (the Finders'
 own `TitleFilter`, unchanged). **Not yet:** the owner's app (the engine's part at the app's next
 start, the row at its next build).
+
+Later the same evening (asked by the main chat): **the row keeps to the page's own kind.** A list
+of anime holds films and series both, each saying which, and the anime fill took the list as it
+came, so an anime film's page could show anime series (the stand-in list had only series, and
+so does the recorded Kitsu list). `Recommending.forTitle` (and `wantsFill`) now takes the page's
+`type` and keeps only titles of it, from TMDB too. Test: a mixed list of anime, from an anime
+film's page and an anime series' page. `swift build` and `swift test` (409) pass.

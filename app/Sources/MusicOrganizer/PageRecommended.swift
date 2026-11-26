@@ -36,7 +36,7 @@ extension AppModel {
                 failed = true
             }
         }
-        if Recommending.wantsFill(found.fromTMDB, id: film.id, genres: genres, leavingOut: leavingOut) {
+        if Recommending.wantsFill(found.fromTMDB, id: film.id, type: film.type, genres: genres, leavingOut: leavingOut) {
             await media.load(self)
             if let source = popularList(for: film) {
                 for genre in Recommending.asks(for: genres, offered: source.catalog.genres) {
@@ -79,7 +79,7 @@ extension AppModel {
 }
 
 /// The Recommended row at the very bottom of a film's or a series' page (2026-11-26): films for a
-/// film, series for a series, anime for anime, made of Home's own row and cards. Asked only once
+/// film, series for a series, anime films or series for anime (`Recommending.forTitle`'s `type`), made of Home's own row and cards. Asked only once
 /// the page's own details and ways to play have come (`ready`), so it never holds them up. Left
 /// out: what Home's Recommended rows leave out (`AppModel.isLeftOutOfRecommended`), and what the
 /// Finders' lists leave out (the original language chosen, and for a child the ratings allowed;
@@ -109,7 +109,8 @@ struct PageRecommendedRow: View {
         let row =
             found.map {
                 Recommending.forTitle(
-                    id: film.id, genres: genres, fromTMDB: $0.fromTMDB, popular: $0.popular, leavingOut: leavingOut)
+                    id: film.id, type: film.type, genres: genres, fromTMDB: $0.fromTMDB, popular: $0.popular,
+                    leavingOut: leavingOut)
             } ?? []
         // Every title found, for TMDB's word on its language and rating where the page needs it.
         let candidates = (found?.fromTMDB ?? []) + (found?.popular.flatMap(\.items) ?? [])

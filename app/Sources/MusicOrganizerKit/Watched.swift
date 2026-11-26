@@ -591,22 +591,24 @@ extension Recommending {
 
     /// Whether the popular lists are wanted too: TMDB gave fewer than `enoughFromTMDB` that are
     /// shown (none, without a key, or for anime).
-    public static func wantsFill(_ fromTMDB: [MediaItem], id: String, genres: [String], leavingOut: (MediaItem) -> Bool)
-        -> Bool
-    {
-        forTitle(id: id, genres: genres, fromTMDB: fromTMDB, popular: [], leavingOut: leavingOut).count
+    public static func wantsFill(
+        _ fromTMDB: [MediaItem], id: String, type: String, genres: [String], leavingOut: (MediaItem) -> Bool
+    ) -> Bool {
+        forTitle(id: id, type: type, genres: genres, fromTMDB: fromTMDB, popular: [], leavingOut: leavingOut).count
             < enoughFromTMDB
     }
 
-    /// The row for the title `id`, of `genres`: TMDB's (`fromTMDB`: its recommendations then its
-    /// similar, in its order) sharing at least one genre with it, the most shared first (a tie
-    /// keeps TMDB's order); then, while there are fewer than `enoughFromTMDB` of those, the
+    /// The row for the title `id`, of `type` and `genres`: TMDB's (`fromTMDB`: its recommendations
+    /// then its similar, in its order) sharing at least one genre with it, the most shared first (a
+    /// tie keeps TMDB's order); then, while there are fewer than `enoughFromTMDB` of those, the
     /// popular lists' (a place at a time from each in turn), in order of the genres shared the
-    /// same way. Each title once, never the title itself, never what `leavingOut` says (what's
-    /// watched, listed, hearted, in the history or given a thumbs down; for a child, what isn't
-    /// rated for them). `most` at most.
+    /// same way. **Only titles of its own kind** (`type`): a film's row is films and a series' is
+    /// series, whatever a list holds (2026-11-26: a list of anime has both, each saying which).
+    /// Each title once, never the title itself, never what `leavingOut` says (what's watched,
+    /// listed, hearted, in the history or given a thumbs down; for a child, what isn't rated for
+    /// them). `most` at most.
     public static func forTitle(
-        id: String, genres: [String], fromTMDB: [MediaItem], popular: [ByGenre],
+        id: String, type: String, genres: [String], fromTMDB: [MediaItem], popular: [ByGenre],
         leavingOut: (MediaItem) -> Bool, most: Int = mostOnAPage
     ) -> [MediaItem] {
         var met: Set<String> = [id]
@@ -614,7 +616,8 @@ extension Recommending {
             var kept: [(item: MediaItem, place: Int, shared: Int)] = []
             for (place, one) in found.enumerated() {
                 let count = shared(genres, with: one.item, alsoIn: one.alsoIn)
-                guard count > 0, !met.contains(one.item.id), !leavingOut(one.item) else { continue }
+                guard one.item.type == type, count > 0, !met.contains(one.item.id), !leavingOut(one.item)
+                else { continue }
                 met.insert(one.item.id)
                 kept.append((one.item, place, count))
             }
