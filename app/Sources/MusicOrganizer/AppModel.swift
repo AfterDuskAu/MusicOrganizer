@@ -3544,6 +3544,9 @@ final class AppModel {
     }
     /// What TMDB said of the titles the pages list.
     let titles = TitleFilter()
+    /// What each film's and series' page found for its Recommended row (2026-11-26), by the
+    /// title: kept while the app runs, so a page opened again asks nothing (`PageRecommended`).
+    @ObservationIgnored var pageRecommendedKept: [String: PageRecommended] = [:]
 
     /// What a page shows of its titles: by the original language chosen (Movie Finder and
     /// Series Finder), and in a child's profile by the ratings allowed. Nothing, without a key.

@@ -734,6 +734,111 @@ def test_a_search_finds_titles_with_a_poster_by_their_imdb_ids(fake: FakeTmdb) -
         tmdb.search("channel", "anything")
 
 
+# ---- a title's Recommended row (2026-11-26) ---------------------------------------------------
+
+
+def listed(
+    tmdb_id: int, name: str, *genre_ids: int, poster: str | None = "/p.jpg"
+) -> dict[str, Any]:
+    """One title in a list TMDB gives (`results`), as its documentation shows them."""
+    return {
+        "id": tmdb_id,
+        "title": name,
+        "poster_path": poster,
+        "release_date": "2001-02-03",
+        "vote_average": 7.0,
+        "genre_ids": list(genre_ids),
+        "original_language": "en",
+    }
+
+
+def test_a_titles_recommendations_then_its_similar_each_once_by_imdb_id(fake: FakeTmdb) -> None:
+    set_up()
+    fake.answers["/genre/movie/list"] = MOVIE_GENRES
+    fake.answers["/find/tt0137523"] = film_found(550, "en")
+    fake.answers["/movie/550/recommendations"] = {
+        "page": 1,
+        "total_pages": 2,
+        "results": [
+            listed(601, "First Recommended", 53),
+            listed(602, "No Poster", 53, poster=None),
+            listed(550, "The Film Itself", 53),
+            listed(603, "Second Recommended", 27, 35),
+        ],
+    }
+    fake.answers["/movie/550/similar"] = {
+        "page": 1,
+        "results": [
+            listed(601, "First Recommended Again", 53),
+            listed(604, "Similar", 35),
+            listed(605, "No IMDb Id", 35),
+            listed(606, "Another Id For The Film Itself", 53),
+        ],
+    }
+    fake.answers["/movie/601/external_ids"] = {"imdb_id": "tt0000601"}
+    fake.answers["/movie/603/external_ids"] = {"imdb_id": "tt0000603"}
+    fake.answers["/movie/604/external_ids"] = {"imdb_id": "tt0000604"}
+    fake.answers["/movie/605/external_ids"] = {"imdb_id": None}
+    fake.answers["/movie/606/external_ids"] = {"imdb_id": "tt0137523"}
+    found = tmdb.recommendations("movie", "tt0137523")
+    # TMDB's recommendations first, then its similar, each in TMDB's order; each title once,
+    # never the title itself, only those with a poster and an IMDb id.
+    assert [item["id"] for item in found["items"]] == ["tt0000601", "tt0000603", "tt0000604"]
+    assert found["items"][1] == {
+        "id": "tt0000603",
+        "type": "movie",
+        "name": "Second Recommended",
+        "poster": "https://image.tmdb.org/t/p/w342/p.jpg",
+        "poster_shape": "poster",
+        "year": "2001",
+        "rating": 7.0,
+        "genres": ["Horror", "Comedy"],
+    }
+    for which in ("recommendations", "similar"):
+        asked = next(p for path, p, _ in fake.asked if path == f"/movie/550/{which}")
+        assert asked == {"language": "en-US", "page": 1}
+    assert "/movie/602/external_ids" not in fake.paths()  # no poster: not asked about
+    assert "/movie/550/external_ids" not in fake.paths()  # the title itself: not asked about
+    # Their languages came with the lists: the language filter asks nothing more of them.
+    before = len(fake.asked)
+    assert tmdb.facts([{"id": "tt0000604", "type": "movie"}], ["language"])["tt0000604"] == {
+        "language": "en",
+        "rating": None,
+    }
+    assert len(fake.asked) == before
+
+
+def test_one_list_tmdb_cant_give_leaves_the_other_and_an_unknown_title_has_none(
+    fake: FakeTmdb,
+) -> None:
+    set_up()
+    fake.answers["/genre/tv/list"] = TV_GENRES
+    # A series by TMDB's own id: asked directly. Its similar isn't there (404): its
+    # recommendations are still given.
+    fake.answers["/tv/1399/recommendations"] = {"page": 1, "results": [listed(1400, "Like It", 80)]}
+    fake.answers["/tv/1400/external_ids"] = {"imdb_id": "tt0001400"}
+    found = tmdb.recommendations("series", "tmdb:1399")
+    assert [(i["id"], i["type"], i["genres"]) for i in found["items"]] == [
+        ("tt0001400", "series", ["Crime"])
+    ]
+    assert "/tv/1399/similar" in fake.paths()
+    # An anime (an id TMDB doesn't know) has none, and nothing is asked.
+    before = len(fake.asked)
+    assert tmdb.recommendations("series", "kitsu:12") == {"items": []}
+    assert len(fake.asked) == before
+    # A film's page whose IMDb id TMDB knows only as a series has none: a film's are films.
+    fake.answers["/find/tt0000077"] = {
+        "movie_results": [],
+        "tv_results": [{"id": 77, "name": "A Series", "original_language": "en"}],
+    }
+    assert tmdb.recommendations("movie", "tt0000077") == {"items": []}
+    assert not any(path.startswith("/tv/77/") for path in fake.paths())
+    # One TMDB has no page for has none.
+    assert tmdb.recommendations("movie", "tmdb:404") == {"items": []}
+    with pytest.raises(tmdb.TmdbError):
+        tmdb.recommendations("channel", "tt0137523")
+
+
 # ---- a title's page, and people ---------------------------------------------------------------
 
 
@@ -1099,4 +1204,8 @@ def test_the_standard_plugins_lists_genres_episodes_and_search_over_rpc(
     }
     assert code(server, "tmdb.search", type="series", query="x" * 201) == rpc.INVALID_PARAMS
     assert result(server, "tmdb.episodes", type="movie", id="tt1") == {"videos": []}
-    assert {"tmdb.genres", "tmdb.episodes", "tmdb.search"} <= rpc.SLOW_METHODS
+    assert result(server, "tmdb.recommendations", type="series", id="kitsu:1") == {"items": []}
+    assert code(server, "tmdb.recommendations", type="series") == rpc.INVALID_PARAMS
+    assert {"tmdb.genres", "tmdb.episodes", "tmdb.search", "tmdb.recommendations"} <= (
+        rpc.SLOW_METHODS
+    )

@@ -1086,9 +1086,24 @@ struct MainView: View {
                         + "\(model.listed("series").count) series, thumbs down taken off "
                         + "\(model.thumbsDown.takenOff.sorted())")
             } else if step.name.hasPrefix("open=") {
-                // A title's page opened over the page showing, as a click on its card does.
+                // A title's page opened over the page showing, as a click on its card does: one of
+                // the profile's records by its id; or one named with its kind and name,
+                // `open=series:tt0000001:Name`, or `open=series|kitsu:12|Name|anime` (an id with a
+                // colon in it; `anime` as Anime Finder marks what it opens).
                 let id = String(step.name.dropFirst(5))
-                if let title = model.knownItem(id) { model.open(title) } else { Bench.say("BENCH open: no \(id)") }
+                let named = id.contains("|")
+                    ? id.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                    : id.split(separator: ":", maxSplits: 2).map(String.init)
+                if let title = model.knownItem(id) {
+                    model.open(title)
+                } else if named.count >= 3 {
+                    let title = MediaItem(
+                        id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster",
+                        year: nil, rating: nil, genres: [])
+                    model.open(named.count > 3 && named[3] == "anime" ? title.asAnime : title)
+                } else {
+                    Bench.say("BENCH open: no \(id)")
+                }
             } else if step.name.hasPrefix("thumbsdown=") || step.name.hasPrefix("favourite=") {
                 // A title's thumbs down, or heart, given or taken off, as its page's button does; then
                 // where it stands written out. One the records don't have is named with its kind
@@ -1162,16 +1177,6 @@ struct MainView: View {
                 Bench.say("BENCH makelibrary: the library is \(model.profiles.current.libraryRoot ?? "none")")
             } else if step.name == "closefilm" {
                 model.closeFilm()
-            } else if step.name.hasPrefix("open=") {
-                // A film's or a series' page opened over the page showing, as a click on its
-                // card does: `open=series:tt0000001:Name`.
-                let parts = step.name.dropFirst(5).split(separator: ":", maxSplits: 2).map(String.init)
-                if parts.count == 3 {
-                    model.open(
-                        MediaItem(
-                            id: parts[1], type: parts[0], name: parts[2], poster: nil, posterShape: "poster",
-                            year: nil, rating: nil, genres: []))
-                }
             } else if step.name.hasPrefix("openepisode=") {
                 // An episode's series opened at that episode, as the film player's ✕ does:
                 // `openepisode=<series id>|<episode id>|<name>` (an episode id has colons in it).

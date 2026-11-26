@@ -3322,3 +3322,54 @@ owner's share), and a stand-in iPad paired by a key made for the run, syncing as
 
 **Not yet:** the owner's own app (the engine's part is live at the app's next start; the app's
 part at its next build). The video apps' side is the video apps' project.
+
+2026-11-26. **Recommended on a film's and a series' page** (the owner: "under that, can we add a
+row of recommended movies, that go by the genre and also the movie that was watched, not just the
+genre but also closest related to the movie or series being watched"; one spec for every app, from
+the main chat).
+
+- **The row** (`PageRecommendedRow`, after the ways to play in `MovieView`): poster cards headed
+  Recommended at the very bottom of every film's and series' page, anime's too, made of Home's own
+  `PagedCards` (no longer private to Home) and `MediaCard`, their marks worked out once for the row.
+  A click opens that title over this page; Back comes back to it, scrolled where it was. Never on a
+  page from the Finder kept apart. With nothing to show, no row and no heading.
+- **Engine: `tmdb.recommendations`** (read-only, `docs/ENGINE_API.md`): TMDB's recommendations for
+  a title, then its similar, page 1 of each, asked at once, each title once by its IMDb id, never
+  the title itself or one of the other kind. A list TMDB can't give is left out and the other
+  given; an anime (`kitsu:`) has none and asks nothing.
+- **The Kit: `Recommending.forTitle`**: TMDB's that share a genre with the title, the most of its
+  genres shared first (a tie keeps TMDB's order); then, with fewer than twelve of those showing (no
+  key, anime, or few), the plugins' popular lists of up to three of its genres, as Home's
+  Recommended rows ask them (`Recommending.asks`), after TMDB's, by the same count; twenty at most.
+  Left out as Home's Recommended rows leave out (`AppModel.isLeftOutOfRecommended`), and as the
+  Finders' lists do by the original language chosen and a child's ratings (`TitleFilter`; an
+  unknown is never shown).
+- **Asked only once the page's own details and ways to play have come**, and kept for the title
+  while the app runs (`AppModel.pageRecommendedKept`; an answer that failed isn't kept). TMDB is
+  still asked eight at a time at most (the engine's gate).
+- Deviations from the spec, and why: **genre names are matched by their words**
+  (`Recommending.genreWords`): TMDB says "Science Fiction" and, for series, "Action & Adventure" or
+  "Sci-Fi & Fantasy", where the plugins say "Sci-Fi", "Action", "Adventure"; compared as written,
+  a TMDB title's page shared no genre with any plugin's card, and the popular lists couldn't be
+  asked by its genres. A card from a popular list counts the genre it was asked by as its own. The
+  engine leaves out what TMDB gives with no poster (blank cards, as `tmdb.search` does).
+- The unseen copy's `open=` step had a second form, `open=series:tt0000001:Name`, that never ran
+  (the first `open=` caught every step): one branch now takes both, and `open=series|kitsu:12|Name|anime`
+  for an id with a colon. It writes out each Recommended row it draws (`BENCH recommended row`).
+
+**Checked:** `pytest` (2470 passed; the two lists in order, each once, without the title, no
+poster or IMDb id; one list missing; an anime, an unknown title, a film TMDB knows only as a
+series; over RPC) and `ruff check`; `swift build` and `swift test` (408, with `PageRecommendedTests`:
+overlap order, ties, fill, leave-outs, twenty at most, the title itself). **In the unseen copy**,
+with a scratch engine home, a made-up plugin (with a list of anime) and a stand-in TMDB on this
+computer (never the real one, no real key): a film (Action, Drama, Science Fiction: the one
+sharing all three first, a Horror one and one given a thumbs down left out, the page's own title
+not in its fill, twenty cards), a series (TMDB's "Action & Adventure" meeting the plugin's
+"Action"), an anime (no TMDB: the two sharing both its genres first, itself left out), and a film
+TMDB gave fifteen for (no popular list asked); a card clicked opened its page over the series',
+and Back came back to the series scrolled to its row.
+
+**Not checked:** the real TMDB (its `recommendations` and `similar` answers are read as its
+documentation shows them); the language filter and a child's ratings on this row (the Finders'
+own `TitleFilter`, unchanged). **Not yet:** the owner's app (the engine's part at the app's next
+start, the row at its next build).

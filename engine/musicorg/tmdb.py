@@ -14,6 +14,9 @@ asks questions:
   its trailer), its cast with their photos, and a film's budget and revenue;
 - **episodes**: a series' seasons and episodes, for one no plugin has episodes of;
 - **search**: films or series by name;
+- **recommendations** (2026-11-26): TMDB's own recommendations for a title, then its similar
+  titles (`movie/{id}/recommendations` and `/similar`, `tv/…` for a series), for the
+  Recommended row on a film's and a series' page;
 
 TMDB is **the standard plugin, first in the list** (the owner, 2026-11-11: "lets add standard
 plugin, TMDB. It wont work if not Connected to API, it will be number 1 on list. Anything it
@@ -122,6 +125,9 @@ RELEASE_KINDS = (2, 3, 4)
 # The Finders' TMDB lists (docs/ENGINE_API.md → "TMDB list"). Trending (2026-11-11) is the
 # week's, and can't be asked by genre or language: TMDB's trending takes neither.
 LISTS = ("popular", "top_rated", "upcoming", "trending")
+# Asked for a title's Recommended row, in this order: TMDB's own recommendations, then its
+# similar titles (2026-11-26).
+RECOMMENDED = ("recommendations", "similar")
 LANGUAGE_CODE = re.compile(r"[a-z]{2}")  # an original language, as TMDB has it ("en", "cn")
 
 # Australian ratings as the app offers them to tick (docs/ENGINE_API.md → "Australian
@@ -868,6 +874,46 @@ def search(kind: str, query: str) -> dict[str, Any]:
         if own in said:
             talked[item["id"]] = round(said[own], 3)
     return {"items": items, "popularity": talked}
+
+
+def recommendations(kind: str, title_id: str) -> dict[str, Any]:
+    """Films or series like one (2026-11-26, the owner: a row of recommended on a film's and a
+    series' page, going "not just the genre but also closest related to the movie or series
+    being watched"): TMDB's own recommendations for it, then its similar titles, the first page
+    of each in TMDB's order, as `{items}` in the shape of `addon.catalog`'s, by their IMDb ids
+    so each opens as any title does. Each title once, never the title itself, never one of the
+    other kind (a film's are films), and only those with a poster (the rest are blank cards).
+    The two lists are asked at once; then each title's IMDb id, as a list's are. A title TMDB
+    doesn't know, or one by an id that isn't an IMDb id or TMDB's own, has none. The app puts
+    them in order by the genres they share with the title (`Recommending.forTitle`)."""
+    if kind not in ("movie", "series"):
+        raise TmdbError("TMDB recommends films or series.")
+    found = _tmdb_of(title_id, kind)
+    if not found or found[1] != _media(kind):
+        return {"items": []}
+    tmdb_id, media = found
+    answers = _each(
+        lambda which: _ask(f"/{media}/{tmdb_id}/{which}", language="en-US", page=1), RECOMMENDED
+    )
+    met = {tmdb_id}
+    results = []
+    for body in answers:
+        for result in (body or {}).get("results") or []:
+            if (
+                isinstance(result, dict)
+                and isinstance(result.get("id"), int)
+                and result["id"] not in met
+                and _picture(result.get("poster_path"), "w342")
+            ):
+                met.add(result["id"])
+                results.append(result)
+    seen = {title_id}
+    items = []
+    for item in _items(results, kind):
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            items.append(item)
+    return {"items": items}
 
 
 def _items(results: Any, kind: str) -> list[dict[str, Any]]:

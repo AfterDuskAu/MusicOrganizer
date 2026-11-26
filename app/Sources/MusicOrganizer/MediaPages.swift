@@ -1307,6 +1307,9 @@ struct MovieView: View {
     @State private var seasonAsk: SeasonAsk?
     /// The plugins couldn't be reached, and the page shows what was kept of it on this Mac.
     @State private var offline = false
+    /// The page's own details and ways to play have come: only then is its Recommended row
+    /// asked for (2026-11-26), so it never holds them up.
+    @State private var pageCame = false
 
     private var isSeries: Bool { film.type == "series" }
     /// What's of it on this Mac (Videos → Movies/Series, 2026-11-05): a film's file, or the
@@ -1428,6 +1431,11 @@ struct MovieView: View {
                     if isSeries { episodes }
                     onThisMac
                     sources
+                    // Films like this one, or series like this one (2026-11-26), at the very
+                    // bottom. Never on a page from the Finder kept apart.
+                    if !apart {
+                        PageRecommendedRow(film: film, genres: details?.genres ?? film.genres, ready: pageCame)
+                    }
                 }
                 .padding(32)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1456,7 +1464,7 @@ struct MovieView: View {
         .task(id: "\(film.id)|\(model.tmdbHasKey)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
-            (problem, offline) = (nil, false)
+            (problem, offline, pageCame) = (nil, false, false)
             // What's of it on this Mac, for its Downloaded marks.
             if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() }
             // `adult`: which side of the fence answers. A title from the Finder for
@@ -1525,6 +1533,7 @@ struct MovieView: View {
             } else {
                 streams = try? await model.ask("addon.streams", asked, as: StreamsAnswer.self)
             }
+            pageCame = true
         }
     }
 

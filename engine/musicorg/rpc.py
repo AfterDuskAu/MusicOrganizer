@@ -144,7 +144,8 @@ SLOW_METHODS = frozenset(
      "tmdb.connect", "tmdb.facts", "tmdb.catalog", "tmdb.details", "tmdb.person", "tmdb.imdb",
      "tmdb.calendar",
      # TMDB, the standard plugin (2026-11-11): its genres, a series' seasons, a search.
-     "tmdb.genres", "tmdb.episodes", "tmdb.search"}
+     "tmdb.genres", "tmdb.episodes", "tmdb.search",
+     "tmdb.recommendations"}  # a title's Recommended row (2026-11-26)
 )  # fmt: skip
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
@@ -472,6 +473,7 @@ class Server:
             "tmdb.genres": self.tmdb_genres,
             "tmdb.episodes": self.tmdb_episodes,
             "tmdb.search": self.tmdb_search,
+            "tmdb.recommendations": self.tmdb_recommendations,
             "tmdb.person": self.tmdb_person,
             "tmdb.imdb": self.tmdb_imdb,
             "tmdb.calendar": self.tmdb_calendar,
@@ -1662,6 +1664,10 @@ class Server:
         if len(query) > 200:
             raise RpcError(INVALID_PARAMS, "query is 200 characters at most.")
         return tmdb.search(need(params, "type", str), query)
+
+    def tmdb_recommendations(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Films or series like one, for the Recommended row on its page (2026-11-26)."""
+        return tmdb.recommendations(need(params, "type", str), need(params, "id", str))
 
     def tmdb_person(self, params: dict[str, Any]) -> dict[str, Any]:
         return tmdb.person(need(params, "person_id", int))

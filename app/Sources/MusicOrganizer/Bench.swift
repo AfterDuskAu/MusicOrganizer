@@ -108,7 +108,9 @@ import AppKit
 ///   named with its kind, `tt7100003:series`) given a thumbs down or a heart, or that taken off,
 ///   as its page's buttons do; then whether it's watched, its "+N", NEW EPISODE, New Episodes,
 ///   To Watch, Recommended and the calendar, written out
-/// - `open=<id>`: that title's page (one of the profile's records) opened over the page showing
+/// - `open=<id>`: that title's page (one of the profile's records) opened over the page showing;
+///   or one named with its kind and name, `open=movie:tt0000001:Name`, or with `|` for an id with
+///   a colon in it, `open=series|kitsu:12|Name|anime` (`anime`: marked as Anime Finder marks it)
 /// - `stremio=read`, `stremio=import`: what Stremio on this Mac remembers read (only read)
 ///   and written out; then put in the profile in use, and what that profile then has written
 ///   out (only ever with a scratch profile)

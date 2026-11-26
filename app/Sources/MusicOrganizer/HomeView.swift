@@ -709,7 +709,7 @@ private struct FindingEpisode: View {
 /// A row's cards, a page at a time: as many whole cards as fit across, never part of
 /// one, with an arrow at the end for the next page and one at the start to go back.
 /// The cards keep their size; what's left over is shared out between them.
-private struct PagedCards<Item: Identifiable, Card: View>: View {
+struct PagedCards<Item: Identifiable, Card: View>: View {
     let items: [Item]
     let width: CGFloat
     let height: CGFloat

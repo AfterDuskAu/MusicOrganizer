@@ -534,6 +534,106 @@ public enum Recommending {
     }
 }
 
+/// The Recommended row on a film's and a series' page (the owner, 2026-11-26: "a row of
+/// recommended movies, that go by the genre and also the movie that was watched, not just the
+/// genre but also closest related to the movie or series being watched"). The same rule in every
+/// app: TMDB's own recommendations for the title, then its similar titles; only those sharing a
+/// genre with it, the most of its genres shared first; filled from the popular lists of its own
+/// genres when TMDB gives fewer than twelve, or nothing (no key, or anime); twenty at most.
+extension Recommending {
+    /// The most cards the row has.
+    public static let mostOnAPage = 20
+    /// Fewer than this from TMDB, once what's left out is gone, and the popular lists fill in.
+    public static let enoughFromTMDB = 12
+    /// How many of the title's genres the popular lists are asked by, as Home's rows ask.
+    public static let genresAsked = 3
+
+    /// A genre's words, so two lists' names for it meet: TMDB's "Science Fiction" is the
+    /// plugins' "Sci-Fi", and its series' "Action & Adventure" is both Action and Adventure.
+    /// Any case.
+    public static func genreWords(_ name: String) -> Set<String> {
+        let same = ["science fiction": "sci-fi", "reality-tv": "reality", "talk-show": "talk"]
+        let parts = name.lowercased().split(whereSeparator: { $0 == "&" || $0 == "," })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return Set(parts.map { same[$0] ?? $0 })
+    }
+
+    /// The genres a popular list is asked by for a title: its own genres, in its order, as the
+    /// list names them (`offered`), `genresAsked` at most, each once. Empty when the list offers
+    /// none of them.
+    public static func asks(for genres: [String], offered: [String], most: Int = genresAsked) -> [String] {
+        var asked: [String] = []
+        for genre in genres {
+            let words = genreWords(genre)
+            for name in offered where !asked.contains(name) && !genreWords(name).isDisjoint(with: words) {
+                asked.append(name)
+            }
+        }
+        return Array(asked.prefix(most))
+    }
+
+    /// One popular list asked for the row: the genre it was asked by, and what it gave.
+    public struct ByGenre: Equatable, Sendable {
+        public let genre: String
+        public let items: [MediaItem]
+
+        public init(genre: String, items: [MediaItem]) { (self.genre, self.items) = (genre, items) }
+    }
+
+    /// How many of a title's genres (`genres`) a candidate shares, by their words
+    /// (`genreWords`), counting `alsoIn` (the genre a popular list was asked by) as one of its own.
+    public static func shared(_ genres: [String], with item: MediaItem, alsoIn: String? = nil) -> Int {
+        var theirs = Set<String>()
+        for genre in item.genres + (alsoIn.map { [$0] } ?? []) { theirs.formUnion(genreWords(genre)) }
+        return genres.filter { !genreWords($0).isDisjoint(with: theirs) }.count
+    }
+
+    /// Whether the popular lists are wanted too: TMDB gave fewer than `enoughFromTMDB` that are
+    /// shown (none, without a key, or for anime).
+    public static func wantsFill(_ fromTMDB: [MediaItem], id: String, genres: [String], leavingOut: (MediaItem) -> Bool)
+        -> Bool
+    {
+        forTitle(id: id, genres: genres, fromTMDB: fromTMDB, popular: [], leavingOut: leavingOut).count
+            < enoughFromTMDB
+    }
+
+    /// The row for the title `id`, of `genres`: TMDB's (`fromTMDB`: its recommendations then its
+    /// similar, in its order) sharing at least one genre with it, the most shared first (a tie
+    /// keeps TMDB's order); then, while there are fewer than `enoughFromTMDB` of those, the
+    /// popular lists' (a place at a time from each in turn), in order of the genres shared the
+    /// same way. Each title once, never the title itself, never what `leavingOut` says (what's
+    /// watched, listed, hearted, in the history or given a thumbs down; for a child, what isn't
+    /// rated for them). `most` at most.
+    public static func forTitle(
+        id: String, genres: [String], fromTMDB: [MediaItem], popular: [ByGenre],
+        leavingOut: (MediaItem) -> Bool, most: Int = mostOnAPage
+    ) -> [MediaItem] {
+        var met: Set<String> = [id]
+        func ranked(_ found: [(item: MediaItem, alsoIn: String?)]) -> [MediaItem] {
+            var kept: [(item: MediaItem, place: Int, shared: Int)] = []
+            for (place, one) in found.enumerated() {
+                let count = shared(genres, with: one.item, alsoIn: one.alsoIn)
+                guard count > 0, !met.contains(one.item.id), !leavingOut(one.item) else { continue }
+                met.insert(one.item.id)
+                kept.append((one.item, place, count))
+            }
+            return kept.sorted { ($0.shared, $1.place) > ($1.shared, $0.place) }.map(\.item)
+        }
+        var row = ranked(fromTMDB.map { ($0, nil) })
+        if row.count < enoughFromTMDB {
+            var turns: [(item: MediaItem, alsoIn: String?)] = []
+            for place in 0..<(popular.map(\.items.count).max() ?? 0) {
+                for list in popular where list.items.indices.contains(place) {
+                    turns.append((list.items[place], list.genre))
+                }
+            }
+            row += ranked(turns)
+        }
+        return Array(row.prefix(most))
+    }
+}
+
 /// The calendar's month (the owner's drawing, 2026-10-15): a row for each week, Monday
 /// first, with the days of the month before and after left empty.
 public struct MonthGrid: Equatable, Sendable {
