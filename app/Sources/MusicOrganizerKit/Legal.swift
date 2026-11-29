@@ -102,7 +102,9 @@ public enum Legal {
                 + "each account's watching then syncs as any paired device's does. A video app "
                 + "you've paired is also given your plugins' names and addresses each time it "
                 + "syncs, the same way, so it can keep its plugins in step with yours, with a "
-                + "code for each profile here from which nothing about it can be read."),
+                + "code for each profile here from which nothing about it can be read. With "
+                + "Settings → Sync's menu bar switch on, closing Bear Media leaves it in the menu "
+                + "bar, where it goes on syncing in the same way until you quit it from there."),
         Part(
             heading: "Other people's services",
             text: "Every service and plugin the app reaches has a privacy policy of its own, "

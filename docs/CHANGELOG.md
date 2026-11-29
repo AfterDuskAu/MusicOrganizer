@@ -3380,3 +3380,36 @@ came, so an anime film's page could show anime series (the stand-in list had onl
 so does the recorded Kitsu list). `Recommending.forTitle` (and `wantsFill`) now takes the page's
 `type` and keeps only titles of it, from TMDB too. Test: a mixed list of anime, from an anime
 film's page and an anime series' page. `swift build` and `swift test` (409) pass.
+
+2026-11-30. **The bear in the menu bar** (the owner: "an icon in the top right corner of the mac,
+that even with the bear media mac closed, it will still sync last watched, watched time from
+other devices without having the bear media app open"). With Settings → Sync's new switch, "Keep
+syncing from the menu bar when Bear Media is closed" (on as standard, shown while the library is
+shared), closing Bear Media (its red button, ⌘W, ⌘Q, a picture's red button in full screen) puts
+the window away instead of quitting: what's playing stops, the Dock's icon and the menus go, and
+the app keeps running with its engine, so paired devices keep syncing through the Mac exactly as
+with the window open (the app takes what one sends and gives it to the others). A bear's head (the
+icon's own, drawn in code as one shape, as menu bar icons are) sits in the menu bar; its menu says
+whether devices can sync and when each last did, with Open Bear Media, Sync Settings… and Quit Bear
+Media. Opening the app from the Finder brings the window back as it was left. Bear Media's menu
+then has Close to the Menu Bar (⌘Q) and Quit Bear Media Completely (⌥⌘Q); macOS's own quit
+(shutting down, logging out, a script) quits as ever. While away, App Nap is held off (the Mac may
+still sleep). With the switch off, or nothing shared, closing quits as before.
+
+How: the window is only ever put away (`orderOut`), never closed, so it comes back as it was; its
+red button is given to the app (`AppModel.takeCloseButton`, taken again when the window comes
+forward or leaves full screen); ⌘W and ⌘Q are the app's own commands (`.saveItem`,
+`.appTermination`); the bear is SwiftUI's `MenuBarExtra`, never shown by the unseen copy.
+`MenuBarSync` in the Kit says when closing stays and what the menu says (tests: when it stays, the
+first line, each device's line). Privacy policy and terms: one sentence, that syncing goes on from
+the menu bar until it's quit there.
+
+Checked in the unseen copy (a scratch engine home and library, its share on this computer's
+loopback only, two made-up devices paired): the red button put the window away (the engine still
+answering and sharing, App Nap held off), and with it away the made-up TV, waiting for a change,
+had the made-up iPad's watched episode 0.5 s after the iPad sent it; opening the app again
+(macOS's own question to the app's delegate) brought the window back whole; ⌘Q put it away and
+back the same way; the menus have one ⌘W, Close to the Menu Bar ⌘Q and Quit Bear Media Completely
+⌥⌘Q; with the switch off, the red button quit the app and its engine as before. **Not checked:**
+the bear itself and its menu in the menu bar (the unseen copy never shows it), and the Dock's icon
+and the menus going and coming back on the real screen; both wait for the owner's app.

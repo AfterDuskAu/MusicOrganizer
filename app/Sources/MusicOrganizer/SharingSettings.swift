@@ -10,6 +10,7 @@ struct SharingSettings: View {
     @AppStorage(AppModel.sharingKey) private var wanted = false
     @AppStorage(AppModel.sharingFilmsKey) private var films = false
     @AppStorage(AppModel.sharingAwakeKey) private var keepAwake = true
+    @AppStorage(MenuBarSync.key) private var menuBar = true
     @State private var removing: SharingStatus.Device?
 
     var body: some View {
@@ -24,6 +25,7 @@ struct SharingSettings: View {
                         .onChange(of: films) { model.setSharing(wanted) }
                     Toggle("Keep this Mac awake while a device is syncing", isOn: $keepAwake)
                         .onChange(of: keepAwake) { model.setSharing(wanted) }
+                    Toggle("Keep syncing from the menu bar when Bear Media is closed", isOn: $menuBar)
                 }
                 if let note = model.sharingNote {
                     Text(note)
@@ -40,6 +42,12 @@ struct SharingSettings: View {
                         + "where you got to; it only ever adds. Off: nothing is listening.")
                 if wanted {
                     SideNote(
+                        "The menu bar: on, closing Bear Media (its red button, ⌘W or ⌘Q) leaves a bear "
+                            + "in the menu bar, and your devices keep syncing through this Mac as they do "
+                            + "with it open: what's watched, where you got to, the Watchlist. What's "
+                            + "playing stops. The bear's menu opens Bear Media again or quits it; so does "
+                            + "Quit Bear Media Completely (⌥⌘Q). Off: closing quits, as before.")
+                    SideNote(
                         "Movies and videos: the MP4, M4V and MOV files in your Movies "
                             + "folder and your Videos folder, whoever put them there. "
                             + "Other kinds (MKV, AVI) are left out, because a phone can't "
@@ -50,7 +58,7 @@ struct SharingSettings: View {
                 }
                 SideNote(
                     "This Mac shares only on the home network, only with devices paired below, "
-                        + "and only while Bear Media is open. Nothing goes to the internet. "
+                        + "and only while Bear Media is running. Nothing goes to the internet. "
                         + "Kept awake, the Mac may sleep again two minutes after a device "
                         + "has finished; its screen may still turn off. "
                         + "If macOS asks whether to accept incoming connections, choose Allow.")

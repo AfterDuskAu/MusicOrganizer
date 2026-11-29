@@ -1212,6 +1212,17 @@ struct MainView: View {
                 Bench.say(
                     "BENCH sidebar: "
                         + layout.sections.map { "\($0.name): \($0.rows.joined(separator: ","))" }.joined(separator: " | "))
+            } else if step.name == "redbutton" {
+                // The window's red button, clicked (2026-11-30: to the menu bar, with the bear).
+                model.window?.standardWindowButton(.closeButton)?.performClick(nil)
+            } else if step.name == "quitkey" {
+                // ⌘Q, as Bear Media's menu has it.
+                model.closeWindow(quitting: true)
+            } else if step.name == "reopen" {
+                // The app opened again from the Finder: macOS asks the app's delegate.
+                _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+            } else if step.name == "menubar" {
+                await model.sayMenuBar()
             } else if step.name == "picture" {
                 // The video or the visualizer given the whole screen, or brought back.
                 model.setPictureFullScreen(!model.pictureFullScreen)

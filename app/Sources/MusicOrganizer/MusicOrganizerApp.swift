@@ -5,6 +5,11 @@ import SwiftUI
 @main
 struct MusicOrganizerApp: App {
     @State private var model = AppModel()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    /// Settings → Sync's switch for the bear in the menu bar (2026-11-30), and whether the
+    /// library is shared: closing leaves the bear there only with both (`MenuBarSync`).
+    @AppStorage(MenuBarSync.key) private var keepSyncing = true
+    @AppStorage(AppModel.sharingKey) private var sharing = false
 
     init() {
         Theme.current.putOn()
@@ -16,6 +21,8 @@ struct MusicOrganizerApp: App {
         Bench.startIfAsked()
     }
 
+    private var staysInMenuBar: Bool { MenuBarSync.staysWhenClosed(switchOn: keepSyncing, sharing: sharing) }
+
     var body: some Scene {
         // The main window comes first: the first scene is the one opened at launch.
         Window("Bear Media", id: "main") {
@@ -24,7 +31,9 @@ struct MusicOrganizerApp: App {
                 .frame(minWidth: 880, minHeight: 540)
                 .dressed()
                 .background(WindowLook())
+                .background(MainWindowHook(model: model))
                 .task {
+                    delegate.model = model
                     if !Snapshot.isOn { NSApplication.shared.activate(ignoringOtherApps: true) }
                     await model.start()
                 }
@@ -40,6 +49,23 @@ struct MusicOrganizerApp: App {
                 Button("Reload Library") { Task { await model.reload() } }
                     .keyboardShortcut("r")
                     .disabled(model.phase != .ready)
+            }
+            // ⌘W and ⌘Q close through the app (2026-11-30): with the bear in the menu bar,
+            // the window is put away and the app keeps syncing (`AppModel.closeWindow`).
+            CommandGroup(replacing: .saveItem) {
+                Button("Close") { model.closeKeyWindow() }
+                    .keyboardShortcut("w")
+            }
+            CommandGroup(replacing: .appTermination) {
+                if staysInMenuBar {
+                    Button("Close to the Menu Bar") { model.closeWindow(quitting: true) }
+                        .keyboardShortcut("q")
+                    Button("Quit Bear Media Completely") { NSApp.terminate(nil) }
+                        .keyboardShortcut("q", modifiers: [.command, .option])
+                } else {
+                    Button("Quit Bear Media") { NSApp.terminate(nil) }
+                        .keyboardShortcut("q")
+                }
             }
             // Settings is a page of the app, not a window of its own (owner, 2026-10-07).
             CommandGroup(replacing: .appSettings) {
@@ -64,6 +90,17 @@ struct MusicOrganizerApp: App {
                     model.player.cycleRepeat()
                 }
             }
+        }
+        // The bear (2026-11-30): never from the unseen copy, which mustn't show in the owner's
+        // menu bar. Taken out of the menu bar by hand (⌘-drag), it's the switch turned off.
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { staysInMenuBar && !Snapshot.isOn },
+                set: { if !$0, staysInMenuBar, !Snapshot.isOn { keepSyncing = false } })
+        ) {
+            MenuBarMenu().environment(model)
+        } label: {
+            Image(nsImage: MenuBar.bear)
         }
     }
 }

@@ -1753,6 +1753,10 @@ final class AppModel {
     // MARK: starting and stopping
 
     func start() async {
+        // Once: a window SwiftUI made anew (one closed for good while the bear was in the
+        // menu bar) doesn't start the app again.
+        guard !appStarted else { return }
+        appStarted = true
         Bench.mark("the app's own start")
         recountWatched()
         installSpaceBar()
@@ -1780,6 +1784,25 @@ final class AppModel {
                     self?.minimising = nil
                     window.miniaturize(nil)
                 }
+                // Out of full screen on the way to the menu bar (`closeWindow`): away now.
+                if let window, window === self?.puttingAway {
+                    self?.puttingAway = nil
+                    self?.putWindowAway(window)
+                }
+                if window === self?.window { self?.takeCloseButton() }
+            }
+        }
+        // The app's window comes forward: its red button is the app's again (macOS may have
+        // made it anew), and one brought back from the menu bar by macOS's own reopening
+        // (not the bear's menu) brings the Dock's icon and the menus back with it.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let self, let window, window === self.window else { return }
+                self.takeCloseButton()
+                if self.inMenuBar, self.puttingAway == nil, window.isVisible { self.backFromMenuBar() }
             }
         }
         // The window a film plays in is closed (its red button): the film stops with it,
@@ -2403,6 +2426,7 @@ final class AppModel {
 
     /// A window that's leaving full screen to be put in the Dock once it's out (`minimise`).
     @ObservationIgnored private weak var minimising: NSWindow?
+    @ObservationIgnored private var appStarted = false
 
     /// A picture's yellow button in full screen (`FullScreenWindowButtons`): out of full
     /// screen, then into the Dock. macOS's own does nothing in full screen; the owner asked
@@ -2421,9 +2445,134 @@ final class AppModel {
         if !pictureGivesItBack { window.toggleFullScreen(nil) }
     }
 
-    /// A picture's red button in full screen: the window closes, as macOS's own red does.
+    /// A picture's red button in full screen: the window closes, as macOS's own red does (to
+    /// the menu bar, with the bear there: `closeWindow`).
     func closeMainWindow() {
-        mainWindow?.performClose(nil)
+        closeWindow()
+    }
+
+    // MARK: the bear in the menu bar (2026-11-30)
+
+    /// The app's own window (`MainWindowHook`), kept while it's put away in the menu bar.
+    @ObservationIgnored weak var window: NSWindow?
+    /// The window is put away and the bear is in the menu bar (`closeWindow`).
+    private(set) var inMenuBar = false
+    /// Held while the window is away, so that macOS doesn't slow the app down as it does one
+    /// with nothing showing (App Nap): a device's watching is taken and handed on at once. The
+    /// Mac may still sleep.
+    @ObservationIgnored private var awayActivity: NSObjectProtocol?
+    /// Going out of full screen on the way to the menu bar (`didExitFullScreen` puts it away).
+    @ObservationIgnored private weak var puttingAway: NSWindow?
+    @ObservationIgnored private let redButton = ButtonTarget()
+
+    /// Whether closing leaves the bear in the menu bar: Settings → Sync's switch, with the
+    /// library shared (`MenuBarSync.staysWhenClosed`).
+    var staysInMenuBar: Bool {
+        MenuBarSync.staysWhenClosed(
+            switchOn: UserDefaults.standard.object(forKey: MenuBarSync.key) as? Bool ?? true,
+            sharing: sharingWanted)
+    }
+
+    /// The red button, ⌘W, ⌘Q and a picture's red button in full screen. With the bear in the
+    /// menu bar the window is put away and the app keeps running, its engine sharing and the
+    /// devices' watching taken in and handed on; without, the window closes and the app quits,
+    /// as ever (`quitting`: ⌘Q, which quits whatever window is in front).
+    func closeWindow(quitting: Bool = false) {
+        guard staysInMenuBar, let window, NSApp.windows.contains(window) else {
+            if quitting { NSApp.terminate(nil) } else { (window ?? mainWindow)?.performClose(nil) }
+            return
+        }
+        guard !inMenuBar else { return }
+        inMenuBar = true
+        if Bench.isOn { Bench.say("BENCH menubar: closing to the menu bar") }
+        // What's playing stops, as it did when closing quit.
+        if player.isPlaying { player.toggle() }
+        if film.isOpen { closeFilm() }
+        if window.styleMask.contains(.fullScreen) {
+            // Out of full screen first: put away there, it would leave an empty space.
+            puttingAway = window
+            let pictureGivesItBack = pictureFullScreen && tookTheScreen
+            if pictureFullScreen { setPictureFullScreen(false) }
+            if !pictureGivesItBack { window.toggleFullScreen(nil) }
+            return
+        }
+        if pictureFullScreen { setPictureFullScreen(false) }
+        putWindowAway(window)
+    }
+
+    /// ⌘W: the window in front; the app's own goes by `closeWindow`.
+    func closeKeyWindow() {
+        if let front = NSApp.keyWindow, front !== window {
+            front.performClose(nil)
+        } else {
+            closeWindow()
+        }
+    }
+
+    private func putWindowAway(_ window: NSWindow) {
+        window.orderOut(nil)
+        if !Snapshot.isOn { NSApp.setActivationPolicy(.accessory) }
+        if awayActivity == nil {
+            awayActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Syncing with paired devices from the menu bar")
+        }
+    }
+
+    /// The window back from the menu bar (the bear's menu, the app opened again), as it was
+    /// left. False when there's no window to bring back (SwiftUI closed it after all), for the
+    /// caller to make one.
+    @discardableResult
+    func showWindow() -> Bool {
+        puttingAway = nil
+        guard let window, NSApp.windows.contains(window) else {
+            backFromMenuBar()
+            return false
+        }
+        if !Snapshot.isOn { NSApp.setActivationPolicy(.regular) }
+        if Snapshot.isOn { window.orderFront(nil) } else { window.makeKeyAndOrderFront(nil) }
+        backFromMenuBar()
+        if !Snapshot.isOn {
+            NSApp.activate(ignoringOtherApps: true)
+            // Coming back from the menu bar, macOS can be a moment giving the app its menus.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.activate(ignoringOtherApps: true) }
+        }
+        return true
+    }
+
+    /// The window is showing again, however it came back (the bear's menu, or macOS's own
+    /// reopening): the Dock's icon and the menus are back, and App Nap may come again.
+    func backFromMenuBar() {
+        guard inMenuBar else { return }
+        inMenuBar = false
+        if !Snapshot.isOn, NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if let awayActivity { ProcessInfo.processInfo.endActivity(awayActivity) }
+        awayActivity = nil
+        if Bench.isOn { Bench.say("BENCH menubar: the window is back") }
+    }
+
+    /// For the bench (`menubar`): where the window is, whether the engine answers and shares,
+    /// and what ⌘W and ⌘Q are in the menus.
+    func sayMenuBar() async {
+        let status = try? await ask("sharing.status", [:], as: SharingStatus.self)
+        let keys = (NSApp.mainMenu?.items ?? []).flatMap { menu in
+            (menu.submenu?.items ?? []).filter { ["w", "q"].contains($0.keyEquivalent.lowercased()) }.map {
+                "\(menu.title)/\($0.title) \($0.keyEquivalentModifierMask.contains(.option) ? "⌥" : "")⌘\($0.keyEquivalent)"
+            }
+        }
+        Bench.say(
+            "BENCH menubar: in the menu bar \(inMenuBar), window showing \(window?.isVisible == true), "
+                + "stays when closed \(staysInMenuBar), engine answers \(status != nil), sharing \(status?.on == true), "
+                + "App Nap held off \(awayActivity != nil), keys \(keys)")
+    }
+
+    /// The window's red button closes through `closeWindow`. Taken again whenever the window
+    /// comes forward or leaves full screen, since macOS may make its buttons anew.
+    func takeCloseButton() {
+        guard let button = window?.standardWindowButton(.closeButton) else { return }
+        redButton.pressed = { [weak self] in self?.closeWindow() }
+        button.target = redButton
+        button.action = #selector(ButtonTarget.press(_:))
     }
 
     /// From the moment full screen begins until it has settled, the strip's window is

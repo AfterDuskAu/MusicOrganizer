@@ -374,9 +374,8 @@ struct FilmPlayerView: View {
                         if fullScreen {
                             FullScreenWindowButtons(
                                 close: {
-                                    let window = film.surface.window
                                     close()
-                                    window?.performClose(nil)
+                                    model.closeWindow()  // to the menu bar, with the bear there
                                 },
                                 minimise: { if let window = film.surface.window { model.minimise(window) } },
                                 leave: { film.surface.window?.toggleFullScreen(nil) }
