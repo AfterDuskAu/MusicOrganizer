@@ -3511,3 +3511,26 @@ showed only once the app stopped quitting, 30 November).
 
 Tests: the bear's "Syncing has stopped" and the waits between tries (Kit); the engine's caches
 cleared of what's old, a film that's open spared, as it starts and then every hour until it stops.
+
+2026-12-01. **A jump in a film still arriving lets go of the place it left** (audit S1, as the iPad
+and Android have done since 7 November). Each question the film player asks of a file is now a
+reader with a number (`_Joined.film`), the newest the highest. A newer reader that starts before
+where the newest was reading, or more than 2 MB after it (`JUMP_BYTES`), is a jump: every deadline
+goes, and what came after the place left goes back to the film's own priority (`_jumped`); then the
+new place is asked for first. A reader the player has left for a newer one asks for nothing more,
+and stops waiting at once. Until now the place left kept its deadlines and its bands, and its
+reader asked for it again every two seconds for up to two minutes.
+
+**Measured with Sintel** (a scratch cache, arriving at 1.5 MB/s, a reader left behind waiting at
+each jump, as a player leaves one): the first 256 KB after jumps to 60%, 30% and 85% came in 5.5,
+6.4 and 4.5 s with the engine before, and 5.7, 6.5 and 5.1 s with this one. **No quicker**: the
+reader left behind wasn't what the jump waited on there. Even the film's first read, with nothing
+to let go, took 4 to 4.5 s in both. One lead, not taken: with libtorrent's `request_queue_time` at
+1 s (its own is 3: it keeps three seconds of requests waiting at each sharer, and a new one goes
+behind them), the same jumps came in 4.5, 3.0 and 2.0 s, but the first read in 8.8 s, so one run
+says nothing yet. Then every 256 KB part of the film read over its address, each its own
+connection, as it arrived: 494 parts, none short, **0 wrong** against the finished file.
+
+Test: a jump lets go of the place left (its deadlines, its bands back to the film's priority, its
+reader stops waiting and asks for nothing more), and a newer question just on from the last isn't
+a jump.

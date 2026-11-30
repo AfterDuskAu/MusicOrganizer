@@ -618,6 +618,57 @@ def test_what_comes_after_is_wanted_sooner_than_the_rest_and_moves_on_as_its_rea
     assert ordered[-1] == ordered[0] and len(ordered) == 2
 
 
+def test_a_jump_lets_go_of_the_place_left_and_of_its_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skipping on in a film still arriving waited on the place just left (2026-12-01, the
+    owner's "stuck for about 5 seconds when skipping time"): its deadlines and the bands after
+    it stayed, and the question the player had left there asked for it again every two
+    seconds for up to two minutes. Now the newest question is the one asked for."""
+    monkeypatch.setattr(torrents, "NUDGE_S", 0.1)
+    monkeypatch.setattr(torrents, "NEXT_BYTES", PIECE)  # two pieces with a deadline
+    monkeypatch.setattr(torrents, "SOON_BYTES", PIECE)  # then one sooner than the rest
+    monkeypatch.setattr(torrents, "LATER_BYTES", PIECE)  # and one a little sooner
+    monkeypatch.setattr(torrents, "END_BYTES", PIECE)
+    monkeypatch.setattr(torrents, "JUMP_BYTES", PIECE)  # more than two pieces on is a jump
+    joined, handle = joined_for(tmp_path, 1)  # the second episode: pieces 2 to 6
+    ordered: list[list[tuple[int, int]]] = []
+    handle.prioritize_pieces = ordered.append  # type: ignore[attr-defined]
+    handle.told.clear()
+
+    # The player's first question, from the episode's start, waits for piece 2.
+    left = joined.film(1)
+    assert left is not None
+    handle.missing = {2}
+    got: list[bytes | None] = []
+    waiting = threading.Thread(target=lambda: got.append(left.read(0, 10)))
+    waiting.start()
+    time.sleep(0.35)
+    assert [t[1] for t in handle.told if t[0] == "deadline"].count(2) >= 2  # asked again
+    assert ordered == [[(4, torrents.SOON_PRIORITY), (5, torrents.LATER_PRIORITY)]]
+
+    # It jumps on, to piece 5 (byte 340 of the episode): a new question.
+    handle.told.clear()
+    there = joined.film(1)
+    assert there is not None
+    assert there.read(340, 10) == WHOLE[640:650]
+    # What was asked for first goes, then the new place is asked for; what came after the
+    # place left goes back to the film's own priority.
+    assert handle.told[0] == ("clear",)
+    assert [t[1] for t in handle.told if t[0] == "deadline"] == [5, 6]
+    assert ordered[-1] == [(4, torrents.FILM_PRIORITY), (5, torrents.FILM_PRIORITY)]
+    # And the question left behind stops waiting, asking for nothing more.
+    waiting.join(2)
+    assert not waiting.is_alive() and got == [None]
+    assert 2 not in [t[1] for t in handle.told if t[0] == "deadline"]
+
+    # A newer question just on from there isn't a jump: nothing is let go.
+    handle.told.clear()
+    on = joined.film(1)
+    assert on is not None and on.read(468, 10) == WHOLE[768:778]
+    assert ("clear",) not in handle.told
+
+
 def test_a_film_being_checked_says_so() -> None:
     import libtorrent as lt
 

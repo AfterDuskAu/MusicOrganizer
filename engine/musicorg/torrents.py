@@ -135,6 +135,10 @@ SOON_PRIORITY = 6
 LATER_PRIORITY = 5
 DEADLINE_MS = 250  # each piece asked for first is wanted this much after the one before it
 NUDGE_S = 2.0  # a range still waiting for its piece asks for it again this often
+# A player's question that starts further on than this from where it was reading, or anywhere
+# before it, is a jump (`_Joined._reading`): what was asked for first at the place it left is
+# let go (2026-12-01, as the iPad and Android have it).
+JUMP_BYTES = 2 * 1024 * 1024
 PRIORITY_WAIT_S = 5.0  # how long a film's new file priorities are given to take hold
 IDLE_S = 600  # a film nobody has asked about for this long is closed
 # Sharers are reached over TCP first (2026-11-12, the owner: "think of a way to improve
@@ -789,8 +793,17 @@ class _Joined:
     beside: int | None = None
     _beside_offset: int = -1  # where that file starts in the torrent
     # Of each file being read (by where it starts): the piece the player was at when what
-    # comes after it was last asked for sooner than the rest (`_ahead`).
+    # comes after it was last asked for sooner than the rest (`_ahead`), and the first and
+    # last piece so asked for, to be put back when the player jumps elsewhere (`_jumped`).
     _banded: dict[int, int] = field(default_factory=dict, repr=False)
+    _bands: dict[int, tuple[int, int]] = field(default_factory=dict, repr=False)
+    # Each question the player asks of a file is a reader with a number, the newest the
+    # highest (`film`); of each file, the newest reader's number and the piece it's at
+    # (`_reading`). A reader that isn't the newest has been left by the player (a jump):
+    # nothing more is asked for it.
+    _readers: int = field(default=0, repr=False)
+    _newest: dict[int, tuple[int, int]] = field(default_factory=dict, repr=False)
+    _readers_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _choosing: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # The torrent's details (libtorrent's `torrent_info`), once they've arrived: each piece's
     # size and fingerprint, for reading a film that's all here from its file (`_from_file`).
@@ -936,6 +949,7 @@ class _Joined:
         self._file_at[self.file_offset] = chosen
         self._settled(wanted)
         self._banded.clear()  # every piece has its file's priority again
+        self._bands.clear()
         self._first(self.file_offset, self.size)
         self.top = Path(listed[chosen][0]).parts[0]
         self.path = self.folder / listed[chosen][0]
@@ -1006,6 +1020,49 @@ class _Joined:
         bands += [(p, LATER_PRIORITY) for p in range(soon_end + 1, later_end + 1)]
         if bands:
             order(bands)
+            self._bands[file_offset] = (bands[0][0], bands[-1][0])
+
+    def _reading(self, file_offset: int, reader: int, piece: int) -> bool:
+        """Reader `reader` is at `piece` of the file that starts at `file_offset`. False if a
+        newer reader of that file has come since: the player has left this one. A newer reader
+        that starts anywhere before where the newest was reading, or more than `JUMP_BYTES`
+        after it, is a jump (`_jumped`)."""
+        with self._readers_lock:
+            newest = self._newest.get(file_offset)
+            if newest is not None and reader < newest[0]:
+                return False
+            jump = _pieces_for(JUMP_BYTES, self.piece_length, 2)
+            jumped = (
+                newest is not None and reader > newest[0]
+                and not newest[1] <= piece <= newest[1] + jump
+            )  # fmt: skip
+            self._newest[file_offset] = (reader, piece)
+        if jumped:
+            self._jumped(file_offset)
+        return True
+
+    def _newer_reader(self, file_offset: int, reader: int) -> bool:
+        """Whether the player has asked a newer question of the file than reader `reader`."""
+        with self._readers_lock:
+            newest = self._newest.get(file_offset)
+        return newest is not None and newest[0] > reader
+
+    def _jumped(self, file_offset: int) -> None:
+        """The player has jumped elsewhere in the file that starts at `file_offset`: what was
+        asked for first at the place it left goes (every deadline: the new place's are asked
+        for next, and another file read beside this one asks again at its next read), and
+        what came after that place goes back to its file's priority, so libtorrent fetches
+        the new place first (2026-12-01). Until then the place left kept its deadlines and
+        its bands, and the reader left behind asked for it again every `NUDGE_S` for up to
+        two minutes: a jump waited on the place just left."""
+        clear = getattr(self.handle, "clear_piece_deadlines", None)  # (a test's stand-in has none)
+        if clear is not None:
+            clear()
+        band = self._bands.pop(file_offset, None)
+        self._banded.pop(file_offset, None)
+        order = getattr(self.handle, "prioritize_pieces", None)
+        if band is not None and order is not None:
+            order([(p, FILM_PRIORITY) for p in range(band[0], band[1] + 1)])
 
     def _again(self, piece: int, last_piece: int) -> None:
         """The player has waited `NUDGE_S` for `piece`: it, and what's just ahead of it,
@@ -1033,10 +1090,18 @@ class _Joined:
         return self.read_file(self.path, self.file_offset, self.size, offset, length)
 
     def read_file(
-        self, path: Path, file_offset: int, size: int, offset: int, length: int
+        self,
+        path: Path,
+        file_offset: int,
+        size: int,
+        offset: int,
+        length: int,
+        reader: int | None = None,
     ) -> bytes | None:
         """Bytes of one file of the torrent, from `offset` in it: at most `length`, and
         no further than the end of the piece they're in (the next may not be here).
+        `reader`: the player's question it's for (`film`); one the player has left for a
+        newer one (a jump) isn't waited on.
 
         **They're asked of libtorrent, not read from the file** (2026-10-14). A piece
         libtorrent says it has (`have_piece`) has passed its check, but its last blocks
@@ -1069,10 +1134,13 @@ class _Joined:
         last_piece = (file_offset + size - 1) // self.piece_length
         arrived = self.through_libtorrent and self._arrived_all(file_offset, size)
         if not arrived:
+            # A question the player has left for a newer one asks for nothing more, and a
+            # newer one somewhere else is a jump (`_reading`).
+            newest = reader is None or self._reading(file_offset, reader, piece)
             # What's just ahead of the player is asked for before anything else (only of
             # a file this torrent fetches now: never more of the episode it has turned
             # from).
-            if self._wants(file_offset):
+            if newest and self._wants(file_offset):
                 self._ahead(file_offset, piece, last_piece)
             until = time.monotonic() + PIECE_WAIT_S
             nudge = time.monotonic() + NUDGE_S
@@ -1081,6 +1149,8 @@ class _Joined:
                     return None
                 if not self._wants(file_offset):
                     return None  # the torrent has turned to another file: this isn't coming
+                if not newest or (reader is not None and self._newer_reader(file_offset, reader)):
+                    return None  # the player has jumped elsewhere: this place isn't waited on
                 if time.monotonic() > nudge:
                     self._again(piece, last_piece)
                     nudge = time.monotonic() + NUDGE_S
@@ -1206,7 +1276,9 @@ class _Joined:
         if self.path is None:
             return None
         if index is None or index == self.index:
-            return _View(self, self.path, self.name, self.size, self.file_offset)
+            return _View(
+                self, self.path, self.name, self.size, self.file_offset, self._next_reader()
+            )
         info = self.handle.torrent_file()
         files = info.files() if info is not None else None
         if files is None or not 0 <= index < files.num_files():
@@ -1223,13 +1295,20 @@ class _Joined:
             both = (self.index, index)
             self._settled([FILM_PRIORITY if i in both else 0 for i in range(files.num_files())])
             self._banded.clear()  # every piece has its file's priority again
+            self._bands.clear()
             self._first(files.file_offset(index), files.file_size(index))
         self._file_at[files.file_offset(index)] = index
         inside = files.file_path(index)
         return _View(
             self, self.folder / inside, Path(inside).name, files.file_size(index),
-            files.file_offset(index),
+            files.file_offset(index), self._next_reader(),
         )  # fmt: skip
+
+    def _next_reader(self) -> int:
+        """A number for a question the player asks, higher than every one before."""
+        with self._readers_lock:
+            self._readers += 1
+            return self._readers
 
     def turn_to(self, index: int | None) -> None:
         """The player wants another file of this torrent now (the next episode of a
@@ -1329,9 +1408,12 @@ class _View:
     name: str
     size: int
     file_offset: int
+    reader: int | None = None  # which of the player's questions it is (`_Joined.film`)
 
     def read(self, offset: int, length: int) -> bytes | None:
-        return self.joined.read_file(self.path, self.file_offset, self.size, offset, length)
+        return self.joined.read_file(
+            self.path, self.file_offset, self.size, offset, length, self.reader
+        )
 
 
 class Player:
