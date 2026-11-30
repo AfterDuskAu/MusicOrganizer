@@ -3440,5 +3440,19 @@ away, engine answering and sharing, App Nap held off, the app ready), and openin
 the window back showing the app; with sharing off, or either switch off, it stopped at once and
 started no engine; and a copy with an id of its own, started at login while another was open,
 stopped at once and left the other running. Kit tests: when it starts at login, and what a start
-does. **Not checked here:** macOS adding the agent and running it at a real login; that waits for
-the owner's app.
+does.
+
+Then on the owner's app, rebuilt: on its first start macOS added the agent (`launchctl print
+gui/<uid>/org.musicorganizer.app.menubar`: run at load, the app's program with
+`--menu-bar-at-login`; Login Items: enabled, allowed), and the copy macOS ran as it was added found
+the app open and stopped (exit 0). Quit, then started by macOS as at login (`launchctl
+kickstart`): the bear was in the menu bar in 0.2 s, and the window was on the screen only fully
+see-through (35 ms, and 0.4 s the second time) before it was put away; no Dock icon (macOS: a
+"UIElement"), the engine running and sharing. Opened from the Finder's way (`open`), the same copy
+showed its window whole, its Dock icon back. **Not tried:** a real logout and login, which the
+`kickstart` stands in for.
+
+Started this way, the app's program is named only from inside the app ("Contents/MacOS/
+MusicOrganizer", as the agent gives it), so a search for "Bear Media.app/Contents/MacOS/…" among
+the running programs misses it: `scripts/build_app.sh --open` and the uninstaller now ask macOS by
+the app's id (`lsappinfo`).

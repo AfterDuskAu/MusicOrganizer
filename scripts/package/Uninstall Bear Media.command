@@ -23,15 +23,18 @@ say "Uninstall Bear Media"
 say "===================="
 say ""
 
-# Bear Media is closed first (it stops its engine as it quits).
-if pgrep -f "Bear Media.app/Contents/MacOS/MusicOrganizer" >/dev/null; then
+# Bear Media is closed first (it stops its engine as it quits). Found by its id: started at
+# login, in the menu bar, its program is named only from inside the app.
+running() { [[ -n "$(lsappinfo find bundleid=$ID 2>/dev/null)" ]] || pgrep -f "Bear Media.app/Contents/" >/dev/null; }
+if running; then
     say "Closing Bear Media…"
     osascript -e "tell application id \"$ID\" to quit" >/dev/null 2>&1
     for _ in {1..30}; do
-        pgrep -f "Bear Media.app/Contents/" >/dev/null || break
+        running || break
         sleep 1
     done
     pkill -f "Bear Media.app/Contents/" 2>/dev/null
+    pkill -f "^Contents/MacOS/MusicOrganizer --menu-bar-at-login" 2>/dev/null
 fi
 
 typeset -a going libraries

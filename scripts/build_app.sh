@@ -101,8 +101,13 @@ if [ "${1:-}" = "--open" ]; then
     # `open` only brings an app that's already open to the front, and that one is the copy
     # from before this build, with nothing on screen to say so. So say so here, and leave
     # it alone: a song may be playing in it, or a download or a phone's sync under way.
-    RUNNING="$(ps -axo comm=)"
-    if grep -Fxq "$APP/Contents/MacOS/MusicOrganizer" <<<"$RUNNING"; then
+    # Asked of macOS by the app's id: started at login (2026-11-30), its program is named only
+    # from inside the app ("Contents/MacOS/MusicOrganizer"), so its path isn't in the list.
+    OPEN=0
+    for asn in $(lsappinfo find bundleid=org.musicorganizer.app 2>/dev/null); do
+        lsappinfo info -only bundlepath "$asn" 2>/dev/null | grep -Fq "\"$APP\"" && OPEN=1
+    done
+    if [ "$OPEN" = 1 ]; then
         echo
         echo "Bear Media is still open, and that's the copy from BEFORE this build."
         echo "To see the new one, quit it (⌘Q), then open it again:"
