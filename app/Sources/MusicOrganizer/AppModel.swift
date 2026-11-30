@@ -2477,9 +2477,15 @@ final class AppModel {
     /// menu bar the window is put away and the app keeps running, its engine sharing and the
     /// devices' watching taken in and handed on; without, the window closes and the app quits,
     /// as ever (`quitting`: ⌘Q, which quits whatever window is in front).
+    ///
+    /// Closed with `close()`, never `performClose`: that presses the red button, which is this
+    /// (`takeCloseButton`), and until 2026-12-01 it pressed it again and again until the app
+    /// crashed, whenever the bear wasn't to stay (the switch off, nothing shared, a new
+    /// install). `close()` shuts it at once, and with it the app, by macOS's own quit
+    /// (`applicationShouldTerminateAfterLastWindowClosed`), which writes what's waiting.
     func closeWindow(quitting: Bool = false) {
         guard staysInMenuBar, let window, NSApp.windows.contains(window) else {
-            if quitting { NSApp.terminate(nil) } else { (window ?? mainWindow)?.performClose(nil) }
+            if quitting { NSApp.terminate(nil) } else { (window ?? mainWindow)?.close() }
             return
         }
         guard !inMenuBar else { return }

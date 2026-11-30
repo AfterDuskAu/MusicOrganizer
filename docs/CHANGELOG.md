@@ -3456,3 +3456,16 @@ Started this way, the app's program is named only from inside the app ("Contents
 MusicOrganizer", as the agent gives it), so a search for "Bear Media.app/Contents/MacOS/…" among
 the running programs misses it: `scripts/build_app.sh --open` and the uninstaller now ask macOS by
 the app's id (`lsappinfo`).
+
+2026-12-01. **Closing the window no longer crashes Bear Media when the bear isn't to stay** (the
+family audit of 1 December, B2, the owner's yes to its top ten). With Settings → Sync's menu bar
+switch off, nothing shared, or on a new install, the red button, ⌘W and a picture's red button in
+full screen called `performClose`, which presses the red button, and the red button is
+`closeWindow` itself (`takeCloseButton`): it went round until the stack ran out and macOS said
+"Bear Media quit unexpectedly", so the normal quit was skipped (records waiting to be written, and
+listening time not yet told, were lost). It's `close()` now, which shuts the window without
+pressing anything, and the app quits by macOS's own way (`applicationShouldTerminateAfterLastWindowClosed`),
+which writes what's waiting. The same fault was in the unseen run of 30 November with the switch
+off, read then as "switch-off quits": its crash report is from that run. Checked in the unseen copy
+with the switch off: the red button closed the window and the app ended by itself (exit 0, no
+crash report, its engine gone).
