@@ -2254,6 +2254,13 @@ class Share:
         for ending in (".part", ".json"):
             fileops.forget_cached(cache / fileops.UPLOADS_DIR / f"{upload_id}{ending}", cache=cache)
 
+    def sweep(self) -> int:
+        """What has arrived of films devices stopped sending two days ago goes (`sweep_uploads`);
+        those arriving now stay."""
+        with self._lock:
+            others = self._in_use()
+        return sweep_uploads(config.app_dirs().cache, skip=others)
+
     def _in_use(self) -> list[str]:
         """The files of the uploads being worked on (called holding `_lock`)."""
         return [f"{one}{ending}" for one in self._uploading for ending in (".part", ".json")]

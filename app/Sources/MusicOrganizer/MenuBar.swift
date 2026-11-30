@@ -57,9 +57,13 @@ struct MenuBarMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text(MenuBarSync.heading(model.sharing))
+        Text(MenuBarSync.heading(model.sharing, stopped: model.syncingStopped))
         ForEach(MenuBarSync.devices(model.sharing), id: \.self) { line in
             Text(line)
+        }
+        // The engine stopped, or the library didn't open (it's tried again by itself too).
+        if model.syncingStopped {
+            Button("Try Again") { model.retry() }
         }
         Divider()
         Button("Open Bear Media") { open() }

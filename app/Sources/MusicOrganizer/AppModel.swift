@@ -2,6 +2,7 @@ import AppKit
 import MusicOrganizerKit
 import Observation
 import UniformTypeIdentifiers
+import os
 
 /// The app's state: the engine, the library it has open, and the player.
 ///
@@ -18,7 +19,9 @@ final class AppModel {
         case failed(String)
     }
 
-    private(set) var phase: Phase = .starting
+    private(set) var phase: Phase = .starting {
+        didSet { phaseChanged() }
+    }
     /// Bear Media's loading screen (the owner, 2026-10-17: "the loading screen should
     /// load whatever is needed for the app to immediately start ... it holds it until
     /// it's done"): from the app's start until the library is read and the first page
@@ -1685,6 +1688,9 @@ final class AppModel {
                 Task { await self?.giveWatching(all: false) }
             }
         }
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readAgain() }
+        }
         player.onTrackChange = { [weak self] track in
             guard let self else { return }
             // A video played as itself (a channel's, or one found) has been watched.
@@ -1930,6 +1936,58 @@ final class AppModel {
         Task {
             stopEngine()
             await connect()
+        }
+    }
+
+    /// The engine stopped, or the library didn't open: nothing syncs (`MenuBarSync.heading`).
+    var syncingStopped: Bool {
+        if case .failed = phase { return true }
+        return false
+    }
+
+    /// With the window away in the menu bar, a stop is tried again by itself, less and less often
+    /// (`MenuBarSync.retryWait`), until it works or the window is back (2026-12-01: an engine
+    /// that stopped there left the devices without the Mac's watching for days, with nothing
+    /// said). With the window showing, the owner has Try Again on the page.
+    @ObservationIgnored private var awayRetry: Task<Void, Never>?
+    private static let menuBarLog = Logger(subsystem: "org.musicorganizer.app", category: "menubar")
+    @ObservationIgnored private var awayRetries = 0
+
+    private func phaseChanged() {
+        if phase == .ready {
+            awayRetries = 0
+            awayRetry?.cancel()
+            awayRetry = nil
+        }
+        retryWhileAway()
+    }
+
+    private func retryWhileAway() {
+        guard inMenuBar, syncingStopped, awayRetry == nil else { return }
+        let wait = MenuBarSync.retryWait(after: awayRetries)
+        awayRetries += 1
+        Self.menuBarLog.info("The window is away and syncing has stopped: trying again in \(Int(wait)) s")
+        if Bench.isOn { Bench.say("BENCH menubar: syncing has stopped, trying again in \(Int(wait)) s") }
+        awayRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !Task.isCancelled else { return }
+            self.awayRetry = nil
+            guard self.inMenuBar, self.syncingStopped else { return }
+            self.retry()
+        }
+    }
+
+    /// Series read again where they're due (every six hours), and the calendar's videos where
+    /// they're an hour old while the window shows: every hour, and when the window comes back
+    /// from the menu bar (2026-12-01). The pages that read them are kept as they were left
+    /// (`PageHost`), so their own reads ran once, and with the app open for days in the menu
+    /// bar, New Episodes, "+N" and the calendar went days behind the devices.
+    func readAgain() {
+        guard phase == .ready else { return }
+        if Bench.isOn { Bench.say("BENCH menubar: reading again, \(ownSeries.count) series, videos \(!inMenuBar)") }
+        Task {
+            await readSeries(ownSeries)
+            if !inMenuBar { await readUploads() }
         }
     }
 
@@ -2571,6 +2629,7 @@ final class AppModel {
                 options: .userInitiatedAllowingIdleSystemSleep,
                 reason: "Syncing with paired devices from the menu bar")
         }
+        retryWhileAway()  // put away with syncing stopped
     }
 
     /// The window back from the menu bar (the bear's menu, the app opened again), as it was
@@ -2603,6 +2662,10 @@ final class AppModel {
         if !Snapshot.isOn, NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         if let awayActivity { ProcessInfo.processInfo.endActivity(awayActivity) }
         awayActivity = nil
+        // The owner is here to press Try Again; and what's due is read for them to see.
+        awayRetry?.cancel()
+        awayRetry = nil
+        readAgain()
         if Bench.isOn { Bench.say("BENCH menubar: the window is back") }
     }
 

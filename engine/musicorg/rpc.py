@@ -122,6 +122,7 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 # this often, and never sooner than the least wait after it stopped.
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
+SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
 REVIEW_STATES = ("review", "not_found", "matched_auto")
 SLOW_METHODS = frozenset(
     {"youtube.stream", "youtube.video", "search.ytmusic", "search.soundcloud", "lyrics.find",
@@ -482,19 +483,11 @@ class Server:
     # -- the loop --
 
     def run(self) -> int:
-        # What arrived of a film last played over a day ago goes, each time the engine
-        # starts (and every ten minutes while a film player is running).
-        threading.Thread(
-            target=torrents.sweep, args=(app_dirs().cache,), daemon=True, name="film-cache"
-        ).start()
-        # And what arrived of a film a device was sending and had no part for two days.
-        threading.Thread(
-            target=sharing.sweep_uploads, args=(app_dirs().cache,), daemon=True, name="uploads"
-        ).start()
-        # And of a film downloaded from a plugin's address, untouched for two days.
-        threading.Thread(
-            target=fetch.sweep, args=(app_dirs().cache,), daemon=True, name="fetched"
-        ).start()
+        # What arrived of a film last played over a day ago goes; and of a film a device was
+        # sending and had no part for two days; and of a film downloaded from a plugin's
+        # address, untouched for two days. Each time the engine starts, and every hour after
+        # (`sweep_caches`).
+        threading.Thread(target=self._sweep_every_hour, daemon=True, name="caches").start()
         try:
             for raw in iter(self.reader.readline, b""):
                 if self.stopping.is_set():
@@ -1216,6 +1209,32 @@ class Server:
         if not all(isinstance(t, str) for t in trackers):
             raise RpcError(INVALID_PARAMS, "trackers should be a list of addresses.")
         return self._film_player().play(info_hash, index, trackers)
+
+    def sweep_caches(self) -> None:
+        """Clear what has sat unused too long in the app's cache, sparing what's in use: the
+        films open or being kept (`Player.sweep`), the fetches under way (`Fetcher.sweep`),
+        the films devices are sending (`Share.sweep`). Each kind on its own, so one that
+        fails doesn't keep the others."""
+        cache = app_dirs().cache
+        films, fetcher, share = self._films, self._fetcher, self._share
+        for name, sweep in (
+            ("films", films.sweep if films is not None else lambda: torrents.sweep(cache)),
+            ("fetched", fetcher.sweep if fetcher is not None else lambda: fetch.sweep(cache)),
+            ("uploads", share.sweep if share is not None else lambda: sharing.sweep_uploads(cache)),
+        ):
+            try:
+                sweep()
+            except Exception:  # noqa: BLE001 - the next hour tries again
+                log.exception("serve: the %s cache couldn't be cleared", name)
+
+    def _sweep_every_hour(self) -> None:
+        """`sweep_caches` as the engine starts, and every hour after (2026-12-01: since the bear
+        in the menu bar, the engine runs from login for weeks, and the one-day and two-day
+        clear-outs ran only as it started)."""
+        while True:
+            self.sweep_caches()
+            if self.stopping.wait(SWEEP_EVERY_S):
+                return
 
     def _film_player(self) -> torrents.Player:
         if self._films is None:

@@ -967,3 +967,50 @@ def test_a_list_by_two_genres_is_asked_on_with_its_reading(
                   {"step": True}, "War", [50]):  # fmt: skip
         result(opened, "addon.catalog", **asked, reading=wrong)
     assert given == [{"genre": None, "step": 3}, {"genre": "War", "step": 50}] + [None] * 7
+
+
+def test_the_caches_are_cleared_every_hour_sparing_what_is_in_use(
+    server: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Since the bear in the menu bar, the engine runs from login for weeks: what has sat
+    unused too long in the app's cache goes every hour, not only as the engine starts
+    (2026-12-01); a film that's open stays, whatever its age."""
+    from musicorg import torrents
+
+    cache = config.app_dirs().cache
+    old = time.time() - 3 * 86400
+
+    def put(*parts: str) -> Path:
+        path = cache.joinpath(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        for each in (path, path.parent):
+            os.utime(each, (old, old))
+        return path
+
+    left = put("torrents", "Old Film", "film.mkv")
+    playing = put("torrents", "Playing Film", "film.mkv")
+    fetched = put("fetched", "abc.part")
+    upload = put("uploads", "u1.part")
+
+    class Player:  # the films open now, as `torrents.Player.sweep` spares them
+        def sweep(self) -> int:
+            return torrents.sweep(cache, skip=["Playing Film"])
+
+    server._films = Player()  # type: ignore[assignment]
+    server.sweep_caches()
+    assert not left.parent.exists() and playing.exists()
+    assert not fetched.exists() and not upload.exists()
+
+    # As the engine starts, then every hour, until it stops.
+    swept: list[float] = []
+    monkeypatch.setattr(rpc, "SWEEP_EVERY_S", 0.05)
+    monkeypatch.setattr(server, "sweep_caches", lambda: swept.append(time.monotonic()))
+    hourly = threading.Thread(target=server._sweep_every_hour)
+    hourly.start()
+    until = time.monotonic() + 10
+    while len(swept) < 3 and time.monotonic() < until:
+        time.sleep(0.02)
+    server.stopping.set()
+    hourly.join(5)
+    assert len(swept) >= 3 and not hourly.is_alive()

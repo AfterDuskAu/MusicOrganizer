@@ -3487,3 +3487,27 @@ all, slow ones counted, as the iPad and Android have had since they began), and 
 played goes first in the queue (`queue_position_top`), before those only being downloaded. Tests:
 the settings libtorrent is given, and a film played goes first while one being downloaded
 doesn't. Not tried against a real swarm (it's libtorrent's own queue).
+
+2026-12-01. **Kept healthy for days in the menu bar** (audit B3, B4 and B14: three faults that
+showed only once the app stopped quitting, 30 November).
+- **Syncing that stops says so, and is tried again** (B3). An engine that stopped with the window
+  away, or a library that didn't open at a login start, left nothing syncing while the bear's menu
+  said "Bear Media is starting…" for good. Now it says "Syncing has stopped", with Try Again; and
+  while the window is away the app tries again by itself, after half a minute, then two, ten, and
+  every half hour after, until it works or the window is back (`MenuBarSync.retryWait`,
+  `AppModel.retryWhileAway`). With the window showing, the page's own Try Again is the owner's.
+- **Series are read again while the app stays open** (B4). Only the pages read them (Home, the
+  Watchlist, the calendar), and a page is kept as it was left (`PageHost`), so each read once a
+  session: in the menu bar for days, New Episodes, "+N", NEW EPISODE and the calendar fell days
+  behind the devices. Now the app looks every hour, and when the window comes back from the menu
+  bar (`AppModel.readAgain`): series whose episodes are six hours old are read again, and the
+  calendar's videos an hour old, those only while the window shows (they're asked of YouTube).
+- **The cache clear-outs run every hour** (B14). They ran only as the engine started (and the
+  films' every ten minutes while a film was open), so with the engine running from login for weeks,
+  a stopped web download, a film a device stopped sending or an old torrent stayed for weeks on the
+  start-up disk, past the one-day and two-day promises. Now the engine clears all three as it
+  starts and every hour after, sparing what's in use as each does already (`Server.sweep_caches`;
+  `Share.sweep` spares the films devices are sending now).
+
+Tests: the bear's "Syncing has stopped" and the waits between tries (Kit); the engine's caches
+cleared of what's old, a film that's open spared, as it starts and then every hour until it stops.

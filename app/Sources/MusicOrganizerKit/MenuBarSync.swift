@@ -50,13 +50,24 @@ public enum MenuBarSync {
         case quit
     }
 
+    /// How long the app waits, with the window away, before trying again by itself to start an
+    /// engine that stopped or open a library that didn't (at a login start, a drive not there
+    /// yet): half a minute, then two, ten, and every half hour after (2026-12-01). Nobody is
+    /// looking to press Try Again. `tries`: how many it has made since it last worked.
+    public static func retryWait(after tries: Int) -> TimeInterval {
+        let waits: [TimeInterval] = [30, 120, 600, 1800]
+        return waits[min(max(tries, 0), waits.count - 1)]
+    }
+
     public static func launch(atLogin: Bool, startsAtLogin: Bool, anotherRunning: Bool) -> Launch {
         guard atLogin else { return .window }
         return startsAtLogin && !anotherRunning ? .menuBar : .quit
     }
 
-    /// The menu's first line: whether devices can sync now.
-    public static func heading(_ status: SharingStatus?) -> String {
+    /// The menu's first line: whether devices can sync now. `stopped`: the engine stopped, or
+    /// the library didn't open (2026-12-01: it said "starting…" for good, and nothing synced).
+    public static func heading(_ status: SharingStatus?, stopped: Bool = false) -> String {
+        if stopped { return "Syncing has stopped" }
         guard let status else { return "Bear Media is starting…" }
         guard status.on else { return "Syncing is off" }
         switch status.devices.count {

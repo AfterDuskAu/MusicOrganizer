@@ -36,6 +36,9 @@ final class MenuBarSyncTests: XCTestCase {
 
     func testTheMenusFirstLine() {
         XCTAssertEqual(MenuBarSync.heading(nil), "Bear Media is starting…")
+        // The engine stopped, or the library didn't open: said, not "starting…" for good.
+        XCTAssertEqual(MenuBarSync.heading(nil, stopped: true), "Syncing has stopped")
+        XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: true), stopped: true), "Syncing has stopped")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: false)), "Syncing is off")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: true)), "Syncing: no device paired yet")
         let tablet = SharingStatus.Device(id: "d_1", device: "iPad")
@@ -68,5 +71,9 @@ final class MenuBarSyncTests: XCTestCase {
         // Sharing off, or not known yet: no lines.
         XCTAssertEqual(MenuBarSync.devices(SharingStatus(on: false, devices: status.devices), now: now), [])
         XCTAssertEqual(MenuBarSync.devices(nil, now: now), [])
+    }
+
+    func testWithTheWindowAwayItTriesAgainLessAndLessOften() {
+        XCTAssertEqual((0..<6).map { MenuBarSync.retryWait(after: $0) }, [30, 120, 600, 1800, 1800, 1800])
     }
 }
