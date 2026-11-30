@@ -551,8 +551,21 @@ def _new_session() -> Any:
             "smooth_connects": False,
             "peer_connect_timeout": 7,
             "torrent_connect_boost": 100,
+            **QUEUE_SETTINGS,
         }
     )
+
+
+# Every torrent joined runs at once, none waits in libtorrent's queue (2026-12-01, as the iPad
+# and Android have it): only what's playing or being downloaded is ever joined. libtorrent's own
+# limit was three, so a film played while a season downloaded waited at the back of the queue,
+# paused, with nobody connected, and was called "Nobody is sharing this one".
+QUEUE_SETTINGS: dict[str, Any] = {
+    "active_downloads": 20,
+    "active_seeds": 20,
+    "active_limit": 40,
+    "dont_count_slow_torrents": False,
+}
 
 
 def transport_settings(*, head_start: bool, retrying: bool) -> dict[str, Any]:
@@ -683,6 +696,14 @@ def _hold(handle: Any) -> None:
         return  # (a test's stand-in)
     handle.unset_flags(lt.torrent_flags.auto_managed)
     handle.pause()
+
+
+def _to_the_top(handle: Any) -> None:
+    """A film that's played goes first in libtorrent's queue, before every one being
+    downloaded (2026-12-01)."""
+    top = getattr(handle, "queue_position_top", None)
+    if top is not None:
+        top()
 
 
 def _carry_on(handle: Any) -> None:
@@ -1341,9 +1362,12 @@ class Player:
 
     # -- what the app asks for --
 
-    def play(self, info_hash: str, file_index: int | None, trackers: list[str]) -> dict[str, Any]:
+    def play(
+        self, info_hash: str, file_index: int | None, trackers: list[str], *, first: bool = True
+    ) -> dict[str, Any]:
         """Join a torrent (or carry on with one already joined) and give the address
-        its film plays at. Returns at once: the address waits for the film."""
+        its film plays at. Returns at once: the address waits for the film. A film that's
+        played goes `first` in libtorrent's queue; one that's only being kept doesn't."""
         info_hash = info_hash.lower()
         link = magnet(info_hash, trackers)
         refused = self._refused.get(info_hash)
@@ -1369,6 +1393,8 @@ class Player:
             else:
                 # Joined already: perhaps for another file of it (the episode before).
                 joined.turn_to(file_index)
+            if first:
+                _to_the_top(joined.handle)
             joined.asked_now()
             port = self._server.server_address[1] if self._server else 0
         self._apply_upload()  # a film that's arriving is sent on freely, from the start
@@ -1436,7 +1462,7 @@ class Player:
         if refused is not None and refused[0] == file_index:
             # Known already not to be a film: said as why it couldn't be kept.
             return {**refused[1], "keep_error": refused[1]["refused"]}
-        self.play(info_hash, file_index, trackers)
+        self.play(info_hash, file_index, trackers, first=False)
         joined = self._joined[info_hash.lower()]
         joined.keep_name, joined.keep_error, joined.convert = name.strip(), None, convert
         joined.keep_folder = tuple(folder)

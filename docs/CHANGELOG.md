@@ -3477,3 +3477,13 @@ ran, one core for each engine ever started (each profile switch, Choose Library,
 Library, Try Again, a crash). Now the stream's end lets it go (`EngineProcess`). Kit test: an
 engine that writes a line and ends; a second later the app has used next to nothing (with the old
 reader, the test fails), and the line is kept for the error screen.
+
+2026-12-01. **A film played while downloads run is no longer kept waiting by libtorrent** (audit
+B12). libtorrent runs three torrents at a time unless it's told otherwise, and every torrent here
+is in its queue: with three downloading (Download Season fills that at once), a film played was
+paused at the back with nobody connected, and after 45 s the player said "Nobody is sharing this
+one". Every torrent joined now runs at once (`QUEUE_SETTINGS`: 20 downloading, 20 sharing, 40 in
+all, slow ones counted, as the iPad and Android have had since they began), and a film that's
+played goes first in the queue (`queue_position_top`), before those only being downloaded. Tests:
+the settings libtorrent is given, and a film played goes first while one being downloaded
+doesn't. Not tried against a real swarm (it's libtorrent's own queue).

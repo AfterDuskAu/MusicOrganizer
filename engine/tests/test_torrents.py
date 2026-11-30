@@ -750,6 +750,17 @@ class ProgramHandle(StandInHandle):
         return []
 
 
+class QueuedHandle(ProgramHandle):
+    """Its details never come unless they're let; it says when it's put first in the queue."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tops = 0
+
+    def queue_position_top(self) -> None:
+        self.tops += 1
+
+
 def test_a_programs_torrent_fetches_nothing_and_isnt_played(tmp_path: Path) -> None:
     handle = ProgramHandle()
     joined = torrents._Joined(handle, HASH, None, tmp_path)
@@ -834,6 +845,38 @@ def test_a_programs_torrent_is_left_and_the_app_is_told_why(
         player.close(HASH)
         assert len(session.removed) == 1
     finally:
+        player.stop()
+
+
+def test_every_torrent_joined_runs_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """libtorrent's own limit of three kept a film played while a season downloaded waiting at
+    the back of its queue, with nobody connected ("Nobody is sharing this one", 2026-12-01)."""
+    import libtorrent as lt
+
+    told: dict[str, object] = {}
+    monkeypatch.delenv(torrents.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(lt, "session", lambda settings: told.update(settings))
+    torrents._new_session()
+    assert told["active_downloads"] == told["active_seeds"] == 20
+    assert told["active_limit"] == 40 and told["dont_count_slow_torrents"] is False
+
+
+def test_a_film_played_goes_first_in_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that's only being downloaded doesn't."""
+    session = ProgramSession()
+    session.handle = QueuedHandle()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    monkeypatch.setattr(torrents.Player, "_close_idle", lambda self: None)
+    player = torrents.Player(tmp_path / "cache", movies=tmp_path / "Movies")
+    try:
+        player.keep(HASH, 0, [], "A Film (2026)")
+        assert session.handle.tops == 0  # only being downloaded: where libtorrent put it
+        player.play(HASH, 0, [])
+        assert session.handle.tops == 1  # played: first
+    finally:
+        session.handle.details.set()  # (what's waiting for its details stops waiting)
         player.stop()
 
 
