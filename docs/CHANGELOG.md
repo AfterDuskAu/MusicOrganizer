@@ -3413,3 +3413,32 @@ back the same way; the menus have one ⌘W, Close to the Menu Bar ⌘Q and Quit 
 ⌥⌘Q; with the switch off, the red button quit the app and its engine as before. **Not checked:**
 the bear itself and its menu in the menu bar (the unseen copy never shows it), and the Dock's icon
 and the menus going and coming back on the real screen; both wait for the owner's app.
+
+2026-11-30, later. **The bear starts with the Mac** (the owner: "bear media the whole app shouldnt
+start on startup, but the menu bar, should so that it syncs no matter what"). Settings → Sync has a
+second switch under the menu bar's, "Start syncing from the menu bar when the Mac starts" (on as
+standard). With both on and the library shared, the app puts an agent of its own in macOS's login
+items (`SMAppService.agent`, `app/Resources/LaunchAgents/org.musicorganizer.app.menubar.plist`,
+copied into `Contents/Library/LaunchAgents` by `scripts/build_app.sh` and `scripts/package_app.sh`)
+and takes it out when they're not (`LoginStart`, kept in step whenever the settings change). At
+login macOS runs the app's own program with `--menu-bar-at-login`: the app starts as ever, engine
+and all, with no Dock icon, and its window is unseen from its first moment and put away as soon as
+it's on the screen (`AppModel.startInMenuBar`), so there's only the bear, and devices sync through
+the Mac from then on. Opening Bear Media brings the window, the app ready in it (no loading film).
+A start at login with nothing to do stops before anything of it is made: Bear Media open already
+(macOS also runs the agent the moment it's added), or the switches turned off since
+(`MenuBarSync.launch`). If macOS has it switched off in System Settings → Login Items, Settings →
+Sync says so, with Open Login Items. The uninstaller asks each copy of the app to take itself out
+of the login items first (`--forget-login-start`). Privacy policy: one sentence more.
+
+The agent runs the app's own program rather than asking macOS to open the app by its id, so it's
+always this copy that starts. Tried first with a copy under another id: macOS knows a copy started
+that way as the app, and opening it from the Finder went to that copy rather than starting another.
+
+Checked in the unseen copy, started as the agent starts it: straight into the menu bar (window
+away, engine answering and sharing, App Nap held off, the app ready), and opening it again brought
+the window back showing the app; with sharing off, or either switch off, it stopped at once and
+started no engine; and a copy with an id of its own, started at login while another was open,
+stopped at once and left the other running. Kit tests: when it starts at login, and what a start
+does. **Not checked here:** macOS adding the agent and running it at a real login; that waits for
+the owner's app.

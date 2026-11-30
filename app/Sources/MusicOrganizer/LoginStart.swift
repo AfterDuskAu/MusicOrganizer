@@ -1,0 +1,127 @@
+import AppKit
+import MusicOrganizerKit
+import ServiceManagement
+import os
+
+/// Bear Media started by macOS when the Mac starts, in the menu bar alone (the owner,
+/// 2026-11-30: "bear media the whole app shouldnt start on startup, but the menu bar, should so
+/// that it syncs no matter what"). While Settings → Sync's two switches are on and the library
+/// is shared, an agent inside the app (`Contents/Library/LaunchAgents`, made by
+/// `scripts/build_app.sh`) is in macOS's login items. At login macOS runs it, which starts the
+/// app with `MenuBarSync.loginArgument`: the app starts as ever, engine and all, but its window
+/// is made unseen and put away at once (`AppModel.startInMenuBar`), so there's only the bear,
+/// and devices sync through the Mac from then on, as they do with the window closed to the menu
+/// bar. Opening Bear Media brings the window, as it does from the menu bar.
+///
+/// The agent runs the app's own program rather than asking macOS to open the app, so it's
+/// always this copy that starts, never another with the same id. macOS still knows it as the
+/// app, so opening Bear Media from the Finder finds it rather than starting another (tried
+/// 2026-11-30 with a copy under another id).
+@MainActor
+enum LoginStart {
+    private static let log = Logger(subsystem: "org.musicorganizer.app", category: "login")
+
+    /// This start is macOS's, at login, not the owner's.
+    static let atLogin = CommandLine.arguments.contains(MenuBarSync.loginArgument)
+    /// The window is to be put away as soon as it's made (`MainWindowHook`).
+    private(set) static var intoMenuBar = false
+
+    /// First thing as the app starts, before anything of it is made: a start at login with
+    /// nothing to do quits at once, and one that's wanted goes into the menu bar.
+    static func decide() {
+        if CommandLine.arguments.contains(MenuBarSync.forgetArgument) {
+            forget()
+            exit(0)
+        }
+        switch MenuBarSync.launch(atLogin: atLogin, startsAtLogin: wanted, anotherRunning: anotherRunning) {
+        case .window: break
+        case .menuBar: intoMenuBar = true
+        case .quit:
+            log.notice("Started at login with nothing to do (open already, or switched off): stopping.")
+            exit(0)
+        }
+    }
+
+    /// Settings → Sync's two switches, and the library shared.
+    static var wanted: Bool {
+        let defaults = UserDefaults.standard
+        return MenuBarSync.startsAtLogin(
+            switchOn: defaults.object(forKey: MenuBarSync.key) as? Bool ?? true,
+            atLoginOn: defaults.object(forKey: MenuBarSync.atLoginKey) as? Bool ?? true,
+            sharing: defaults.bool(forKey: AppModel.sharingKey))
+    }
+
+    /// Another Bear Media of this id is running already.
+    private static var anotherRunning: Bool {
+        guard let id = Bundle.main.bundleIdentifier else { return false }
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            .contains { $0.processIdentifier != me && !$0.isTerminated }
+    }
+
+    /// The agent, in the built app only: never the unseen copy or a `swift run`, which have
+    /// none and mustn't touch the owner's login items.
+    private static var service: SMAppService? {
+        let agent = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Library/LaunchAgents/\(MenuBarSync.agentPlist)")
+        guard !Snapshot.isOn, Bundle.main.bundleURL.pathExtension == "app",
+            FileManager.default.fileExists(atPath: agent.path)
+        else { return nil }
+        return SMAppService.agent(plistName: MenuBarSync.agentPlist)
+    }
+
+    /// macOS has the agent switched off (System Settings → General → Login Items → Allow in
+    /// the Background): it can only be switched on there, by the owner.
+    static var offInSystemSettings: Bool { service?.status == .requiresApproval }
+
+    static func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+
+    private static var kept: Bool?
+    private static var watching: NSObjectProtocol?
+
+    /// macOS's login items kept in step with the switches: now, as the app starts, and from
+    /// then on whenever they change.
+    static func startKeeping() {
+        keep()
+        guard watching == nil else { return }
+        watching = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { if wanted != kept { keep() } }
+        }
+    }
+
+    private static func keep() {
+        let wanted = wanted
+        kept = wanted
+        guard let service else { return }
+        switch (wanted, service.status) {
+        case (true, .enabled), (true, .requiresApproval), (false, .notRegistered), (false, .notFound):
+            return  // as it should be, or the owner's to change in System Settings
+        case (true, _):
+            do {
+                // macOS runs the agent once as it's added: that copy finds this one and stops.
+                try service.register()
+                log.notice("Bear Media will start in the menu bar at login.")
+            } catch {
+                log.error("Couldn't add Bear Media to the login items: \(error.localizedDescription, privacy: .public)")
+            }
+        case (false, _):
+            // Started by the agent, this copy is what it runs: taken out now, macOS would stop
+            // it too. The next start the owner makes takes it out (and one at login before
+            // then stops at once: `decide`).
+            guard !atLogin else { return }
+            forget()
+        }
+    }
+
+    private static func forget() {
+        guard let service, [.enabled, .requiresApproval].contains(service.status) else { return }
+        do {
+            try service.unregister()
+            log.notice("Bear Media won't start at login any more.")
+        } catch {
+            log.error("Couldn't take Bear Media out of the login items: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}

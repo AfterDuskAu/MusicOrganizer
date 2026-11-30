@@ -51,6 +51,8 @@ cp "$BINARY" "$APP/Contents/MacOS/MusicOrganizer"
 cp "$REPO/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$REPO/app/Resources/Opening.mp4" "$REPO/app/Resources/Opening.jpg" \
     "$REPO/app/Resources/Opening-upright.mp4" "$REPO/app/Resources/Opening-upright.jpg" "$APP/Contents/Resources/"
+mkdir -p "$APP/Contents/Library/LaunchAgents"
+cp "$REPO/app/Resources/LaunchAgents/org.musicorganizer.app.menubar.plist" "$APP/Contents/Library/LaunchAgents/"
 
 # The same as build_app.sh's, without the engine's path on this Mac.
 cat > "$APP/Contents/Info.plist" <<PLIST

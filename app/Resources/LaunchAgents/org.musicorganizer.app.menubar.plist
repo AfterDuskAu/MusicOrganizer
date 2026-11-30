@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Bear Media in the menu bar when the Mac starts (2026-11-30). The app adds this to macOS's
+  login items itself, while Settings → Sync's two switches are on and the library is shared
+  (LoginStart in the app), and takes it out when they're not. At login macOS runs the app's own
+  program with the word below, and the app starts in the menu bar alone, its window closed.
+  scripts/build_app.sh and scripts/package_app.sh put it in Contents/Library/LaunchAgents.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>org.musicorganizer.app.menubar</string>
+    <key>BundleProgram</key><string>Contents/MacOS/MusicOrganizer</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>Contents/MacOS/MusicOrganizer</string>
+        <string>--menu-bar-at-login</string>
+    </array>
+    <key>AssociatedBundleIdentifiers</key>
+    <array><string>org.musicorganizer.app</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>

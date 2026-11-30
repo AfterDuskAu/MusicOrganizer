@@ -94,6 +94,12 @@ if [[ "${answer:l}" != "yes" ]]; then
     exit 0
 fi
 
+# Out of the login items first, by the app itself (it may have put itself there to start in
+# the menu bar at login): else macOS could still try to start it at login.
+for item in $going; do
+    [[ "$item" == *.app && -x "$item/Contents/MacOS/MusicOrganizer" ]] || continue
+    "$item/Contents/MacOS/MusicOrganizer" --forget-login-start >/dev/null 2>&1
+done
 # macOS forgets the app: the folders it was allowed to use, and its place among apps.
 tccutil reset All "$ID" >/dev/null 2>&1
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"

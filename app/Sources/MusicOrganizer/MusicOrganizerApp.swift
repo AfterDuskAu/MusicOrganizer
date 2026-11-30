@@ -4,7 +4,7 @@ import SwiftUI
 
 @main
 struct MusicOrganizerApp: App {
-    @State private var model = AppModel()
+    @State private var model: AppModel
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     /// Settings → Sync's switch for the bear in the menu bar (2026-11-30), and whether the
     /// library is shared: closing leaves the bear there only with both (`MenuBarSync`).
@@ -12,10 +12,14 @@ struct MusicOrganizerApp: App {
     @AppStorage(AppModel.sharingKey) private var sharing = false
 
     init() {
+        // Started by macOS at login (2026-11-30): with nothing to do this copy stops here,
+        // before anything of it is made; else it starts in the menu bar alone.
+        LoginStart.decide()
+        _model = State(initialValue: AppModel())
         Theme.current.putOn()
         // Started as a plain program (`swift run`) the app would have no Dock icon or
-        // menu bar; in the built app this changes nothing.
-        NSApplication.shared.setActivationPolicy(Snapshot.isOn ? .accessory : .regular)
+        // menu bar; in the built app this changes nothing. At login, no Dock icon either.
+        NSApplication.shared.setActivationPolicy(Snapshot.isOn || LoginStart.intoMenuBar ? .accessory : .regular)
         StallWatch.shared.startIfAsked()
         Snapshot.startIfAsked()
         Bench.startIfAsked()
@@ -34,7 +38,9 @@ struct MusicOrganizerApp: App {
                 .background(MainWindowHook(model: model))
                 .task {
                     delegate.model = model
-                    if !Snapshot.isOn { NSApplication.shared.activate(ignoringOtherApps: true) }
+                    if !Snapshot.isOn, !LoginStart.intoMenuBar { NSApplication.shared.activate(ignoringOtherApps: true) }
+                    // macOS's login items kept in step with Settings → Sync (2026-11-30).
+                    LoginStart.startKeeping()
                     await model.start()
                 }
         }

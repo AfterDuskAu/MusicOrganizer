@@ -7,7 +7,9 @@ struct RootView: View {
     /// then, and once the app is ready (`AppModel.showingBear`). A timing run doesn't wait,
     /// nor does the unseen copy (`Snapshot`): its window is never drawn, so the film never
     /// plays to its end there, and every picture said "Still getting ready".
-    @State private var filmEnded = Bench.isOn || Snapshot.isOn
+    /// Nor a start at login (`LoginStart`): nobody sees it, and the window opened later shows
+    /// the app, not a film.
+    @State private var filmEnded = Bench.isOn || Snapshot.isOn || LoginStart.intoMenuBar
 
     private var loading: Bool { model.showingBear || !filmEnded }
 

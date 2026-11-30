@@ -17,6 +17,44 @@ public enum MenuBarSync {
         switchOn && sharing
     }
 
+    // MARK: starting with the Mac (2026-11-30)
+
+    /// Settings → Sync's second switch (the owner, the same day: "bear media the whole app
+    /// shouldnt start on startup, but the menu bar, should so that it syncs no matter what"):
+    /// when the Mac starts, Bear Media starts in the menu bar alone, its window closed. On as
+    /// standard.
+    public static let atLoginKey = "startInMenuBarAtLogin"
+    /// The agent inside the app that macOS runs at login (`Contents/Library/LaunchAgents`), by
+    /// its file's name, and the word it starts the app with, so the app knows the start is
+    /// macOS's and not the owner's.
+    public static let agentPlist = "org.musicorganizer.app.menubar.plist"
+    public static let loginArgument = "--menu-bar-at-login"
+    /// For the uninstaller: the app takes its agent out of macOS's login items, and stops.
+    public static let forgetArgument = "--forget-login-start"
+
+    /// Whether macOS is to start Bear Media in the menu bar at login: both switches on and the
+    /// library shared. Otherwise there's nothing for it to do there.
+    public static func startsAtLogin(switchOn: Bool, atLoginOn: Bool, sharing: Bool) -> Bool {
+        staysWhenClosed(switchOn: switchOn, sharing: sharing) && atLoginOn
+    }
+
+    /// What a start of the app does.
+    public enum Launch: Equatable, Sendable {
+        /// The owner's start: the window, as ever.
+        case window
+        /// macOS's at login: the bear alone, the window made but put away at once.
+        case menuBar
+        /// macOS's, with nothing for it to do: Bear Media is open already (macOS starts the
+        /// agent's copy as it's added too, beside the app that added it), or the switches have
+        /// been turned off since it was added.
+        case quit
+    }
+
+    public static func launch(atLogin: Bool, startsAtLogin: Bool, anotherRunning: Bool) -> Launch {
+        guard atLogin else { return .window }
+        return startsAtLogin && !anotherRunning ? .menuBar : .quit
+    }
+
     /// The menu's first line: whether devices can sync now.
     public static func heading(_ status: SharingStatus?) -> String {
         guard let status else { return "Bear Media is starting…" }

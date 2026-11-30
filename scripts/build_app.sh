@@ -41,6 +41,10 @@ cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 # draws them; the app plays the one for the window's shape).
 cp "$REPO/app/Resources/Opening.mp4" "$REPO/app/Resources/Opening.jpg" \
     "$REPO/app/Resources/Opening-upright.mp4" "$REPO/app/Resources/Opening-upright.jpg" "$APP/Contents/Resources/"
+# What macOS runs at login to start the bear in the menu bar (2026-11-30): the app adds it to
+# the login items itself, only while Settings → Sync says so.
+mkdir -p "$APP/Contents/Library/LaunchAgents"
+cp "$REPO/app/Resources/LaunchAgents/org.musicorganizer.app.menubar.plist" "$APP/Contents/Library/LaunchAgents/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

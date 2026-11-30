@@ -121,6 +121,9 @@ struct MainWindowHook: NSViewRepresentable {
             guard let window else { return }
             model.window = window
             model.takeCloseButton()
+            // Started by macOS at login: the window is unseen from its first moment, and put
+            // away once it's on the screen (`LoginStart`).
+            if LoginStart.intoMenuBar { model.startInMenuBar() }
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }

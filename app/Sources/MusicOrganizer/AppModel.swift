@@ -2509,6 +2509,54 @@ final class AppModel {
         }
     }
 
+    /// Started by macOS at login (`LoginStart`, 2026-11-30): the window SwiftUI makes is
+    /// unseen and lets clicks through from its first moment, and is put away as soon as it's on
+    /// the screen, so there's only the bear; everything else starts as ever. Once only: a window
+    /// SwiftUI makes anew later is the owner's.
+    func startInMenuBar() {
+        guard let window, !startedInMenuBar else { return }
+        startedInMenuBar = true
+        inMenuBar = true
+        // Held as it goes, so that its becoming key meanwhile isn't taken for its coming back.
+        puttingAway = window
+        if !Snapshot.isOn {
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            hiddenAtStart = true
+        }
+        putAwayOnceShown(window, tries: 100)
+    }
+
+    @ObservationIgnored private var startedInMenuBar = false
+    @ObservationIgnored private var hiddenAtStart = false
+
+    /// Every twentieth of a second until SwiftUI has put it on the screen (five seconds at
+    /// most), so that it isn't shown after being put away. Once away it can be seen again.
+    private func putAwayOnceShown(_ window: NSWindow, tries: Int) {
+        // Brought back meanwhile (the bear's menu, the app opened again).
+        guard inMenuBar else { return }
+        guard window.isVisible || tries == 0 else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak window] in
+                guard let window else { return }
+                self?.putAwayOnceShown(window, tries: tries - 1)
+            }
+            return
+        }
+        puttingAway = nil
+        putWindowAway(window)
+        seenAgain(window)
+        if Bench.isOn { Bench.say("BENCH menubar: started at login, in the menu bar alone") }
+    }
+
+    /// The window hidden as the app started at login, made to be seen again (once away, or
+    /// brought back first).
+    private func seenAgain(_ window: NSWindow) {
+        guard hiddenAtStart else { return }
+        hiddenAtStart = false
+        window.alphaValue = 1
+        window.ignoresMouseEvents = false
+    }
+
     private func putWindowAway(_ window: NSWindow) {
         window.orderOut(nil)
         if !Snapshot.isOn { NSApp.setActivationPolicy(.accessory) }
@@ -2530,6 +2578,7 @@ final class AppModel {
             return false
         }
         if !Snapshot.isOn { NSApp.setActivationPolicy(.regular) }
+        seenAgain(window)  // asked for before the login start had put it away
         if Snapshot.isOn { window.orderFront(nil) } else { window.makeKeyAndOrderFront(nil) }
         backFromMenuBar()
         if !Snapshot.isOn {
@@ -2563,7 +2612,8 @@ final class AppModel {
         Bench.say(
             "BENCH menubar: in the menu bar \(inMenuBar), window showing \(window?.isVisible == true), "
                 + "stays when closed \(staysInMenuBar), engine answers \(status != nil), sharing \(status?.on == true), "
-                + "App Nap held off \(awayActivity != nil), keys \(keys)")
+                + "App Nap held off \(awayActivity != nil), keys \(keys), started at login \(LoginStart.atLogin), "
+                + "window seen \(window.map { $0.alphaValue > 0 && !hiddenAtStart } ?? false), ready \(phase == .ready && !showingBear)")
     }
 
     /// The window's red button closes through `closeWindow`. Taken again whenever the window

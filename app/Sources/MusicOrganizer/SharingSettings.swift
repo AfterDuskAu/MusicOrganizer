@@ -11,6 +11,10 @@ struct SharingSettings: View {
     @AppStorage(AppModel.sharingFilmsKey) private var films = false
     @AppStorage(AppModel.sharingAwakeKey) private var keepAwake = true
     @AppStorage(MenuBarSync.key) private var menuBar = true
+    @AppStorage(MenuBarSync.atLoginKey) private var atLogin = true
+    /// macOS's own switch for the login start is off (System Settings): read as the page
+    /// shows, and again when the app comes back to the front.
+    @State private var loginItemOff = false
     @State private var removing: SharingStatus.Device?
 
     var body: some View {
@@ -26,6 +30,17 @@ struct SharingSettings: View {
                     Toggle("Keep this Mac awake while a device is syncing", isOn: $keepAwake)
                         .onChange(of: keepAwake) { model.setSharing(wanted) }
                     Toggle("Keep syncing from the menu bar when Bear Media is closed", isOn: $menuBar)
+                    if menuBar {
+                        Toggle("Start syncing from the menu bar when the Mac starts", isOn: $atLogin)
+                        if atLogin, loginItemOff {
+                            HStack {
+                                Text("macOS has Bear Media switched off in its Login Items.")
+                                    .foregroundStyle(.orange)
+                                Spacer()
+                                Button("Open Login Items") { LoginStart.openLoginItems() }
+                            }
+                        }
+                    }
                 }
                 if let note = model.sharingNote {
                     Text(note)
@@ -46,7 +61,9 @@ struct SharingSettings: View {
                             + "in the menu bar, and your devices keep syncing through this Mac as they do "
                             + "with it open: what's watched, where you got to, the Watchlist. What's "
                             + "playing stops. The bear's menu opens Bear Media again or quits it; so does "
-                            + "Quit Bear Media Completely (⌥⌘Q). Off: closing quits, as before.")
+                            + "Quit Bear Media Completely (⌥⌘Q). Off: closing quits, as before. "
+                            + "When the Mac starts: the bear is put in the menu bar as you log in, and "
+                            + "syncs from then on, without opening Bear Media's window.")
                     SideNote(
                         "Movies and videos: the MP4, M4V and MOV files in your Movies "
                             + "folder and your Videos folder, whoever put them there. "
@@ -97,6 +114,16 @@ struct SharingSettings: View {
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
         .onAppear { model.loadSharing() }
+        // Whether macOS has the login start switched off: as the page shows, after a switch
+        // here changes (`LoginStart` keeps the login items in step first), and back from
+        // System Settings.
+        .task(id: [wanted, menuBar, atLogin]) {
+            try? await Task.sleep(for: .milliseconds(300))
+            loginItemOff = LoginStart.offInSystemSettings
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            loginItemOff = LoginStart.offInSystemSettings
+        }
         .sheet(
             isPresented: Binding(
                 get: { model.pairingCode != nil }, set: { if !$0 { model.stopPairing() } })

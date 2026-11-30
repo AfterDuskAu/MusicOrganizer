@@ -61,7 +61,9 @@ import AppKit
 ///   again from the Finder (macOS's question to the app's delegate); with the bear in the menu
 ///   bar (2026-11-30) the first two put the window away and the third brings it back
 /// - `menubar`: where the window is, whether the engine answers and shares, whether App Nap is
-///   held off, and what ⌘W and ⌘Q are in the menus
+///   held off, and what ⌘W and ⌘Q are in the menus; whether the start was macOS's at login
+///   (the app started with `--menu-bar-at-login`, as the agent starts it), whether the window
+///   can be seen once it's showing, and whether the app is ready under it
 /// - `mouse=top`, `mouse=middle`: the pointer put at the top of the screen, where macOS
 ///   brings the menu bar down over a full screen, or in its middle (only a copy that's
 ///   seen: it's the owner's own pointer)

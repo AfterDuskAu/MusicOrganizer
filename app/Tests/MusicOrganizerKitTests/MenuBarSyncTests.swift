@@ -14,6 +14,26 @@ final class MenuBarSyncTests: XCTestCase {
         XCTAssertFalse(MenuBarSync.staysWhenClosed(switchOn: false, sharing: false))
     }
 
+    func testMacOSStartsItAtLoginOnlyWithBothSwitchesOnAndTheLibraryShared() {
+        XCTAssertTrue(MenuBarSync.startsAtLogin(switchOn: true, atLoginOn: true, sharing: true))
+        XCTAssertFalse(MenuBarSync.startsAtLogin(switchOn: true, atLoginOn: false, sharing: true))
+        // No bear to start: the second switch does nothing without the first, or with nothing shared.
+        XCTAssertFalse(MenuBarSync.startsAtLogin(switchOn: false, atLoginOn: true, sharing: true))
+        XCTAssertFalse(MenuBarSync.startsAtLogin(switchOn: true, atLoginOn: true, sharing: false))
+    }
+
+    func testWhatAStartDoes() {
+        // The owner's start is the window, whatever the switches say.
+        XCTAssertEqual(MenuBarSync.launch(atLogin: false, startsAtLogin: true, anotherRunning: false), .window)
+        XCTAssertEqual(MenuBarSync.launch(atLogin: false, startsAtLogin: false, anotherRunning: true), .window)
+        // macOS's, at login: the bear alone.
+        XCTAssertEqual(MenuBarSync.launch(atLogin: true, startsAtLogin: true, anotherRunning: false), .menuBar)
+        // Bear Media is open already (macOS starts the agent as it's added, too): this copy goes.
+        XCTAssertEqual(MenuBarSync.launch(atLogin: true, startsAtLogin: true, anotherRunning: true), .quit)
+        // Switched off since: it goes, and the window never shows.
+        XCTAssertEqual(MenuBarSync.launch(atLogin: true, startsAtLogin: false, anotherRunning: false), .quit)
+    }
+
     func testTheMenusFirstLine() {
         XCTAssertEqual(MenuBarSync.heading(nil), "Bear Media is starting…")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: false)), "Syncing is off")
