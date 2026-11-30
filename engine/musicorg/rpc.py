@@ -349,6 +349,11 @@ class Server:
         # never named to a device, in case this is a child's profile.
         self._kids_said = False
         self._films: torrents.Player | None = None  # films playing from torrents, if any
+        # The torrents of the downloads under way on this Mac, every profile's, as the app
+        # says (`torrent.keeping`): what's arrived of them is never cleared from the cache.
+        # Until it has said, the films' cache isn't cleared at all.
+        self._keeping: tuple[str, ...] = ()
+        self._keeping_said = threading.Event()
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
         self._converter: convert.Converter | None = None  # a kept film being converted
@@ -435,6 +440,7 @@ class Server:
             "torrent.scrape": self.torrent_scrape,
             "torrent.keep": self.torrent_keep,
             "torrent.stop_keeping": self.torrent_stop_keeping,
+            "torrent.keeping": self.torrent_keeping,
             "stream.keep": self.stream_keep,
             "stream.status": self.stream_status,
             "stream.stop": self.stream_stop,
@@ -1210,18 +1216,25 @@ class Server:
             raise RpcError(INVALID_PARAMS, "trackers should be a list of addresses.")
         return self._film_player().play(info_hash, index, trackers)
 
-    def sweep_caches(self) -> None:
+    def sweep_caches(self, *, films: bool = True) -> None:
         """Clear what has sat unused too long in the app's cache, sparing what's in use: the
-        films open or being kept (`Player.sweep`), the fetches under way (`Fetcher.sweep`),
-        the films devices are sending (`Share.sweep`). Each kind on its own, so one that
-        fails doesn't keep the others."""
+        films open or being kept, and the downloads under way the app has named
+        (`Player.sweep`, `torrent.keeping`), the fetches under way (`Fetcher.sweep`), the
+        films devices are sending (`Share.sweep`). Each kind on its own, so one that fails
+        doesn't keep the others. `films`: the films' cache too."""
         cache = app_dirs().cache
-        films, fetcher, share = self._films, self._fetcher, self._share
-        for name, sweep in (
-            ("films", films.sweep if films is not None else lambda: torrents.sweep(cache)),
+        player, fetcher, share = self._films, self._fetcher, self._share
+        keeping = self._keeping
+        sweeps = [
             ("fetched", fetcher.sweep if fetcher is not None else lambda: fetch.sweep(cache)),
             ("uploads", share.sweep if share is not None else lambda: sharing.sweep_uploads(cache)),
-        ):
+        ]
+        if films:
+            if player is not None:
+                sweeps.insert(0, ("films", player.sweep))
+            else:
+                sweeps.insert(0, ("films", lambda: torrents.sweep(cache, keeping=keeping)))
+        for name, sweep in sweeps:
             try:
                 sweep()
             except Exception:  # noqa: BLE001 - the next hour tries again
@@ -1230,11 +1243,34 @@ class Server:
     def _sweep_every_hour(self) -> None:
         """`sweep_caches` as the engine starts, and every hour after (2026-12-01: since the bear
         in the menu bar, the engine runs from login for weeks, and the one-day and two-day
-        clear-outs ran only as it started)."""
+        clear-outs ran only as it started). The films' cache waits, as the engine starts,
+        until the app has named the downloads under way (`torrent.keeping`, which clears it
+        then), or for the hour: a download the Mac was off for over a day isn't lost."""
+        films = self._keeping_said.is_set()
         while True:
-            self.sweep_caches()
+            self.sweep_caches(films=films)
             if self.stopping.wait(SWEEP_EVERY_S):
                 return
+            films = True
+
+    def torrent_keeping(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The app names the torrents of the downloads under way on this Mac, every
+        profile's (2026-12-01, the owner's yes): what's arrived of them is never cleared
+        from the films' cache, so one the Mac was off for over a day carries on where it
+        got to. Said as the app opens, and whenever they change; the first time, the
+        films' cache is cleared of the rest (held until then)."""
+        hashes = want(params, "info_hashes", list, []) or []
+        if not all(
+            isinstance(one, str) and torrents.INFO_HASH.fullmatch(one.lower()) for one in hashes
+        ):
+            raise RpcError(INVALID_PARAMS, "info_hashes should be a list of torrent ids.")
+        self._keeping = tuple(sorted({one.lower() for one in hashes}))
+        if self._films is not None:
+            self._films.keeping = self._keeping
+        if not self._keeping_said.is_set():
+            self._keeping_said.set()
+            threading.Thread(target=self.sweep_caches, daemon=True, name="film-cache").start()
+        return {}
 
     def _film_player(self) -> torrents.Player:
         if self._films is None:
@@ -1243,6 +1279,7 @@ class Server:
                 movies=media_folders()["movies"],
                 upload=TORRENT_UPLOADS[torrent_upload()],
             )
+            self._films.keeping = self._keeping
         return self._films
 
     # -- methods: a film that's already kept, made one phones and tablets play --

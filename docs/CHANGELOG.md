@@ -3534,3 +3534,24 @@ connection, as it arrived: 494 parts, none short, **0 wrong** against the finish
 Test: a jump lets go of the place left (its deadlines, its bands back to the film's priority, its
 reader stops waiting and asks for nothing more), and a newer question just on from the last isn't
 a jump.
+
+2026-12-01. **A download under way is never cleared from the films' cache** (audit B13; the owner's
+yes, asked directly, to changing CLAUDE.md's one-day rule). The engine cleared what had arrived of
+a torrent a day after it was last touched, as it started, before the app had asked for the
+downloads under way again: one the Mac was off (or Bear Media closed) for over a day started
+again from 0%. Now the app names the torrents of every profile's unfinished downloads
+(`torrent.keeping`: Download, Download Season's waiting episodes; the open profile's as saved and
+the others' as put away, `DownloadsUnderWay` in the Kit), as it opens, before they carry on, and
+whenever they change; the engine spares each one's note, its parts file and the files and folders
+its note names (`torrents.kept_names`), and doesn't clear the films' cache as it starts until the
+app has said (or the hour is up, for an engine with no app). A film that was only played still
+goes a day after it was last played. One thing it can't spare: a download cut off before it was
+ever left has no note, so its folder isn't known by its id, and goes after its day as before (it
+would be checked from 0% then anyway). CLAUDE.md (rule 3's torrents line, `torrents`, and the
+torrent promises) and `docs/ENGINE_API.md` say so.
+
+Tests: the torrents named are spared, with their note's folder, while a film only played goes; a
+torrent with no note has only its id's names; the film player spares what the app named; the
+engine doesn't clear the films' cache as it starts until the app has named the downloads, then
+clears it sparing them, and refuses an id that isn't one (engine); the downloads under way of
+every profile, the open one's own put-away copy left out (Kit).

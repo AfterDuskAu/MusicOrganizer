@@ -158,3 +158,37 @@ public struct SeasonQueue: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
 }
+
+/// The torrents of every download under way on this Mac, of every profile, for the engine to
+/// spare what's arrived of them when it clears its films' cache (2026-12-01, the owner's yes:
+/// a download the Mac was off for over a day carries on where it got to, instead of from 0%).
+/// `saved`: the app's settings as saved; the open profile's downloads are in them as they are
+/// (`PendingKeeps.key`, `SeasonQueue.key`), the others' put away with each profile
+/// (`profileSettings.<id>`). The open profile's own put-away copy (`open`) is from when it was
+/// last left, and isn't read.
+public enum DownloadsUnderWay {
+    public static func torrents(in saved: [String: Any], open: String?) -> [String] {
+        var sets: [[String: Any]] = [saved]
+        for (key, value) in saved.sorted(by: { $0.key < $1.key }) where key.hasPrefix("profileSettings.") {
+            guard key != open.map({ "profileSettings.\($0)" }), let other = value as? [String: Any] else { continue }
+            sets.append(other)
+        }
+        var seen = Set<String>()
+        var found: [String] = []
+        for one in sets {
+            var hashes: [String] = []
+            if let data = one[PendingKeeps.key] as? Data,
+                let pending = try? JSONDecoder().decode(PendingKeeps.self, from: data)
+            {
+                hashes += pending.keeps.filter { !$0.isAddress && !$0.infoHash.isEmpty }.map { $0.infoHash.lowercased() }
+            }
+            if let data = one[SeasonQueue.key] as? Data,
+                let queue = try? JSONDecoder().decode(SeasonQueue.self, from: data)
+            {
+                hashes += queue.torrents
+            }
+            for hash in hashes where seen.insert(hash).inserted { found.append(hash) }
+        }
+        return found
+    }
+}

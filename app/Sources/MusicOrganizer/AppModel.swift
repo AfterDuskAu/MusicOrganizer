@@ -3195,6 +3195,7 @@ final class AppModel {
         var pending = PendingKeeps.load()
         pending.add(keep)
         pending.save()
+        keepingChanged()
         follow(keep, quietly: false)
         return keep.id
     }
@@ -3295,6 +3296,7 @@ final class AppModel {
         var pending = PendingKeeps.load()
         pending.add(keep)
         pending.save()
+        keepingChanged()
         follow(keep, quietly: false)
     }
 
@@ -3311,7 +3313,9 @@ final class AppModel {
 
     /// The episodes waiting for another episode of the same torrent to be kept first
     /// (`SeasonQueue`, kept on this Mac), for Downloads to list.
-    private(set) var seasonWaiting: [PendingKeeps.Keep] = SeasonQueue.load().waiting
+    private(set) var seasonWaiting: [PendingKeeps.Keep] = SeasonQueue.load().waiting {
+        didSet { keepingChanged() }
+    }
 
     static func seasonKey(_ series: MediaItem, _ season: Int) -> String { "\(series.id)|\(season)" }
 
@@ -3429,6 +3433,7 @@ final class AppModel {
                 var pending = PendingKeeps.load()
                 pending.remove(id)
                 pending.save()
+                keepingChanged()
                 // Known from now on as the title it was downloaded from the page of.
                 if let path = filmKeeps[id]?.keptPath, let film = keep.film { noteKept(film, at: path) }
                 keptArrived += 1
@@ -3461,6 +3466,7 @@ final class AppModel {
         var pending = PendingKeeps.load()
         pending.remove(key)
         pending.save()
+        keepingChanged()
         filmKeepTasks[key]?.cancel()
         filmKeepTasks[key] = nil
         filmKeeps[key] = nil
@@ -3504,6 +3510,20 @@ final class AppModel {
     /// Each came from the owner's own click on Download, and Stop Downloading ends it.
     /// One from the Finder for adults waits while a child's profile is open: it carries on
     /// when a grown-up's is (2026-10-17).
+    /// Tell the engine which torrents are being downloaded on this Mac, every profile's, so
+    /// what's arrived of them is never cleared from its films' cache (2026-12-01, the owner's
+    /// yes: a download the Mac was off for over a day started again from 0%). As the app opens,
+    /// before the downloads carry on, and whenever they change (`DownloadsUnderWay`).
+    func tellKeeping() async {
+        let saved = UserDefaults.standard.persistentDomain(forName: Self.settingsDomain) ?? [:]
+        let hashes = DownloadsUnderWay.torrents(in: saved, open: profiles.current.id)
+        _ = try? await ask("torrent.keeping", ["info_hashes": hashes], as: Empty.self)
+    }
+
+    private func keepingChanged() {
+        Task { await tellKeeping() }
+    }
+
     private func carryOnKeeps() {
         let child = profiles.current.isChild
         for keep in PendingKeeps.load().keeps where !(child && keep.isApart) {
@@ -4033,6 +4053,7 @@ final class AppModel {
             watchDailyLimit()
             loadAccounts()
             loadSettings()  // where kept movies and videos go, for the pages that list them
+            await tellKeeping()  // before anything of the films' cache is cleared
             carryOnKeeps()
             // Sharing is this profile's own switch in Settings, off until it's switched
             // on there. The engine never shares by itself: it's told each time.

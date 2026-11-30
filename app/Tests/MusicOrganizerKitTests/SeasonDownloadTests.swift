@@ -152,4 +152,30 @@ final class SeasonDownloadTests: XCTestCase {
         XCTAssertEqual(again.waiting, [])
         XCTAssertEqual(SeasonQueue.load(from: UserDefaults(suiteName: "SeasonQueueTests-empty-\(UUID().uuidString)")!), SeasonQueue())
     }
+    // MARK: what the engine spares in its films' cache (2026-12-01)
+
+    func testTheDownloadsUnderWayOfEveryProfileAreNamedForTheEngine() throws {
+        func saved(_ keeps: [PendingKeeps.Keep], waiting: [PendingKeeps.Keep] = []) throws -> [String: Any] {
+            var pending = PendingKeeps()
+            for keep in keeps { pending.add(keep) }
+            var queue = SeasonQueue()
+            for keep in waiting { queue.add(keep) }
+            return [
+                PendingKeeps.key: try JSONEncoder().encode(pending), SeasonQueue.key: try JSONEncoder().encode(queue),
+            ]
+        }
+        let film = PendingKeeps.Keep(infoHash: "AA" + String(repeating: "1", count: 38), trackers: [], title: "Film")
+        let web = PendingKeeps.Keep(infoHash: "", trackers: [], title: "Web", url: "https://films.invalid/a.mp4")
+        let next = PendingKeeps.Keep(infoHash: "bb" + String(repeating: "2", count: 38), trackers: [], of: silo, part: episode(3))
+        let theirs = PendingKeeps.Keep(infoHash: "cc" + String(repeating: "3", count: 38), trackers: [], title: "Theirs")
+        let gone = PendingKeeps.Keep(infoHash: "dd" + String(repeating: "4", count: 38), trackers: [], title: "Kept since")
+        var all = try saved([film, web], waiting: [next])
+        all["profileSettings.child"] = try saved([theirs, film])  // put away with another profile
+        all["profileSettings.me"] = try saved([gone])  // the open profile's, as it was last left
+        all["somethingElse"] = 3
+        XCTAssertEqual(
+            DownloadsUnderWay.torrents(in: all, open: "me"),
+            [film.infoHash.lowercased(), next.infoHash, theirs.infoHash])
+        XCTAssertEqual(DownloadsUnderWay.torrents(in: [:], open: nil), [])
+    }
 }

@@ -75,6 +75,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -329,17 +330,56 @@ def serve(handler: BaseHTTPRequestHandler, film: Film, *, head: bool = False) ->
         offset += len(data)
 
 
-def sweep(cache: Path, skip: list[str] | tuple[str, ...] = ()) -> int:
+def sweep(cache: Path, skip: list[str] | tuple[str, ...] = (), keeping: Iterable[str] = ()) -> int:
     """Delete what has sat in the films' cache folder unused for over a day
-    (`fileops` does it, and only inside the app's cache). Returns how many went."""
+    (`fileops` does it, and only inside the app's cache), but never what's arrived of a
+    torrent being downloaded (`keeping`, its id: `kept_names`). Returns how many went."""
     from musicorg import fileops
     from musicorg.errors import MusicOrgError
 
+    folder = cache / "torrents"
+    skip = [*skip, *kept_names(folder, keeping)]
     try:
-        return fileops.sweep_cached(cache / "torrents", cache=cache, older_than_s=KEEP_S, skip=skip)
+        return fileops.sweep_cached(folder, cache=cache, older_than_s=KEEP_S, skip=skip)
     except (MusicOrgError, OSError) as exc:
         log.warning("The films' cache couldn't be cleared: %s", exc)
         return 0
+
+
+def kept_names(folder: Path, keeping: Iterable[str]) -> list[str]:
+    """What's in the films' cache `folder` of these torrents, each by its id: its note and
+    its parts file, and the files and folders its note says it has (a download under way,
+    2026-12-01, the owner's yes: one the Mac was off for a day carries on where it got to,
+    instead of starting from 0%). A torrent with no note has only its note's names: what
+    it has can't be known without its details."""
+    names: list[str] = []
+    for info_hash in keeping:
+        info_hash = info_hash.lower()
+        if not INFO_HASH.fullmatch(info_hash):
+            continue
+        names += [f".{info_hash}{RESUME}", f".{info_hash}{PARTS}"]
+        names += _note_tops(folder / f".{info_hash}{RESUME}")
+    return names
+
+
+def _note_tops(note: Path) -> list[str]:
+    """The files and folders directly in the cache folder that a torrent's note says are
+    its own (its details are kept in it: `save_info_dict`)."""
+    try:
+        data = note.read_bytes()
+    except OSError:
+        return []
+    try:
+        import libtorrent as lt
+
+        info = lt.read_resume_data(data).ti
+        files = info.files() if info is not None else None
+        if files is None:
+            return []
+        return sorted({Path(files.file_path(i)).parts[0] for i in range(files.num_files())})
+    except (ImportError, RuntimeError, ValueError, IndexError) as exc:
+        log.info("torrents: a note's files couldn't be read: %s", exc)
+        return []
 
 
 # ---- who has a torrent, asked of its trackers (no torrent is joined) ---------------------
@@ -1426,6 +1466,9 @@ class Player:
         self.folder = cache / "torrents"
         self.movies = movies  # where a kept film goes; None: films can't be kept
         self.upload = upload  # bytes a second sent on to others at most; None: no limit
+        # The torrents of the downloads under way on this Mac, as the app says (`kept_names`):
+        # what's arrived of them is never cleared from the cache.
+        self.keeping: tuple[str, ...] = ()
         self._key = secrets.token_urlsafe(24)
         self._session: Any = None
         self._server: ThreadingHTTPServer | None = None
@@ -1708,7 +1751,7 @@ class Player:
             skip += [f".{joined.info_hash}{RESUME}", f".{joined.info_hash}{PARTS}"]
             if joined.top:
                 skip.append(joined.top)
-        return sweep(self.folder.parent, skip=skip)
+        return sweep(self.folder.parent, skip=skip, keeping=self.keeping)
 
     # -- the workings --
 

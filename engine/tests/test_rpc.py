@@ -1005,7 +1005,7 @@ def test_the_caches_are_cleared_every_hour_sparing_what_is_in_use(
     # As the engine starts, then every hour, until it stops.
     swept: list[float] = []
     monkeypatch.setattr(rpc, "SWEEP_EVERY_S", 0.05)
-    monkeypatch.setattr(server, "sweep_caches", lambda: swept.append(time.monotonic()))
+    monkeypatch.setattr(server, "sweep_caches", lambda films=True: swept.append(time.monotonic()))
     hourly = threading.Thread(target=server._sweep_every_hour)
     hourly.start()
     until = time.monotonic() + 10
@@ -1014,3 +1014,35 @@ def test_the_caches_are_cleared_every_hour_sparing_what_is_in_use(
     server.stopping.set()
     hourly.join(5)
     assert len(swept) >= 3 and not hourly.is_alive()
+
+
+def test_the_films_cache_waits_for_the_app_to_name_the_downloads_under_way(
+    server: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the engine starts, the films' cache isn't cleared until the app has said which
+    torrents are being downloaded (2026-12-01): then it's cleared of the rest, theirs spared."""
+    swept: list[tuple[str, tuple[str, ...]]] = []
+    monkeypatch.setattr(
+        rpc.torrents, "sweep", lambda cache, keeping=(): swept.append(("films", tuple(keeping)))
+    )
+    monkeypatch.setattr(rpc.fetch, "sweep", lambda cache: swept.append(("fetched", ())))
+    monkeypatch.setattr(rpc.sharing, "sweep_uploads", lambda cache: swept.append(("uploads", ())))
+    monkeypatch.setattr(rpc, "SWEEP_EVERY_S", 30.0)
+    hourly = threading.Thread(target=server._sweep_every_hour)
+    hourly.start()
+    until = time.monotonic() + 5
+    while len(swept) < 2 and time.monotonic() < until:
+        time.sleep(0.02)
+    assert [kind for kind, _ in swept] == ["fetched", "uploads"]  # not the films' yet
+
+    result(server, "engine.hello", client="pytest", client_version="1")
+    bad = call(server, "torrent.keeping", info_hashes=["not a torrent's id"])
+    assert bad["error"]["code"] == rpc.INVALID_PARAMS
+    kept = "AB" * 20
+    assert result(server, "torrent.keeping", info_hashes=[kept, kept.lower()]) == {}
+    until = time.monotonic() + 5
+    while ("films", (kept.lower(),)) not in swept and time.monotonic() < until:
+        time.sleep(0.02)
+    assert ("films", (kept.lower(),)) in swept
+    server.stopping.set()
+    hourly.join(5)

@@ -590,3 +590,45 @@ def test_a_film_open_now_keeps_libtorrents_files_beside_it_through_a_sweep(
     assert player.sweep() == 0
     player._joined.clear()
     assert player.sweep() == 3 and list(player.folder.iterdir()) == []
+
+
+# ---- a download under way isn't cleared from the cache (2026-12-01) ---------------------------
+
+
+def test_a_download_under_way_is_never_cleared_from_the_cache(cache: Path, tmp_path: Path) -> None:
+    """The owner's yes, 2026-12-01: a download the Mac was off (or Bear Media closed) for over a
+    day carries on where it got to. Until then the start-up clear-out deleted what had arrived
+    of it, and it started again from 0%. A film that was only played still goes after a day."""
+    info = a_torrent(tmp_path)
+    kept = str(info.info_hashes().v1)
+    folder = cache / "torrents"
+    old = time.time() - 3 * 86400
+    things = {
+        "Show": folder / "Show" / "E1.mkv",  # the download's own folder, as its note names it
+        "note": folder / f".{kept}.resume",
+        "parts": folder / f".{kept}.parts",
+        "played": folder / "Played Film" / "film.mkv",  # a film only played, a day ago
+        "played note": folder / f".{'c' * 40}.resume",
+    }
+    for name, path in things.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(saved_state(info) if name == "note" else b"x")
+    for path in folder.rglob("*"):
+        os.utime(path, (old, old))
+
+    assert torrents.kept_names(folder, [kept.upper(), "not an id"]) == [
+        f".{kept}.resume", f".{kept}.parts", "Show",
+    ]  # fmt: skip
+    assert torrents.sweep(cache, keeping=[kept]) == 2
+    assert all(things[name].exists() for name in ("Show", "note", "parts"))
+    assert not things["played"].exists() and not things["played note"].exists()
+    # Its note gone (a download cut off before it was ever left): only its id's names are
+    # known, and the rest goes after a day, as before.
+    things["note"].unlink()
+    assert torrents.kept_names(folder, [kept]) == [f".{kept}.resume", f".{kept}.parts"]
+    # The film player spares what the app named too.
+    player = torrents.Player(cache)
+    player.keeping = (kept,)
+    things["note"].write_bytes(saved_state(info))
+    os.utime(things["note"], (old, old))
+    assert player.sweep() == 0 and things["Show"].exists()
