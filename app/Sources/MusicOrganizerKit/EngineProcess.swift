@@ -25,7 +25,16 @@ public final class EngineProcess: @unchecked Sendable {
         process.standardError = stderr
         let errors = self.errors
         stderr.fileHandleForReading.readabilityHandler = { handle in
-            errors.add(handle.availableData)
+            let more = handle.availableData
+            // Nothing is its end: the engine has gone. Let go of it then, or Foundation calls
+            // this again with nothing, hundreds of thousands of times a second, for as long as
+            // the app runs: a core at 100% for every engine ever started (2026-12-01: each
+            // profile switch, Choose Library, Try Again).
+            guard !more.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            errors.add(more)
         }
         connection = RPCConnection(
             writeTo: stdin.fileHandleForWriting, readFrom: stdout.fileHandleForReading)

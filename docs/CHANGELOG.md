@@ -3469,3 +3469,11 @@ which writes what's waiting. The same fault was in the unseen run of 30 November
 off, read then as "switch-off quits": its crash report is from that run. Checked in the unseen copy
 with the switch off: the red button closed the window and the app ended by itself (exit 0, no
 crash report, its engine gone).
+
+2026-12-01. **An engine that has gone no longer leaves a core at 100%** (audit B1). The app read
+the engine's log stream with a `readabilityHandler` that was never let go: once the engine ended,
+Foundation called it with nothing, hundreds of thousands of times a second, for as long as the app
+ran, one core for each engine ever started (each profile switch, Choose Library, Make a New
+Library, Try Again, a crash). Now the stream's end lets it go (`EngineProcess`). Kit test: an
+engine that writes a line and ends; a second later the app has used next to nothing (with the old
+reader, the test fails), and the line is kept for the error screen.

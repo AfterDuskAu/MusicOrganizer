@@ -592,6 +592,38 @@ final class EngineLocateTests: XCTestCase {
                 environment: [:], appLocation: URL(fileURLWithPath: "/Applications/Bear Media.app"),
                 recorded: "/recorded", exists: { $0 == packed || $0 == "/recorded" })?.path, packed)
     }
+
+    /// An engine that has gone leaves nothing running in the app (2026-12-01: its log
+    /// stream's reader went on being called with nothing, hundreds of thousands of times a
+    /// second, for good: a core at 100% for each engine ever started).
+    func testAnEngineThatHasGoneLeavesNothingRunning() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("musicorg")
+        try "#!/bin/sh\necho 'the engine stopped' >&2\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let gone = expectation(description: "the engine has gone")
+        let engine = try EngineProcess(executable: script)
+        engine.connection.start(onClose: { gone.fulfill() })
+        wait(for: [gone], timeout: 10)
+        Thread.sleep(forTimeInterval: 0.5)
+
+        func processorSeconds() -> Double {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+                + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+        }
+        let before = processorSeconds()
+        Thread.sleep(forTimeInterval: 1)
+        let used = processorSeconds() - before
+        withExtendedLifetime(engine) {
+            XCTAssertLessThan(used, 0.3, "the app kept working after its engine had gone")
+            XCTAssertTrue(engine.lastErrors.contains("the engine stopped"))
+        }
+    }
 }
 
 final class SongVideoTests: XCTestCase {
