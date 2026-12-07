@@ -3555,3 +3555,118 @@ torrent with no note has only its id's names; the film player spares what the ap
 engine doesn't clear the films' cache as it starts until the app has named the downloads, then
 clears it sparing them, and refuses an id that isn't one (engine); the downloads under way of
 every profile, the open one's own put-away copy left out (Kit).
+
+
+2026-12-07. **Timed lyrics are checked for the length they were really made for** (the owner: the
+lyrics were wrong for many songs, with a list of twenty). LRCLIB is written by its users, and the
+same timed lyrics are uploaded again under other lengths: a music video's, a compilation's, a
+remix's. The 2-s check took a record's own length on trust, so the album's timing passed under a
+video rip's length and every line came early or late. What was wrong with the songs on the list:
+
+- **The album's timing under a music video's length** (Knock Knock, Float, Santeria, Wicked
+  Games, Hang Me Up To Dry): the owner's rips of the videos are longer than the album track, the
+  song starting 5 to 29 s in (Knock Knock's video also pauses 4 s at 1:57), and LRCLIB had the
+  album's timing copied under the video's length.
+- **Lines that run past the end of the song** (Dark Fantasy: a record of 3:20 whose lines run to
+  4:37; Right On Time: a record of 1:53 with lines from 0:44 to 2:36).
+- **Another version's timing** (Bury A Friend's Zeds Dead remix, Gold's bootleg, Wicked Game's
+  Sonny Alven remix, Lose It's Jerry Folk remix): the lyrics batch of 2026-10-01 looked these up
+  under titles that had lost their version, and when the version was put back on 2026-10-04 the
+  `.lrc` moved with the file and was never looked up again. The version guard also only knew a
+  few kinds, one way round.
+- **A live take given the studio timing** (Secrets, from One Night In Malibu), **a minority
+  record** (Pursuit Of Happiness's extended remix: two records 4 s early, thirteen that agree),
+  and **records timed to the video's own intro** passed over for the album's (Frick Park Market,
+  Clean Bandit's I Miss You: right on 2026-10-01, replaced on 2026-10-04 by a copy).
+- No fault was found in Life Goes On, Freakin' Out, Everything I Wanted, Don't Stop Me Now, She
+  Knows or blink-182's I Miss You: their timing passes every check, and a lookup now gives the
+  same again.
+
+What the lookup does now (`lyrics`, its docstring says it in full):
+
+- Every record of the song LRCLIB has is asked for (its title as it is, and without its versions
+  and featured artists), and the same timing (the same words within a second, in order) is looked
+  for under other lengths. Timing is trusted only if at least half the records carrying it are of
+  the file's length (within 3 s, for LRCLIB's whole seconds), and not if a record of the official
+  track's length carries it while the file isn't that length. For a file that is the official
+  track, copies under other lengths say nothing against it (Faded's album timing is on LRCLIB
+  eleven times under its video's length), unless its title names a take of its own and most
+  records carrying the timing are another name's at another length (Secrets, from One Night In
+  Malibu: the studio song's timing, on seventeen records of "Secrets").
+- Timed lines must end before the file does.
+- The version guard is every version kind but clean, explicit and remastered, both ways round.
+- When the own record's timing isn't trusted, or three times as many records of the length carry
+  another, YouTube Music's timing for the exact track comes next, then another record of the same
+  name, version and length whose timing is trusted.
+- A lookup says whether every source answered (`Found.complete`): YouTube Music failing isn't "no
+  timed lyrics".
+
+**A song that's another cut than its official track is timed by its sound, never by guessing
+from the lengths.** Measured on 85 of the owner's rips against the research's offsets, 54 begin
+exactly where the official track does (In Da Club only runs on 48 s longer: the album's timing
+fits it) and 31 don't (from 1 to 75 s away). By the lengths alone the two can't be told apart, so
+a rule that set aside the album's timing for every longer rip would have taken correct timing
+from three songs for each one it put right. Instead:
+
+- A file whose length differs from its known official track's by more than 2 s is another cut
+  (`lyrics.another_cut`). When nothing is timed for the file itself, the lookup hands back the
+  official track's timing (YouTube Music's first, else LRCLIB's record of the track's length) as
+  `Found.line_up`.
+- `musicorg lyrics --line-up` (`plan.create`'s `line_up`) has the lyrics job line the two sounds
+  up as Karaoke lines up a video (`videolyrics.line_up`, the same time map) and move each line to
+  where it's sung in the file; a line the file leaves out isn't shown. Offline, against the
+  research's own fingerprints of the official tracks, the map agreed with the measured offsets on
+  82 of the 85 rips, and the other three are rips cut differently from the track (a verse
+  missing, a shorter edit, a pause in the middle), where its several pieces are the right answer.
+- The track's whole sound is fetched for it, which counts as a download (the owner, 2026-10-03):
+  the job waits its turn and keeps to the daily cap like a download (`JobContext.spend_download`;
+  with the cap reached it waits for the next run). Its fingerprint is kept 30 days. The plan's
+  summary counts the songs as `another_cut`, and as `downloads` when lining up.
+- Without `--line-up` (Find Missing Lyrics in the app, which runs at once without asking), such a
+  song keeps the timed lyrics it has, and gets plain ones if it has none: no download is spent
+  unasked. A sound that can't be fetched leaves its timing as it is too; a file whose sound isn't
+  the official track's has its timing set aside.
+- A timed text with an `[offset:]` of its own isn't lined up: players read it differently.
+
+And the library side (`pipeline`):
+
+- A lyrics job sets aside a `.lrc` the lookup no longer trusts, in `_Replaced/`, journaled and
+  undoable; the words in the tags stay. A `.lrc` replaced by new timing is kept the same way. So
+  does a found copy whose upgrade's lookup has no trusted timing (it used to keep the `.lrc` it
+  moved with).
+- `musicorg lyrics --recheck` (and `plan.create`'s `lyrics` option `recheck`): only songs that have
+  lyrics, looked up again.
+- Lyrics the owner set by hand in Edit Details (typed, pasted or taken away) are never looked up
+  again over them (`browse.owner_lyrics`, from the journal); a lyrics plan counts them in
+  `skipped.owner_lyrics`. Find Missing Lyrics used to put back lyrics the owner had taken away.
+- A download's lookup knows it is the official track (its own length).
+
+What a re-check would do to the owner's library (`musicorg lyrics --recheck --line-up`, worked
+out read-only against a copy of its index and the lookups' answers, lining up against the
+research's own fingerprints of the official tracks; nothing was written): of 1,639 songs with
+lyrics, 1,137 stay as they are; 314 are another cut and are lined up (222 retimed, 79 timed for
+the first time, 13 not measured here: a download each); 77 get trusted timing from elsewhere and
+8 are timed for the first time; 97 have their timing set aside, keeping their words; 6 are the
+owner's own and are left alone. Of the lined-up songs the research had measured, 283 of 299
+start where it found the song within half a second, and the other 16 are cut in pieces, starting
+at another place it measured. The plan waits for the owner's yes: about 314 downloads, two days
+of the daily limit.
+
+`docs/LIBRARY_CONTRACT.md` (Lyrics), `docs/ENGINE_API.md` and CLAUDE.md's `videolyrics` line say
+so.
+
+Tests (every lyric in them is made up): the album's timing under a video's length; the official
+track's timing for a longer rip; lines past the end; LRCLIB's whole seconds; another record timed
+for the rip; a timing far more records carry, and one only a few more do; YouTube Music's before
+another record, and after it when it has none; the official track's own timing copied under other
+lengths; a live album's take, and a take's own track given the plain song's timing; versions both
+ways; YouTube Music's lines past the end; another cut is handed the official timing to line up,
+YouTube Music's first; which files are another cut (lyrics). Timing with an `[offset:]` isn't
+lined up; a rip with a scene in the middle is lined up in two pieces (videolyrics). A re-check
+sets aside timing it no longer trusts and undo brings it back; nothing is set aside when
+YouTube Music couldn't be asked; new timing keeps the old; the owner's own lyrics are skipped,
+until undone; a re-check is only for songs with lyrics; a found copy's old `.lrc` goes when its
+lookup has none; a download is looked up as the official track; a rip's timing is lined up with
+its own sound and counted as a download; it waits for room under the daily cap; its timing stays
+when the track's sound can't be had, or when the plan doesn't line up; it's set aside when the rip
+isn't the same recording; the plan counts the rips it may line up (pipeline).

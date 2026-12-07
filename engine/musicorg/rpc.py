@@ -958,7 +958,9 @@ class Server:
                     unconfirmed=bool(options.get("unconfirmed")),
                 )  # fmt: skip
             elif kind == "lyrics":
-                plan = pipeline.plan_lyrics(lib, index, missing=bool(options.get("missing")))
+                plan = pipeline.plan_lyrics(lib, index, missing=bool(options.get("missing")),
+                                            recheck=bool(options.get("recheck")),
+                                            line_up=bool(options.get("line_up")))  # fmt: skip
             elif kind == "artwork":
                 plan = pipeline.plan_artwork(lib, index, missing=bool(options.get("missing")))
             elif kind == "tidy":

@@ -1023,13 +1023,13 @@ def _by_sound(
         if song_file is not None:
             song = fingerprint.fingerprint(song_file, index=index).items
         elif song_video_id:
-            song = _stream_items(index, song_video_id, None, spend)
+            song = sound_items(index, song_video_id, None, spend)
         else:
             return None
         if video_file is not None:
             video = fingerprint.fingerprint(video_file, index=index).items
         else:
-            video = _stream_items(index, sources.video_id, sources.audio, spend)
+            video = sound_items(index, sources.video_id, sources.audio, spend)
     except YouTubeBlockedError:
         raise
     except DailyLimitError as exc:
@@ -1065,7 +1065,7 @@ def _official_song(index: Index, title: str, artist: str) -> youtube.Candidate |
     return None
 
 
-def _stream_items(
+def sound_items(
     index: Index, video_id: str, stream: youtube.Stream | None, spend: Spend | None = None
 ) -> tuple[int, ...]:
     """A YouTube audio's raw fingerprint, fetched once and kept for 30 days. Fetching it
@@ -1093,6 +1093,60 @@ def _stream_items(
     items = fingerprint.fingerprint_bytes(data, "that video's sound").items
     index.put_search(key, list(items))
     return items
+
+
+# ---- a song's own file, another cut than its official track ---------------------------------
+
+_OFFSET = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class LinedUp:
+    """The official track's timed lyrics, moved into a file that's another cut of it:
+    `synced`, or None with `why`. `starts_at_s` is where the track's own start falls in
+    the file (29.2 for Knock Knock's video, 0.0 for a rip that only runs on longer), and
+    `pieces` how many stretches of the track the file plays (2 for Knock Knock: its
+    video stops for 4 s at 1:57)."""
+
+    synced: str | None
+    why: str | None = None
+    starts_at_s: float | None = None
+    pieces: int = 0
+
+
+def line_up(index: Index, path: Path, video_id: str, synced: str, spend: Spend) -> LinedUp:
+    """Timed lyrics made for a song's official track (`video_id`), moved to where each
+    line is sung in `path`, the owner's own copy of the song, which isn't that track
+    second for second: a rip of the music video with its intro, a radio edit, a fade
+    cut short (2026-12-07). By the length alone there's no telling whether a rip's extra
+    seconds come before the song or after it: of 85 of the owner's rips measured, 54
+    started where the official track does (In Da Club only runs on 48 s longer), and 31
+    started between 1 and 75 s away from it (Knock Knock's song starts 33 s in).
+
+    The two sounds are lined up as a video's is for Karaoke (`time_map`). The file's
+    fingerprint is read from it; the track's from its whole sound, fetched from YouTube
+    once (one download: `spend`, which may wait or refuse) and kept 30 days. A line the
+    file leaves out isn't shown. Raises what fetching and fingerprinting raise; a file
+    that isn't the same recording comes back with no lyrics, and says why."""
+    shift = _OFFSET.search(synced)
+    if shift is not None and int(shift.group(1)) != 0:
+        return LinedUp(None, "the official track's timed lyrics carry an [offset:] of their own")
+    track = sound_items(index, video_id, None, spend)
+    mine = fingerprint.fingerprint(path, index=index).items
+    found = time_map(track, mine)
+    log.info("lyrics lined up with %s: %s %s", path.name, found.verdict, found.why)
+    if found.verdict == "different":
+        return LinedUp(None, "the file's sound isn't the official track's")
+    lines = lines_of(synced)
+    places, blanks = line_places([at for at, _ in lines], found.segments)
+    if not lines or sum(bool(place) for place in places) < MIN_LINES_TIMED * len(lines):
+        return LinedUp(None, "too few of the lines are sung in the file")
+    moved = lyrics.check_lrc(to_lrc(placed(lines, places, blanks)))
+    if moved is None:
+        return LinedUp(None, "the lines couldn't be moved")
+    start = min(found.segments, key=lambda segment: segment.song_start_s)  # the song's start
+    return LinedUp(moved, starts_at_s=round(start.video_start_s - start.song_start_s, 1),
+                   pieces=len(found.segments))  # fmt: skip
 
 
 def _merge(

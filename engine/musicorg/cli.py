@@ -291,6 +291,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add(commands, "lyrics", "Plan adding lyrics to the library's songs.", _cmd_lyrics)
     p.add_argument("--missing", action="store_true", help="Only songs with no lyrics yet.")
+    p.add_argument(
+        "--recheck",
+        action="store_true",
+        help="Only songs that have lyrics: look them up again, and set aside timed lyrics "
+        "that no longer pass the checks.",
+    )
+    p.add_argument(
+        "--line-up",
+        action="store_true",
+        help="Time the lyrics of songs that are another cut than their official track (a "
+        "rip of the music video) by lining their sound up with the track's. Each counts as "
+        "a download.",
+    )
     p = add(commands, "artwork", "Plan adding covers to the library's songs.", _cmd_artwork)
     p.add_argument(
         "--missing",
@@ -874,7 +887,9 @@ def _cmd_plan_calibration(args: argparse.Namespace) -> int:
 def _cmd_lyrics(args: argparse.Namespace) -> int:
     with library.open(_library_root(args), write=True, command="lyrics") as lib:
         with open_index(lib.paths, write=False) as index:
-            plan = pipeline.plan_lyrics(lib, index, missing=args.missing)
+            plan = pipeline.plan_lyrics(
+                lib, index, missing=args.missing, recheck=args.recheck, line_up=args.line_up
+            )
     return _print_new_plan(plan, args.json)
 
 

@@ -273,6 +273,18 @@ class JobContext:
         finally:
             self._runner.downloaded()
 
+    def spend_download(self) -> None:
+        """Count one download for a job that takes as much from YouTube as one without
+        saving a file: a song's whole sound, fetched into memory to line its lyrics up
+        with the owner's own copy of it (2026-12-07; the owner, 2026-10-03: "anything
+        that uses the daily limit will register"). It waits its turn and keeps to the
+        daily cap as a download does: with the cap reached, the job waits for the next
+        run, and nothing is fetched."""
+        self._runner.wait_for_download_turn()
+        self._runner.count_download()
+        self.downloaded += 1
+        self._runner.downloaded()
+
     def _sound_bytes(self) -> int:
         """About how big the video's sound will be, from the length the plan recorded."""
         ops = self.payload.get("ops")

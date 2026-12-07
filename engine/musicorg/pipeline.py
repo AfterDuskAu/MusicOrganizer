@@ -85,6 +85,7 @@ from musicorg import (
     scan,
     state,
     tags,
+    videolyrics,
     youtube,
 )
 from musicorg.config import Config, media_folders
@@ -95,6 +96,7 @@ from musicorg.errors import (
     PlanOutOfDateError,
     UndoError,
     UserError,
+    YouTubeBlockedError,
     YouTubeError,
 )
 from musicorg.index import Index, open_index, open_queue
@@ -142,6 +144,9 @@ class Extras:
     synced_lyrics: str | None = None
     cover: bytes | None = None
     cover_mime: str | None = None
+    # The lyrics lookup answered in full: with no timed lyrics, a `.lrc` the file had
+    # (an upgraded copy's, looked up under another title) is set aside.
+    lyrics_checked: bool = False
 
 
 @dataclass
@@ -169,7 +174,10 @@ def lyrics_extras(query: ExtrasQuery) -> Extras | None:
         ),
         cache=query.cache,
     )  # fmt: skip
-    return Extras(lyrics=found.plain, synced_lyrics=found.synced)
+    # A copy that's another cut of the official track would need its sound lined up with
+    # the track's to be timed (a download's worth): the lyrics plan does that, not this.
+    checked = found.complete and found.line_up is None
+    return Extras(lyrics=found.plain, synced_lyrics=found.synced, lyrics_checked=checked)
 
 
 def cover_extras(query: ExtrasQuery) -> Extras | None:
@@ -224,6 +232,7 @@ def _extras(query: ExtrasQuery) -> Extras:
             continue
         found.lyrics = found.lyrics or got.lyrics
         found.synced_lyrics = found.synced_lyrics or got.synced_lyrics
+        found.lyrics_checked = found.lyrics_checked or got.lyrics_checked
         if found.cover is None and got.cover:
             found.cover, found.cover_mime = got.cover, got.cover_mime
     return found
@@ -1263,9 +1272,14 @@ def _download_tags(
 
 
 def _write_sidecars(ctx: JobContext, final: Path, extras: Extras) -> None:
-    """The `.lrc` and `cover.jpg`, named after the file as committed."""
+    """The `.lrc` and `cover.jpg`, named after the file as committed. A `.lrc` already
+    there (an upgraded copy's, which moved with it) is set aside when the lookup found
+    no timed lyrics it trusts, unless the owner put it there by hand."""
     if extras.synced_lyrics:
         fileops.write_sidecar(ctx.batch, final, ".lrc", extras.synced_lyrics.encode("utf-8"))
+    elif extras.lyrics_checked and final.with_suffix(".lrc").is_file():
+        if tags.read_tags(final).musicorg_id not in browse.owner_lyrics(ctx.lib):
+            fileops.supersede(ctx.batch, final.with_suffix(".lrc"))
     if extras.cover and (extras.cover_mime or tags.JPEG) == tags.JPEG:
         fileops.write_sidecar(ctx.batch, final, naming.COVER_NAME, extras.cover)
 
@@ -3104,23 +3118,60 @@ def _official_for(
     return official, candidate
 
 
-def plan_lyrics(lib: Library, index: Index, *, missing: bool = False) -> fileops.Plan:
-    """`musicorg lyrics [--missing]`: a plan fetching lyrics for library files (with
-    `missing`, only files with neither embedded lyrics nor a `.lrc`)."""
+def plan_lyrics(
+    lib: Library,
+    index: Index,
+    *,
+    missing: bool = False,
+    recheck: bool = False,
+    line_up: bool = False,
+) -> fileops.Plan:
+    """`musicorg lyrics [--missing | --recheck] [--line-up]`: a plan fetching lyrics for
+    library files (with `missing`, only files with neither embedded lyrics nor a `.lrc`;
+    with `recheck`, only files that have lyrics, to look them up again under the checks
+    of 2026-12-07).
+
+    With `line_up`, a song that's another cut than its official track (a rip of the
+    music video, by their lengths: `lyrics.another_cut`) is timed by lining its sound up
+    with the track's, and the track's sound is fetched as a download: the summary's
+    `downloads` counts those songs, the most it can take (`another_cut` counts them
+    either way). Without it, such a song keeps the timed lyrics it has, since there's
+    no telling whether they fit without hearing it.
+
+    Songs whose lyrics the owner set by hand in Edit Details are left out either way
+    (`browse.owner_lyrics`). Each job writes only what differs, and sets aside a `.lrc`
+    whose timing the lookup no longer trusts (`lyrics_job`)."""
+    if missing and recheck:
+        raise UserError("A lyrics plan is either for the songs missing lyrics or for those "
+                        "that have them, not both.")  # fmt: skip
     officials = _officials(lib, index)
+    owned = browse.owner_lyrics(lib)
     ops, skipped = [], {}
+    another = 0  # songs that are another cut than their official track
     for track, path in _library_files(lib, index):
         if naming.is_video_path(track["rel_path"]):
             # A song's lyrics are timed to the song; its video is often a different cut.
             skipped["video"] = skipped.get("video", 0) + 1
             continue
+        if track["musicorg_id"] in owned:
+            skipped["owner_lyrics"] = skipped.get("owner_lyrics", 0) + 1
+            continue
         current = tags.read_tags(path)
-        if missing and (current.lyrics or path.with_suffix(".lrc").exists()):
+        has = bool(current.lyrics) or path.with_suffix(".lrc").exists()
+        if missing and has:
             skipped["has_lyrics"] = skipped.get("has_lyrics", 0) + 1
+            continue
+        if recheck and not has:
+            skipped["no_lyrics"] = skipped.get("no_lyrics", 0) + 1
             continue
         _, candidate = _official_for(officials, track)
         video_id = track.get("source_id") if candidate is not None or (
             track.get("source") == "youtube_music") else None  # fmt: skip
+        official_s = (candidate or {}).get("duration_s")
+        another += lyrics.another_cut(lyrics.Query(
+            "", "", None, track.get("duration_s"), video_id=video_id,
+            official_s=float(official_s) if official_s else None,
+        ))  # fmt: skip
         ops.append(
             fileops.PlanOp(
                 action="lyrics",
@@ -3128,13 +3179,18 @@ def plan_lyrics(lib: Library, index: Index, *, missing: bool = False) -> fileops
                 params={
                     "musicorg_id": track["musicorg_id"],
                     "video_id": video_id,
-                    "official_s": (candidate or {}).get("duration_s"),
+                    "official_s": official_s,
+                    "line_up": line_up,
                 },
             )  # fmt: skip
         )
-    summary = {"operations": len(ops), "downloads": 0, "missing": missing, "skipped": skipped,
-               "est_minutes": math.ceil(len(ops) * WORK_S_PER_LYRICS / 60), "days": 0,
-               "disk_mb": 0, "low_confidence_adopts": 0}  # fmt: skip
+    downloads = another if line_up else 0
+    summary = {"operations": len(ops), "downloads": downloads, "another_cut": another,
+               "line_up": line_up, "missing": missing, "recheck": recheck, "skipped": skipped,
+               "est_minutes": math.ceil(len(ops) * WORK_S_PER_LYRICS / 60)
+               + estimate_minutes(downloads, 0),
+               "days": download_days(downloads), "disk_mb": 0,
+               "low_confidence_adopts": 0}  # fmt: skip
     plan = fileops.new_plan("lyrics", ops, summary)
     fileops.save_plan(lib, plan)
     return plan
@@ -3204,20 +3260,66 @@ def lyrics_job(ctx: JobContext) -> Outcome:
         title=str(current.title or path.stem), artist=str(current.artist or ""),
         album=current.album if isinstance(current.album, str) else None,
         duration_s=duration, video_id=op.params.get("video_id"),
-        official_s=float(op.params["official_s"]) if op.params.get("official_s") else None,
+        # A download is the official track itself, whose length the plan doesn't carry.
+        official_s=float(op.params["official_s"]) if op.params.get("official_s") else (
+            duration if current.source == "youtube_music" else None),
         # The version tag, and what the title names: a remix whose tag is missing must
         # not be given the original's timed lyrics (`browse.versions_of`).
         versions=browse.versions_of(current, ctx.lib),
     )  # fmt: skip
     with open_index(ctx.lib.paths, write=True) as index:
         found = lyrics.find(query, cache=index)
+        synced, source, note, complete = found.synced, found.source, found.note, found.complete
+        if found.line_up is not None and query.video_id and op.params.get("line_up"):
+            # Another cut than the official track: the track's timed lyrics, moved to
+            # where each line is sung in this file (one download's worth, for its sound).
+            lined, settled = _lined_up(index, path, query.video_id, found.line_up, ctx)
+            if lined.synced is not None:
+                synced, source = lined.synced, f"{found.line_up_source}, lined up with the file"
+                note = f"the song starts {lined.starts_at_s:.1f} s into the file"
+                if lined.pieces > 1:
+                    note += f", in {lined.pieces} pieces"
+            else:
+                note = f"{note}; not lined up: {lined.why}"
+                complete = complete and settled
+        elif found.line_up is not None:
+            # Whether the timed lyrics it has fit can't be told without hearing it.
+            note = f"{note}; not lined up: the plan wasn't asked to line lyrics up"
+            complete = False
     if found.plain and found.plain != current.lyrics:
         fileops.write_tags(ctx.batch, path, tags.TrackTags(lyrics=found.plain))
-    if found.synced:
-        fileops.write_sidecar(ctx.batch, path, ".lrc", found.synced.encode("utf-8"))
-    detail = f" from {found.source}" if found.source else ""
-    note = f" ({found.note})" if found.note else ""
-    return Outcome.done(f"{found.status}{detail}{note}")
+    lrc = path.with_suffix(".lrc")
+    was = lrc.read_bytes() if lrc.is_file() else None
+    aside = ""
+    if synced:
+        fileops.write_sidecar(ctx.batch, path, ".lrc", synced.encode("utf-8"))
+        if was is not None and was != synced.encode("utf-8"):
+            aside = "; its old timed lyrics were set aside"
+    elif was is not None and complete:
+        # Timed lyrics the lookup no longer trusts (another cut's timing, another
+        # version's): no timing is better than lines at the wrong moment. Undoable.
+        fileops.supersede(ctx.batch, lrc)
+        aside = "; its timed lyrics were set aside"
+    status = "synced" if synced else found.status
+    detail = f" from {source}" if source else ""
+    said = f" ({note})" if note else ""
+    return Outcome.done(f"{status}{detail}{said}{aside}")
+
+
+def _lined_up(
+    index: Index, path: Path, video_id: str, synced: str, ctx: JobContext
+) -> tuple[videolyrics.LinedUp, bool]:
+    """`videolyrics.line_up` for the lyrics job, and whether its answer is settled: a
+    sound that couldn't be fetched or read this time leaves the file's timed lyrics as
+    they are. The daily cap and YouTube's refusals go to the queue, which waits."""
+    try:
+        return videolyrics.line_up(index, path, video_id, synced, ctx.spend_download), True
+    except YouTubeBlockedError:
+        raise
+    except MusicOrgError as exc:
+        log.info("lyrics: %s wasn't lined up with %s: %s", path.name, video_id, exc)
+        return videolyrics.LinedUp(None, f"the official track's sound couldn't be had: "
+                                         f"{exc.message}"), False  # fmt: skip
 
 
 def artwork_job(ctx: JobContext) -> Outcome:

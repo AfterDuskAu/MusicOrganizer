@@ -24,7 +24,7 @@ import logging
 import os
 import re
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from musicorg import fileops, naming, tags
@@ -163,6 +163,44 @@ def typed_titles(lib: Library) -> dict[str, set[str]]:
             ):
                 typed.setdefault(track_id, set()).add(title)
     return typed
+
+
+def owner_lyrics(lib: Library) -> set[str]:
+    """The songs whose lyrics the owner set by hand in Edit Details (typed, pasted, or
+    taken away), by MUSICORG_ID. Read from the journal as `typed_titles` is: an `edit`
+    batch that changed a song's lyrics tag, or wrote or set aside its `.lrc`, and wasn't
+    undone. A lyrics plan leaves these songs alone (2026-12-07): what the owner put
+    right by hand is never looked up again over them."""
+    owned: set[str] = set()
+    journal = fileops.read_journal(lib)
+    for record in journal.values():
+        if record.kind != "edit":
+            continue
+        undone = {
+            op.intent.get("undoes")
+            for other in record.undone_by
+            for op in journal[other].ops
+            if op.status == "done"
+        }
+        done = [op for op in record.ops if op.status == "done" and op.op_id not in undone]
+        timed = set()
+        for op in done:
+            side = op.intent.get("dst" if op.op == "write_sidecar" else "src")
+            if op.op in ("write_sidecar", "supersede") and isinstance(side, str):
+                if side.casefold().endswith(".lrc"):
+                    timed.add(PurePosixPath(side).with_suffix(""))
+        for op in done:
+            if op.op != "write_tags":
+                continue
+            before, after = op.intent.get("before") or {}, op.intent.get("after") or {}
+            track_id, where = after.get("musicorg_id"), op.intent.get("path")
+            if not isinstance(track_id, str):
+                continue
+            if after.get("lyrics") != before.get("lyrics") or (
+                isinstance(where, str) and PurePosixPath(where).with_suffix("") in timed
+            ):
+                owned.add(track_id)
+    return owned
 
 
 def typed_by_owner(typed: dict[str, set[str]], track_id: object, title: object) -> bool:

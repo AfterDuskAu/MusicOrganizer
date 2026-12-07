@@ -722,3 +722,47 @@ def test_rpc_lyrics_for_video(opened: rpc.Server, fake: FakeYouTube) -> None:  #
     assert code(opened, "lyrics.for_video", title="Song", video_id="not an id") == rpc.USER_ERROR
     assert code(opened, "lyrics.for_video", title="Song", video_id=VIDEO,
                 song_path="../outside.m4a") == rpc.OUTSIDE  # fmt: skip
+
+
+def test_lyrics_with_an_offset_of_their_own_arent_lined_up(lib: Library) -> None:
+    """An [offset:] header shifts every line by an amount players read differently:
+    rather than guess, a song's lyrics carrying one aren't moved into another cut."""
+    spent: list[str] = []
+    with open_index(lib.paths, write=True) as index:
+        found = videolyrics.line_up(
+            index, lib.root / "song.mp3", "songSSSSSSS", "[offset:+500]\n" + LRC,
+            lambda: spent.append("spent"),
+        )  # fmt: skip
+    assert found == videolyrics.LinedUp(
+        None, "the official track's timed lyrics carry an [offset:] of their own"
+    )
+    assert spent == []
+
+
+def test_a_rip_with_a_scene_in_the_middle_is_lined_up_in_two_pieces(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Knock Knock: the owner's rip of the video, the song 31 s in and stopping for 12 s
+    part way. Each line lands where it's sung; the track's sound is one download."""
+    rip = OTHER[:250] + SONG[:700] + OTHER[300:400] + SONG[700:]
+    monkeypatch.setattr(
+        videolyrics,
+        "sound_items",
+        lambda index, video_id, stream, spend=None: (spend(), tuple(SONG))[1],
+    )
+    monkeypatch.setattr(
+        fingerprint,
+        "fingerprint",
+        lambda path, length_s=0, *, index=None: fingerprint.RawFP(0.0, tuple(rip)),
+    )
+    spent: list[str] = []
+    with open_index(lib.paths, write=True) as index:
+        found = videolyrics.line_up(index, lib.root / "song.mp3", SONG_ID, LRC,
+                                    lambda: spent.append("spent"))  # fmt: skip
+    assert (found.pieces, spent) == (2, ["spent"])
+    assert found.starts_at_s == pytest.approx(250 * ITEM_S, abs=0.11)
+    assert found.synced is not None
+    moved = [(at, text) for at, text in videolyrics.lines_of(found.synced) if text]
+    for at, text in LINES:  # a line the scene cuts into is shown again after it, too
+        shift = (250 if at < 700 * ITEM_S else 350) * ITEM_S
+        assert any(same == text and abs(there - at - shift) <= 0.15 for there, same in moved)

@@ -27,6 +27,7 @@ from musicorg import (
     cli,
     discover,
     fileops,
+    fingerprint,
     library,
     listening,
     lyrics,
@@ -38,10 +39,12 @@ from musicorg import (
     scan,
     state,
     tags,
+    videolyrics,
     youtube,
 )
 from musicorg.config import Config
 from musicorg.errors import (
+    DownloadError,
     FileOperationError,
     NotFoundError,
     OutsideLibraryError,
@@ -853,6 +856,272 @@ def test_lyrics_for_the_library(
     pipeline.undo(lib, batch_id)
     assert tags.read_tags(adopted).lyrics is None
     assert not adopted.with_suffix(".lrc").exists()
+
+
+def lyrics_answer(monkeypatch: pytest.MonkeyPatch, found: lyrics.Found) -> list[str]:
+    """Every lookup answers `found`; returns the titles asked about."""
+    asked: list[str] = []
+
+    def find(query: lyrics.Query, *, cache: Any = None) -> lyrics.Found:
+        asked.append(query.title)
+        return found
+
+    monkeypatch.setattr(lyrics, "find", find)
+    return asked
+
+
+UNTRUSTED = "timing: these timed lyrics are the official track's (198 s); the file is 232 s"
+
+
+def test_a_recheck_sets_aside_timed_lyrics_it_no_longer_trusts(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lyrics batch of 2026-10-01 took timing LRCLIB had copied from the album track
+    onto the video's length (Knock Knock). Looked up again under the checks of 2026-12-07
+    there are none it trusts: the `.lrc` goes to `_Replaced/` (the words stay), and undo
+    brings it back."""
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    lrc = adopted.with_suffix(".lrc")
+    assert lrc.read_text(encoding="utf-8") == SYNCED
+
+    lyrics_answer(monkeypatch, lyrics.Found("plain", plain=PLAIN, source="LRCLIB", note=UNTRUSTED))
+    plan = pipeline.plan_lyrics(lib, index, recheck=True)
+    assert (plan.summary["operations"], plan.summary["recheck"]) == (1, True)
+    batch_id = apply_and_run(lib, index, plan)
+
+    assert not lrc.exists() and tags.read_tags(adopted).lyrics == PLAIN
+    (aside,) = lib.paths.replaced.rglob("*.lrc")
+    assert aside.read_text(encoding="utf-8") == SYNCED
+    (job,) = [j for j in jobs(lib) if j["kind"] == "lyrics" and j["batch_id"] == batch_id]
+    assert job["last_error"] == (
+        f"plain from LRCLIB ({UNTRUSTED}); its timed lyrics were set aside"
+    )  # fmt: skip
+
+    pipeline.undo(lib, batch_id)
+    assert lrc.read_text(encoding="utf-8") == SYNCED
+
+
+def test_timed_lyrics_stay_when_a_source_couldnt_be_asked(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """YouTube Music failing isn't "no timed lyrics": nothing is set aside."""
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    lyrics_answer(monkeypatch, lyrics.Found("plain", plain=PLAIN, source="LRCLIB",
+                                            note=UNTRUSTED, complete=False))  # fmt: skip
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index, recheck=True))
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+
+
+def test_new_timed_lyrics_replace_the_old_ones_which_are_kept(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Right On Time: lines from 0:44 to 2:36 on a song of 1:53, replaced by a record
+    whose timing fits."""
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    better = "[00:00.50]First made-up line\n[00:03.00]Second made-up line\n"
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=better, source="LRCLIB"))
+    batch_id = apply_and_run(lib, index, pipeline.plan_lyrics(lib, index, recheck=True))
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == better
+    (job,) = [j for j in jobs(lib) if j["kind"] == "lyrics" and j["batch_id"] == batch_id]
+    assert job["last_error"] == "synced from LRCLIB; its old timed lyrics were set aside"
+    pipeline.undo(lib, batch_id)
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+
+
+def test_lyrics_the_owner_set_by_hand_are_never_looked_up_again(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lyrics typed, pasted or taken away in Edit Details are the owner's: neither a
+    re-check nor Find Missing Lyrics looks them up over them. Once undone, they're not."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    track_id = tags.read_tags(adopted).musicorg_id
+    asked = lyrics_answer(monkeypatch, lyrics.Found("not_found"))
+    typed = edit(lib, index, rel, lyrics_text="[00:01.00]Typed by hand\n")
+    plan = pipeline.plan_lyrics(lib, index, recheck=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"owner_lyrics": 1})
+
+    taken = edit(lib, index, rel, lyrics_text="")  # taken away by hand: Find Missing leaves it
+    plan = pipeline.plan_lyrics(lib, index, missing=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"owner_lyrics": 1})
+    assert asked == [] and browse.owner_lyrics(lib) == {track_id}
+
+    pipeline.undo(lib, taken)
+    pipeline.undo(lib, typed)
+    assert browse.owner_lyrics(lib) == set()
+    assert pipeline.plan_lyrics(lib, index, missing=True).summary["operations"] == 1
+
+
+def test_a_recheck_is_only_for_songs_with_lyrics(lib: Library, index: Index, adopted: Path) -> None:
+    plan = pipeline.plan_lyrics(lib, index, recheck=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"no_lyrics": 1})
+    with pytest.raises(UserError):
+        pipeline.plan_lyrics(lib, index, missing=True, recheck=True)
+
+
+# A rip that's another cut of its official track (2026-12-07). The two sounds are made up
+# as in test_videolyrics: random fingerprint items, the rip with about 31 s (250 items) of
+# something else before the song. The lines are made up too.
+
+
+def made_up_sound(seed: int, items: int) -> tuple[int, ...]:
+    import random
+
+    rng = random.Random(seed)
+    return tuple(rng.getrandbits(32) for _ in range(items))
+
+
+TRACK_SOUND = made_up_sound(1, 1800)  # about 3:43
+RIP_SOUND = made_up_sound(2, 250) + TRACK_SOUND
+OFFICIAL_LRC = "".join(f"[{(12 + 15 * n) // 60:02d}:{(12 + 15 * n) % 60:02d}.00]Made-up line {n}\n"
+                       for n in range(12))  # fmt: skip
+ANOTHER_CUT = "timing: another cut than the official track"
+
+
+@dataclass
+class Sounds:
+    """What the lyrics job fetches and reads, made up: the track's sound (by its video
+    id) and the rip's own."""
+
+    rip: tuple[int, ...] = RIP_SOUND
+    fetched: list[str] = field(default_factory=list)
+    fails: Exception | None = None
+
+
+@pytest.fixture
+def sounds(monkeypatch: pytest.MonkeyPatch) -> Sounds:
+    made = Sounds()
+
+    def sound_items(index: Index, video_id: str, stream: Any, spend: Any = None) -> tuple[int, ...]:
+        if spend is not None:
+            spend()
+        if made.fails is not None:
+            raise made.fails
+        made.fetched.append(video_id)
+        return TRACK_SOUND
+
+    def own_sound(path: Any, length_s: int = 0, *, index: Any = None) -> fingerprint.RawFP:
+        return fingerprint.RawFP(0.0, made.rip)
+
+    monkeypatch.setattr(videolyrics, "sound_items", sound_items)
+    monkeypatch.setattr(fingerprint, "fingerprint", own_sound)
+    return made
+
+
+def to_line_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    lyrics_answer(monkeypatch, lyrics.Found("plain", plain=PLAIN, source="LRCLIB",
+                                            note=ANOTHER_CUT, line_up=OFFICIAL_LRC,
+                                            line_up_source="LRCLIB"))  # fmt: skip
+
+
+def lyrics_job_said(lib: Library, batch_id: str) -> str:
+    (job,) = [j for j in jobs(lib) if j["kind"] == "lyrics" and j["batch_id"] == batch_id]
+    return str(job["last_error"])
+
+
+def test_a_rips_timed_lyrics_are_lined_up_with_its_own_sound(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch, sounds: Sounds
+) -> None:
+    """Knock Knock: the official track's timed lyrics, each line moved to where it's sung
+    in the owner's rip of the video. The track's sound is fetched once, as a download."""
+    to_line_up(monkeypatch)
+    batch_id = apply_and_run(lib, index, pipeline.plan_lyrics(lib, index, line_up=True))
+
+    moved = [line for line in videolyrics.lines_of(
+        adopted.with_suffix(".lrc").read_text(encoding="utf-8")) if line[1]]  # fmt: skip
+    shifts = [there - at for (at, _), (there, _) in
+              zip(videolyrics.lines_of(OFFICIAL_LRC), moved, strict=True)]  # fmt: skip
+    assert shifts == [pytest.approx(250 * videolyrics.ITEM_S, abs=0.11)] * 12
+    assert sounds.fetched == [VIDEO_A]
+    with open_queue(lib.paths, write=False) as store:
+        assert len(queue.recent_downloads(store, datetime.now(UTC))) == 1
+    assert lyrics_job_said(lib, batch_id) == (
+        "synced from LRCLIB, lined up with the file (the song starts 31.0 s into the file)"
+    )
+    pipeline.undo(lib, batch_id)
+    assert not adopted.with_suffix(".lrc").exists()
+
+
+def test_a_rip_waits_for_room_in_the_daily_limit_to_be_lined_up(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch, sounds: Sounds
+) -> None:
+    """Lining up takes a download's worth from YouTube: with the day's downloads used
+    up, the job waits for the next run and nothing is fetched or changed."""
+    to_line_up(monkeypatch)
+    cfg = settings()
+    cfg.data["throttle"]["daily_cap"] = 1
+    queue.spend_download(lib.paths, "a download", config=cfg)
+    pipeline.apply(lib, index, pipeline.plan_lyrics(lib, index, line_up=True).plan_id)
+    now = [datetime.now(UTC)]
+    clock = queue.Clock(now=lambda: now[0], sleep=lambda s: None, uniform=lambda a, b: a)
+    result = queue.run(lib, clock=clock, config=cfg)
+    assert result.stopped == "daily_cap"
+    assert sounds.fetched == [] and not adopted.with_suffix(".lrc").exists()
+    assert [j["state"] for j in jobs(lib) if j["kind"] == "lyrics"] == ["queued"]
+
+
+def test_a_rip_keeps_its_timed_lyrics_when_the_tracks_sound_cant_be_had(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch, sounds: Sounds
+) -> None:
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    to_line_up(monkeypatch)
+    sounds.fails = DownloadError("YouTube didn't say how large that audio is.")
+    plan = pipeline.plan_lyrics(lib, index, recheck=True, line_up=True)
+    batch_id = apply_and_run(lib, index, plan)
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+    assert lyrics_job_said(lib, batch_id) == (
+        f"plain from LRCLIB ({ANOTHER_CUT}; not lined up: the official track's sound couldn't "
+        f"be had: YouTube didn't say how large that audio is.)"
+    )
+
+
+def test_a_rip_that_isnt_the_same_recording_has_its_timed_lyrics_set_aside(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch, sounds: Sounds
+) -> None:
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    to_line_up(monkeypatch)
+    sounds.rip = made_up_sound(3, 2000)  # another recording altogether
+    plan = pipeline.plan_lyrics(lib, index, recheck=True, line_up=True)
+    batch_id = apply_and_run(lib, index, plan)
+    assert not adopted.with_suffix(".lrc").exists()
+    assert lyrics_job_said(lib, batch_id) == (
+        f"plain from LRCLIB ({ANOTHER_CUT}; not lined up: the file's sound isn't the official "
+        f"track's); its timed lyrics were set aside"
+    )
+
+
+def test_a_rips_timed_lyrics_stay_when_the_plan_doesnt_line_up(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch, sounds: Sounds
+) -> None:
+    """Without lining up there's no telling whether the timing a rip has fits it (In Da
+    Club's does: its extra 48 s are at the end), so it stays, and nothing is fetched."""
+    lyrics_answer(monkeypatch, lyrics.Found("synced", plain=PLAIN, synced=SYNCED, source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    to_line_up(monkeypatch)
+    batch_id = apply_and_run(lib, index, pipeline.plan_lyrics(lib, index, recheck=True))
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+    assert sounds.fetched == []
+    assert lyrics_job_said(lib, batch_id) == (
+        f"plain from LRCLIB ({ANOTHER_CUT}; not lined up: the plan wasn't asked to line lyrics up)"
+    )
+
+
+def test_a_lyrics_plan_counts_the_rips_it_may_line_up_as_downloads(
+    lib: Library, index: Index, adopted: Path
+) -> None:
+    import sqlite3
+
+    with sqlite3.connect(lib.paths.index_file) as db:  # the rip: 40 s, its track 3 s
+        db.execute("UPDATE library_tracks SET duration_s = 40.0")
+    plain = pipeline.plan_lyrics(lib, index).summary
+    assert (plain["another_cut"], plain["downloads"], plain["days"]) == (1, 0, 0)
+    lined = pipeline.plan_lyrics(lib, index, line_up=True).summary
+    assert (lined["another_cut"], lined["downloads"], lined["days"]) == (1, 1, 1)
+    assert lined["line_up"] is True and lined["est_minutes"] > plain["est_minutes"]
 
 
 def test_covers_for_the_library(
@@ -2253,6 +2522,37 @@ def test_a_found_songs_lyrics_file_moves_with_it(
     assert music_files(lib) == ["Band/Unsorted/Melody R.lrc", "Band/Unsorted/Melody R.mp3"]
     assert tags.to_record(tags.read_tags(waiting)) == before  # its tags, exactly
     assert waiting.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+
+
+def test_a_found_songs_old_timed_lyrics_go_when_its_lookup_has_none(
+    lib: Library,
+    index: Index,
+    rips: Path,
+    samples: dict[str, Path],
+    album_lookups: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Santeria: a copy's `.lrc` was looked up under its rip's name, and moved with it
+    when it was found. Looked up again with its official details and no timing trusted,
+    it's set aside rather than kept; undo brings it back."""
+    monkeypatch.setattr(pipeline, "EXTRAS", [])
+    iid = own_rip(index, rips, samples["mp3"], "Band - Melody R",
+                  title="Melody (Radio Remix)", state_="review")  # fmt: skip
+    adopt_unconfirmed(lib, index)
+    waiting = lib.paths.music / "Band" / "Unsorted" / "Melody R.mp3"
+    waiting.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    monkeypatch.setattr(pipeline, "EXTRAS", [
+        lambda query: pipeline.Extras(lyrics=PLAIN, lyrics_checked=True)
+    ])  # fmt: skip
+    index.set_state(iid, "matched_user", [])
+    batch_id = apply_and_run(lib, index, pipeline.plan_adopt(lib, index, matched=True))
+
+    assert music_files(lib) == ["Band/Tunes (2020)/03 Melody (Radio Remix).mp3"]
+    (aside,) = lib.paths.replaced.rglob("*.lrc")
+    assert aside.read_text(encoding="utf-8") == SYNCED
+
+    pipeline.undo(lib, batch_id)
+    assert music_files(lib) == ["Band/Unsorted/Melody R.lrc", "Band/Unsorted/Melody R.mp3"]
 
 
 def test_an_upgrade_onto_a_name_that_is_taken_gets_a_number(
@@ -3674,6 +3974,10 @@ def test_a_remix_doesnt_take_the_originals_timed_lyrics(
     lrclib_answer(replay, "search", [record("Melody")], track_name="Melody R", **asks)
     lrclib_answer(replay, "get", record("Melody (Somebody Remix)"), duration=seconds,
                   track_name="Melody (Somebody Remix)", **asks)  # fmt: skip
+    # With timed lyrics, every record of the song is asked for, to check their timing.
+    lrclib_answer(replay, "search", [], track_name="Melody (Somebody Remix)", **asks)
+    lrclib_answer(replay, "search", [record("Melody", syncedLyrics="[00:03.00]Other\n")],
+                  track_name="Melody", **asks)  # fmt: skip
 
     apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
 
@@ -3799,6 +4103,28 @@ def test_the_tidy_commands(
 
 
 # ---- a download the owner asked for (v0.2) --------------------------------------------
+
+
+def test_a_downloads_lyrics_are_looked_up_as_the_official_track(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A download is the official track itself: its own length is the official one, so
+    timing copied from it onto other lengths (a music video's) says nothing against it."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    monkeypatch.setattr(pipeline, "EXTRAS", [])
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A]))
+    song = lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.m4a"
+    asked: list[lyrics.Query] = []
+
+    def find(query: lyrics.Query, *, cache: Any = None) -> lyrics.Found:
+        asked.append(query)
+        return lyrics.Found("not_found")
+
+    monkeypatch.setattr(lyrics, "find", find)
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    (query,) = asked
+    assert (query.video_id, query.official_s) == (VIDEO_A, tags.probe(song).duration_s)
 
 
 def test_a_song_downloaded_on_request(
