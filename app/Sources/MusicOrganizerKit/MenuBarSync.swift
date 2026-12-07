@@ -38,6 +38,50 @@ public enum MenuBarSync {
         staysWhenClosed(switchOn: switchOn, sharing: sharing) && atLoginOn
     }
 
+    // MARK: the login item, kept to the build that's here (2026-12-04)
+
+    /// The build that last added the agent to macOS's login items: its code's own fingerprint
+    /// (the cdhash). The computer's, not a profile's (`ProfileSettings`).
+    public static let addedByKey = "loginItemAddedBy"
+
+    /// Where macOS's login items stand with the agent (`SMAppService.Status`, as the Kit has it).
+    public enum LoginItemStatus: Equatable, Sendable {
+        case enabled, requiresApproval, notRegistered, notFound
+    }
+
+    /// What to do with the login item, as the app starts and whenever the switches change.
+    public enum LoginItemStep: Equatable, Sendable {
+        /// As it should be, or the owner's to change in System Settings.
+        case leave
+        case add
+        /// Taken out and added again, for the build that's here now.
+        case addAgain
+        case takeOut
+    }
+
+    /// macOS lets the agent start only the build that added it (2026-12-04: Bear Media is
+    /// signed by the owner's own certificate, with no team behind it, so macOS holds the agent
+    /// to that build's fingerprint; after the rebuild of 1 December it was killed at login,
+    /// "Launch Constraint Violation", and nothing synced). So a login item added by another
+    /// build (`addedBy`, nil for one added before this was noted) is taken out and added again by
+    /// this one (`thisBuild`; nil when it can't be read: then left). Never by the copy the agent
+    /// started (`atLogin`): taken out, macOS would stop it, and it's the build that may start.
+    public static func loginItemStep(
+        wanted: Bool, status: LoginItemStatus, atLogin: Bool, addedBy: String?, thisBuild: String?
+    ) -> LoginItemStep {
+        switch (wanted, status) {
+        case (true, .enabled):
+            guard !atLogin, let thisBuild, addedBy != thisBuild else { return .leave }
+            return .addAgain
+        case (true, .requiresApproval), (false, .notRegistered), (false, .notFound):
+            return .leave
+        case (true, _):
+            return .add
+        case (false, _):
+            return atLogin ? .leave : .takeOut
+        }
+    }
+
     /// What a start of the app does.
     public enum Launch: Equatable, Sendable {
         /// The owner's start: the window, as ever.

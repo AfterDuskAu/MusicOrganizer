@@ -1,5 +1,6 @@
 import AppKit
 import MusicOrganizerKit
+import Security
 import ServiceManagement
 import os
 
@@ -17,6 +18,13 @@ import os
 /// always this copy that starts, never another with the same id. macOS still knows it as the
 /// app, so opening Bear Media from the Finder finds it rather than starting another (tried
 /// 2026-11-30 with a copy under another id).
+///
+/// macOS lets the agent start only the build that added it to the login items (the app is
+/// signed by the owner's own certificate, with no team behind it, so macOS holds the agent to
+/// that build's fingerprint): after a rebuild the agent's copy was killed at login (2026-12-04,
+/// "Launch Constraint Violation"). So the build that added it is noted (`MenuBarSync.addedByKey`),
+/// and a rebuilt app, opened by the owner, takes the login item out and adds it again
+/// (`MenuBarSync.loginItemStep`).
 @MainActor
 enum LoginStart {
     private static let log = Logger(subsystem: "org.musicorganizer.app", category: "login")
@@ -95,23 +103,36 @@ enum LoginStart {
         let wanted = wanted
         kept = wanted
         guard let service else { return }
-        switch (wanted, service.status) {
-        case (true, .enabled), (true, .requiresApproval), (false, .notRegistered), (false, .notFound):
+        let defaults = UserDefaults.standard
+        let step = MenuBarSync.loginItemStep(
+            wanted: wanted, status: status(service), atLogin: atLogin,
+            addedBy: defaults.string(forKey: MenuBarSync.addedByKey), thisBuild: thisBuild)
+        switch step {
+        case .leave:
             return  // as it should be, or the owner's to change in System Settings
-        case (true, _):
-            do {
-                // macOS runs the agent once as it's added: that copy finds this one and stops.
-                try service.register()
-                log.notice("Bear Media will start in the menu bar at login.")
-            } catch {
-                log.error("Couldn't add Bear Media to the login items: \(error.localizedDescription, privacy: .public)")
-            }
-        case (false, _):
-            // Started by the agent, this copy is what it runs: taken out now, macOS would stop
-            // it too. The next start the owner makes takes it out (and one at login before
-            // then stops at once: `decide`).
-            guard !atLogin else { return }
+        case .add:
+            add(service)
+        case .addAgain:
+            // Added by another build, which macOS would hold the agent to: out, and in again.
+            log.notice("The login item was added by another build of Bear Media: adding it again.")
             forget()
+            add(service)
+        case .takeOut:
+            // (Never by the agent's own copy: `loginItemStep`. Started by it, this copy is what
+            // it runs, and macOS would stop it too. The next start the owner makes takes it
+            // out, and one at login before then stops at once: `decide`.)
+            forget()
+        }
+    }
+
+    private static func add(_ service: SMAppService) {
+        do {
+            // macOS runs the agent once as it's added: that copy finds this one and stops.
+            try service.register()
+            UserDefaults.standard.set(thisBuild, forKey: MenuBarSync.addedByKey)
+            log.notice("Bear Media will start in the menu bar at login.")
+        } catch {
+            log.error("Couldn't add Bear Media to the login items: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -119,9 +140,34 @@ enum LoginStart {
         guard let service, [.enabled, .requiresApproval].contains(service.status) else { return }
         do {
             try service.unregister()
+            UserDefaults.standard.removeObject(forKey: MenuBarSync.addedByKey)
             log.notice("Bear Media won't start at login any more.")
         } catch {
             log.error("Couldn't take Bear Media out of the login items: \(error.localizedDescription, privacy: .public)")
         }
     }
+
+    private static func status(_ service: SMAppService) -> MenuBarSync.LoginItemStatus {
+        switch service.status {
+        case .enabled: .enabled
+        case .requiresApproval: .requiresApproval
+        case .notRegistered: .notRegistered
+        default: .notFound
+        }
+    }
+
+    /// This build's own fingerprint: the cdhash of the code running, which is what macOS holds
+    /// the agent to. Nil if it can't be read (then the login item is left as it is).
+    static let thisBuild: String? = {
+        var code: SecCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
+        var onDisk: SecStaticCode?
+        guard SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk else { return nil }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+            == errSecSuccess,
+            let signing = info as? [String: Any], let unique = signing[kSecCodeInfoUnique as String] as? Data
+        else { return nil }
+        return unique.map { String(format: "%02x", $0) }.joined()
+    }()
 }

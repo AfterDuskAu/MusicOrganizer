@@ -3670,3 +3670,20 @@ lookup has none; a download is looked up as the official track; a rip's timing i
 its own sound and counted as a download; it waits for room under the daily cap; its timing stays
 when the track's sound can't be had, or when the plan doesn't line up; it's set aside when the rip
 isn't the same recording; the plan counts the rips it may line up (pipeline).
+
+2026-12-04. **A rebuilt Bear Media adds its login item again** (the owner: "bear media on the mac
+crashed on mac startup"). macOS killed the agent's copy at login before it began ("Launch
+Constraint Violation", `OS_REASON_CODESIGNING`): Bear Media is signed by the owner's own
+certificate, with no team behind it, so macOS holds the agent to the fingerprint (cdhash) of the
+build that added it, and the rebuild of 1 December changed it. `LoginStart` left an agent that was
+already on alone, so it never caught up. Now the app notes the build that added it
+(`MenuBarSync.addedByKey`, the running code's cdhash, read with Security.framework; the computer's
+setting, not a profile's), and a build opened by the owner that isn't that one takes the login item
+out and adds it again (`MenuBarSync.loginItemStep`). It's never done by the agent's own copy, and
+it's left alone while macOS has it switched off in System Settings. One added before this was noted
+counts as another build's, so the owner's next open of the app puts it right.
+
+Kit test: what's done for each state of the login item, this build or another, the agent's copy or
+the owner's start; and which build added it isn't a profile's. Checked that the fingerprint read
+this way is the one `codesign` shows (a scratch program). **Not yet tried on the owner's app**: that
+needs a rebuild, an open, then a start as at login (`launchctl kickstart`).

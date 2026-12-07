@@ -76,4 +76,30 @@ final class MenuBarSyncTests: XCTestCase {
     func testWithTheWindowAwayItTriesAgainLessAndLessOften() {
         XCTAssertEqual((0..<6).map { MenuBarSync.retryWait(after: $0) }, [30, 120, 600, 1800, 1800, 1800])
     }
+
+    /// A rebuilt app adds its login item again (2026-12-04: macOS holds the agent to the build
+    /// that added it, and killed the rebuilt one at login).
+    func testTheLoginItemIsKeptToTheBuildThatsHere() {
+        func step(
+            _ wanted: Bool, _ status: MenuBarSync.LoginItemStatus, atLogin: Bool = false,
+            addedBy: String? = "a1", thisBuild: String? = "a1"
+        ) -> MenuBarSync.LoginItemStep {
+            MenuBarSync.loginItemStep(
+                wanted: wanted, status: status, atLogin: atLogin, addedBy: addedBy, thisBuild: thisBuild)
+        }
+        XCTAssertEqual(step(true, .enabled), .leave)  // added by this build
+        XCTAssertEqual(step(true, .enabled, thisBuild: "b2"), .addAgain)  // by another
+        XCTAssertEqual(step(true, .enabled, addedBy: nil), .addAgain)  // before this was noted
+        XCTAssertEqual(step(true, .enabled, thisBuild: nil), .leave)  // this build can't be read
+        XCTAssertEqual(step(true, .enabled, atLogin: true, thisBuild: "b2"), .leave)  // the agent's own copy
+        XCTAssertEqual(step(true, .requiresApproval, thisBuild: "b2"), .leave)  // the owner's in System Settings
+        XCTAssertEqual(step(true, .notRegistered), .add)
+        XCTAssertEqual(step(true, .notFound), .add)
+        XCTAssertEqual(step(false, .enabled), .takeOut)
+        XCTAssertEqual(step(false, .requiresApproval), .takeOut)
+        XCTAssertEqual(step(false, .enabled, atLogin: true), .leave)
+        XCTAssertEqual(step(false, .notRegistered), .leave)
+        // Which build added it is the computer's: a profile switched to doesn't bring back its own.
+        XCTAssertFalse(ProfileSettings.belongsToProfile(MenuBarSync.addedByKey))
+    }
 }

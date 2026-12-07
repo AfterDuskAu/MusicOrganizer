@@ -272,7 +272,7 @@ public enum ProfileSettings {
     /// app (window places, its own switches): those stay as they are.
     public static func belongsToProfile(_ key: String) -> Bool {
         if key == "profiles" || key == "libraryRoot" || key == "pendingShares"
-            || key == AppLook.key || key.hasPrefix("profileSettings.")
+            || key == AppLook.key || key == MenuBarSync.addedByKey || key.hasPrefix("profileSettings.")
         {
             return false
         }
