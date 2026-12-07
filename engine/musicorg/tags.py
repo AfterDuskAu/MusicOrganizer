@@ -604,6 +604,66 @@ def _stream_hash(path: Path, select: list[str]) -> str:
     return match.group(1)
 
 
+# ---- how high a file's sound really goes (the 256 swap, 2026-12-07) ---------------------
+# A file's bitrate says little about its sound: most of the owner's "320 kbps" MP3s came
+# from YouTube's 128 kbps by a converter site and stop at 16 kHz like it. What tells them
+# apart is where the sound stops. Measured on the owner's library on 2026-12-07: YouTube's
+# 128 kbps AAC stops by 16 kHz, an ordinary MP3 at 17-19, a 256 MP3 or YouTube's Opus at
+# 20, and a real 320 MP3 goes past 20. A band "has sound" when it's louder than SILENT_DB
+# and within BAND_SPREAD_DB of the 4-8 kHz band, over 30 s from 30 s in.
+_REFERENCE_BAND = (4000, 8000)
+_TOP_BANDS = tuple((k * 1000, k * 1000 + 1000) for k in range(8, 21))
+SILENT_DB = -85.0
+BAND_SPREAD_DB = 45.0
+_VOLUME = re.compile(r"Parsed_volumedetect_(\d+) @ [^\]]+\] mean_volume: (-?[\d.]+|-inf) dB")
+
+
+def sound_reaches_khz(path: PurePath | str) -> int | None:
+    """Where a song's sound really stops, in kHz: the top of the highest 1 kHz band with
+    sound in it (21 for one that goes past 20 kHz). None for a stretch too quiet to tell.
+    Read only: ffmpeg decodes 30 s and writes nothing."""
+    path = Path(path)
+    if not path.is_file():
+        raise NotFoundError(f"There's no file at {path}.")
+    length = probe(path).duration_s or 0.0
+    start = "30" if length >= 60 else "0"
+    bands = (_REFERENCE_BAND, *_TOP_BANDS)
+    split = f"asplit={len(bands)}" + "".join(f"[s{i}]" for i in range(len(bands)))
+    branches = ";".join(
+        f"[s{i}]firequalizer=gain='if(between(f,{lo},{hi}),0,-200)',volumedetect"
+        + ("[o]" if i == len(bands) - 1 else ",anullsink")
+        for i, (lo, hi) in enumerate(bands)
+    )
+    command = [
+        str(_tool("ffmpeg")), "-hide_banner", "-nostats", "-nostdin", "-ss", start, "-t", "30",
+        "-i", str(path), "-filter_complex", f"[0:a]{split};{branches}", "-map", "[o]",
+        "-f", "null", "-",
+    ]  # fmt: skip
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            stdin=subprocess.DEVNULL, timeout=FFMPEG_TIMEOUT_S, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AudioError(f"Couldn't measure the audio in {path.name}: {exc}") from exc
+    if result.returncode != 0:
+        detail = result.stderr.strip().splitlines()[-1:] or ["no details"]
+        raise AudioError(f"Couldn't measure the audio in {path.name}: {detail[0]}")
+    found = {int(n): level for n, level in _VOLUME.findall(result.stderr)}
+    levels = [found[n] for n in sorted(found)]
+    if len(levels) != len(bands) or levels[0] == "-inf":
+        return None
+    reference = float(levels[0])
+    if reference <= SILENT_DB:
+        return None
+    top = _TOP_BANDS[0][0] // 1000
+    for (_, hi), level in zip(_TOP_BANDS, levels[1:], strict=True):
+        loud = level != "-inf" and float(level) > SILENT_DB
+        if loud and float(level) >= reference - BAND_SPREAD_DB:
+            top = hi // 1000
+    return top
+
+
 @functools.cache
 def _tool(name: str) -> Path:
     return tools.require(name)

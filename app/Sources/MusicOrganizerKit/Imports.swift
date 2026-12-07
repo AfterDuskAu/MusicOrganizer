@@ -214,13 +214,57 @@ public struct AccountStatus: Decodable, Equatable, Sendable {
         }
     }
 
+    /// The music service's Premium sign-in (2026-12-07), for 256 kbps songs: it stays in
+    /// the browser the owner signed in with, and the engine keeps only which browser that
+    /// is and what its last check found. Nothing of the sign-in itself is ever here.
+    public struct MusicService: Decodable, Equatable, Sendable {
+        public struct Browser: Decodable, Equatable, Sendable, Identifiable {
+            public let id: String
+            public let name: String
+
+            public init(id: String, name: String) {
+                self.id = id
+                self.name = name
+            }
+        }
+
+        public let signedIn: Bool
+        /// Its id, one of `browsers`'.
+        public let browser: String?
+        /// What the last check found: Premium, or nil when it couldn't tell.
+        public let premium: Bool?
+        public let checkedAt: String?
+        /// The browsers it can be read from, in the order to offer them.
+        public let browsers: [Browser]
+
+        public init(
+            signedIn: Bool = false, browser: String? = nil, premium: Bool? = nil,
+            checkedAt: String? = nil, browsers: [Browser] = []
+        ) {
+            self.signedIn = signedIn
+            self.browser = browser
+            self.premium = premium
+            self.checkedAt = checkedAt
+            self.browsers = browsers
+        }
+
+        /// What the browser it's read from is called.
+        public var browserName: String? {
+            guard let browser else { return nil }
+            return browsers.first { $0.id == browser }?.name ?? browser.capitalized
+        }
+    }
+
     public let spotify: Spotify
     /// Nil from an engine older than Last.fm.
     public let lastfm: Lastfm?
+    /// The engine's word is "youtube"; never shown. Nil from an engine older than it.
+    public let youtube: MusicService?
 
-    public init(spotify: Spotify = Spotify(), lastfm: Lastfm? = nil) {
+    public init(spotify: Spotify = Spotify(), lastfm: Lastfm? = nil, youtube: MusicService? = nil) {
         self.spotify = spotify
         self.lastfm = lastfm
+        self.youtube = youtube
     }
 }
 

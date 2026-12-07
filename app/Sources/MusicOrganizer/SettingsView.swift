@@ -853,21 +853,10 @@ private struct DownloadSettings: View {
                 SideNote(
                     "On: Download Video always saves the video at its sharpest (up to 1080p), "
                         + "whatever size is playing. Off: it saves the size that's showing. "
-                        + "Songs come in one quality for now, 128 kbps; when 256 kbps arrives "
-                        + "with the service's sign-in, this will take it too. How videos play is "
-                        + "set under Play Options.")
+                        + "Songs come at the quality chosen under Song Quality. How videos play "
+                        + "is set under Play Options.")
             }
-            Section {
-                Picker("Download quality", selection: .constant(128)) {
-                    Text("128 kbps").tag(128)
-                    Text("256 kbps (coming)").tag(256)
-                }
-                .pickerStyle(.radioGroup)
-                .disabled(true)
-                SideNote(
-                    "Standard is 128 kbps AAC. A Premium account offers 256. Signing in to your "
-                        + "YouTube account will turn this on; that isn't built yet.")
-            }
+            SongQualitySection()
             Section {
                 if let settings {
                     Stepper(
@@ -1187,10 +1176,14 @@ private struct AccountSettings: View {
 
     var body: some View {
         Section("Accounts for \(model.profiles.current.name)") {
-            account("Music Service", symbol: "play.rectangle", state: comingWords) {
+            account(
+                "Music Service", symbol: "play.rectangle",
+                state: SongQuality.state(model.accounts?.youtube)
+            ) {
                 SideNote(
-                    "For private playlists and Liked Music, age-restricted songs, and, with the service "
-                        + "Premium, 256 kbps downloads. Not built yet.")
+                    "With the service's Premium, songs at 256 kbps: sign in under Downloads → "
+                        + "Song Quality. Private playlists, Liked Music and age-restricted songs "
+                        + "aren't built yet.")
             }
             account("Spotify", symbol: "music.note.list", state: spotifyState) { spotify }
             account("Apple Music", symbol: "applelogo", state: comingWords) {

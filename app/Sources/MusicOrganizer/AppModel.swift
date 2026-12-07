@@ -5642,6 +5642,13 @@ final class AppModel {
 
     // MARK: settings
 
+    /// The engine's connection, for a part of Settings in a file of its own that keeps
+    /// its own state (Song Quality, `SongQualitySection`, 2026-12-07) and hands back the
+    /// engine's answers that every page shows.
+    var engineConnection: RPCConnection? { engine?.connection }
+    func settingsChanged(_ settings: EngineSettings) { engineSettings = settings }
+    func accountsChanged(_ status: AccountStatus) { accounts = status }
+
     func loadSettings() {
         guard let connection = engine?.connection else { return }
         Task {

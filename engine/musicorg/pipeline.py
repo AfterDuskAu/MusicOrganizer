@@ -88,12 +88,13 @@ from musicorg import (
     videolyrics,
     youtube,
 )
-from musicorg.config import Config, media_folders
+from musicorg.config import Config, media_folders, song_quality, youtube_sign_in
 from musicorg.errors import (
     AudioError,
     MusicOrgError,
     NotFoundError,
     PlanOutOfDateError,
+    SignInError,
     UndoError,
     UserError,
     YouTubeBlockedError,
@@ -975,6 +976,7 @@ class GateResult:
     verdict: str  # fingerprint.VERDICTS
     ber: float | None
     why: str
+    offset_s: float = 0.0  # how much later the shared sound starts in the rip
 
     @property
     def reason(self) -> str:
@@ -1006,8 +1008,9 @@ def replace_job(ctx: JobContext) -> Outcome:
         if existing is not None and not payload.get("stage_only"):
             return _link_to_existing(ctx, index, live, video_id, existing)
 
-        path, info = ctx.download(video_id)
-        problem = _check_download(path, info, candidate)
+        premium = _song_premium()
+        path, info = ctx.download(video_id, premium=premium)
+        problem = _check_download(path, info, candidate, premium=premium is not None)
         if problem is not None:
             reason, message = problem
             for op in live:
@@ -1124,15 +1127,28 @@ def _link_to_existing(
     return Outcome.done(f"Linked {len(passed)} rip(s) to {existing.name}, already in the library.")
 
 
+def _song_premium() -> youtube.Premium | None:
+    """The owner's YouTube Music Premium sign-in, when new songs are to come at 256 kbps
+    (Settings → Downloads, 2026-12-07). None for 128, or with no sign-in: a song then
+    comes at 128 as it always did."""
+    if song_quality() != "256":
+        return None
+    sign_in = youtube_sign_in()
+    return youtube.Premium(str(sign_in["browser"])) if sign_in else None
+
+
 def _check_download(
-    path: Path, info: dict[str, Any], candidate: Candidate
+    path: Path, info: dict[str, Any], candidate: Candidate, *, premium: bool = False
 ) -> tuple[str, str] | None:
-    """Is this the audio we asked for? (review reason, message), or None if it is."""
+    """Is this the audio we asked for? (review reason, message), or None if it is.
+    `premium`: asked for at 256 kbps, so format 141 is as good as 140 (2026-12-07)."""
     delivered = str(info.get("format_id") or "")
-    if delivered != youtube.DOWNLOAD_FORMAT:
+    allowed = youtube.SONG_FORMATS if premium else (youtube.DOWNLOAD_FORMAT,)
+    if delivered not in allowed:
         return (
             "format_140_unavailable",
-            f"YouTube delivered format {delivered or 'unknown'}, not 140; nothing is kept.",
+            f"YouTube delivered format {delivered or 'unknown'}, not "
+            f"{' or '.join(allowed)}; nothing is kept.",
         )
     probe = tags.probe(path)  # AudioError: the queue retries
     if (probe.codec or "").lower() != "aac":
@@ -1161,7 +1177,7 @@ def _gate(
     except (AudioError, NotFoundError) as exc:
         return GateResult("uncertain", None, f"The rip couldn't be fingerprinted: {exc.message}")
     result = fingerprint.compare_items(rip_fp.items, other.items, limits)
-    return GateResult(result.verdict, round(result.ber, 4), result.why)
+    return GateResult(result.verdict, round(result.ber, 4), result.why, result.offset_s)
 
 
 def _record_gate(
@@ -2402,11 +2418,12 @@ def download_job(ctx: JobContext) -> Outcome:
             if have:  # it arrived another way meanwhile: the playlist still gets it
                 _join_playlist(ctx.lib, op, have[0].get("musicorg_id"))
             return Outcome.done("Already in the library.")
-        path, info = ctx.download(video_id)
         from_soundcloud = youtube.is_soundcloud(video_id)
+        premium = None if from_soundcloud else _song_premium()
+        path, info = ctx.download(video_id, premium=premium)
         problem = (
             _check_soundcloud(path, candidate) if from_soundcloud
-            else _check_download(path, info, candidate)
+            else _check_download(path, info, candidate, premium=premium is not None)
         )  # fmt: skip
         if problem is not None:
             return Outcome.needs_review(*problem)
@@ -3397,7 +3414,7 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
     return result
 
 
-LINKING_ACTIONS = frozenset({"replace", "duplicate", "adopt_duplicate"})
+LINKING_ACTIONS = frozenset({"replace", "duplicate", "adopt_duplicate", "swap"})
 
 
 def _say_which_tags_come_back(lib: Library, result: fileops.UndoResult) -> None:
@@ -3737,6 +3754,263 @@ def _year(value: str | None) -> int | None:
     return None
 
 
+# ---- the 256 swap (the owner, 2026-12-07) -----------------------------------------------
+# "Build the 256 swap, including in settings, 128,256 download preference and a Swap 128
+# to 256 conversion in settings, which does what we are discussing automatically. incase
+# someone gets a youtube premium account after downloading many 128 kbps songs." And of
+# the owner's own MP3s: "keep only the 39, and redo the rest."
+
+# An MP3 above 256 kbps (a 256 kbps one reads 256-260) whose sound goes past 20 kHz was
+# made from a real high-quality source, not converted up from YouTube: it's kept. On the
+# owner's library on 7 Dec that was 39 of their 165 MP3s above 256 (the rest stop at 13-20
+# kHz). An AAC file of 256 kbps is what Premium gives, so it's swapped for the official
+# track's; a lossless file is always kept.
+SWAP_KEEP_ABOVE_KBPS = 260
+SWAP_KEEP_PAST_KHZ = 20
+SWAP_MIN_KBPS = 192  # a format-141 download below this isn't the 256 kbps asked for
+SWAP_SHIFT_FROM_S = 0.25  # timed lyrics move when the new sound starts this much apart
+# Each copy's match after the swap: the owner's audio with official details becomes the
+# official track itself, fingerprint-checked.
+SWAP_MATCH = {"auto_details": "auto_exact", "user_details": "user_confirmed"}
+
+
+def plan_swap(lib: Library, index: Index) -> fileops.Plan:
+    """A plan (dry run) to download every song with a YouTube Music track again at 256
+    kbps (format 141) with the owner's Premium sign-in, each put in its song's place.
+
+    Which songs: every song in the library (not a video) whose MUSICORG_SOURCE_ID is a
+    YouTube video: the owner's downloads, and their own copies whose track was found.
+    Left out, and counted: a download at 256 already (`already`), a copy waiting for the
+    owner's review (`unconfirmed`: it isn't known yet which song it is), and a song with
+    no YouTube Music track (`no_track`: a copy never found, or a SoundCloud track).
+
+    Each job (`swap_job`) checks its song first and keeps it with nothing downloaded when
+    it's better than 256 kbps AAC (`_better_than_256`). Then the download, its check, and
+    the fingerprint gate against the song as it is: `match` only (rule 7), so a copy of
+    another cut stays. The song's own tags, cover, lyrics and MUSICORG_ID go onto the
+    new file, so its favourites, plays, listening time and playlists stay with it, and
+    the old file goes to `_Replaced/` (rule 4). An MP3 becomes an M4A of the same name. A
+    copy of a rip leaves its rip linked to the new file, as a replaced rip is. Undo puts
+    every song back as it was."""
+    if youtube_sign_in() is None:
+        raise UserError(
+            "Sign in to YouTube Music Premium first: Settings → Downloads → YouTube Music "
+            "Premium. The swap downloads your songs again at 256 kbps, which only Premium "
+            "gives."
+        )
+    rips = _items_by_rip(lib, index, states=("adopted",))
+    ops: list[fileops.PlanOp] = []
+    left = {"already": 0, "unconfirmed": 0, "no_track": 0}
+    for track, path in sorted(_library_files(lib, index), key=lambda found: found[1]):
+        if naming.is_video_path(str(track["rel_path"])):
+            continue
+        video_id = track.get("source_id")
+        if not isinstance(video_id, str) or youtube.VIDEO_ID.fullmatch(video_id) is None:
+            left["no_track"] += 1
+            continue
+        if track.get("match") == UNCONFIRMED:
+            left["unconfirmed"] += 1
+            continue
+        if track.get("source") in tags.DOWNLOAD_SOURCES:
+            if tags.read_tags(path).source_format == youtube.PREMIUM_FORMAT:
+                left["already"] += 1
+                continue
+        rip = track.get("origin_path") if track.get("source") == "rip_copy" else None
+        item = rips.get(state.normalise_path(Path(rip))) if rip else None
+        ops.append(
+            fileops.PlanOp(
+                action="swap",
+                item_id=str(item["id"]) if item else None,
+                item_state=str(item["state"]) if item else None,
+                source=fileops.FileCheck.of(lib, path),
+                params={
+                    "musicorg_id": track["musicorg_id"],
+                    "video_id": video_id,
+                    "title": track.get("title") or path.stem,
+                    "artist": track.get("artist"),
+                    **({"rip": str(rip)} if item else {}),
+                },
+            )
+        )
+    cap = max(Config.load().throttle()["daily_cap"], 1)
+    summary = {
+        "operations": len(ops), "downloads": len(ops),
+        "est_minutes": math.ceil(len(ops) * 1.5), "days": math.ceil(len(ops) / cap),
+        "disk_mb": math.ceil(len(ops) * 8), "low_confidence_adopts": 0,
+        # MP3s above 256 kbps, each measured first and kept if it's really full quality
+        "to_check": sum(1 for op in ops if _may_be_kept(op)), **left,
+    }  # fmt: skip
+    plan = fileops.new_plan("swap", ops, summary)
+    fileops.save_plan(lib, plan)
+    return plan
+
+
+def _may_be_kept(op: fileops.PlanOp) -> bool:
+    """An operation whose song the job will measure before downloading: not an AAC."""
+    assert op.source is not None
+    return PurePosixPath(op.source.path).suffix.lower() != ".m4a"
+
+
+def swap_job(ctx: JobContext) -> Outcome:
+    (op,) = _ops(ctx.payload)
+    video_id = str(op.params["video_id"])
+    musicorg_id = str(op.params["musicorg_id"])
+    with open_index(ctx.lib.paths, write=True) as index:
+        path = _same_file(ctx.lib, op)
+        old = path
+        if path is None:
+            # The engine stopped after the song went to _Replaced/ and before the new
+            # file was in: the queue runs the job again, and it carries on from there.
+            old = _swapped_out_by_this_batch(ctx, op)
+            if old is None:
+                return Outcome.needs_review(
+                    FILE_CHANGED, "The song has moved or changed since the plan."
+                )
+        current = tags.read_tags(old)
+        if current.source_format == youtube.PREMIUM_FORMAT:
+            return Outcome.done(f"{old.name} is at 256 kbps already.")
+        if path is not None:
+            better = _better_than_256(path)
+            if better is not None:
+                return Outcome.done(f"{path.name} is kept: {better}.")
+        sign_in = youtube_sign_in()
+        if sign_in is None:
+            raise SignInError(
+                "The swap needs your YouTube Music Premium sign-in, and this profile has "
+                "none now. Sign in again in Settings → Downloads, then resume."
+            )
+        new, info = ctx.download(video_id, premium=youtube.Premium(str(sign_in["browser"]), True))
+        problem = _check_swap(new, info, old, current)
+        if problem is not None:
+            return Outcome.needs_review(*problem)
+        gate = _gate(old, fingerprint.fingerprint(new), Config.load().fingerprint(), index)
+        if gate.verdict != "match":
+            return Outcome.needs_review(
+                gate.reason, f"The 256 kbps track isn't the same recording as yours "
+                f"({gate.why}), so yours stays as it is."
+            )  # fmt: skip
+        probe = tags.probe(new)
+        before_s = tags.probe(old).duration_s
+        fileops.write_tags(ctx.batch, new, _swap_tags(current, video_id, info, probe))
+        assert op.source is not None
+        planned = ctx.lib.root / Path(*PurePosixPath(op.source.path).parts)
+        if path is not None:
+            fileops.supersede(ctx.batch, path)
+        final = fileops.commit(ctx.batch, new, _music_rel(ctx.lib, planned.with_suffix(new.suffix)))
+        lrc = planned.with_suffix(".lrc")
+        if final.with_suffix(".lrc") != lrc and lrc.is_file():
+            fileops.move(ctx.batch, lrc, _music_rel(ctx.lib, final.with_suffix(".lrc")))
+        moved = _lyrics_follow(ctx, final, before_s, probe.duration_s, gate.offset_s)
+        written = tags.read_tags(final)
+        index.remove_library_tracks([op.source.path])
+        index.put_library_tracks([_track_row(ctx.lib, final, written, probe.duration_s)])
+        if op.item_id is not None and op.params.get("rip"):
+            _mark_replaced(ctx.lib, index, [op], musicorg_id)
+    kbps = probe.bitrate_kbps
+    return Outcome.done(f"{final.name}: now {kbps or 256} kbps, from YouTube Music{moved}.")
+
+
+def _lyrics_follow(
+    ctx: JobContext, final: Path, before_s: float | None, after_s: float | None, offset_s: float
+) -> str:
+    """The song's timed lyrics after a swap. Those of an old file that was another cut
+    than the track (its length apart by more than lyrics' own tolerance: the lyrics job
+    lined them up with that file by sound) move by as much as the new file's sound
+    starts sooner or later. Any other song's are the track's own timing, which is the
+    new file's, and stay as they are."""
+    lrc = final.with_suffix(".lrc")
+    if abs(offset_s) < SWAP_SHIFT_FROM_S or before_s is None or after_s is None:
+        return ""
+    if abs(before_s - after_s) <= lyrics.DURATION_TOLERANCE_S or not lrc.is_file():
+        return ""
+    text = lrc.read_text(encoding="utf-8", errors="replace")
+    moved = lyrics.shifted(text, offset_s)
+    if moved is None or moved == text:
+        return ""
+    fileops.write_sidecar(ctx.batch, final, ".lrc", moved.encode("utf-8"))
+    return f"; its timed lyrics moved {abs(offset_s):.1f} s {'sooner' if offset_s > 0 else 'later'}"
+
+
+def _better_than_256(path: Path) -> str | None:
+    """Why the song is kept as it is, or None to swap it: a lossless file, or an MP3
+    above 256 kbps whose sound goes past 20 kHz (`tags.sound_reaches_khz`)."""
+    probe = tags.probe(path)
+    codec = (probe.codec or "").lower()
+    if codec in LOSSLESS:
+        return "it's lossless, better than 256 kbps"
+    if codec != "mp3" or (probe.bitrate_kbps or 0) <= SWAP_KEEP_ABOVE_KBPS:
+        return None
+    reaches = tags.sound_reaches_khz(path)
+    if reaches is not None and reaches > SWAP_KEEP_PAST_KHZ:
+        return (
+            f"a real {probe.bitrate_kbps} kbps MP3 (its sound goes past {SWAP_KEEP_PAST_KHZ} "
+            "kHz), better than 256 kbps"
+        )
+    return None
+
+
+def _check_swap(
+    new: Path, info: dict[str, Any], old: Path, current: tags.TrackTags
+) -> tuple[str, str] | None:
+    """Is the download 256 kbps AAC, and (for a download of the same track) its length?"""
+    delivered = str(info.get("format_id") or "")
+    probe = tags.probe(new)
+    if delivered != youtube.PREMIUM_FORMAT or (probe.codec or "").lower() != "aac":
+        return ("format_256_unavailable",
+                f"YouTube delivered format {delivered or 'unknown'} "
+                f"({probe.codec or 'unknown'}), not 141; nothing is kept.")  # fmt: skip
+    if probe.bitrate_kbps is not None and probe.bitrate_kbps < SWAP_MIN_KBPS:
+        return ("format_256_unavailable",
+                f"The download is only {probe.bitrate_kbps} kbps; nothing is kept.")  # fmt: skip
+    if current.source in tags.DOWNLOAD_SOURCES:
+        before = tags.probe(old).duration_s
+        if before is not None and probe.duration_s is not None:
+            if abs(before - probe.duration_s) > DURATION_TOLERANCE_S:
+                return ("duration_mismatch",
+                        f"The download is {probe.duration_s:.0f} s long; the song is "
+                        f"{before:.0f} s.")  # fmt: skip
+    return None
+
+
+def _swap_tags(
+    current: tags.TrackTags, video_id: str, info: dict[str, Any], probe: tags.Probe
+) -> tags.TrackTags:
+    """The new file's tags: every one the song has, its MUSICORG_ID, names, cover and
+    lyrics included, and where the sound now comes from."""
+    was_download = current.source in tags.DOWNLOAD_SOURCES
+    match = current.match if isinstance(current.match, str) else None
+    if not was_download:
+        match = SWAP_MATCH.get(str(match), match) if match else "auto_exact"
+    return replace(
+        current,
+        schema=tags.SCHEMA_VERSION,
+        source="youtube_music",
+        source_id=video_id,
+        source_format=str(info["format_id"]),
+        source_bitrate=probe.bitrate_kbps,
+        acquired=_now(),
+        match=match,
+        only_copy=None,
+        warnings=[],
+    )
+
+
+def _swapped_out_by_this_batch(ctx: JobContext, op: fileops.PlanOp) -> Path | None:
+    """Where this job's batch put the song in `_Replaced/`, if it did and the new file
+    isn't in yet. None otherwise."""
+    assert op.source is not None
+    record = fileops.read_journal(ctx.lib).get(ctx.batch.batch_id)
+    for done in reversed(record.ops if record else []):
+        if done.op != "supersede" or done.status != "done" or not done.result_path:
+            continue
+        if done.intent.get("src") != op.source.path:
+            continue
+        aside = ctx.lib.root / Path(*PurePosixPath(done.result_path).parts)
+        if aside.is_file() and tags.read_tags(aside).musicorg_id == op.params["musicorg_id"]:
+            return aside
+    return None
+
+
 def _now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -3846,4 +4120,5 @@ queue.register("tidy", tidy_job, network=False)
 queue.register("download", download_job, network=True)
 queue.register("edit", edit_job, network=False)
 queue.register("remove", remove_job, network=False)
+queue.register("swap", swap_job, network=True)
 queue.register("share", share_job, network=False)

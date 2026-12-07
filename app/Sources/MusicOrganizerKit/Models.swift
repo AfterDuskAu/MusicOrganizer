@@ -365,6 +365,10 @@ public struct EngineSettings: Decodable, Equatable, Sendable {
     /// How fast a torrent sends on what it has fetched: "max", "5", "3", "1" (megabytes
     /// a second) or "none". Nil from an engine that doesn't say.
     public let torrentUpload: String?
+    /// The quality new songs are downloaded at: "128", or "256" with the music service's
+    /// Premium sign-in (2026-12-07), and the choices. Nil from an engine that doesn't say.
+    public let songQuality: String?
+    public let songQualities: [String]?
 
     /// The choices, in Settings' order, with what each is called there.
     public static let torrentUploads: [(value: String, name: String)] = [
@@ -403,6 +407,14 @@ public struct PlanAnswer: Decodable, Sendable {
         /// For a playlist copied in from another profile: how many of its songs this
         /// library already had, so weren't copied again.
         public let alreadyHere: Int?
+        /// For the 256 swap (2026-12-07): the songs that may be kept as they are (the
+        /// owner's own files: a real high-quality one is), and those left out: at 256
+        /// already, a copy whose match isn't confirmed, a song with no track to swap to.
+        public let toCheck: Int?
+        public let already: Int?
+        public let unconfirmed: Int?
+        public let noTrack: Int?
+        public let diskMb: Int?
     }
     public let planId: String
     public let summary: Summary

@@ -3720,3 +3720,54 @@ quest episode").
 Checked: `swift build`, `swift test` (418); the unseen copy through Settings → Sync and a held
 loading screen (a click and keys under it play nothing; after it, the same click opens the card).
 **Not yet on the owner's app**: that needs a rebuild.
+
+2026-12-07. **Songs at 256 kbps with YouTube Music Premium, and the 256 swap** (the owner: "keep
+only the 39, and redo the rest ... Build the 256 swap, including in settings, 128,256 download
+preference and a Swap 128 to 256 conversion in settings ... incase someone gets a youtube premium
+account after downloading many 128 kbps songs").
+
+- **The sign-in stays in the owner's browser.** In Settings → Downloads → Song Quality the owner
+  picks the browser signed in to YouTube Music with Premium; the engine looks at one of the
+  library's songs with it (`account.connect`, service `youtube`: `youtube.premium_check`, through
+  the limiter, downloading nothing) and keeps only which browser it is (`accounts.json`, each
+  profile's own). At each download yt-dlp reads that browser's sign-in (`cookiesfrombrowser`); it's
+  never given a cookie file, so it writes none. It copies Chrome's and Firefox's cookie databases
+  into a temporary folder of the system's while it reads them (rule 3 says so now); Safari's is only
+  read, and needs Full Disk Access for Bear Media. A sign-in window inside Bear Media wasn't built:
+  Google turns away sign-ins in a browser inside an app (and the rule is that nothing pretends to be
+  a browser), and the app would have had to keep a copy of the login, which YouTube keeps changing.
+- **128 or 256** (`settings.set`'s `song_quality`, the computer's, 128 as standard): at 256 with a
+  sign-in, a new song asks for 141, else 140, at its YouTube Music address, and either is accepted.
+  SoundCloud is as before.
+- **The swap** (plan kind `swap`): every song with a YouTube Music track, but not a video, a copy
+  whose match is unconfirmed, or one already 141. Each is downloaded again as 141 and nothing else,
+  checked (AAC, format 141, at least 192 kbps, a download's own length), put through the
+  fingerprint gate against the song (anything but `match` stays as it is, with the reason, for
+  review), given every tag the song had (its MUSICORG_ID, so its hearts, plays and playlists), and
+  committed in its place, the old file to `_Replaced/`. A rip stays linked to its song, and undo
+  puts everything back. Before anything is downloaded, a lossless file, and an MP3 above 260 kbps
+  whose sound reaches past 20 kHz (`tags.sound_reaches_khz`: ffmpeg's level in each band from 8 to
+  21 kHz against the 4–8 kHz band, over 30 s), is kept as it is. Run read-only over the owner's
+  1,425 MP3s, it keeps the same 39 as the morning's measurement, no more and no fewer.
+- **Timed lyrics follow the sound** (`lyrics.shifted`): a song whose old file was another cut than
+  its track had its timed lyrics lined up with that file, and when the gate finds the track's sound
+  a quarter of a second or more apart from it, they're moved by that much (`GateResult.offset_s`).
+  Any other song's are the track's own timing already, and stay.
+- **A sign-in that stops working pauses the queue** (`SignInError`; `queue.status` says why and
+  resume clears it), and the song waits. A song not offered at 256 goes to review
+  (`format_256_unavailable`) and stays as it is.
+- `queue.tally` says how the newest swap stands, since a swap isn't in Downloads.
+- App: Settings → Downloads → Song Quality (`SongQualitySection`; its words are `SongQuality` in the
+  Kit): 128 or 256, the browser (Use This Browser, Check Again, Forget), and Swap Songs to 256
+  kbps…, which says what the plan will do before anything starts, then how far it's got. The
+  Accounts row says whether Premium is signed in. The layout is mine until the owner draws it.
+
+Deviation: whether YouTube saw Premium is learned by wrapping yt-dlp's private
+`_is_premium_subscriber` (checked against 2026.09.27); if a later yt-dlp drops it, the check goes
+by whether 141 was offered. **Never tried against a real Premium account**: yt-dlp is a stand-in in
+every test. First on the owner's: Use This Browser, then a swap of a few songs. A list of every
+song before the swap was left on the owner's Desktop (outside the repository).
+
+Tests: `test_swap.py` (the download, the sign-in, the plan, the swap and its undo, the keep rule,
+the gate, lyrics moved, the pause, the tally, over RPC); the old download stand-ins take `premium`;
+Kit: `SongQualityTests`.

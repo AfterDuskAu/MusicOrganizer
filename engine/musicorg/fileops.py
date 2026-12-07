@@ -108,7 +108,7 @@ ENGINE = (naming.ENGINE_DIR,)
 
 # docs/ENGINE_API.md → Enums.
 PLAN_KINDS = frozenset(
-    {"replace", "adopt", "lyrics", "artwork", "tidy", "download", "edit", "remove", "share"}
+    {"replace", "adopt", "lyrics", "artwork", "tidy", "download", "edit", "remove", "share", "swap"}
 )
 # `import`: a profile's export brought in (2026-10-12, `transfer`), songs by `copy_in`.
 BATCH_KINDS = PLAN_KINDS | {"undo", "demo", "import"}

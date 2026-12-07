@@ -38,6 +38,7 @@ import signal
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -84,6 +85,7 @@ from musicorg import (
 )
 from musicorg.config import (
     MAX_DAILY_CAP,
+    SONG_QUALITIES,
     THROTTLE_DEFAULTS,
     TORRENT_UPLOADS,
     Config,
@@ -91,10 +93,14 @@ from musicorg.config import (
     default_media_folders,
     is_profile_id,
     media_folders,
+    save_account,
     save_daily_cap,
     save_media_folder,
+    save_song_quality,
     save_torrent_upload,
+    song_quality,
     torrent_upload,
+    youtube_sign_in,
 )
 from musicorg.errors import (
     LibraryLockedError,
@@ -174,6 +180,24 @@ def _settings(config: Config) -> dict[str, Any]:
         "videos_folder": str(media_folders()["media"]),
         "movies_folder_default": str(default_media_folders()["movies"]),
         "videos_folder_default": str(default_media_folders()["media"]),
+        # The quality new songs come at (2026-12-07): "128", or "256" with a YouTube Music
+        # Premium sign-in (`account.connect` service youtube).
+        "song_quality": song_quality(),
+        "song_qualities": list(SONG_QUALITIES),
+    }
+
+
+def _youtube_account() -> dict[str, Any]:
+    """This profile's YouTube Music Premium sign-in, for `account.status` (2026-12-07):
+    the browser it's read from and what the last check found. Nothing of the sign-in
+    itself is kept, so there's nothing more to give."""
+    found = youtube_sign_in() or {}
+    return {
+        "signed_in": bool(found),
+        "browser": found.get("browser"),
+        "premium": found.get("premium") if isinstance(found.get("premium"), bool) else None,
+        "checked_at": found.get("checked_at"),
+        "browsers": [{"id": b, "name": youtube.browser_name(b)} for b in youtube.PREMIUM_BROWSERS],
     }
 
 
@@ -415,6 +439,7 @@ class Server:
             "artist.songs": self.artist_songs,
             "artist.album": self.artist_album,
             "queue.jobs": self.queue_jobs,
+            "queue.tally": self.queue_tally,
             "queue.downloads": self.queue_downloads,
             "queue.dismiss": self.queue_dismiss,
             "settings.get": self.settings_get,
@@ -994,11 +1019,13 @@ class Server:
                     lib, index, Path(need(options, "source_root", str)),
                     need(options, "paths", list), playlist_id=want(options, "playlist_id", str),
                 )  # fmt: skip
+            elif kind == "swap":
+                plan = pipeline.plan_swap(lib, index)
             else:
                 raise RpcError(
                     INVALID_PARAMS,
                     "kind should be replace, adopt, lyrics, artwork, tidy, download, edit, "
-                    "remove or share.",
+                    "remove, share or swap.",
                 )
         summary = dict(plan.summary)
         for key in ("operations", "downloads", "est_minutes", "low_confidence_adopts"):
@@ -1060,6 +1087,9 @@ class Server:
         cap = want(params, "daily_cap", int)
         if cap is not None:
             save_daily_cap(cap)  # config.py does its own writing (rule 3)
+        quality = want(params, "song_quality", str)
+        if quality is not None:
+            save_song_quality(quality)
         upload = want(params, "torrent_upload", str)
         if upload is not None:
             save_torrent_upload(upload)
@@ -1979,6 +2009,19 @@ class Server:
                           "reason": job["reason"], "message": job["last_error"]}
                          for job in jobs]}  # fmt: skip
 
+    def queue_tally(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How the newest batch of one kind of job stands, by each state's count: for a
+        batch that runs for days and isn't in Downloads (the 256 swap, 2026-12-07,
+        whose line in Settings says how far it's got). No batch: a `batch_id` of null."""
+        kind = need(params, "kind", str)
+        with open_queue(self._library().paths, write=False) as store:
+            jobs = store.jobs(kind=kind)
+        if not jobs:
+            return {"batch_id": None, "total": 0, "states": {}}
+        newest = max(jobs, key=lambda job: job["id"])["batch_id"]
+        states = Counter(job["state"] for job in jobs if job["batch_id"] == newest)
+        return {"batch_id": newest, "total": sum(states.values()), "states": dict(states)}
+
     def queue_downloads(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"downloads": queue.downloads(self._library().paths)}
 
@@ -2093,15 +2136,55 @@ class Server:
     # -- methods: sign-ins (for reading playlists) --
 
     def account_status(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"spotify": spotify.status(), "lastfm": lastfm.status()}
+        return {
+            "spotify": spotify.status(),
+            "lastfm": lastfm.status(),
+            "youtube": _youtube_account(),
+        }
 
     def account_connect(self, params: dict[str, Any]) -> dict[str, Any]:
         """Save the owner's Last.fm username and API key, once Last.fm has answered for
         them. There's no password and no sign-in page: Last.fm answers about any public
-        profile, but only to an app with a key."""
-        if need(params, "service", str) != "lastfm":
-            raise RpcError(INVALID_PARAMS, "service should be lastfm.")
+        profile, but only to an app with a key.
+
+        Or (service `youtube`, 2026-12-07) the browser the owner's YouTube Music Premium
+        sign-in is read from, once a song of the library has been looked at with it at 256
+        kbps: only the browser's name is kept."""
+        service = need(params, "service", str)
+        if service == "youtube":
+            return self._connect_youtube(need(params, "browser", str))
+        if service != "lastfm":
+            raise RpcError(INVALID_PARAMS, "service should be lastfm or youtube.")
         lastfm.connect(need(params, "user", str), want(params, "api_key", str))
+        return self.account_status({})
+
+    def _connect_youtube(self, browser: str) -> dict[str, Any]:
+        with self._index() as index:
+            songs = [
+                str(t["source_id"])
+                for t in index.library_tracks()
+                if isinstance(t.get("source_id"), str)
+                and youtube.VIDEO_ID.fullmatch(t["source_id"])
+                and not naming.is_video_path(str(t["rel_path"]))
+            ]
+        if not songs:
+            raise RpcError(
+                USER_ERROR,
+                "The check looks at one of your songs from YouTube Music, and this library "
+                "has none yet. Download a song first, then check again.",
+            )
+        found = youtube.premium_check(browser, songs[0])
+        name = youtube.browser_name(browser)
+        premium = found["premium"] if found["premium"] is not None else found["offers_256"]
+        if not premium:
+            raise RpcError(
+                USER_ERROR,
+                f"{name} is signed in to YouTube, but YouTube didn't see YouTube Music "
+                f"Premium on that account, so songs can't come at 256 kbps. Sign in to "
+                f"music.youtube.com in {name} with the Premium account and check again.",
+            )
+        checked = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        save_account("youtube", {"browser": browser, "premium": True, "checked_at": checked})
         return self.account_status({})
 
     def account_sign_in(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -2124,8 +2207,10 @@ class Server:
             spotify.sign_out()
         elif service == "lastfm":
             lastfm.forget()
+        elif service == "youtube":
+            save_account("youtube", None)  # only the browser's name was kept
         else:
-            raise RpcError(INVALID_PARAMS, "service should be spotify or lastfm.")
+            raise RpcError(INVALID_PARAMS, "service should be spotify, lastfm or youtube.")
         return self.account_status({})
 
     def import_find(self, params: dict[str, Any]) -> dict[str, Any]:

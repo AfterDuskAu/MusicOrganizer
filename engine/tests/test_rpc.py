@@ -762,6 +762,7 @@ def test_settings(opened: rpc.Server) -> None:
         "torrent_upload": "max",
         "movies_folder_default": usual["movies_folder"],
         "videos_folder_default": usual["videos_folder"],
+        "song_quality": "128", "song_qualities": ["128", "256"],
     }  # fmt: skip
     assert result(opened, "settings.set", daily_cap=120)["daily_cap"] == 120
     assert result(opened, "settings.get")["daily_cap"] == 120

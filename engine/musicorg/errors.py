@@ -114,8 +114,21 @@ class DownloadError(UserError):
 
 
 class FormatUnavailableError(DownloadError):
-    """YouTube didn't offer format 140 (AAC in M4A) for this video. There's no fallback to
-    another format (CLAUDE.md rule 6)."""
+    """YouTube didn't offer format 140 (AAC in M4A) for this video, or format 141 (256 kbps
+    AAC) for the 256 swap. There's no fallback to another format (CLAUDE.md rule 6).
+    `reason` is the review reason the job ends with: `format_140_unavailable`, or
+    `format_256_unavailable` for the swap (2026-12-07)."""
+
+    def __init__(self, message: str, *, reason: str = "format_140_unavailable") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class SignInError(UserError):
+    """The YouTube Music Premium sign-in the 256 swap needs couldn't be used (2026-12-07):
+    the browser it's read from had no YouTube sign-in, its cookies couldn't be read, or
+    YouTube didn't see Premium on it. It's the whole queue's problem, not one song's, so
+    the queue pauses until the owner puts it right and resumes."""
 
 
 class VideoUnavailableError(DownloadError):

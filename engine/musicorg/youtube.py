@@ -66,6 +66,7 @@ from musicorg.errors import (
     DownloadError,
     FormatUnavailableError,
     ReplayMissError,
+    SignInError,
     ToolMissingError,
     VideoUnavailableError,
     YouTubeError,
@@ -1096,6 +1097,45 @@ ORIGINAL_SOUND = f"{DOWNLOAD_FORMAT}/bestaudio[format_id^={DOWNLOAD_FORMAT}-][fo
 _ONE_LANGUAGE_OF_140 = re.compile(rf"{DOWNLOAD_FORMAT}-\d+")
 
 
+# 256 kbps (the owner, 2026-12-07: "Build the 256 swap, including in settings, 128,256
+# download preference"): format 141 is AAC in M4A at about 256 kbps, the library's own
+# format at twice the rate. YouTube gives it only to a YouTube Music Premium account, and
+# only for a song asked for at its YouTube Music address (yt-dlp 2026.09.27's own test
+# notes). Never Opus (774), which would be a second format in the library; never a
+# conversion. Rule 6 with the owner's word: 141 or 140 as delivered, nothing else.
+PREMIUM_FORMAT = "141"
+SONG_FORMATS = (DOWNLOAD_FORMAT, PREMIUM_FORMAT)
+# The browsers on a Mac whose YouTube sign-in yt-dlp can read (`cookiesfrombrowser`,
+# yt-dlp 2026.09.27's SUPPORTED_BROWSERS, those a Mac has).
+PREMIUM_BROWSERS = ("safari", "chrome", "firefox", "edge", "brave", "chromium", "opera", "vivaldi")
+_BROWSER_NAMES = {
+    "safari": "Safari", "chrome": "Google Chrome", "firefox": "Firefox", "edge": "Microsoft Edge",
+    "brave": "Brave", "chromium": "Chromium", "opera": "Opera", "vivaldi": "Vivaldi",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Premium:
+    """A download made with the owner's YouTube Music Premium sign-in (2026-12-07).
+
+    `browser` is the browser it's read from, by yt-dlp, each time: nothing of the sign-in
+    is copied, kept or logged by the engine, and yt-dlp writes no cookies back (it saves
+    cookies only to a `cookiefile`, which is never given). `only` is the 256 swap's: format
+    141 or nothing, since a song that isn't offered at 256 stays as it is. Otherwise 141
+    where it's offered, else 140, as a new song always came."""
+
+    browser: str
+    only: bool = False
+
+    def options(self) -> dict[str, Any]:
+        wanted = PREMIUM_FORMAT if self.only else f"{PREMIUM_FORMAT}/{DOWNLOAD_FORMAT}"
+        return {"format": wanted, "cookiesfrombrowser": (self.browser,)}
+
+
+def browser_name(browser: str) -> str:
+    return _BROWSER_NAMES.get(browser, browser)
+
+
 def is_format_140(format_id: object) -> bool:
     """Format 140 itself, or one language's format 140 of a video with dubbed sound."""
     text = str(format_id or "")
@@ -1125,7 +1165,11 @@ ProgressHook = Callable[[int, int | None], None]
 
 
 def download_audio(
-    video_id: str, dest_dir: Path, *, progress: ProgressHook | None = None
+    video_id: str,
+    dest_dir: Path,
+    *,
+    progress: ProgressHook | None = None,
+    premium: Premium | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Download a video's audio as format 140 into `dest_dir` (a folder from
     `fileops.stage_dir`; yt-dlp writes nowhere else, `.part` files included). Returns the
@@ -1138,12 +1182,22 @@ def download_audio(
 
     A SoundCloud track (`sc:<number>`, 2026-10-12) comes as SoundCloud has it and is
     left in `dest_dir` as AAC in M4A, the library's one format: see `soundcloud_options`.
+
+    With `premium` (2026-12-07) the song is asked for at its YouTube Music address with
+    the owner's Premium sign-in: format 141 (256 kbps) where it's offered, else 140, or
+    with `premium.only` 141 or nothing (FormatUnavailableError with the reason
+    `format_256_unavailable`). SignInError when the sign-in can't be read, or YouTube
+    doesn't see Premium on it and 141 alone was asked for. A SoundCloud track ignores it.
     """
     soundcloud = is_soundcloud(video_id)
     opts = download_options(Path(dest_dir), progress, deno=not soundcloud)
     if soundcloud:
         opts.update(soundcloud_options())
-    return _download(video_id, Path(dest_dir), opts)
+        return _download(video_id, Path(dest_dir), opts)
+    if premium is None:
+        return _download(video_id, Path(dest_dir), opts)
+    opts.update(premium.options())
+    return _download(video_id, Path(dest_dir), opts, premium=premium)
 
 
 def download_video(
@@ -1190,21 +1244,30 @@ def download_video(
         ) from None
 
 
-def _download(video_id: str, dest: Path, opts: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
-    url = _address(video_id)
+def _download(
+    video_id: str, dest: Path, opts: dict[str, Any], *, premium: Premium | None = None
+) -> tuple[Path, dict[str, Any]]:
+    url = _music_address(video_id) if premium is not None else _address(video_id)
     if not dest.is_dir() or STAGING_DIR not in dest.parts:
         raise ValueError(f"{dest} isn't a folder in _Staging (use fileops.stage_dir)")
+    seen: dict[str, bool] = {}
 
     def run() -> Any:
         with _make_ydl(opts) as ydl:
+            if premium is not None:
+                _require_sign_in(ydl, premium.browser)
+                _watch_for_premium(ydl, seen)
             return ydl.extract_info(url, download=True)
 
     try:
         info = limiter().call(run)
-    except (YouTubePausedError, ReplayMissError, ToolMissingError):
+    except (YouTubePausedError, ReplayMissError, ToolMissingError, SignInError):
         raise
     except Exception as exc:
-        raise download_problem(video_id, exc) from exc
+        problem = download_problem(video_id, exc)
+        if premium is not None and premium.only and isinstance(problem, FormatUnavailableError):
+            problem = _not_at_256(video_id, premium, seen.get("premium"))
+        raise problem from exc
     if not isinstance(info, dict):
         raise DownloadError(f"The download of {video_id} gave an answer we can't read.")
     # The file is named by the id alone (a SoundCloud track's number, without "sc:").
@@ -1815,6 +1878,115 @@ def _address(video_id: str) -> str:
     if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
         raise YouTubeError(f"{video_id!r} isn't a YouTube video id.")
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _music_address(video_id: str) -> str:
+    """A song's YouTube Music address: format 141 is offered only there (2026-12-07)."""
+    _address(video_id)  # the same check of the id
+    return f"https://music.youtube.com/watch?v={video_id}"
+
+
+# ---- the YouTube Music Premium sign-in (2026-12-07) -------------------------------------
+
+
+def premium_check(browser: str, video_id: str) -> dict[str, Any]:
+    """Whether `browser`'s YouTube sign-in gets songs at 256 kbps: yt-dlp reads the sign-in
+    and looks at one song's formats at its YouTube Music address. Nothing is downloaded or
+    written; it goes through the shared limiter (rule 8).
+
+    Returns `premium` (whether YouTube saw Premium on the account; None if yt-dlp didn't
+    say) and `offers_256` (whether that song was offered as format 141). Raises
+    SignInError when there's no sign-in to read in that browser."""
+    if browser not in PREMIUM_BROWSERS:
+        raise SignInError(
+            f"{browser!r} isn't a browser Bear Media can read a sign-in from. Choose one of: "
+            + ", ".join(browser_name(b) for b in PREMIUM_BROWSERS)
+            + "."
+        )
+    url = _music_address(video_id)
+    opts = {**_base_options(), "cookiesfrombrowser": (browser,)}
+    opts.pop("format")  # nothing is chosen: the formats offered are only looked at
+    seen: dict[str, bool] = {}
+
+    def run() -> Any:
+        with _make_ydl(opts) as ydl:
+            _require_sign_in(ydl, browser)
+            _watch_for_premium(ydl, seen)
+            return ydl.extract_info(url, download=False, process=False)
+
+    try:
+        info = limiter().call(run)
+    except (YouTubePausedError, ReplayMissError, ToolMissingError, SignInError):
+        raise
+    except Exception as exc:
+        raise download_problem(video_id, exc) from exc
+    formats = (info or {}).get("formats") if isinstance(info, dict) else None
+    offers = any(
+        isinstance(f, dict) and str(f.get("format_id")) == PREMIUM_FORMAT for f in formats or []
+    )
+    return {"premium": seen.get("premium"), "offers_256": offers}
+
+
+def _require_sign_in(ydl: Any, browser: str) -> None:
+    """Refuse, in plain words, when the browser has no YouTube sign-in to read. yt-dlp
+    reads the browser's cookies here, the first time they're needed."""
+    name = browser_name(browser)
+    try:
+        signed_in = bool(ydl.get_info_extractor("Youtube").is_authenticated)
+    except Exception as exc:
+        detail = _short_detail(str(exc))
+        hint = ""
+        if browser == "safari" and re.search(r"not permitted|permission", detail, re.I):
+            hint = (
+                " macOS keeps Safari's files private: allow Bear Media under System Settings "
+                "→ Privacy & Security → Full Disk Access, or choose another browser."
+            )
+        raise SignInError(
+            f"Bear Media couldn't read your YouTube sign-in from {name} ({detail}).{hint}"
+        ) from exc
+    if not signed_in:
+        raise SignInError(
+            f"{name} isn't signed in to YouTube. Open music.youtube.com in {name}, sign in "
+            "with the account that has YouTube Music Premium, then check again in Settings "
+            "→ Downloads."
+        )
+
+
+def _watch_for_premium(ydl: Any, seen: dict[str, bool]) -> None:
+    """Note whether YouTube saw Premium on the sign-in. yt-dlp works it out from YouTube's
+    own page and keeps it to itself (`_is_premium_subscriber`, yt-dlp 2026.09.27), so its
+    check is wrapped. A yt-dlp without it leaves `seen` empty: then a song not offered at
+    256 is only that song's problem."""
+    try:
+        extractor = ydl.get_info_extractor("Youtube")
+        own = extractor._is_premium_subscriber
+    except Exception:
+        return
+    if not callable(own):
+        return
+
+    def noted(initial_data: Any) -> Any:
+        answer = own(initial_data)
+        seen["premium"] = bool(answer)
+        return answer
+
+    extractor._is_premium_subscriber = noted
+
+
+def _not_at_256(video_id: str, premium: Premium, saw_premium: bool | None) -> Exception:
+    """Format 141 wasn't offered: the account's problem when YouTube didn't see Premium,
+    else this song's."""
+    if saw_premium is False:
+        return SignInError(
+            f"YouTube didn't see YouTube Music Premium on the account signed in in "
+            f"{browser_name(premium.browser)}, so no song comes at 256 kbps. Sign in there "
+            "with the Premium account, check again in Settings → Downloads, and resume."
+        )
+    return FormatUnavailableError(
+        f"YouTube Music didn't offer {video_id} at 256 kbps (format 141). It stays as it is; "
+        "no other format is used.",
+        reason="format_256_unavailable",
+    )
 
 
 def soundcloud_options() -> dict[str, Any]:

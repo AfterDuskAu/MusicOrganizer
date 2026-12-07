@@ -379,7 +379,10 @@ def test_accounts_over_rpc(  # noqa: F811
     fake: FakeSpotify,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert result(opened, "account.status") == {
+    status = result(opened, "account.status")
+    assert status["youtube"]["signed_in"] is False  # test_swap.py has the rest of it
+    del status["youtube"]
+    assert status == {
         "spotify": {"client_id": None, "signed_in": False, "name": None,
                     "redirect_uri": spotify.redirect_uri()},
         "lastfm": {"user": None, "has_key": False, "connected": False},

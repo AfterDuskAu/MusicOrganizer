@@ -33,6 +33,11 @@ one queue, it survives quitting, and it goes slowly:
 - **Format 140 not offered** → `needs_review` with `format_140_unavailable`, after one
   retry: the research saw YouTube answer "format not available" for a video and offer it
   minutes later. The retry asks for format 140 again; there's never a fallback format.
+  The 256 swap's format 141 the same way, as `format_256_unavailable` (2026-12-07).
+- **The YouTube Music Premium sign-in can't be used** (2026-12-07: no sign-in in the
+  browser, its cookies unreadable, or no Premium on it) → the job goes back to the queue
+  uncounted and the queue pauses, saying why, as the owner's own pause: every song after
+  it would fail the same way. Resuming tries again.
 - `queue pause` / `resume` flip a flag in queue.sqlite without the library lock; `queue
   run` checks it between jobs. A YouTube pause isn't lifted by `resume`.
 - On start, jobs left `running` by a crash go back to `queued`, and their staging
@@ -69,6 +74,7 @@ from musicorg.errors import (
     FormatUnavailableError,
     MusicOrgError,
     NotFoundError,
+    SignInError,
     UserError,
     VideoUnavailableError,
     YouTubePausedError,
@@ -97,6 +103,9 @@ DAY = timedelta(hours=24)
 
 # queue_meta keys
 PAUSED = "paused"  # "1" while the owner has paused the queue
+# Why the queue paused itself, with PAUSED, when the YouTube Music Premium sign-in couldn't
+# be used (2026-12-07). The owner's resume lifts it, and the sign-in is tried again then.
+SIGN_IN_PROBLEM = "sign_in_problem"
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
 YOUTUBE_PAUSE_REASON = "youtube_pause_reason"
 DOWNLOADS = "downloads_24h"  # JSON list of the times of downloads in the last 24 hours
@@ -228,16 +237,23 @@ class JobContext:
         return fileops.stage_dir(self.batch, staging_name(self.job["id"]))
 
     def download(
-        self, video_id: str, progress: youtube.ProgressHook | None = None
+        self,
+        video_id: str,
+        progress: youtube.ProgressHook | None = None,
+        *,
+        premium: youtube.Premium | None = None,
     ) -> tuple[Path, dict[str, Any]]:
-        """Download a video's audio (format 140) into this job's staging folder, keeping
-        to the pace and the daily cap."""
+        """Download a video's audio (format 140, or with `premium` format 141: see
+        `youtube.download_audio`) into this job's staging folder, keeping to the pace and
+        the daily cap."""
         self._runner.wait_for_download_turn()
         self._runner.count_download()
         self.downloaded += 1
         meter = _Meter(self.job["id"], progress)
         try:
-            found = youtube.download_audio(video_id, self.staging(), progress=meter)
+            found = youtube.download_audio(
+                video_id, self.staging(), progress=meter, premium=premium
+            )
             meter.finished()
             return found
         finally:
@@ -423,6 +439,11 @@ class _Runner:
                 return self._cap_result(cap.resume_at)
             except _YouTubePause as pause:
                 return self._youtube_result(pause.until)
+            except _SignInPause as problem:
+                self.store.set_meta(SIGN_IN_PROBLEM, problem.message)
+                self.store.set_meta(PAUSED, "1")
+                log.warning("Queue paused: %s", problem.message)
+                return self._result("paused", f"The queue is paused. {problem.message}")
 
     def _run_job(self, job: dict[str, Any], kind: Kind) -> None:
         now = self.clock.now()
@@ -447,13 +468,16 @@ class _Runner:
         except (YouTubeRefusedError, YouTubePausedError) as exc:
             self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
+        except SignInError as exc:
+            self._requeue(job, attempts=job["attempts"], error=exc.message)
+            raise _SignInPause(exc.message) from exc
         except VideoUnavailableError as exc:
             self._network_ok()
             self._end(job, "needs_review", reason="video_unavailable", error=exc.message)
         except FormatUnavailableError as exc:
             self._network_ok()
             if attempts >= FORMAT_TRIES:
-                self._end(job, "needs_review", reason="format_140_unavailable", error=exc.message)
+                self._end(job, "needs_review", reason=exc.reason, error=exc.message)
             else:
                 self._retry(job, attempts, exc.message)
         except DownloadError as exc:
@@ -740,6 +764,12 @@ class _YouTubePause(Exception):
         self.until = until
 
 
+class _SignInPause(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
 # The worker and a request from the app can both count a download at the same moment:
 # one at a time, so neither's is lost.
 _COUNTING = threading.Lock()
@@ -809,6 +839,7 @@ def status(
     with open_queue(paths, write=False) as store:
         counts = store.counts()
         paused = store.meta(PAUSED) == "1"
+        sign_in = store.meta(SIGN_IN_PROBLEM)
         until = _parse(store.meta(YOUTUBE_PAUSED_UNTIL))
         reason = store.meta(YOUTUBE_PAUSE_REASON)
         recent = recent_downloads(store, now)
@@ -826,7 +857,7 @@ def status(
         state = "idle"
     result: dict[str, Any] = {
         "state": state,
-        "reason": reason if youtube_paused else ("paused by you" if paused else None),
+        "reason": reason if youtube_paused else ((sign_in or "paused by you") if paused else None),
         "resume_at": _iso(until) if youtube_paused and until else None,
     }
     for name in JOB_STATES:
@@ -840,13 +871,16 @@ def pause(paths: LibraryPaths) -> dict[str, Any]:
     """Pause the queue after the current job. Needs no lock."""
     with open_queue(paths, write=True) as store:
         store.set_meta(PAUSED, "1")
+        store.set_meta(SIGN_IN_PROBLEM, None)  # the owner's own pause now
     return status(paths)
 
 
 def resume(paths: LibraryPaths) -> dict[str, Any]:
-    """Lift the owner's pause. A pause by YouTube stays until it ends by itself."""
+    """Lift the owner's pause, or the one for the Premium sign-in (which is tried again).
+    A pause by YouTube stays until it ends by itself."""
     with open_queue(paths, write=True) as store:
         store.set_meta(PAUSED, None)
+        store.set_meta(SIGN_IN_PROBLEM, None)
     return status(paths)
 
 

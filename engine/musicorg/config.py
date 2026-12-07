@@ -713,6 +713,43 @@ def save_torrent_upload(limit: str) -> Config:
     return config
 
 
+# ---- songs at 256 kbps (the owner, 2026-12-07) -------------------------------------------
+# "Build the 256 swap, including in settings, 128,256 download preference": the quality new
+# songs are downloaded at, for the whole computer. 256 needs a YouTube Music Premium
+# sign-in (`youtube_sign_in`, each profile's own); without one, or where a song isn't
+# offered at 256, a song still comes at 128.
+SONG_QUALITIES = ("128", "256")
+SONG_QUALITY_DEFAULT = "128"
+
+
+def song_quality() -> str:
+    """The owner's choice of `SONG_QUALITIES`, from config.json."""
+    try:
+        chosen = Config.load().data.get("song_quality")
+    except ConfigError:
+        chosen = None
+    return chosen if chosen in SONG_QUALITIES else SONG_QUALITY_DEFAULT
+
+
+def save_song_quality(quality: str) -> Config:
+    if quality not in SONG_QUALITIES:
+        raise ConfigError("The song quality should be 128 or 256.")
+    config = Config.load()
+    config.data["song_quality"] = quality
+    config.save()
+    return config
+
+
+def youtube_sign_in() -> dict[str, Any] | None:
+    """This profile's YouTube Music sign-in (2026-12-07): only the name of the browser
+    it's read from, with what the last check found. No cookie, password or token is
+    ever kept here: yt-dlp reads the browser's own sign-in each time it's needed."""
+    found = load_accounts().get("youtube")
+    if not found or not isinstance(found.get("browser"), str):
+        return None
+    return found
+
+
 def save_daily_cap(downloads: int) -> Config:
     """Set the owner's downloads-per-day limit in config.json and save it."""
     config = Config.load()

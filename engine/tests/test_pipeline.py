@@ -70,7 +70,7 @@ class FakeDownloads:
     format_id: str = "140"
 
     def __call__(
-        self, video_id: str, dest: Path, *, progress: Any = None
+        self, video_id: str, dest: Path, *, progress: Any = None, premium: Any = None
     ) -> tuple[Path, dict[str, Any]]:
         self.calls.append(video_id)
         target = Path(dest) / f"{video_id}.m4a"
@@ -4176,7 +4176,9 @@ def soundcloud_downloads(
     job's folder under the track's number, as yt-dlp leaves it after the conversion."""
     calls: list[str] = []
 
-    def fake(video_id: str, dest: Path, *, progress: Any = None) -> tuple[Path, dict[str, Any]]:
+    def fake(
+        video_id: str, dest: Path, *, progress: Any = None, premium: Any = None
+    ) -> tuple[Path, dict[str, Any]]:
         calls.append(video_id)
         target = Path(dest) / f"{video_id.removeprefix('sc:')}{suffix}"
         shutil.copyfile(source, target)
@@ -4806,7 +4808,7 @@ def test_a_running_download_says_how_far_along_it_is(
         (row,) = queue.downloads(lib.paths)
         seen.append((row["state"], row["progress"]))
 
-    def download(video_id: str, dest: Path, *, progress: Any = None) -> Any:
+    def download(video_id: str, dest: Path, *, progress: Any = None, premium: Any = None) -> Any:
         look()  # started, and YouTube hasn't said how big it is
         progress(1000, 4000)
         look()

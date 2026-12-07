@@ -673,6 +673,24 @@ def check_lrc(text: Any) -> str | None:
     return text if timed else None
 
 
+def shifted(text: str, seconds: float) -> str | None:
+    """Valid LRC with every line `seconds` sooner (later when negative), none before
+    0:00, and its headers as they were; None if `text` isn't valid LRC. For a song
+    whose file is swapped for one whose sound starts that much sooner (the 256 swap)."""
+    if check_lrc(text) is None:
+        return None
+    out = []
+    for raw in text.splitlines():
+        stamp = _LINE.fullmatch(raw.strip())
+        if stamp is None:
+            out.append(raw)
+            continue
+        minutes, secs, fraction = stamp.group(1), stamp.group(2), stamp.group(3) or "0"
+        ms = (int(minutes) * 60 + int(secs)) * 1000 + int(fraction) * 1000 // 10 ** len(fraction)
+        out.append(to_lrc([(round(ms - seconds * 1000), stamp.group(4))]).rstrip("\n"))
+    return "\n".join(out) + "\n"
+
+
 def to_lrc(lines: Iterable[tuple[int, str]]) -> str:
     """Timed lines (milliseconds, text) as LRC."""
     out = []
