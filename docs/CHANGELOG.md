@@ -3780,3 +3780,30 @@ before it was copied in, carries a converter's (Y2meta) is now swapped like any 
 (`tags.converter_mark`). Run read-only over the 39, it keeps 37 and swaps exactly those two.
 The swap plan's sign-in message names Settings → Downloads → Song Quality, the section's real
 name. Tests: `test_swap.py`.
+
+2026-12-07, evening. **Bear Media starts in the menu bar at login from a file of its own** (the
+owner: "we can start the bear media menu at login thats fine, not the whole app"). The fix of 4
+December didn't work: built and opened on the owner's Mac today, the app took its agent out of
+the login items and added it again, and macOS still killed the agent's copy as it was added
+("Launch Constraint Violation") and refused it when started by hand. macOS keeps its record of an
+`SMAppService` agent, and the fingerprint of the build that first added it, through a removal.
+- **The login file** (`MenuBarSync.loginFile`, `LoginStart`): while Settings → Sync's two
+  switches are on and the library is shared, the app keeps a plain launchd file in the owner's
+  `~/Library/LaunchAgents`, naming its own program by its full path with `--menu-bar-at-login`;
+  macOS holds it to nothing else, so a rebuilt app starts as the last one did. Tried before it
+  was built: the build that macOS had refused ran from such a file and stopped as it should,
+  with the window open. It's written only by the owner's own start, only when it's missing or
+  names another place (the app moved), never from a place macOS made up for an app that wasn't
+  moved out of its download (App Translocation), and deleted when the switches go off. Never
+  asked of launchd to let go: that would stop the copy started at login.
+- **The old agent goes**: the owner's next start takes it out of the login items (it stays in
+  the app for that alone, never added again), and forgets which build added it.
+- System Settings' switch for it is read by `SMAppService.statusForLegacyPlist`, still away from
+  the main thread; the uninstaller's `--forget-login-start` deletes the file too, and the
+  uninstaller puts it in the Trash if the app couldn't.
+- Deviation: `CLAUDE.md` said the app keeps an agent in the login items through `SMAppService`,
+  and that the browser window's file is the one file the app writes outside its settings; both
+  now say so of the login file.
+
+Tests: Kit `MenuBarSyncTests` (the file's contents, when it's written, left or deleted, a
+translocated program, the old agent taken out by the owner's start only).

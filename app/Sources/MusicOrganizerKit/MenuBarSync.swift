@@ -24,12 +24,10 @@ public enum MenuBarSync {
     /// when the Mac starts, Bear Media starts in the menu bar alone, its window closed. On as
     /// standard.
     public static let atLoginKey = "startInMenuBarAtLogin"
-    /// The agent inside the app that macOS runs at login (`Contents/Library/LaunchAgents`), by
-    /// its file's name, and the word it starts the app with, so the app knows the start is
-    /// macOS's and not the owner's.
-    public static let agentPlist = "org.musicorganizer.app.menubar.plist"
+    /// The word the app is started with at login, so it knows the start is macOS's and not the
+    /// owner's.
     public static let loginArgument = "--menu-bar-at-login"
-    /// For the uninstaller: the app takes its agent out of macOS's login items, and stops.
+    /// For the uninstaller: the app takes itself out of what macOS starts at login, and stops.
     public static let forgetArgument = "--forget-login-start"
 
     /// Whether macOS is to start Bear Media in the menu bar at login: both switches on and the
@@ -38,48 +36,86 @@ public enum MenuBarSync {
         staysWhenClosed(switchOn: switchOn, sharing: sharing) && atLoginOn
     }
 
-    // MARK: the login item, kept to the build that's here (2026-12-04)
+    // MARK: the login file (2026-12-07)
 
-    /// The build that last added the agent to macOS's login items: its code's own fingerprint
-    /// (the cdhash). The computer's, not a profile's (`ProfileSettings`).
+    /// What macOS runs at login: a plain launchd file the app keeps in the owner's own
+    /// `~/Library/LaunchAgents`, naming this copy's program by its full path and starting it
+    /// with `loginArgument`. macOS holds such a file to nothing but that path, so a rebuilt app
+    /// starts at login as the one before it did. (From 2026-11-30 it was an agent inside the
+    /// app, added through macOS's `SMAppService`; with no team behind the owner's certificate,
+    /// macOS held that agent to the fingerprint of the build that first added it, and killed
+    /// every later build's copy at login, "Launch Constraint Violation". Taking it out and adding
+    /// it again, 2026-12-04, didn't free it: tried on the owner's Mac on 7 December.)
+    public static let loginLabel = "org.musicorganizer.app.menubar-at-login"
+    public static var loginFile: String { "\(loginLabel).plist" }
+
+    /// The login file's contents, for the program at `program` of the app `appId`.
+    public static func loginAgent(program: String, appId: String) -> [String: Any] {
+        [
+            "Label": loginLabel,
+            "ProgramArguments": [program, loginArgument],
+            // So macOS's Login Items list it as Bear Media, with its icon.
+            "AssociatedBundleIdentifiers": [appId],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua",
+            "ProcessType": "Interactive",
+        ]
+    }
+
+    public static func loginAgentData(program: String, appId: String) -> Data? {
+        try? PropertyListSerialization.data(
+            fromPropertyList: loginAgent(program: program, appId: appId), format: .xml, options: 0)
+    }
+
+    /// The program a login file can name: this copy's own, unless macOS is running it from a
+    /// place of its own making that's gone once it quits (an app opened from where it was
+    /// unzipped, before it's moved: "App Translocation").
+    public static func lastingProgram(_ path: String?) -> String? {
+        guard let path, !path.isEmpty, !path.contains("/AppTranslocation/") else { return nil }
+        return path
+    }
+
+    /// What to do with the login file, as the app starts and whenever the switches change.
+    public enum LoginFileStep: Equatable, Sendable {
+        case leave, write, remove
+    }
+
+    /// `existing`: the file as it is (nil: there's none); `program`: what it's to name
+    /// (`lastingProgram`; nil: nothing lasting, so whatever's there is left). Never by the copy
+    /// macOS started at login (`atLogin`): it changes nothing of what started it.
+    public static func loginFileStep(
+        wanted: Bool, atLogin: Bool, existing: Data?, program: String?, appId: String
+    ) -> LoginFileStep {
+        guard !atLogin else { return .leave }
+        guard wanted else { return existing == nil ? .leave : .remove }
+        guard let program else { return .leave }
+        let wantedAgent = NSDictionary(dictionary: loginAgent(program: program, appId: appId))
+        guard let existing,
+            let found = try? PropertyListSerialization.propertyList(from: existing, format: nil)
+                as? [String: Any]
+        else { return .write }
+        return NSDictionary(dictionary: found).isEqual(wantedAgent) ? .leave : .write
+    }
+
+    // MARK: the agent of 2026-11-30 to 12-07, taken out
+
+    /// The agent inside the app (`Contents/Library/LaunchAgents`) that was added to macOS's
+    /// login items until 2026-12-07. It stays in the app only so the app can take it out of
+    /// them (`oldAgentGoes`); it's never added again.
+    public static let agentPlist = "org.musicorganizer.app.menubar.plist"
+    /// Which build last added that agent (2026-12-04 to 07): deleted as it's taken out. The
+    /// computer's, not a profile's (`ProfileSettings`).
     public static let addedByKey = "loginItemAddedBy"
 
-    /// Where macOS's login items stand with the agent (`SMAppService.Status`, as the Kit has it).
+    /// Where macOS's login items stand with an item (`SMAppService.Status`, as the Kit has it).
     public enum LoginItemStatus: Equatable, Sendable {
         case enabled, requiresApproval, notRegistered, notFound
     }
 
-    /// What to do with the login item, as the app starts and whenever the switches change.
-    public enum LoginItemStep: Equatable, Sendable {
-        /// As it should be, or the owner's to change in System Settings.
-        case leave
-        case add
-        /// Taken out and added again, for the build that's here now.
-        case addAgain
-        case takeOut
-    }
-
-    /// macOS lets the agent start only the build that added it (2026-12-04: Bear Media is
-    /// signed by the owner's own certificate, with no team behind it, so macOS holds the agent
-    /// to that build's fingerprint; after the rebuild of 1 December it was killed at login,
-    /// "Launch Constraint Violation", and nothing synced). So a login item added by another
-    /// build (`addedBy`, nil for one added before this was noted) is taken out and added again by
-    /// this one (`thisBuild`; nil when it can't be read: then left). Never by the copy the agent
-    /// started (`atLogin`): taken out, macOS would stop it, and it's the build that may start.
-    public static func loginItemStep(
-        wanted: Bool, status: LoginItemStatus, atLogin: Bool, addedBy: String?, thisBuild: String?
-    ) -> LoginItemStep {
-        switch (wanted, status) {
-        case (true, .enabled):
-            guard !atLogin, let thisBuild, addedBy != thisBuild else { return .leave }
-            return .addAgain
-        case (true, .requiresApproval), (false, .notRegistered), (false, .notFound):
-            return .leave
-        case (true, _):
-            return .add
-        case (false, _):
-            return atLogin ? .leave : .takeOut
-        }
+    /// The old agent is taken out of macOS's login items wherever it's still there, by the
+    /// owner's own start (never by a copy macOS started at login).
+    public static func oldAgentGoes(status: LoginItemStatus, atLogin: Bool) -> Bool {
+        !atLogin && (status == .enabled || status == .requiresApproval)
     }
 
     /// What a start of the app does.
@@ -88,9 +124,9 @@ public enum MenuBarSync {
         case window
         /// macOS's at login: the bear alone, the window made but put away at once.
         case menuBar
-        /// macOS's, with nothing for it to do: Bear Media is open already (macOS starts the
-        /// agent's copy as it's added too, beside the app that added it), or the switches have
-        /// been turned off since it was added.
+        /// macOS's, with nothing for it to do: Bear Media is open already (the owner opened it
+        /// first, or, until 2026-12-07, macOS started the old agent's copy as it was added), or
+        /// the switches have been turned off since.
         case quit
     }
 

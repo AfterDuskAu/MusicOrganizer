@@ -79,27 +79,60 @@ final class MenuBarSyncTests: XCTestCase {
 
     /// A rebuilt app adds its login item again (2026-12-04: macOS holds the agent to the build
     /// that added it, and killed the rebuilt one at login).
-    func testTheLoginItemIsKeptToTheBuildThatsHere() {
-        func step(
-            _ wanted: Bool, _ status: MenuBarSync.LoginItemStatus, atLogin: Bool = false,
-            addedBy: String? = "a1", thisBuild: String? = "a1"
-        ) -> MenuBarSync.LoginItemStep {
-            MenuBarSync.loginItemStep(
-                wanted: wanted, status: status, atLogin: atLogin, addedBy: addedBy, thisBuild: thisBuild)
+    func testTheLoginFileNamesThisCopysProgram() throws {
+        let program = "/Users/someone/Apps/Bear Media.app/Contents/MacOS/MusicOrganizer"
+        let data = try XCTUnwrap(MenuBarSync.loginAgentData(program: program, appId: "org.example.app"))
+        let agent = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertEqual(agent["Label"] as? String, MenuBarSync.loginLabel)
+        XCTAssertEqual(agent["ProgramArguments"] as? [String], [program, MenuBarSync.loginArgument])
+        XCTAssertEqual(agent["AssociatedBundleIdentifiers"] as? [String], ["org.example.app"])
+        XCTAssertEqual(agent["RunAtLoad"] as? Bool, true)
+        XCTAssertNil(agent["KeepAlive"])  // started once at login, never again by macOS
+        XCTAssertNil(agent["BundleProgram"])  // a full path: nothing ties it to one build
+        XCTAssertEqual(MenuBarSync.loginFile, "\(MenuBarSync.loginLabel).plist")
+        XCTAssertNotEqual(MenuBarSync.loginLabel + ".plist", MenuBarSync.agentPlist)  // never the old agent's
+    }
+
+    func testTheLoginFileIsKeptInStepWithTheSwitches() {
+        let id = "org.example.app"
+        let here = "/Applications/Bear Media.app/Contents/MacOS/MusicOrganizer"
+        let same = MenuBarSync.loginAgentData(program: here, appId: id)
+        let moved = MenuBarSync.loginAgentData(program: "/Users/x/Bear Media.app/Contents/MacOS/MusicOrganizer", appId: id)
+        func step(_ wanted: Bool, atLogin: Bool = false, _ existing: Data?, _ program: String? = here)
+            -> MenuBarSync.LoginFileStep
+        {
+            MenuBarSync.loginFileStep(wanted: wanted, atLogin: atLogin, existing: existing, program: program, appId: id)
         }
-        XCTAssertEqual(step(true, .enabled), .leave)  // added by this build
-        XCTAssertEqual(step(true, .enabled, thisBuild: "b2"), .addAgain)  // by another
-        XCTAssertEqual(step(true, .enabled, addedBy: nil), .addAgain)  // before this was noted
-        XCTAssertEqual(step(true, .enabled, thisBuild: nil), .leave)  // this build can't be read
-        XCTAssertEqual(step(true, .enabled, atLogin: true, thisBuild: "b2"), .leave)  // the agent's own copy
-        XCTAssertEqual(step(true, .requiresApproval, thisBuild: "b2"), .leave)  // the owner's in System Settings
-        XCTAssertEqual(step(true, .notRegistered), .add)
-        XCTAssertEqual(step(true, .notFound), .add)
-        XCTAssertEqual(step(false, .enabled), .takeOut)
-        XCTAssertEqual(step(false, .requiresApproval), .takeOut)
-        XCTAssertEqual(step(false, .enabled, atLogin: true), .leave)
-        XCTAssertEqual(step(false, .notRegistered), .leave)
-        // Which build added it is the computer's: a profile switched to doesn't bring back its own.
+        XCTAssertEqual(step(true, nil), .write)
+        XCTAssertEqual(step(true, same), .leave)  // as it should be: not written again
+        XCTAssertEqual(step(true, moved), .write)  // the app was moved: it names this copy now
+        XCTAssertEqual(step(true, Data("not a plist".utf8)), .write)
+        XCTAssertEqual(step(true, nil, nil), .leave)  // nowhere lasting to name
+        XCTAssertEqual(step(true, moved, nil), .leave)
+        XCTAssertEqual(step(false, same), .remove)
+        XCTAssertEqual(step(false, nil), .leave)
+        // The copy macOS started at login changes nothing.
+        XCTAssertEqual(step(true, atLogin: true, nil), .leave)
+        XCTAssertEqual(step(false, atLogin: true, same), .leave)
+    }
+
+    func testOnlyALastingProgramIsNamed() {
+        let path = "/Applications/Bear Media.app/Contents/MacOS/MusicOrganizer"
+        XCTAssertEqual(MenuBarSync.lastingProgram(path), path)
+        XCTAssertNil(MenuBarSync.lastingProgram(
+            "/private/var/folders/ab/T/AppTranslocation/1234/d/Bear Media.app/Contents/MacOS/MusicOrganizer"))
+        XCTAssertNil(MenuBarSync.lastingProgram(nil))
+        XCTAssertNil(MenuBarSync.lastingProgram(""))
+    }
+
+    func testTheOldAgentIsTakenOutByTheOwnersStartOnly() {
+        XCTAssertTrue(MenuBarSync.oldAgentGoes(status: .enabled, atLogin: false))
+        XCTAssertTrue(MenuBarSync.oldAgentGoes(status: .requiresApproval, atLogin: false))
+        XCTAssertFalse(MenuBarSync.oldAgentGoes(status: .notRegistered, atLogin: false))
+        XCTAssertFalse(MenuBarSync.oldAgentGoes(status: .notFound, atLogin: false))
+        XCTAssertFalse(MenuBarSync.oldAgentGoes(status: .enabled, atLogin: true))
+        // Which build added it was the computer's: a profile switched to doesn't bring back its own.
         XCTAssertFalse(ProfileSettings.belongsToProfile(MenuBarSync.addedByKey))
     }
 }

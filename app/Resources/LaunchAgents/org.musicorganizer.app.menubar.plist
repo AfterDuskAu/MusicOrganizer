@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Bear Media in the menu bar when the Mac starts (2026-11-30). The app adds this to macOS's
-  login items itself, while Settings → Sync's two switches are on and the library is shared
-  (LoginStart in the app), and takes it out when they're not. At login macOS runs the app's own
-  program with the word below, and the app starts in the menu bar alone, its window closed.
+  The agent that started Bear Media in the menu bar at login from 2026-11-30 to 2026-12-07,
+  added to macOS's login items through SMAppService. macOS held it to the build that first
+  added it (the app has no team behind its certificate), so every rebuilt app's copy was killed
+  at login. Since 2026-12-07 the app keeps a plain file of its own in ~/Library/LaunchAgents
+  instead (LoginStart in the app), and this agent is never added again: it stays in the app
+  only so the app can take it out of the login items where an older build put it.
   scripts/build_app.sh and scripts/package_app.sh put it in Contents/Library/LaunchAgents.
 -->
 <plist version="1.0">

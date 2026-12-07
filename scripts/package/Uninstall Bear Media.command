@@ -77,6 +77,8 @@ add "$LIB/HTTPStorages/$ID"
 add "$LIB/HTTPStorages/$ID.binarycookies"
 add "$LIB/WebKit/$ID"
 add "$LIB/Application Support/$ID"
+# What starts it in the menu bar at login (the app deletes it first, below, when it can).
+add "$LIB/LaunchAgents/$ID.menubar-at-login.plist"
 
 if (( ${#going} == 0 )); then
     say "Nothing of Bear Media's was found on this Mac."
@@ -98,7 +100,8 @@ if [[ "${answer:l}" != "yes" ]]; then
 fi
 
 # Out of the login items first, by the app itself (it may have put itself there to start in
-# the menu bar at login): else macOS could still try to start it at login.
+# the menu bar at login): its login file, and the agent an older build added. Else macOS could
+# still try to start it at login.
 for item in $going; do
     [[ "$item" == *.app && -x "$item/Contents/MacOS/MusicOrganizer" ]] || continue
     "$item/Contents/MacOS/MusicOrganizer" --forget-login-start >/dev/null 2>&1
