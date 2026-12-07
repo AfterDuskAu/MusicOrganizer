@@ -360,7 +360,9 @@ def test_a_real_high_quality_mp3_is_kept_with_nothing_downloaded(
     lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
-    monkeypatch.setattr(pipeline, "_better_than_256", lambda path: "a real 320 kbps MP3")
+    monkeypatch.setattr(
+        pipeline, "_better_than_256", lambda path, origin=None: "a real 320 kbps MP3"
+    )
     swap(lib, index)
     (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
     assert job["state"] == "done" and "is kept: a real 320 kbps MP3" in job["last_error"]
@@ -383,6 +385,29 @@ def test_what_is_better_than_256(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert heard("aac", 320) is None  # an AAC file is swapped for the official track's
     reaches["khz"] = 16  # a "320" converted up from YouTube's 128
     assert heard("mp3", 320) is None
+    # Past 20 kHz, but a converter site's copy of a YouTube video (two of the owner's 39).
+    reaches["khz"] = 21
+    assert pipeline._better_than_256(song, "Y2meta.app - Melody (320 kbps).mp3") is None
+    assert pipeline._better_than_256(song, "Band - Melody.mp3") is not None
+
+
+def test_a_converter_sites_copy_is_told_by_its_tags(
+    samples: dict[str, Path], tmp_path: Path
+) -> None:
+    made_by_ffmpeg = samples["mp3"]  # the samples are made with ffmpeg, as converters' are
+    assert str(tags.converter_mark(made_by_ffmpeg)).startswith("its encoder is Lavf")
+    ripped = tmp_path / "ripped.mp3"
+    shutil.copyfile(made_by_ffmpeg, ripped)
+    from mutagen.id3 import ID3, TSSE
+
+    frames = ID3(ripped)
+    frames.delall("TSSE")
+    frames.add(TSSE(encoding=3, text=["LAME 3.100"]))
+    frames.save(ripped)
+    assert tags.converter_mark(ripped) is None
+    assert tags.converter_mark(ripped, "C:/Music/y2meta.app - Song (320 kbps).mp3") == (
+        "it was named y2meta.app - Song (320 kbps).mp3")  # fmt: skip
+    assert tags.converter_mark(tmp_path / "missing.mp3") is None
 
 
 def test_another_recording_stays_as_it_is(

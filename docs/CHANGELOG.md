@@ -3771,3 +3771,12 @@ song before the swap was left on the owner's Desktop (outside the repository).
 Tests: `test_swap.py` (the download, the sign-in, the plan, the swap and its undo, the keep rule,
 the gate, lyrics moved, the pause, the tally, over RPC); the old download stand-ins take `premium`;
 Kit: `SongQualityTests`.
+
+2026-12-07, later. **The swap doesn't keep a converter site's copy of a YouTube video** (the
+owner: "Yes, keep 37"). Two of the 39 MP3s the keep rule kept, labelled 320 kbps with a little
+sound past 20 kHz, were Y2meta's copies of YouTube's own (Opus) sound, as the main chat's
+measurement had found. An MP3 whose encoder tag is ffmpeg's (`Lavf…`) or whose name, or name
+before it was copied in, carries a converter's (Y2meta) is now swapped like any other
+(`tags.converter_mark`). Run read-only over the 39, it keeps 37 and swaps exactly those two.
+The swap plan's sign-in message names Settings → Downloads → Song Quality, the section's real
+name. Tests: `test_swap.py`.

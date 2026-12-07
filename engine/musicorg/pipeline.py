@@ -3794,8 +3794,8 @@ def plan_swap(lib: Library, index: Index) -> fileops.Plan:
     every song back as it was."""
     if youtube_sign_in() is None:
         raise UserError(
-            "Sign in to YouTube Music Premium first: Settings → Downloads → YouTube Music "
-            "Premium. The swap downloads your songs again at 256 kbps, which only Premium "
+            "Sign in to YouTube Music Premium first: Settings → Downloads → Song Quality. "
+            "The swap downloads your songs again at 256 kbps, which only Premium "
             "gives."
         )
     rips = _items_by_rip(lib, index, states=("adopted",))
@@ -3870,7 +3870,8 @@ def swap_job(ctx: JobContext) -> Outcome:
         if current.source_format == youtube.PREMIUM_FORMAT:
             return Outcome.done(f"{old.name} is at 256 kbps already.")
         if path is not None:
-            better = _better_than_256(path)
+            origin = current.origin_path if isinstance(current.origin_path, str) else None
+            better = _better_than_256(path, origin)
             if better is not None:
                 return Outcome.done(f"{path.name} is kept: {better}.")
         sign_in = youtube_sign_in()
@@ -3931,15 +3932,20 @@ def _lyrics_follow(
     return f"; its timed lyrics moved {abs(offset_s):.1f} s {'sooner' if offset_s > 0 else 'later'}"
 
 
-def _better_than_256(path: Path) -> str | None:
+def _better_than_256(path: Path, origin: str | None = None) -> str | None:
     """Why the song is kept as it is, or None to swap it: a lossless file, or an MP3
-    above 256 kbps whose sound goes past 20 kHz (`tags.sound_reaches_khz`)."""
+    above 256 kbps whose sound goes past 20 kHz (`tags.sound_reaches_khz`) and that no
+    converter site made from a YouTube video (`tags.converter_mark`: the owner, keeping
+    37 of the 39 that went past 20 kHz, 2026-12-07). `origin`: the name the file had
+    before it was copied in."""
     probe = tags.probe(path)
     codec = (probe.codec or "").lower()
     if codec in LOSSLESS:
         return "it's lossless, better than 256 kbps"
     if codec != "mp3" or (probe.bitrate_kbps or 0) <= SWAP_KEEP_ABOVE_KBPS:
         return None
+    if tags.converter_mark(path, origin) is not None:
+        return None  # a copy of YouTube's own sound, whatever its bitrate says
     reaches = tags.sound_reaches_khz(path)
     if reaches is not None and reaches > SWAP_KEEP_PAST_KHZ:
         return (
