@@ -34,6 +34,19 @@ final class SongQualityTests: XCTestCase {
         let none = AccountStatus.MusicService(browsers: [.init(id: "safari", name: "Safari")])
         XCTAssertEqual(SongQuality.state(none), "Not signed in")
         XCTAssertNil(SongQuality.checked(none, day: { _ in "x" }))
+
+        // Checked again, Premium wasn't found: said, and new songs come at 128.
+        let lost = try decode(
+            AccountStatus.self,
+            """
+            {"spotify": {"signed_in": false, "redirect_uri": ""},
+             "youtube": {"signed_in": true, "browser": "chrome", "premium": false,
+                         "checked_at": "2026-12-07T10:00:00Z", \(browsers)}}
+            """
+        ).youtube
+        XCTAssertEqual(SongQuality.state(lost), "Premium not found, from Chrome")
+        XCTAssertEqual(SongQuality.checked(lost, day: { _ in "7 Dec 2026" }), "Checked 7 Dec 2026: Premium not found")
+        XCTAssertTrue(SongQuality.note(quality: "256", signIn: lost).hasPrefix("Premium wasn't found"))
     }
 
     func testTheChoiceAndWhatItSays() throws {
@@ -64,10 +77,27 @@ final class SongQualityTests: XCTestCase {
         let words = SongQuality.swapWords(plan.summary)
         XCTAssertTrue(words.hasPrefix("150 songs will be downloaded again at 256 kbps"))
         XCTAssertTrue(words.contains("40 of them are files of your own"))
-        XCTAssertTrue(words.contains("_Replaced folder, about 1.2 GB, and the swap can be undone"))
+        XCTAssertTrue(
+            words.contains("_Replaced folder, so the swap can be undone: it needs about 1.2 GB more on the disk."))
         XCTAssertTrue(words.contains("about 1 day."))
         XCTAssertTrue(words.hasSuffix("Left out: 3 at 256 kbps already and 2 whose match you haven't confirmed."))
         XCTAssertFalse(words.contains("YouTube"))
+
+        let one = try decode(
+            PlanAnswer.self,
+            #"{"plan_id": "p_4", "summary": {"operations": 1, "to_check": 1, "days": 1, "disk_mb": 8}}"#)
+        XCTAssertTrue(SongQuality.swapWords(one.summary).contains("\n\nIt is a file of your own"))
+        XCTAssertTrue(SongQuality.swapWords(one.summary).contains("so the swap can be undone.\n"))
+        let big = try decode(
+            PlanAnswer.self,
+            """
+            {"plan_id": "p_5", "summary": {"operations": 1308, "to_check": 1308, "days": 6,
+             "disk_mb": 10464, "already": 1200, "in_queue": 4}}
+            """)
+        let bigWords = SongQuality.swapWords(big.summary)
+        XCTAssertTrue(bigWords.hasPrefix("1,308 songs will be downloaded"))
+        XCTAssertTrue(bigWords.contains("All of them are files of your own"))
+        XCTAssertTrue(bigWords.hasSuffix("Left out: 1,200 at 256 kbps already and 4 the swap still going will do."))
 
         let done = try decode(
             PlanAnswer.self,
@@ -92,5 +122,35 @@ final class SongQualityTests: XCTestCase {
             "Swapping: 40 of 150 songs done, 1 left as it was. The queue carries on by itself.")
         let over = QueueTally(batchId: "b_1", total: 150, states: ["done": 147, "needs_review": 2, "failed": 1])
         XCTAssertEqual(SongQuality.progress(over), "The last swap is over: 147 of 150 songs done, 3 left as they were.")
+        XCTAssertTrue(SongQuality.isSwapping(going))
+        XCTAssertFalse(SongQuality.isSwapping(over) || SongQuality.isSwapping(nil))
+
+        // Waiting for the sign-in: said, and not that it carries on by itself.
+        let held = try decode(
+            QueueTally.self,
+            #"{"batch_id": "b_1", "total": 150, "states": {"done": 40, "queued": 110}, "held": "Brave isn't signed in to YouTube."}"#)
+        XCTAssertEqual(SongQuality.progress(held), "Swapping: 40 of 150 songs done. It's waiting for the sign-in.")
+        XCTAssertNil(try decode(QueueTally.self, #"{"batch_id": null, "total": 0, "states": {}}"#).held)
+    }
+
+    func testTheEnginesSignInSentencesDontNameTheService() {
+        let said = Wording.plain(
+            "Brave isn't signed in to YouTube. Open music.youtube.com in Brave, sign in with the "
+                + "account that has YouTube Music Premium, then check again in Settings → Downloads.")
+        XCTAssertEqual(
+            said,
+            "Brave isn't signed in to the music service. Open the music service's website in Brave, "
+                + "sign in with the account that has Premium, then check again in Settings → Downloads.")
+        XCTAssertEqual(
+            Wording.plain("Bear Media couldn't read your YouTube sign-in from Safari (denied)."),
+            "Bear Media couldn't read your sign-in from Safari (denied).")
+        XCTAssertEqual(
+            Wording.plain("Sign in to YouTube Music Premium first: Settings → Downloads → Song Quality."),
+            "Sign in to Premium first: Settings → Downloads → Song Quality.")
+        XCTAssertFalse(
+            Wording.plain(
+                "Google Chrome is signed in to YouTube, but none of the 3 songs looked at was offered "
+                    + "at 256 kbps, so YouTube Music Premium wasn't found on that account."
+            ).contains("YouTube"))
     }
 }

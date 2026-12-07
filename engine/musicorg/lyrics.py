@@ -119,6 +119,7 @@ SAME_LENGTH_S = 3.0  # records this close to the file are of its length, when co
 OUTVOTED = 3  # another timing carried this many times as often (and at least this often)
 
 _LINE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)")
+_STAMP = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 _HEADER = re.compile(r"\[([a-z]+):(.*)\]\s*", re.IGNORECASE)
 
 
@@ -681,13 +682,15 @@ def shifted(text: str, seconds: float) -> str | None:
         return None
     out = []
     for raw in text.splitlines():
-        stamp = _LINE.fullmatch(raw.strip())
-        if stamp is None:
-            out.append(raw)
-            continue
-        minutes, secs, fraction = stamp.group(1), stamp.group(2), stamp.group(3) or "0"
-        ms = (int(minutes) * 60 + int(secs)) * 1000 + int(fraction) * 1000 // 10 ** len(fraction)
-        out.append(to_lrc([(round(ms - seconds * 1000), stamp.group(4))]).rstrip("\n"))
+        rest, times = raw.strip(), []
+        # A line sung more than once can carry a time for each: "[00:12.00][00:45.00]".
+        while (stamp := _STAMP.match(rest)) is not None:
+            minutes, secs, fraction = stamp.group(1), stamp.group(2), stamp.group(3) or "0"
+            ms = (int(minutes) * 60 + int(secs)) * 1000
+            ms += int(fraction) * 1000 // 10 ** len(fraction)
+            times.append(to_lrc([(round(ms - seconds * 1000), "")]).rstrip("\n"))
+            rest = rest[stamp.end() :]
+        out.append("".join(times) + rest if times else raw)
     return "\n".join(out) + "\n"
 
 

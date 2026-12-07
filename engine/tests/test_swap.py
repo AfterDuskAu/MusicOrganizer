@@ -8,9 +8,10 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -141,21 +142,51 @@ def test_without_premium_a_new_song_still_comes_at_128(ydl: Stand, dest: Path) -
     assert info["format_id"] == "140"
 
 
-def test_the_swap_says_whose_problem_a_missing_256_is(ydl: Stand, dest: Path) -> None:
+def test_a_missing_256_is_the_songs_problem_and_a_lost_sign_in_the_accounts(
+    ydl: Stand, dest: Path
+) -> None:
     swap = youtube.Premium("chrome", only=True)
-    ydl.use(offered=("140",))  # Premium, but this song isn't offered at 256: the song's problem
+    ydl.use(offered=("140",))  # Premium, but this song isn't offered at 256
     with pytest.raises(FormatUnavailableError) as missing:
         youtube.download_audio("abcdefghijk", dest, premium=swap)
     assert missing.value.reason == "format_256_unavailable"
-    ydl.use(premium=False)  # no Premium on the account: every song's problem
-    with pytest.raises(SignInError, match="didn't see YouTube Music Premium"):
+    # yt-dlp's own reading of Premium looks for YouTube Premium's logo, which YouTube
+    # Music Premium alone hasn't: it's said, never taken for the account's problem.
+    ydl.use(premium=False)
+    with pytest.raises(FormatUnavailableError, match="didn't show Premium") as missing:
         youtube.download_audio("abcdefghijk", dest, premium=swap)
-    ydl.use(signed_in=False)
-    with pytest.raises(SignInError, match="Google Chrome isn't signed in to YouTube"):
+    assert missing.value.reason == "format_256_unavailable"
+    ydl.use(signed_in=False)  # a Chromium browser: macOS's Keychain question may be why
+    with pytest.raises(SignInError, match="Google Chrome isn't signed in to YouTube.*Always"):
         youtube.download_audio("abcdefghijk", dest, premium=swap)
     ydl.use(unreadable="Operation not permitted")
     with pytest.raises(SignInError, match="Full Disk Access"):
         youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("safari", True))
+    ydl.use(unreadable=f"can't open {Path.home()}/Library/Cookies/Cookies.binarycookies")
+    with pytest.raises(SignInError) as hidden:
+        youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("safari", True))
+    assert str(Path.home()) not in hidden.value.message and "~/Library" in hidden.value.message
+
+
+def test_a_new_song_comes_at_128_when_the_sign_in_cant_be_read(
+    ydl: Stand, dest: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    ydl.use(signed_in=False)
+    with caplog.at_level("WARNING"):
+        _, info = youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("brave"))
+    assert info["format_id"] == "140"
+    url, opts = ydl.asked[-1]
+    assert url == "https://www.youtube.com/watch?v=abcdefghijk"
+    assert "cookiesfrombrowser" not in opts and "at 128 kbps" in caplog.text
+
+
+def test_youtube_holding_an_account_back_pauses_downloads() -> None:
+    said = (
+        "ERROR: [youtube] x: This content isn't available, try again later. Your account "
+        "has been rate-limited by YouTube for up to an hour."
+    )
+    assert isinstance(youtube.download_problem("abcdefghijk", Exception(said)),
+                      youtube.YouTubeRefusedError)  # fmt: skip
 
 
 def test_the_sign_in_check_looks_at_one_song_and_downloads_nothing(
@@ -187,6 +218,9 @@ def test_new_songs_come_at_256_only_with_the_setting_and_a_sign_in() -> None:
     assert pipeline._song_premium() is None  # no sign-in: 128, as ever
     config.save_account("youtube", {"browser": "safari", "premium": True})
     assert pipeline._song_premium() == youtube.Premium("safari")
+    config.save_account("youtube", {"browser": "safari", "premium": False})
+    assert pipeline._song_premium() is None  # Premium wasn't found at the last check
+    config.save_account("youtube", {"browser": "safari", "premium": True})
     config.save_song_quality("128")
     assert pipeline._song_premium() is None
 
@@ -276,7 +310,7 @@ def copy_of_a_rip(
     pipeline.apply(lib, index, plan.plan_id)
     run_queue(lib)
     song = lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.mp3"
-    b = fileops.open_batch(lib, "edit")
+    b = fileops.open_batch(lib, "lyrics")  # found by a lyrics plan, not typed by the owner
     fileops.write_tags(b, song, tags.TrackTags(lyrics="la la la", genre="Rock"))
     fileops.write_sidecar(b, song, ".lrc", b"[00:01.00]la la la\n")
     fileops.close_batch(lib, b.batch_id)
@@ -331,6 +365,7 @@ def test_the_swap_puts_the_256_track_in_the_songs_place_and_undo_puts_it_back(
     assert (after.title, after.artist, after.album, after.track, after.year) == (
         before.title, before.artist, before.album, before.track, before.year)  # fmt: skip
     assert (after.lyrics, after.genre) == ("la la la", "Rock")
+    assert after.acquired == before.acquired  # a swap doesn't add a song: Recently Added
     assert new.with_suffix(".lrc").read_bytes() == b"[00:01.00]la la la\n"
     # Where it now comes from.
     assert (after.source, after.source_id, after.source_format) == ("youtube_music", VIDEO, "141")
@@ -392,10 +427,14 @@ def test_what_is_better_than_256(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 
 
 def test_a_converter_sites_copy_is_told_by_its_tags(
-    samples: dict[str, Path], tmp_path: Path
+    samples: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The same signs the scan reads (`scan.youtube_converted`): ffmpeg's encoder tag, or
+    a converter's name in the file's name or its name before it was copied in."""
+    monkeypatch.setattr(tags, "probe", lambda p: tags.Probe("mp3", 200.0, 320, 44100, 2))
+    monkeypatch.setattr(tags, "sound_reaches_khz", lambda path: 21)
     made_by_ffmpeg = samples["mp3"]  # the samples are made with ffmpeg, as converters' are
-    assert str(tags.converter_mark(made_by_ffmpeg)).startswith("its encoder is Lavf")
+    assert pipeline._better_than_256(made_by_ffmpeg) is None
     ripped = tmp_path / "ripped.mp3"
     shutil.copyfile(made_by_ffmpeg, ripped)
     from mutagen.id3 import ID3, TSSE
@@ -404,10 +443,9 @@ def test_a_converter_sites_copy_is_told_by_its_tags(
     frames.delall("TSSE")
     frames.add(TSSE(encoding=3, text=["LAME 3.100"]))
     frames.save(ripped)
-    assert tags.converter_mark(ripped) is None
-    assert tags.converter_mark(ripped, "C:/Music/y2meta.app - Song (320 kbps).mp3") == (
-        "it was named y2meta.app - Song (320 kbps).mp3")  # fmt: skip
-    assert tags.converter_mark(tmp_path / "missing.mp3") is None
+    assert pipeline._better_than_256(ripped) is not None
+    assert pipeline._better_than_256(ripped, "C:\\Music\\y2meta.app - Song (320 kbps).mp3") is None
+    assert pipeline._better_than_256(ripped, "/Music/Band - Song.mp3") is not None
 
 
 def test_another_recording_stays_as_it_is(
@@ -422,14 +460,28 @@ def test_another_recording_stays_as_it_is(
     assert copy_of_a_rip.is_file() and not copy_of_a_rip.with_suffix(".m4a").exists()
 
 
+def no_track_lyrics(monkeypatch: pytest.MonkeyPatch, synced: str | None = None) -> list[Any]:
+    """lyrics.find's stand-in: the official track's timed lyrics are `synced`."""
+    asked: list[Any] = []
+
+    def find(query: lyrics.Query, *, cache: Any = None) -> Any:
+        asked.append(query)
+        return SimpleNamespace(synced=synced)
+
+    monkeypatch.setattr(lyrics, "find", find)
+    return asked
+
+
 @pytest.mark.parametrize("another_cut", [True, False])
 def test_lyrics_lined_up_with_another_cut_follow_the_new_sound(
     lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
     monkeypatch: pytest.MonkeyPatch, another_cut: bool,
 ) -> None:  # fmt: skip
-    """The rip's sound started half a second later than the track's. Lyrics lined up
-    with a rip of another length are moved to fit the new file; a rip of the track's own
-    length had the track's own timing, which is the new file's, and it stays."""
+    """The rip's sound started half a second later than the track's, and the track has
+    no timed lyrics to be found. Lyrics lined up with a rip of another length are moved
+    to fit the new file; a rip of the track's own length had the track's own timing,
+    which is the new file's, and it stays."""
+    asked = no_track_lyrics(monkeypatch)
     if another_cut:
         monkeypatch.setattr(lyrics, "DURATION_TOLERANCE_S", -1)
     later = pipeline.GateResult("match", 0.01, "The same recording.", offset_s=0.5)
@@ -442,11 +494,60 @@ def test_lyrics_lined_up_with_another_cut_follow_the_new_sound(
         b"[00:00.50]la la la\n" if another_cut else b"[00:01.00]la la la\n"
     )
     assert ("moved 0.5 s sooner" in job["last_error"]) is another_cut
+    assert len(asked) == (1 if another_cut else 0)
     pipeline.undo(lib, batch_id)
     assert copy_of_a_rip.is_file() and timed.read_bytes() == b"[00:01.00]la la la\n"
 
 
+@pytest.mark.parametrize("owners", [False, True])
+def test_another_cut_gets_the_tracks_own_timed_lyrics(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
+    monkeypatch: pytest.MonkeyPatch, owners: bool,
+) -> None:  # fmt: skip
+    """The new file is the track itself: its own timed lyrics are looked up for it, as a
+    download's are, whatever the old ones were timed to. The owner's own (typed in Edit
+    Details) are never looked up over: they're moved with the sound."""
+    timed = copy_of_a_rip.with_suffix(".lrc")
+    if owners:
+        b = fileops.open_batch(lib, "edit")  # as Edit Details writes them
+        fileops.write_tags(b, copy_of_a_rip, tags.TrackTags(lyrics="my la la la"))
+        fileops.write_sidecar(b, copy_of_a_rip, ".lrc", b"[00:01.00]my la la la\n")
+        fileops.close_batch(lib, b.batch_id)
+    asked = no_track_lyrics(monkeypatch, "[00:02.00]la la la\n")
+    monkeypatch.setattr(lyrics, "DURATION_TOLERANCE_S", -1)
+    later = pipeline.GateResult("match", 0.01, "The same recording.", offset_s=0.5)
+    monkeypatch.setattr(pipeline, "_gate", lambda *a, **k: later)
+    swap(lib, index)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    if owners:
+        assert timed.read_bytes() == b"[00:00.50]my la la la\n" and asked == []
+        return
+    assert timed.read_bytes() == b"[00:02.00]la la la\n"
+    assert "timed lyrics are now the track's own" in job["last_error"]
+    (query,) = asked
+    assert (query.title, query.video_id) == ("Melody", VIDEO)
+    assert query.duration_s == query.official_s  # the file is the official track
+
+
+def test_timed_lyrics_bear_media_didnt_write_are_left_as_they_are(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    timed = copy_of_a_rip.with_suffix(".lrc")
+    b = fileops.open_batch(lib, "edit")
+    fileops.write_sidecar(b, copy_of_a_rip, ".lrc", "[00:01.00]caf\u00e9\n".encode("latin-1"))
+    fileops.close_batch(lib, b.batch_id)
+    asked = no_track_lyrics(monkeypatch, "[00:02.00]la la la\n")
+    monkeypatch.setattr(lyrics, "DURATION_TOLERANCE_S", -1)
+    later = pipeline.GateResult("match", 0.01, "The same recording.", offset_s=0.5)
+    monkeypatch.setattr(pipeline, "_gate", lambda *a, **k: later)
+    swap(lib, index)
+    assert timed.read_bytes() == "[00:01.00]caf\u00e9\n".encode("latin-1") and asked == []
+
+
 def test_timed_lyrics_shifted() -> None:
+    # A line sung twice carries both times: each moves.
+    assert lyrics.shifted("[00:12.00][00:45.50]Chorus\n", 2.0) == "[00:10.00][00:43.50]Chorus\n"
     text = "[ti:Melody]\n[00:00.20]one\n[00:01.5]two\n[01:02.345]three\n"
     assert (
         lyrics.shifted(text, 0.5) == "[ti:Melody]\n[00:00.00]one\n[00:01.00]two\n[01:01.84]three\n"
@@ -472,6 +573,9 @@ def test_the_plan_needs_the_sign_in_and_leaves_out_what_it_cant_swap(
 ) -> None:
     with pytest.raises(UserError, match="Sign in to YouTube Music Premium first"):
         pipeline.plan_swap(lib, index)
+    config.save_account("youtube", {"browser": "safari", "premium": False})
+    with pytest.raises(UserError, match="Premium wasn't found"):
+        pipeline.plan_swap(lib, index)
     config.save_account("youtube", {"browser": "safari", "premium": True})
     rows = []
     for name, source_id, match in (("Other", None, None), ("Wait", VIDEO, "unconfirmed")):
@@ -485,9 +589,123 @@ def test_the_plan_needs_the_sign_in_and_leaves_out_what_it_cant_swap(
     plan = pipeline.plan_swap(lib, index)
     assert plan.summary["operations"] == 1
     assert (plan.summary["no_track"], plan.summary["unconfirmed"]) == (1, 1)
+    # A swap still in the queue: a second one leaves its songs to it.
+    pipeline.apply(lib, index, plan.plan_id)
+    again = pipeline.plan_swap(lib, index)
+    assert (again.summary["operations"], again.summary["in_queue"]) == (0, 1)
 
 
-def test_a_lost_sign_in_pauses_the_queue_and_the_song_waits(
+def test_a_song_changed_after_the_plan_doesnt_stop_the_swap(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None
+) -> None:
+    """A lyrics job or Edit Details changes a song's bytes while the owner reads what the
+    swap will do: the job checks the song by its id, so the plan is applied all the same."""
+    plan = pipeline.plan_swap(lib, index)
+    b = fileops.open_batch(lib, "edit")
+    fileops.write_tags(b, copy_of_a_rip, tags.TrackTags(genre="Pop"))
+    fileops.close_batch(lib, b.batch_id)
+    pipeline.apply(lib, index, plan.plan_id)
+    run_queue(lib)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert job["state"] == "done", job["last_error"]
+    assert tags.read_tags(copy_of_a_rip.with_suffix(".m4a")).genre == "Pop"
+
+
+def test_a_song_whose_track_changed_since_the_plan_stays(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None
+) -> None:
+    plan = pipeline.plan_swap(lib, index)
+    b = fileops.open_batch(lib, "edit")
+    fileops.write_tags(b, copy_of_a_rip, tags.TrackTags(source_id="otherAAAAAA"))
+    fileops.close_batch(lib, b.batch_id)
+    pipeline.apply(lib, index, plan.plan_id)
+    run_queue(lib)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert (job["state"], job["reason"]) == ("needs_review", "file_changed")
+    assert swapped_in.calls == [] and copy_of_a_rip.is_file()
+
+
+def test_a_name_another_file_has_isnt_taken(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
+    samples: dict[str, Path],
+) -> None:  # fmt: skip
+    """ "03 Melody.mp3" would become "03 Melody.m4a", which another file is called: the
+    song stays, with nothing downloaded, rather than land as "03 Melody (2).m4a" and leave
+    its lyrics to the other."""
+    other = copy_of_a_rip.with_suffix(".m4a")
+    shutil.copyfile(samples["m4a"], other)
+    swap(lib, index)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert (job["state"], job["reason"]) == ("needs_review", "file_changed")
+    assert swapped_in.calls == [] and copy_of_a_rip.is_file()
+    assert not other.with_name("03 Melody (2).m4a").exists()
+
+
+@pytest.mark.parametrize("stops_in", ["supersede", "_record_swap"])
+def test_a_swap_the_engine_stopped_part_way_through_is_finished_once(
+    lib: Library, index: Index, rips: Path, copy_of_a_rip: Path, swapped_in: Downloads,
+    signed_in: None, monkeypatch: pytest.MonkeyPatch, stops_in: str,
+) -> None:  # fmt: skip
+    """The new file is in, and the engine stops before the job ends (before the MP3 is
+    set aside, or before the index and the rip are told). The job runs again: it finishes
+    what was left, with nothing downloaded again and no second copy."""
+    where = fileops if stops_in == "supersede" else pipeline
+    real = getattr(where, stops_in)
+    stopped: list[bool] = []
+
+    def once(*args: Any, **kwargs: Any) -> Any:
+        if not stopped:
+            stopped.append(True)
+            raise RuntimeError("the engine stopped")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(where, stops_in, once)
+    _, batch_id = swap(lib, index)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert (job["state"], job["attempts"]) == ("done", 2), job["last_error"]
+    assert len(swapped_in.calls) == 1
+    new = copy_of_a_rip.with_suffix(".m4a")
+    assert new.is_file() and not copy_of_a_rip.exists()
+    assert sorted(p.name for p in new.parent.iterdir()) == ["03 Melody.lrc", "03 Melody.m4a"]
+    assert {t["rel_path"] for t in index.library_tracks()} == {
+        new.relative_to(lib.root).as_posix()}  # fmt: skip
+    links = state.superseded(lib.load_state().data)
+    assert (
+        links[state.normalise_path(rips / "Band - Melody.mp3")] == tags.read_tags(new).musicorg_id
+    )
+    pipeline.undo(lib, batch_id)
+    assert copy_of_a_rip.is_file() and not new.exists()
+
+
+def test_a_rip_no_scan_has_is_linked_and_undo_unlinks_it(
+    lib: Library, index: Index, rips: Path, copy_of_a_rip: Path, swapped_in: Downloads,
+    signed_in: None,
+) -> None:  # fmt: skip
+    """Its library copy is swapped, so it stops being a "rip_copy": only the link keeps
+    a later scan from taking the rip for a new song."""
+    (item,) = index.items()
+    index.set_state(str(item["id"]), "new", [])
+    rip = state.normalise_path(rips / "Band - Melody.mp3")
+    _, batch_id = swap(lib, index)
+    assert rip in state.superseded(lib.load_state().data)
+    pipeline.undo(lib, batch_id)
+    assert rip not in state.superseded(lib.load_state().data)
+
+
+def test_the_new_file_keeps_when_the_song_came_and_its_cover_whatever_its_label() -> None:
+    jpeg = b"\xff\xd8\xff" + b"\0" * 32
+    current = tags.TrackTags(
+        acquired="2020-01-02T03:04:05Z", cover=jpeg, cover_mime="image/png", source="rip_copy"
+    )
+    probe = tags.Probe("aac", 3.0, 256, 44100, 2)
+    new = pipeline._swap_tags(current, VIDEO, {"format_id": "141"}, probe)
+    assert (new.acquired, new.cover, new.cover_mime) == ("2020-01-02T03:04:05Z", jpeg, None)
+    assert tags.prepare(new).cover_mime == tags.JPEG  # worked out from the picture
+    gif = replace(current, cover=b"GIF89a" + b"\0" * 32)
+    assert pipeline._swap_tags(gif, VIDEO, {"format_id": "141"}, probe).cover is None
+
+
+def test_a_lost_sign_in_holds_the_swap_and_the_rest_of_the_queue_goes_on(
     lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
@@ -496,15 +714,52 @@ def test_a_lost_sign_in_pauses_the_queue_and_the_song_waits(
 
     monkeypatch.setattr(youtube, "download_audio", refused)
     pipeline.apply(lib, index, pipeline.plan_swap(lib, index).plan_id)
+    rel = copy_of_a_rip.relative_to(lib.root).as_posix()
+    edit = pipeline.plan_edit(lib, index, rel, changes={"genre": "Pop"})
+    pipeline.apply(lib, index, edit.plan_id)
     ran = run_queue(lib)
-    assert ran.stopped == "paused" and "Safari isn't signed in" in ran.message
-    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
-    assert (job["state"], job["attempts"]) == ("queued", 0)
+    assert ran.stopped == "held" and "Safari isn't signed in" in ran.message
+    by_kind = {j["kind"]: j for j in jobs(lib)}
+    assert (by_kind["swap"]["state"], by_kind["swap"]["attempts"]) == ("queued", 0)
+    assert by_kind["edit"]["state"] == "done"  # the rest of the queue went on
+    assert tags.read_tags(copy_of_a_rip).genre == "Pop"
     status = queue.status(lib.paths)
-    assert (status["state"], status["reason"]) == ("paused", "Safari isn't signed in to YouTube.")
-    assert queue.resume(lib.paths)["reason"] is None
-    queue.pause(lib.paths)
-    assert queue.status(lib.paths)["reason"] == "paused by you"
+    assert (status["state"], status["reason"]) == ("idle", None)
+    assert status["sign_in_problem"] == "Safari isn't signed in to YouTube."
+    assert status["daily_count"] == 0  # nothing was fetched: no download spent
+
+    # The sign-in checks out again (`account.connect`): the swap carries on.
+    assert queue.lift_sign_in_hold(lib.paths) is True
+    monkeypatch.setattr(youtube, "download_audio", swapped_in)
+    assert run_queue(lib).stopped == "empty"
+    assert [j["state"] for j in jobs(lib) if j["kind"] == "swap"] == ["done"]
+    assert queue.status(lib.paths)["sign_in_problem"] is None
+
+
+def test_songs_in_a_row_not_offered_at_256_hold_the_swap(lib: Library) -> None:
+    """yt-dlp can't say for sure whether YouTube sees Premium; a sign-in that has lost it
+    shows as one song after another not offered at 256. At five in a row the swap waits
+    for the owner to check the sign-in, instead of the whole library going to review."""
+    ended: list[tuple[int, str]] = []
+
+    def not_offered(ctx: queue.JobContext) -> queue.Outcome:
+        raise FormatUnavailableError("not at 256", reason="format_256_unavailable")
+
+    b = fileops.open_batch(lib, "swap")
+    queue.add_jobs(lib, [
+        {"batch_id": b.batch_id, "plan_id": "p_swap", "kind": "swap", "item_id": None,
+         "payload": {"n": n}} for n in range(8)
+    ])  # fmt: skip
+    now = [datetime.now(UTC)]
+    clock = queue.Clock(now=lambda: now[0], sleep=lambda s: None, uniform=lambda a, b: a)
+    ran = queue.run(lib, clock=clock, config=settings(),
+                    kinds={"swap": queue.Kind(not_offered, network=False)},
+                    ended=lambda job, job_state: ended.append((job["id"], job_state)))  # fmt: skip
+    assert ran.stopped == "held" and "5 songs in a row" in ran.message
+    states = [j["state"] for j in jobs(lib)]
+    assert states.count("queued") == 8 - len(ended)  # the fifth miss went back to wait
+    assert queue.status(lib.paths)["sign_in_problem"] == queue.NOT_AT_256
+    assert queue.resume(lib.paths)["sign_in_problem"] is None
 
 
 # ---- how high a file's sound goes ------------------------------------------------------
@@ -551,12 +806,22 @@ def test_the_setting_and_the_sign_in_over_rpc(
             return {"premium": browser == "safari", "offers_256": browser == "safari"}
 
         monkeypatch.setattr(youtube, "premium_check", check)
-        with pytest.raises(rpc.RpcError, match="didn't see YouTube Music Premium"):
+        with pytest.raises(rpc.RpcError, match="Premium wasn't found on that account"):
             srv.account_connect({"service": "youtube", "browser": "chrome"})
+        assert srv.account_status({})["youtube"]["signed_in"] is False  # chrome isn't kept
         connected = srv.account_connect({"service": "youtube", "browser": "safari"})["youtube"]
         assert (connected["signed_in"], connected["browser"], connected["premium"]) == (
             True, "safari", True)  # fmt: skip
         assert asked[-1] == ("safari", VIDEO)  # one of the library's own songs
+
+        # Checked again, Premium isn't found: that's kept, and new songs come at 128.
+        monkeypatch.setattr(youtube, "premium_check", lambda b, v: {
+            "premium": None, "offers_256": False})  # fmt: skip
+        with pytest.raises(rpc.RpcError):
+            srv.account_connect({"service": "youtube", "browser": "safari"})
+        again = srv.account_status({})["youtube"]
+        assert (again["signed_in"], again["premium"]) == (True, False)
+        assert again["checked_at"] is not None and pipeline._song_premium() is None
         assert srv.account_sign_out({"service": "youtube"})["youtube"]["signed_in"] is False
     finally:
         srv.shutdown()
@@ -570,9 +835,66 @@ def test_settings_can_say_how_far_the_swap_has_got(
     srv = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))  # type: ignore[arg-type]
     srv.lib = lib
     try:
-        assert srv.queue_tally({"kind": "swap"}) == {"batch_id": None, "total": 0, "states": {}}
+        assert srv.queue_tally({"kind": "swap"}) == {
+            "batch_id": None, "total": 0, "states": {}, "held": None}  # fmt: skip
         _, batch_id = swap(lib, index)
         assert srv.queue_tally({"kind": "swap"}) == {
-            "batch_id": batch_id, "total": 1, "states": {"done": 1}}  # fmt: skip
+            "batch_id": batch_id, "total": 1, "states": {"done": 1}, "held": None}  # fmt: skip
     finally:
         srv.shutdown()
+
+
+def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
+    lib: Library, index: Index, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    rows = [
+        {"rel_path": f"Music/Band/{n}.m4a", "musicorg_id": f"id{n}", "size": 1, "mtime_ns": 1,
+         "title": str(n), "artist": "Band", "album": None, "duration_s": 3.0,
+         "source": source, "source_id": f"song{n:07d}", "only_copy": 0, "origin_path": None,
+         "match": None}
+        for n, source in enumerate(["rip_copy", "rip_copy", "youtube_music", "youtube_music",
+                                    "rip_copy"])
+    ]  # fmt: skip
+    index.put_library_tracks(rows)
+    asked: list[str] = []
+
+    def check(browser: str, video_id: str) -> dict[str, Any]:
+        asked.append(video_id)
+        if video_id == "song0000002":
+            raise youtube.VideoUnavailableError("gone")
+        return {"premium": None, "offers_256": False}
+
+    monkeypatch.setattr(youtube, "premium_check", check)
+    srv = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))  # type: ignore[arg-type]
+    srv.lib = lib
+    started: list[bool] = []
+    monkeypatch.setattr(srv, "start_queue", lambda: started.append(True))
+    try:
+        with pytest.raises(rpc.RpcError, match="none of the 3 songs"):
+            srv.account_connect({"service": "youtube", "browser": "brave"})
+        # The downloads first; one that can't be had is passed over; three looked at.
+        assert asked == ["song0000002", "song0000003", "song0000000", "song0000001"]
+        asked.clear()
+        monkeypatch.setattr(youtube, "premium_check", lambda b, v: (
+            asked.append(v) or {"premium": True, "offers_256": False}))  # fmt: skip
+        # A swap waiting for the sign-in carries on once it's found.
+        with open_queue(lib.paths, write=True) as store:
+            store.set_meta(queue.SIGN_IN_PROBLEM, "Brave isn't signed in.")
+        b = fileops.open_batch(lib, "swap")
+        queue.add_jobs(lib, [{"batch_id": b.batch_id, "plan_id": "p", "kind": "swap",
+                              "item_id": None, "payload": {}}])  # fmt: skip
+        assert srv.queue_tally({"kind": "swap"})["held"] == "Brave isn't signed in."
+        assert srv.account_connect({"service": "youtube", "browser": "brave"})["youtube"][
+            "premium"] is True  # fmt: skip
+        assert len(asked) == 1 and started == [True]
+        assert srv.queue_tally({"kind": "swap"})["held"] is None
+    finally:
+        srv.shutdown()
+
+
+def test_the_swaps_plan_is_made_aside_from_the_apps_other_requests() -> None:
+    assert rpc._answered_aside({"method": "plan.create", "params": {"kind": "swap"}})
+    assert not rpc._answered_aside({"method": "plan.create", "params": {"kind": "edit"}})
+    assert rpc._answered_aside({"method": "lyrics.find", "params": {}})

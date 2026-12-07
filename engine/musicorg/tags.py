@@ -444,12 +444,20 @@ def merge(current: TrackTags, changes: TrackTags) -> TrackTags:
     return TrackTags(**merged)
 
 
-def _image_mime(data: bytes, given: Any) -> str:
+def image_kind(data: object) -> str | None:
+    """JPEG or PNG, by the picture's own first bytes; None for anything else."""
+    if not isinstance(data, bytes):
+        return None
     if data.startswith(b"\xff\xd8\xff"):
-        detected = JPEG
-    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-        detected = PNG
-    else:
+        return JPEG
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return PNG
+    return None
+
+
+def _image_mime(data: bytes, given: Any) -> str:
+    detected = image_kind(data)
+    if detected is None:
         raise ValueError("the cover must be a JPEG or PNG image")
     if given not in (None, REMOVE) and _normal_mime(str(given)) != detected:
         raise ValueError(f"the cover is {detected}, not {given}")
@@ -662,33 +670,6 @@ def sound_reaches_khz(path: PurePath | str) -> int | None:
         if loud and float(level) >= reference - BAND_SPREAD_DB:
             top = hi // 1000
     return top
-
-
-# A converter site's copy of a YouTube video: written by ffmpeg (its encoder tag starts
-# "Lavf"), or named by the site ("Y2meta.app - … (320 kbps).mp3"). Two of the owner's
-# MP3s that went past 20 kHz were such copies of YouTube's Opus stream (2026-12-07), so
-# where the sound stops can't tell them from a real high-quality file, and this can.
-CONVERTER_NAMES = ("y2meta",)
-
-
-def converter_mark(path: PurePath | str, origin: str | None = None) -> str | None:
-    """What says an MP3 was made from a YouTube video by a converter site, or None: its
-    encoder tag (TSSE or TENC) when it's ffmpeg's, else a converter's name in the file's
-    own name or in `origin`, the name it had before it was copied in. Read only."""
-    path = Path(path)
-    try:
-        found = ID3(path)
-    except (mutagen.MutagenError, OSError):
-        found = None
-    for key in ("TSSE", "TENC"):
-        frame = found.get(key) if found is not None else None
-        text = str(frame.text[0]) if frame is not None and frame.text else ""
-        if text.startswith("Lavf"):
-            return f"its encoder is {text}"
-    for name in (path.name, PurePath(origin).name if origin else ""):
-        if any(word in name.casefold() for word in CONVERTER_NAMES):
-            return f"it was named {name}"
-    return None
 
 
 @functools.cache

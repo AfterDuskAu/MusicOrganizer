@@ -18,11 +18,15 @@ struct SongQualitySection: View {
     @State private var plan: PlanAnswer?
     /// How far the newest swap has got.
     @State private var tally: QueueTally?
+    /// Forget asked while a swap is waiting: said what that means first.
+    @State private var forgetting = false
 
     var body: some View {
         let signIn = model.accounts?.youtube
         let quality = SongQuality.chosen(model.engineSettings)
         Section("Song Quality") {
+            // What the section does as it's shown, and its questions, are the first row's:
+            // given to the Section, SwiftUI gives them to every row in it.
             Picker(
                 "Songs you download",
                 selection: Binding(get: { quality }, set: { setQuality($0) })
@@ -33,36 +37,52 @@ struct SongQualitySection: View {
             }
             .pickerStyle(.radioGroup)
             .disabled(model.engineSettings?.songQuality == nil)
+            .onAppear {
+                model.loadAccounts()
+                pickBrowser(signIn)
+            }
+            .onChange(of: signIn) { pickBrowser(signIn) }
+            .task {
+                // A swap takes days: how far it's got, often while it's going, else now
+                // and then (a swap started elsewhere, or by an older plan).
+                while !Task.isCancelled {
+                    await countSwapped()
+                    try? await Task.sleep(for: .seconds(SongQuality.isSwapping(tally) ? 20 : 120))
+                }
+            }
+            .alert(
+                "Swap Songs to 256 kbps?",
+                isPresented: Binding(get: { plan != nil }, set: { if !$0 { plan = nil } }),
+                presenting: plan
+            ) { plan in
+                Button("Start the Swap") { start(plan) }
+                Button("Cancel", role: .cancel) {}
+            } message: { plan in
+                Text(SongQuality.swapWords(plan.summary))
+            }
+            .confirmationDialog(
+                "Forget the Premium sign-in?", isPresented: $forgetting, titleVisibility: .visible
+            ) {
+                Button("Forget", role: .destructive) { forget() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    "A swap is still going. Its songs wait, as they are, until Premium is "
+                        + "signed in again, and new songs come at 128 kbps.")
+            }
             SideNote(SongQuality.note(quality: quality, signIn: signIn))
             if let signIn { premium(signIn) }
-            swapRow(signedIn: signIn?.signedIn == true)
+            swapRow(signedIn: signIn?.signedIn == true && signIn?.premium != false)
+            if let held = tally?.held, SongQuality.isSwapping(tally) {
+                Text(Wording.plain(held))
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if let problem {
                 Text(problem)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }
-        .onAppear {
-            model.loadAccounts()
-            pickBrowser(signIn)
-        }
-        .onChange(of: signIn) { pickBrowser(signIn) }
-        .task {
-            // While the section is in sight: a swap takes days.
-            while !Task.isCancelled {
-                await countSwapped()
-                try? await Task.sleep(for: .seconds(10))
-            }
-        }
-        .alert(
-            "Swap Songs to 256 kbps?",
-            isPresented: Binding(get: { plan != nil }, set: { if !$0 { plan = nil } }),
-            presenting: plan
-        ) { plan in
-            Button("Start the Swap") { start(plan) }
-            Button("Cancel", role: .cancel) {}
-        } message: { plan in
-            Text(SongQuality.swapWords(plan.summary))
         }
     }
 
@@ -75,8 +95,10 @@ struct SongQualitySection: View {
                     if checking { ProgressView().controlSize(.small) }
                     Button("Check Again") { check(signIn.browser ?? browser) }
                         .disabled(checking)
-                    Button("Forget") { forget() }
-                        .disabled(checking)
+                    Button("Forget") {
+                        if SongQuality.isSwapping(tally) { forgetting = true } else { forget() }
+                    }
+                    .disabled(checking)
                 }
             } label: {
                 Text(SongQuality.state(signIn))
@@ -104,8 +126,8 @@ struct SongQualitySection: View {
                 + "shared. Brave, Chrome and the like ask once for your Mac's password to read "
                 + "it (their Safe Storage, in the Keychain): choose Always Allow, so a swap "
                 + "isn't held up by the question. Safari needs Full Disk Access for Bear Media "
-                + "(System Settings → Privacy & Security). If the sign-in stops working, "
-                + "downloads pause and say so.")
+                + "(System Settings → Privacy & Security). If the sign-in stops working, new "
+                + "songs come at 128 kbps, and a swap waits here until it's checked again.")
     }
 
     private func swapRow(signedIn: Bool) -> some View {
@@ -113,7 +135,9 @@ struct SongQualitySection: View {
             HStack {
                 if planning { ProgressView().controlSize(.small) }
                 Button("Swap Songs to 256 kbps…") { planSwap() }
-                    .disabled(!signedIn || planning || model.engineConnection == nil)
+                    .disabled(
+                        !signedIn || planning || SongQuality.isSwapping(tally)
+                            || model.engineConnection == nil)
             }
         } label: {
             Text("Songs you already have")
@@ -167,7 +191,9 @@ struct SongQualitySection: View {
                         as: AccountStatus.self))
             } catch {
                 problem = Wording.plain(error.localizedDescription)
+                model.loadAccounts()  // a check that didn't find Premium is kept
             }
+            await countSwapped()  // a swap waiting for the sign-in carries on once it's found
         }
     }
 

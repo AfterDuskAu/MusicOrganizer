@@ -409,9 +409,11 @@ public struct PlanAnswer: Decodable, Sendable {
         public let alreadyHere: Int?
         /// For the 256 swap (2026-12-07): the songs that may be kept as they are (the
         /// owner's own files: a real high-quality one is), and those left out: at 256
-        /// already, a copy whose match isn't confirmed, a song with no track to swap to.
+        /// already, in a swap still going, a copy whose match isn't confirmed, a song with
+        /// no track to swap to.
         public let toCheck: Int?
         public let already: Int?
+        public let inQueue: Int?
         public let unconfirmed: Int?
         public let noTrack: Int?
         public let diskMb: Int?

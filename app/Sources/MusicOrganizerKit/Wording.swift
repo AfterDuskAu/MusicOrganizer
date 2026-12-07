@@ -15,7 +15,11 @@ public enum Wording {
 
     /// One sentence in the app's words.
     public static func plain(_ text: String) -> String {
-        let text = plugins(text)
+        var text = plugins(text)
+        // The Premium sign-in's sentences (2026-12-07): said whole, before the names alone.
+        for (from, to) in premium {
+            text = text.replacingOccurrences(of: from, with: to)
+        }
         guard text.contains("YouTube") else { return text }
         var words = text
         // At the start of the text or of a sentence it takes a capital.
@@ -28,6 +32,14 @@ public enum Wording {
         words = words.replacingOccurrences(of: "YouTube Music", with: "the music service")
         return words.replacingOccurrences(of: "YouTube", with: "the service")
     }
+
+    /// What the engine says of the Premium sign-in, in the app's words.
+    static let premium: [(String, String)] = [
+        ("YouTube Music Premium", "Premium"),
+        ("music.youtube.com", "the music service's website"),
+        ("your YouTube sign-in", "your sign-in"),
+        ("signed in to YouTube", "signed in to the music service"),
+    ]
 
     /// The owner's word for an add-on is "plugin" (2026-10-12: Settings → Plugins). The
     /// engine, its API and the protocol they follow still say add-on, so the engine's

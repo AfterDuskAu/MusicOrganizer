@@ -3807,3 +3807,55 @@ the login items and added it again, and macOS still killed the agent's copy as i
 
 Tests: Kit `MenuBarSyncTests` (the file's contents, when it's written, left or deleted, a
 translocated program, the old agent taken out by the owner's start only).
+
+2026-12-07, night. **The 256 swap, gone over by five reviewers** (the owner: "use several
+agents to go over what was just added ... there are always bugs"). What they found, and what
+changed:
+- **A sign-in problem no longer stops the queue.** It held every job behind it (Edit Details,
+  Delete, downloads) behind a pause nothing in the app could lift. Now only the swap's jobs wait
+  (`queue.SIGN_IN_KINDS`; `queue.status`'s `sign_in_problem`, `queue.tally`'s `held`, a run's
+  `held`), the rest goes on, and a check that finds Premium (`account.connect`) lets them go on
+  at once. Settings → Song Quality shows why the swap waits, beside Check Again.
+- **A new song at 256 never waits on the sign-in**: one that can't be read just then means the
+  song comes at 128 as it always did, and the log says why.
+- **Premium is told by what's offered**: yt-dlp's own reading looks for YouTube Premium's logo,
+  which YouTube Music Premium alone hasn't, so it's only ever taken as a yes. The check looks at
+  up to three songs, downloads first, passing over one that can't be had; a check of the saved
+  browser that finds no Premium is kept (`premium` false), and new songs come at 128 until one
+  finds it. Five songs in a row not offered at 256 hold the swap (`SWAP_MISSES_TO_HOLD`) instead
+  of the whole library going to review.
+- **A crash part way can't duplicate or lose a song**: an MP3's new M4A goes in before the MP3 is
+  set aside, and a job that runs again after its new file is in finishes what was left,
+  downloading nothing (`_swapped_in`). A name another file has (`X.m4a` beside `X.mp3`), or a
+  song whose track changed since the plan, stays as it is (`file_changed`).
+- **What the song keeps**: its date added (Recently Added and the phone player's order didn't
+  survive the swap), and a cover whatever an MP3's label said its type was (one that isn't a
+  JPEG or PNG is left for the album's `cover.jpg`).
+- **Timed lyrics**: an old file of another length gets the track's own timed lyrics, looked up
+  as a download's are, rather than the old ones moved on the guess that they fit the old file;
+  moving is left for when there are none, or the owner set them in Edit Details. A line with two
+  times moves both; an `.lrc` that isn't UTF-8 isn't touched.
+- **The converter check is the scan's** (`scan.youtube_converted`, by which the scan and tidy
+  rank a rip's quality), not a second one of its own: run read-only over the 39 again, it keeps the
+  same 37. `tags.converter_mark` is gone.
+- **Planning and applying**: the plan is made off the app's main line (it reads every
+  download's tags); it leaves out songs a swap still going will do (`in_queue`), and Swap is
+  off while one goes; it's applied even if a song's bytes changed while the owner read it (a
+  lyrics job of the re-check under way), each job checking its song by its id
+  (`pipeline.IDENTITY_CHECKED`). The swap's progress is counted in SQL, and the app reads the
+  library again as songs are swapped (`library.changed`, at most every 30 s), not hours later.
+- **Smaller**: a sign-in that couldn't be read spends nothing of the daily limit; YouTube's
+  "rate-limited ... try again later" pauses downloads as a refusal does; the owner's home folder
+  is never in a sign-in error ("~"); a rip no scan has is linked to its swapped copy, and undo
+  unlinks it; the Keychain's Always Allow is named when a Chromium browser reads as signed out;
+  the engine's sign-in sentences are put in the app's words (`Wording.premium`); counts in the
+  swap's words have their thousands marked, one song is "It", the disk it needs is said as
+  more; Forget asks first while a swap is waiting; the section's modifiers are its first row's.
+- Not changed, and why: a crash in the moment between an M4A at 128 going to `_Replaced/` and
+  its new file going in can still leave the song there if the try after it fails (fileops has
+  no way for a job to put a file back; undo does). The Keychain question, if never answered,
+  holds the download that asked (yt-dlp waits on it).
+
+Tests: `test_swap.py` (the hold and the queue going on, misses in a row, a run finished after a
+stop, names taken, a changed track, date added and cover, lyrics looked up or moved, the
+check's three songs, the plan made aside); Kit `SongQualityTests`.

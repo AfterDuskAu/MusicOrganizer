@@ -103,9 +103,24 @@ DAY = timedelta(hours=24)
 
 # queue_meta keys
 PAUSED = "paused"  # "1" while the owner has paused the queue
-# Why the queue paused itself, with PAUSED, when the YouTube Music Premium sign-in couldn't
-# be used (2026-12-07). The owner's resume lifts it, and the sign-in is tried again then.
+# Why the 256 swap's jobs are waiting (2026-12-07): the YouTube Music Premium sign-in
+# couldn't be used, or songs in a row weren't offered at 256 kbps. Only the jobs that
+# need the sign-in wait (`SIGN_IN_KINDS`); everything else in the queue goes on. A
+# sign-in that checks out again lifts it (`lift_sign_in_hold`), and so does a resume.
 SIGN_IN_PROBLEM = "sign_in_problem"
+SIGN_IN_KINDS = ("swap",)
+# Songs the swap asked for in a row that weren't offered at 256 kbps. yt-dlp can't say
+# for sure whether YouTube sees Premium on an account (it looks for YouTube Premium's
+# logo, which YouTube Music Premium alone doesn't have), so this is how a sign-in that
+# has lost Premium shows: at this many the swap waits, instead of every song after it
+# going to review.
+SWAP_MISSES = "swap_misses_in_a_row"
+SWAP_MISSES_TO_HOLD = 5
+NOT_AT_256 = (
+    f"{SWAP_MISSES_TO_HOLD} songs in a row weren't offered at 256 kbps, so the swap is "
+    "waiting: the account signed in may not have Premium any more. Check the sign-in in "
+    "Settings → Downloads → Song Quality, and the swap carries on once it's found."
+)
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
 YOUTUBE_PAUSE_REASON = "youtube_pause_reason"
 DOWNLOADS = "downloads_24h"  # JSON list of the times of downloads in the last 24 hours
@@ -247,7 +262,7 @@ class JobContext:
         `youtube.download_audio`) into this job's staging folder, keeping to the pace and
         the daily cap."""
         self._runner.wait_for_download_turn()
-        self._runner.count_download()
+        counted = self._runner.count_download()
         self.downloaded += 1
         meter = _Meter(self.job["id"], progress)
         try:
@@ -256,6 +271,11 @@ class JobContext:
             )
             meter.finished()
             return found
+        except SignInError:
+            # The sign-in is read before anything is fetched: it wasn't a download.
+            self._runner.uncount_download(counted)
+            self.downloaded -= 1
+            raise
         finally:
             self._runner.downloaded()
 
@@ -321,7 +341,8 @@ def staging_name(job_id: int) -> str:
 @dataclass
 class RunResult:
     """Why `queue run` stopped: `empty`, `paused`, `paused_by_youtube`, `daily_cap`,
-    `waiting` (only retries left, not due soon) or `stopped` (Ctrl-C)."""
+    `waiting` (only retries left, not due soon), `held` (only the 256 swap's songs left,
+    waiting for its sign-in: 2026-12-07) or `stopped` (Ctrl-C)."""
 
     stopped: str
     message: str
@@ -338,6 +359,7 @@ class RunResult:
 
 
 Report = Callable[[str], None]
+Ended = Callable[[dict[str, Any], str], None]  # a job and the state it ended in
 
 
 def run(
@@ -348,10 +370,11 @@ def run(
     report: Report | None = None,
     kinds: dict[str, Kind] | None = None,
     config: Config | None = None,
+    ended: Ended | None = None,
 ) -> RunResult:
     """Work through the queue until it's empty, paused, or `should_stop()` says so (checked
-    between jobs, so the current job always finishes). Needs the library open for
-    writing."""
+    between jobs, so the current job always finishes). `ended(job, state)` is told of each
+    job as it ends. Needs the library open for writing."""
     if not lib.writable:
         raise RuntimeError("queue.run needs the library open for writing")
     cfg = config if config is not None else Config.load()
@@ -359,6 +382,7 @@ def run(
         runner = _Runner(
             lib, store, cfg.throttle(), clock or Clock(), KINDS if kinds is None else kinds, report
         )
+        runner.ended = ended or (lambda job, job_state: None)
         runner.requeue_interrupted()
         _clean_old_staging(lib)
         return runner.loop(should_stop)
@@ -390,6 +414,7 @@ class _Runner:
         self.next_download_at: datetime | None = None
         self.counts: dict[str, int] = {}
         self.should_stop: Callable[[], bool] = lambda: False
+        self.ended: Ended = lambda job, job_state: None
 
     # -- the loop --
 
@@ -403,14 +428,18 @@ class _Runner:
                     "paused", "The queue is paused. `musicorg queue resume` starts it again."
                 )
             now = self.clock.now()
-            job = self.store.next_ready(_iso(now), last=self._refused_jobs())
+            held = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
+            job = self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held)
             # A pause by YouTube stops what reaches YouTube. Work on files here goes on.
             if job is None or job["kind"] not in LOCAL_FIRST_KINDS:
                 until = self.youtube_pause()
                 if until is not None:
                     return self._youtube_result(until)
             if job is None:
-                retry = _parse(self.store.next_retry_at())
+                retry = _parse(self.store.next_retry_at(held=held))
+                if retry is None and held and self.store.count_queued(held):
+                    problem = self.store.meta(SIGN_IN_PROBLEM)
+                    return self._result("held", f"The swap is waiting. {problem}")
                 if retry is None:
                     return self._result("empty", "The queue is empty.")
                 if retry - now > RETRY_WAIT_LIMIT:
@@ -439,11 +468,12 @@ class _Runner:
                 return self._cap_result(cap.resume_at)
             except _YouTubePause as pause:
                 return self._youtube_result(pause.until)
-            except _SignInPause as problem:
+            except _SignInHold as problem:
+                # Only the swap waits for the sign-in; the rest of the queue goes on.
                 self.store.set_meta(SIGN_IN_PROBLEM, problem.message)
-                self.store.set_meta(PAUSED, "1")
-                log.warning("Queue paused: %s", problem.message)
-                return self._result("paused", f"The queue is paused. {problem.message}")
+                self.store.set_meta(SWAP_MISSES, None)
+                log.warning("The swap is waiting: %s", problem.message)
+                self.report(f"The swap is waiting: {problem.message}")
 
     def _run_job(self, job: dict[str, Any], kind: Kind) -> None:
         now = self.clock.now()
@@ -469,13 +499,19 @@ class _Runner:
             self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
         except SignInError as exc:
+            if job["kind"] not in SIGN_IN_KINDS:
+                self._retry(job, attempts, exc.message)
+                return
             self._requeue(job, attempts=job["attempts"], error=exc.message)
-            raise _SignInPause(exc.message) from exc
+            raise _SignInHold(exc.message) from exc
         except VideoUnavailableError as exc:
             self._network_ok()
             self._end(job, "needs_review", reason="video_unavailable", error=exc.message)
         except FormatUnavailableError as exc:
             self._network_ok()
+            if self._missed_256(job, exc.reason):
+                self._requeue(job, attempts=job["attempts"], error=exc.message)
+                raise _SignInHold(NOT_AT_256) from exc
             if attempts >= FORMAT_TRIES:
                 self._end(job, "needs_review", reason=exc.reason, error=exc.message)
             else:
@@ -499,7 +535,22 @@ class _Runner:
                 self._network_ok()
             if outcome.state not in ("done", "needs_review"):
                 raise ValueError(f"a handler returned {outcome.state!r}")
+            if job["kind"] in SIGN_IN_KINDS and ctx.downloaded:
+                if outcome.state == "done":
+                    self.store.set_meta(SWAP_MISSES, None)  # Premium is there
+                elif self._missed_256(job, outcome.reason):
+                    self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
+                    raise _SignInHold(NOT_AT_256)
             self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
+
+    def _missed_256(self, job: dict[str, Any], reason: str | None) -> bool:
+        """Count a swap's song that wasn't offered at 256 kbps; True when that makes
+        `SWAP_MISSES_TO_HOLD` in a row."""
+        if job["kind"] not in SIGN_IN_KINDS or reason != "format_256_unavailable":
+            return False
+        missed = int(self.store.meta(SWAP_MISSES) or 0) + 1
+        self.store.set_meta(SWAP_MISSES, str(missed))
+        return missed >= SWAP_MISSES_TO_HOLD
 
     # -- ending jobs --
 
@@ -520,6 +571,10 @@ class _Runner:
         self.report(f"Job {job['id']} ({job['kind']}): {state.replace('_', ' ')}{why}.")
         self._clean(job)
         self._close_batch_if_finished(job["batch_id"])
+        try:
+            self.ended(job, state)
+        except Exception:
+            log.exception("Telling of job %s's end failed", job["id"])
 
     def _refused(self, job: dict[str, Any], attempts: int, exc: DownloadError) -> None:
         """YouTube wouldn't hand a download over, or the network dropped it (the owner's
@@ -637,11 +692,17 @@ class _Runner:
         if cap is not None:
             raise _DailyCapReached(cap)
 
-    def count_download(self) -> None:
+    def count_download(self) -> datetime:
         now = self.clock.now()
         with _COUNTING:
             _count(self.store, self._recent_downloads(now), now)
         self.session_downloads += 1
+        return now
+
+    def uncount_download(self, when: datetime) -> None:
+        with _COUNTING:
+            _uncount(self.store, self._recent_downloads(self.clock.now()), when)
+        self.session_downloads -= 1
 
     def downloaded(self) -> None:
         self.next_download_at = self.clock.now() + timedelta(seconds=self._gap())
@@ -764,7 +825,7 @@ class _YouTubePause(Exception):
         self.until = until
 
 
-class _SignInPause(Exception):
+class _SignInHold(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
@@ -777,7 +838,18 @@ _COUNTING = threading.Lock()
 
 def _count(store: QueueStore, recent: list[datetime], now: datetime) -> None:
     """Add one download at `now` to the day's count, here and for the whole computer."""
-    times = [_iso(t) for t in [*recent, now]]
+    _save_times(store, [_iso(t) for t in [*recent, now]])
+
+
+def _uncount(store: QueueStore, recent: list[datetime], when: datetime) -> None:
+    """Take back the download counted at `when`: one that never began."""
+    times = [_iso(t) for t in recent]
+    if _iso(when) in times:
+        times.remove(_iso(when))
+        _save_times(store, times)
+
+
+def _save_times(store: QueueStore, times: list[str]) -> None:
     store.set_meta(DOWNLOADS, json.dumps(times))
     try:  # and for the other libraries on this computer
         save_download_times(times)
@@ -839,7 +911,7 @@ def status(
     with open_queue(paths, write=False) as store:
         counts = store.counts()
         paused = store.meta(PAUSED) == "1"
-        sign_in = store.meta(SIGN_IN_PROBLEM)
+        sign_in = store.meta(SIGN_IN_PROBLEM) if store.count_queued(SIGN_IN_KINDS) else None
         until = _parse(store.meta(YOUTUBE_PAUSED_UNTIL))
         reason = store.meta(YOUTUBE_PAUSE_REASON)
         recent = recent_downloads(store, now)
@@ -857,8 +929,10 @@ def status(
         state = "idle"
     result: dict[str, Any] = {
         "state": state,
-        "reason": reason if youtube_paused else ((sign_in or "paused by you") if paused else None),
+        "reason": reason if youtube_paused else ("paused by you" if paused else None),
         "resume_at": _iso(until) if youtube_paused and until else None,
+        # Why the 256 swap's songs are waiting, while there are some (2026-12-07).
+        "sign_in_problem": sign_in,
     }
     for name in JOB_STATES:
         result[name] = counts.get(name, 0)
@@ -871,17 +945,26 @@ def pause(paths: LibraryPaths) -> dict[str, Any]:
     """Pause the queue after the current job. Needs no lock."""
     with open_queue(paths, write=True) as store:
         store.set_meta(PAUSED, "1")
-        store.set_meta(SIGN_IN_PROBLEM, None)  # the owner's own pause now
     return status(paths)
 
 
 def resume(paths: LibraryPaths) -> dict[str, Any]:
-    """Lift the owner's pause, or the one for the Premium sign-in (which is tried again).
-    A pause by YouTube stays until it ends by itself."""
+    """Lift the owner's pause, and the swap's wait for the Premium sign-in (which is
+    tried again). A pause by YouTube stays until it ends by itself."""
     with open_queue(paths, write=True) as store:
         store.set_meta(PAUSED, None)
         store.set_meta(SIGN_IN_PROBLEM, None)
+        store.set_meta(SWAP_MISSES, None)
     return status(paths)
+
+
+def lift_sign_in_hold(paths: LibraryPaths) -> bool:
+    """The Premium sign-in checked out again: the swap's songs may go on. Whether any are
+    waiting, for the caller to start the queue."""
+    with open_queue(paths, write=True) as store:
+        store.set_meta(SIGN_IN_PROBLEM, None)
+        store.set_meta(SWAP_MISSES, None)
+        return store.count_queued(SIGN_IN_KINDS) > 0
 
 
 def add_jobs(lib: Library, jobs: list[dict[str, Any]]) -> list[int]:

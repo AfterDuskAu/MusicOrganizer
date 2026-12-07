@@ -38,7 +38,6 @@ import signal
 import sys
 import threading
 import time
-from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -108,7 +107,9 @@ from musicorg.errors import (
     NotFoundError,
     OutsideLibraryError,
     PlanOutOfDateError,
+    SignInError,
     ToolMissingError,
+    VideoUnavailableError,
     YouTubeBlockedError,
     YouTubePausedError,
 )
@@ -128,6 +129,8 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 # this often, and never sooner than the least wait after it stopped.
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
+SWAP_TELL_EVERY_S = 30.0  # library.changed for swapped songs, at most this often
+PREMIUM_CHECK_SONGS = 3  # songs looked at for Premium before it's taken as not there
 SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
 REVIEW_STATES = ("review", "not_found", "matched_auto")
 SLOW_METHODS = frozenset(
@@ -199,6 +202,21 @@ def _youtube_account() -> dict[str, Any]:
         "checked_at": found.get("checked_at"),
         "browsers": [{"id": b, "name": youtube.browser_name(b)} for b in youtube.PREMIUM_BROWSERS],
     }
+
+
+def _answered_aside(message: dict[str, Any]) -> bool:
+    """A request answered on a thread of its own, so the app's others don't wait behind
+    it: a lookup (`SLOW_METHODS`), or the 256 swap's plan, which reads every download's
+    tags (seconds, on a busy disk: 2026-12-07)."""
+    method = message.get("method")
+    if method in SLOW_METHODS:
+        return True
+    params = message.get("params")
+    return method == "plan.create" and isinstance(params, dict) and params.get("kind") == "swap"
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Stop(BaseException):
@@ -542,7 +560,7 @@ class Server:
         if isinstance(message, list):
             self._error(None, RpcError(INVALID_REQUEST, "Batch requests (arrays) aren't accepted."))
             return
-        if isinstance(message, dict) and message.get("method") in SLOW_METHODS and self.greeted:
+        if isinstance(message, dict) and _answered_aside(message) and self.greeted:
             # A YouTube lookup takes seconds: answer it from its own thread, so the app's
             # other requests (lyrics, a favourite) aren't kept waiting behind it.
             threading.Thread(target=self._answer, args=(message,), daemon=True).start()
@@ -681,10 +699,23 @@ class Server:
             if self.stopping.is_set():
                 return
 
+            told = [0.0]
+
+            def ended(job: dict[str, Any], job_state: str) -> None:
+                # A swapped song has a new file, and often a new name: the app reads the
+                # library again as the swap goes, not only when the run stops, hours on.
+                if job["kind"] != "swap" or job_state != "done":
+                    return
+                now = time.monotonic()
+                if now - told[0] >= SWAP_TELL_EVERY_S:
+                    told[0] = now
+                    self.writer.notify("library.changed", {"tracks_added": 0,
+                                                           "tracks_changed": 1})  # fmt: skip
+
             def target() -> None:
                 self._queue_state()
                 try:
-                    result = queue.run(lib, should_stop=self.stopping.is_set)
+                    result = queue.run(lib, should_stop=self.stopping.is_set, ended=ended)
                 except Exception as exc:
                     log.error("The queue worker stopped: %s", exc, exc_info=exc)
                 else:
@@ -2015,12 +2046,13 @@ class Server:
         whose line in Settings says how far it's got). No batch: a `batch_id` of null."""
         kind = need(params, "kind", str)
         with open_queue(self._library().paths, write=False) as store:
-            jobs = store.jobs(kind=kind)
-        if not jobs:
-            return {"batch_id": None, "total": 0, "states": {}}
-        newest = max(jobs, key=lambda job: job["id"])["batch_id"]
-        states = Counter(job["state"] for job in jobs if job["batch_id"] == newest)
-        return {"batch_id": newest, "total": sum(states.values()), "states": dict(states)}
+            batch_id, states = store.tally(kind)
+            problem = store.meta(queue.SIGN_IN_PROBLEM) if kind in queue.SIGN_IN_KINDS else None
+        return {
+            "batch_id": batch_id, "total": sum(states.values()), "states": states,
+            # Why its songs are waiting (the swap's sign-in), while some are.
+            "held": problem if states.get("queued") else None,
+        }  # fmt: skip
 
     def queue_downloads(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"downloads": queue.downloads(self._library().paths)}
@@ -2159,33 +2191,72 @@ class Server:
         return self.account_status({})
 
     def _connect_youtube(self, browser: str) -> dict[str, Any]:
+        """Look at up to `PREMIUM_CHECK_SONGS` of the library's songs at 256 kbps with the
+        browser's sign-in, the owner's downloads first (YouTube Music's own tracks, which
+        it offers at 256 to Premium). One that can't be had is passed over. Premium is
+        found when a song is offered at 256, or yt-dlp says YouTube shows it on the
+        account (only ever a yes: it looks for YouTube Premium's logo, which YouTube
+        Music Premium alone hasn't). Found, the browser is kept and a swap waiting for
+        the sign-in carries on; not found, for the browser already chosen, that's kept
+        too, and new songs come at 128 until a check finds it again."""
         with self._index() as index:
-            songs = [
-                str(t["source_id"])
+            tracks = [
+                t
                 for t in index.library_tracks()
                 if isinstance(t.get("source_id"), str)
                 and youtube.VIDEO_ID.fullmatch(t["source_id"])
                 and not naming.is_video_path(str(t["rel_path"]))
             ]
+        tracks.sort(key=lambda t: t.get("source") != "youtube_music")
+        songs = list(dict.fromkeys(str(t["source_id"]) for t in tracks))
         if not songs:
             raise RpcError(
                 USER_ERROR,
                 "The check looks at one of your songs from YouTube Music, and this library "
                 "has none yet. Download a song first, then check again.",
             )
-        found = youtube.premium_check(browser, songs[0])
         name = youtube.browser_name(browser)
-        premium = found["premium"] if found["premium"] is not None else found["offers_256"]
+        looked, premium = 0, False
+        gone: VideoUnavailableError | None = None
+        try:
+            for video_id in songs[: PREMIUM_CHECK_SONGS * 2]:
+                try:
+                    found = youtube.premium_check(browser, video_id)
+                except VideoUnavailableError as exc:
+                    gone = exc  # this song can't be had: another is looked at
+                    continue
+                looked += 1
+                if found["offers_256"] or found["premium"] is True:
+                    premium = True
+                    break
+                if looked >= PREMIUM_CHECK_SONGS:
+                    break
+        except SignInError:
+            self._premium_not_found(browser)
+            raise
+        if looked == 0 and gone is not None:
+            raise gone
         if not premium:
+            self._premium_not_found(browser)
             raise RpcError(
                 USER_ERROR,
-                f"{name} is signed in to YouTube, but YouTube didn't see YouTube Music "
-                f"Premium on that account, so songs can't come at 256 kbps. Sign in to "
-                f"music.youtube.com in {name} with the Premium account and check again.",
+                f"{name} is signed in to YouTube, but none of the {looked} songs looked at "
+                f"was offered at 256 kbps, so YouTube Music Premium wasn't found on that "
+                f"account. Sign in to music.youtube.com in {name} with the Premium account "
+                "and check again.",
             )
-        checked = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        save_account("youtube", {"browser": browser, "premium": True, "checked_at": checked})
+        save_account("youtube", {"browser": browser, "premium": True, "checked_at": _now()})
+        if queue.lift_sign_in_hold(self._library().paths):
+            self.start_queue()  # the swap was waiting for this
         return self.account_status({})
+
+    @staticmethod
+    def _premium_not_found(browser: str) -> None:
+        """A check of the browser already chosen didn't find Premium: kept, so Settings
+        says so and new songs come at 128 until a check finds it."""
+        saved = youtube_sign_in()
+        if saved is not None and saved.get("browser") == browser:
+            save_account("youtube", {"browser": browser, "premium": False, "checked_at": _now()})
 
     def account_sign_in(self, params: dict[str, Any]) -> dict[str, Any]:
         """Start signing in to Spotify: the engine listens on this computer for

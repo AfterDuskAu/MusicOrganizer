@@ -764,31 +764,63 @@ class QueueStore:
         sql = "SELECT * FROM jobs" + (f" WHERE {' AND '.join(where)}" if where else "")
         return [_job(row) for row in self._rows(sql + " ORDER BY id", params)]
 
-    def next_ready(self, now: str, last: Sequence[int] = ()) -> dict[str, Any] | None:
+    def next_ready(
+        self, now: str, last: Sequence[int] = (), held: Sequence[str] = ()
+    ) -> dict[str, Any] | None:
         """The next queued job whose retry time (if any) has come: the oldest of the
         kinds the owner asks for one at a time and waits on (`FIRST_KINDS`), then the
         oldest of the rest. So saving one song isn't stuck behind an hour-long run
         through the whole library. The jobs in `last` (downloads YouTube has just
-        refused) come after every other: the queue tries a different one first."""
+        refused) come after every other: the queue tries a different one first. Jobs of
+        the kinds in `held` wait (the 256 swap's, while its sign-in is a problem)."""
         local = ", ".join("?" for _ in LOCAL_FIRST_KINDS)
         first = ", ".join("?" for _ in FIRST_KINDS)
         later = ", ".join("?" for _ in last) or "NULL"
         rows = self._rows(
             "SELECT * FROM jobs WHERE state = 'queued' "
             "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
+            f"{_not_of(held)}"
             f"ORDER BY CASE WHEN kind IN ({local}) THEN 0 WHEN id IN ({later}) THEN 3 "
             f"WHEN kind IN ({first}) THEN 1 ELSE 2 END, id LIMIT 1",
-            (now, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS),
+            (now, *held, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS),
         )
         return _job(rows[0]) if rows else None
 
-    def next_retry_at(self) -> str | None:
-        """When the earliest queued job that's waiting to retry can run."""
+    def next_retry_at(self, held: Sequence[str] = ()) -> str | None:
+        """When the earliest queued job that's waiting to retry can run (of the kinds
+        not `held`)."""
         rows = self._rows(
             "SELECT MIN(next_attempt_at) AS t FROM jobs "
-            "WHERE state = 'queued' AND next_attempt_at IS NOT NULL"
+            f"WHERE state = 'queued' AND next_attempt_at IS NOT NULL {_not_of(held)}",
+            tuple(held),
         )
         return rows[0]["t"] if rows else None
+
+    def count_queued(self, kinds: Sequence[str]) -> int:
+        """How many jobs of these kinds are queued."""
+        if not kinds:
+            return 0
+        marks = ", ".join("?" for _ in kinds)
+        rows = self._rows(
+            f"SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND kind IN ({marks})",
+            tuple(kinds),
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    def tally(self, kind: str) -> tuple[str | None, dict[str, int]]:
+        """The newest batch of one kind of job, and how many of its jobs are in each
+        state (`queue.tally`)."""
+        rows = self._rows(
+            "SELECT batch_id FROM jobs WHERE kind = ? ORDER BY id DESC LIMIT 1", (kind,)
+        )
+        if not rows:
+            return None, {}
+        batch_id = str(rows[0]["batch_id"])
+        counted = self._rows(
+            "SELECT state, COUNT(*) AS n FROM jobs WHERE kind = ? AND batch_id = ? GROUP BY state",
+            (kind, batch_id),
+        )
+        return batch_id, {str(row["state"]): int(row["n"]) for row in counted}
 
     def update_job(self, job_id: int, now: str, **fields: Any) -> None:
         """Set some of a job's columns (state, attempts, next_attempt_at, last_error,
@@ -851,6 +883,12 @@ class QueueStore:
                 conn.execute(
                     "INSERT OR REPLACE INTO queue_meta (key, value) VALUES (?, ?)", (key, value)
                 )
+
+
+def _not_of(kinds: Sequence[str]) -> str:
+    """An SQL condition leaving out jobs of `kinds` (one "?" each), or nothing. Never
+    `NOT IN (NULL)`, which leaves out every row."""
+    return f"AND kind NOT IN ({', '.join('?' for _ in kinds)}) " if kinds else ""
 
 
 def _job(row: sqlite3.Row) -> dict[str, Any]:
