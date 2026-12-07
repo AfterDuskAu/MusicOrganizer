@@ -3687,3 +3687,36 @@ Kit test: what's done for each state of the login item, this build or another, t
 the owner's start; and which build added it isn't a profile's. Checked that the fingerprint read
 this way is the one `codesign` shows (a scratch program). **Not yet tried on the owner's app**: that
 needs a rebuild, an open, then a start as at login (`launchctl kickstart`).
+
+2026-12-07. **Bear Media no longer waits on macOS's login items with its window, and keys don't
+reach the page under the loading screen** (the owner: "the startup was painfully slow, and the app
+was running at a app not responding after that", and the same morning "it opened playing vision
+quest episode").
+
+- **The hang.** macOS's report of the app not responding (11:51 that day) had the main thread in
+  Settings → Sync asking whether macOS has the login start switched off (`SMAppService.status`, a
+  message to macOS's own login items service, waited for). That page is kept while it's out of
+  sight (`PageHost`), and it asked each time the app came to the front; the app asked the same as it
+  started, before its engine (47 s passed that morning between the app starting and its engine
+  starting). Every question for the login items is now asked on a queue of its own
+  (`LoginStart.queue`), never on the main thread, and Settings → Sync asks only when its line could
+  show. Normally the answer takes a millisecond; with the disk busy it held the window.
+- **Why the disk was busy.** That morning, from 10:38 to 11:09, every one of the library's 1,425
+  MP3s was being measured with ffmpeg from the same spinning disk (the 256 kbps question), and Bear
+  Media was opened at 10:59. Its memory wasn't the trouble (292 MB, on a Mac with 40 GB).
+- **The episode that started by itself.** It was the Mac's: the history has VisionQuest S1 E2
+  started at 11:01:18.349, in the second the app became ready, behind the loading screen (a time the
+  Mac makes itself; those a device syncs are whole seconds). Its torrent found nobody so soon after
+  the start (the way kept had no trackers) and the player said so. Nothing in the app starts a film
+  as it opens, and a click on the loading screen doesn't get through to the page under it (tried
+  in the unseen copy: the same click on a Continue Watching card played it with the loading screen
+  away, and did nothing with it up). But keys did: the page under the loading screen is made and
+  live, an arrow and Return open a card on Home, and keys pressed while the app wasn't answering
+  all arrive at once when it is. That's the one way left, and it's closed: while the loading screen
+  shows, every key but a ⌘ one is let go unanswered. Not proved to be what happened.
+- For the bench: `bear` and `nobear` put the loading screen back over the page and take it away, and
+  `play()` says `BENCH play: <title>`.
+
+Checked: `swift build`, `swift test` (418); the unseen copy through Settings → Sync and a held
+loading screen (a click and keys under it play nothing; after it, the same click opens the card).
+**Not yet on the owner's app**: that needs a rebuild.

@@ -27,7 +27,11 @@ import os
 /// (`MenuBarSync.loginItemStep`).
 @MainActor
 enum LoginStart {
-    private static let log = Logger(subsystem: "org.musicorganizer.app", category: "login")
+    nonisolated private static let log = Logger(subsystem: "org.musicorganizer.app", category: "login")
+    /// Every question for macOS's login items is asked here, never on the main thread: each is
+    /// a message to macOS's own service, waited for (2026-12-07: with the disk busy, Bear Media
+    /// hung waiting on it as it started, and each time it came to the front).
+    nonisolated private static let queue = DispatchQueue(label: "org.musicorganizer.app.login-items")
 
     /// This start is macOS's, at login, not the owner's.
     static let atLogin = CommandLine.arguments.contains(MenuBarSync.loginArgument)
@@ -67,20 +71,26 @@ enum LoginStart {
             .contains { $0.processIdentifier != me && !$0.isTerminated }
     }
 
-    /// The agent, in the built app only: never the unseen copy or a `swift run`, which have
-    /// none and mustn't touch the owner's login items.
-    private static var service: SMAppService? {
+    /// The agent, in the built app only: never the unseen copy (`unseen`) or a `swift run`,
+    /// which have none and mustn't touch the owner's login items.
+    nonisolated private static func service(unseen: Bool) -> SMAppService? {
         let agent = Bundle.main.bundleURL
             .appendingPathComponent("Contents/Library/LaunchAgents/\(MenuBarSync.agentPlist)")
-        guard !Snapshot.isOn, Bundle.main.bundleURL.pathExtension == "app",
+        guard !unseen, Bundle.main.bundleURL.pathExtension == "app",
             FileManager.default.fileExists(atPath: agent.path)
         else { return nil }
         return SMAppService.agent(plistName: MenuBarSync.agentPlist)
     }
 
     /// macOS has the agent switched off (System Settings → General → Login Items → Allow in
-    /// the Background): it can only be switched on there, by the owner.
-    static var offInSystemSettings: Bool { service?.status == .requiresApproval }
+    /// the Background): it can only be switched on there, by the owner. Asked away from the
+    /// main thread (`queue`).
+    static func offInSystemSettings() async -> Bool {
+        let unseen = Snapshot.isOn
+        return await withCheckedContinuation { answer in
+            queue.async { answer.resume(returning: service(unseen: unseen)?.status == .requiresApproval) }
+        }
+    }
 
     static func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
 
@@ -99,10 +109,16 @@ enum LoginStart {
         }
     }
 
+    /// The switches read here; the login items themselves changed away from the main thread.
     private static func keep() {
         let wanted = wanted
         kept = wanted
-        guard let service else { return }
+        let (unseen, atLogin) = (Snapshot.isOn, atLogin)
+        queue.async { keep(wanted: wanted, atLogin: atLogin, unseen: unseen) }
+    }
+
+    nonisolated private static func keep(wanted: Bool, atLogin: Bool, unseen: Bool) {
+        guard let service = service(unseen: unseen) else { return }
         let defaults = UserDefaults.standard
         let step = MenuBarSync.loginItemStep(
             wanted: wanted, status: status(service), atLogin: atLogin,
@@ -115,17 +131,17 @@ enum LoginStart {
         case .addAgain:
             // Added by another build, which macOS would hold the agent to: out, and in again.
             log.notice("The login item was added by another build of Bear Media: adding it again.")
-            forget()
+            forget(service)
             add(service)
         case .takeOut:
             // (Never by the agent's own copy: `loginItemStep`. Started by it, this copy is what
             // it runs, and macOS would stop it too. The next start the owner makes takes it
             // out, and one at login before then stops at once: `decide`.)
-            forget()
+            forget(service)
         }
     }
 
-    private static func add(_ service: SMAppService) {
+    nonisolated private static func add(_ service: SMAppService) {
         do {
             // macOS runs the agent once as it's added: that copy finds this one and stops.
             try service.register()
@@ -136,8 +152,15 @@ enum LoginStart {
         }
     }
 
+    /// Out of the login items (the uninstaller's `MenuBarSync.forgetArgument`, as the app
+    /// starts and before anything of it is made, so it's asked there and then).
     private static func forget() {
-        guard let service, [.enabled, .requiresApproval].contains(service.status) else { return }
+        guard let service = service(unseen: Snapshot.isOn) else { return }
+        forget(service)
+    }
+
+    nonisolated private static func forget(_ service: SMAppService) {
+        guard [.enabled, .requiresApproval].contains(service.status) else { return }
         do {
             try service.unregister()
             UserDefaults.standard.removeObject(forKey: MenuBarSync.addedByKey)
@@ -147,7 +170,7 @@ enum LoginStart {
         }
     }
 
-    private static func status(_ service: SMAppService) -> MenuBarSync.LoginItemStatus {
+    nonisolated private static func status(_ service: SMAppService) -> MenuBarSync.LoginItemStatus {
         switch service.status {
         case .enabled: .enabled
         case .requiresApproval: .requiresApproval
@@ -158,7 +181,7 @@ enum LoginStart {
 
     /// This build's own fingerprint: the cdhash of the code running, which is what macOS holds
     /// the agent to. Nil if it can't be read (then the login item is left as it is).
-    static let thisBuild: String? = {
+    nonisolated static let thisBuild: String? = {
         var code: SecCode?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
         var onDisk: SecStaticCode?

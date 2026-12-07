@@ -2511,6 +2511,10 @@ final class AppModel {
 
     // MARK: the bear in the menu bar (2026-11-30)
 
+    /// For the bench (`bear`, `nobear`): the loading screen over the page, as while the app
+    /// gets ready, or taken away.
+    func holdBearForBench(_ on: Bool) { showingBear = on }
+
     /// The app's own window (`MainWindowHook`), kept while it's put away in the menu bar.
     @ObservationIgnored weak var window: NSWindow?
     /// The window is put away and the bear is in the menu bar (`closeWindow`).
@@ -2721,6 +2725,7 @@ final class AppModel {
         episode: EpisodeNow? = nil, apart: Bool = false, item: MediaItem? = nil
     ) {
         let remembering = !(apart || episode?.apart == true)
+        if Bench.isOn { Bench.say("BENCH play: \(title)") }
         // Another series, or a film: Play All is over.
         if episode?.series.id != playingAll { playingAll = nil }
         // Started by hand (one started by itself sets its own count after: `filmEnded`).
@@ -6104,6 +6109,14 @@ final class AppModel {
                 MainActor.assumeIsolated { self?.arrowingSidebar = false }
                 return event
             }
+            // While the loading screen is up, the page under it is made and live but unseen: no
+            // key reaches it (2026-12-07). Clicks never got through the loading screen, but keys
+            // did: an arrow and Return could open a card nobody could see, and keys pressed while
+            // the app wasn't answering all arrive at once when it does. That's the one way left
+            // that an episode on Home could have started by itself as the app opened, the owner
+            // saw it once. A key with ⌘ is the menus', as ever (Quit).
+            let loadingScreen = MainActor.assumeIsolated { self?.showingBear ?? false }
+            if loadingScreen, !event.modifierFlags.contains(.command) { return nil }
             // A sheet's or a panel's keys are its own (a file panel's arrows, say).
             let elsewhere = event.window?.isSheet == true || event.window is NSPanel
             let typing = event.window?.firstResponder is NSText

@@ -962,6 +962,10 @@ struct MainView: View {
                 } else {
                     Bench.say("BENCH putback: nothing in the log can be put back")
                 }
+            } else if step.name == "bear" || step.name == "nobear" {
+                // The loading screen put back over the page that's showing, or taken away: what
+                // a click or a key does while the app gets ready (2026-12-07).
+                model.holdBearForBench(step.name == "bear")
             } else if step.name == "film" {
                 let film = model.film
                 // The window's top bar (its sidebar, Customise, Visualizer and search buttons).

@@ -57,6 +57,8 @@ import AppKit
 ///   1, in the menu's order), or none, as its menus do
 /// - `picture`: the video or the visualizer given the whole screen, or brought back, as
 ///   its Full Screen button does it
+/// - `bear`, `nobear`: the loading screen put back over the page that's showing, as while the
+///   app gets ready, or taken away (what a click or a key does then)
 /// - `redbutton`, `quitkey`, `reopen`: the window's red button clicked, ⌘Q, and the app opened
 ///   again from the Finder (macOS's question to the app's delegate); with the bear in the menu
 ///   bar (2026-11-30) the first two put the window away and the third brings it back

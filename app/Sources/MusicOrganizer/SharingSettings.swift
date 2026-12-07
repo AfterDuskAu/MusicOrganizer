@@ -119,10 +119,10 @@ struct SharingSettings: View {
         // System Settings.
         .task(id: [wanted, menuBar, atLogin]) {
             try? await Task.sleep(for: .milliseconds(300))
-            loginItemOff = LoginStart.offInSystemSettings
+            await lookAtLoginItem()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            loginItemOff = LoginStart.offInSystemSettings
+            Task { await lookAtLoginItem() }
         }
         .sheet(
             isPresented: Binding(
@@ -148,6 +148,18 @@ struct SharingSettings: View {
                 "It can't sync again until it's paired again. The music already on it stays "
                     + "there, and nothing on this Mac changes.")
         }
+    }
+
+    /// Whether macOS has the login start switched off, asked only when the line saying so could
+    /// show, and never on the main thread (`LoginStart.offInSystemSettings`): this page is kept
+    /// while it's out of sight, and it asked each time the app came to the front, waiting on
+    /// macOS's login items service as it did (2026-12-07: the app hung on it).
+    private func lookAtLoginItem() async {
+        guard wanted, menuBar, atLogin else {
+            loginItemOff = false
+            return
+        }
+        loginItemOff = await LoginStart.offInSystemSettings()
     }
 
     /// Where a device finds this Mac, for typing in by hand when it isn't found by itself.
