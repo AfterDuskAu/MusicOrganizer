@@ -77,6 +77,7 @@ final class SongQualityTests: XCTestCase {
         let words = SongQuality.swapWords(plan.summary)
         XCTAssertTrue(words.hasPrefix("150 songs will be downloaded again at 256 kbps"))
         XCTAssertTrue(words.contains("40 of them are files of your own"))
+        XCTAssertTrue(words.contains("or a 256 kbps AAC file whose sound reaches 19 kHz"))
         XCTAssertTrue(
             words.contains("_Replaced folder, so the swap can be undone: it needs about 1.2 GB more on the disk."))
         XCTAssertTrue(words.contains("about 1 day."))

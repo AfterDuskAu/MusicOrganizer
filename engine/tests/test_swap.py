@@ -417,13 +417,32 @@ def test_what_is_better_than_256(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert heard("flac", 900) == "it's lossless, better than 256 kbps"
     assert heard("mp3", 320) is not None and "past 20 kHz" in str(heard("mp3", 320))
     assert heard("mp3", 256) is None  # 256 MP3s are swapped
-    assert heard("aac", 320) is None  # an AAC file is swapped for the official track's
+    assert heard("aac", 128) is None  # a 128 kbps download is swapped
+    # An AAC file of 256 kbps reaching 19 kHz is kept: the owner's iTunes rips (8 Dec).
+    assert "as good as 256 kbps" in str(heard("aac", 262))
+    reaches["khz"] = 19
+    assert heard("aac", 256) is not None
+    assert heard("mp3", 320) is None  # an MP3 must go past 20 kHz
+    reaches["khz"] = 18  # an AAC made from a lesser copy
+    assert heard("aac", 262) is None
     reaches["khz"] = 16  # a "320" converted up from YouTube's 128
     assert heard("mp3", 320) is None
     # Past 20 kHz, but a converter site's copy of a YouTube video (two of the owner's 39).
     reaches["khz"] = 21
     assert pipeline._better_than_256(song, "Y2meta.app - Melody (320 kbps).mp3") is None
     assert pipeline._better_than_256(song, "Band - Melody.mp3") is not None
+    monkeypatch.setattr(tags, "probe", lambda p: tags.Probe("aac", 200.0, 256, 44100, 2))
+    assert pipeline._better_than_256(song, "Y2meta.app - Melody (256 kbps).m4a") is None
+    assert pipeline._better_than_256(song, "Band - Melody.m4a") is not None
+
+
+def test_the_plan_counts_the_owners_own_m4a_files_among_those_checked_first() -> None:
+    def op(path: str, **params: str) -> Any:
+        return SimpleNamespace(source=SimpleNamespace(path=path), params=params)
+
+    assert pipeline._may_be_kept(op("Music/Band/Song.mp3"))
+    assert pipeline._may_be_kept(op("Music/Band/Song.m4a", rip="/Music/iTunes/Song.m4a"))
+    assert not pipeline._may_be_kept(op("Music/Band/Song.m4a"))  # a download of ours
 
 
 def test_a_converter_sites_copy_is_told_by_its_tags(

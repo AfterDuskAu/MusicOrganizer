@@ -3859,3 +3859,16 @@ changed:
 Tests: `test_swap.py` (the hold and the queue going on, misses in a row, a run finished after a
 stop, names taken, a changed track, date added and cover, lyrics looked up or moved, the
 check's three songs, the plan made aside); Kit `SongQualityTests`.
+
+2026-12-08. **The 256 swap keeps the owner's iTunes rips** (the owner: "sure keep the 22 itunes
+256 KBPS songs"). 25 of the owner's own M4A files in the swap are AAC at 256-271 kbps, encoded
+by iTunes; 22 of them have sound up to 19 kHz or more, so they're as good as what Premium gives,
+and downloading them again gained nothing. A job now keeps an AAC file of 256 kbps or more
+(`SWAP_KEEP_AAC_FROM_KBPS`, 250) whose sound reaches 19 kHz (`SWAP_KEEP_AAC_REACHES_KHZ`) and
+that no converter site made, as it keeps a real 320 kbps MP3. Run read-only over the owner's 344
+M4A copies in the swap, it keeps those 22 and no other; the three that stop at 15-18 kHz are
+still swapped. The plan's `to_check` now counts the owner's own M4A files too, since those are
+measured first as well. The app's words before a swap say so.
+
+Tests: `test_swap.py` (what's better than 256, a converter's AAC, what the plan counts as
+checked first); Kit `SongQualityTests`.

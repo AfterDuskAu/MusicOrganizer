@@ -3785,10 +3785,15 @@ def _year(value: str | None) -> int | None:
 # An MP3 above 256 kbps (a 256 kbps one reads 256-260) whose sound goes past 20 kHz was
 # made from a real high-quality source, not converted up from YouTube: it's kept. On the
 # owner's library on 7 Dec that was 39 of their 165 MP3s above 256 (the rest stop at 13-20
-# kHz). An AAC file of 256 kbps is what Premium gives, so it's swapped for the official
-# track's; a lossless file is always kept.
+# kHz). A lossless file is always kept.
 SWAP_KEEP_ABOVE_KBPS = 260
 SWAP_KEEP_PAST_KHZ = 20
+# An AAC file of 256 kbps or more (it reads 256-271) whose sound reaches 19 kHz is as good
+# as what Premium gives: the owner's own iTunes rips, 22 of the 25 in the swap on 8 Dec
+# ("sure keep the 22 itunes 256 KBPS songs"). It's kept. One that stops sooner (three at
+# 15-18 kHz) was made from a lesser copy, and is swapped like a 128 kbps download.
+SWAP_KEEP_AAC_FROM_KBPS = 250
+SWAP_KEEP_AAC_REACHES_KHZ = 19
 SWAP_MIN_KBPS = 192  # a format-141 download below this isn't the 256 kbps asked for
 SWAP_SHIFT_FROM_S = 0.25  # timed lyrics move when the new sound starts this much apart
 # Each copy's match after the swap: the owner's audio with official details becomes the
@@ -3900,9 +3905,10 @@ def _swaps_in_queue(lib: Library) -> set[str]:
 
 
 def _may_be_kept(op: fileops.PlanOp) -> bool:
-    """An operation whose song the job will measure before downloading: not an AAC."""
+    """An operation whose song the job will measure before downloading: one of the owner's
+    own files (a copy of a rip), or anything that isn't an M4A."""
     assert op.source is not None
-    return PurePosixPath(op.source.path).suffix.lower() != ".m4a"
+    return bool(op.params.get("rip")) or PurePosixPath(op.source.path).suffix.lower() != ".m4a"
 
 
 def swap_job(ctx: JobContext) -> Outcome:
@@ -4077,24 +4083,33 @@ def _track_timed_lyrics(
 
 
 def _better_than_256(path: Path, origin: str | None = None) -> str | None:
-    """Why the song is kept as it is, or None to swap it: a lossless file, or an MP3
-    above 256 kbps whose sound goes past 20 kHz (`tags.sound_reaches_khz`) and that no
-    converter site made from a YouTube video (`scan.youtube_converted`, by its own name
-    or `origin`, the name it had before it was copied in: the owner, keeping 37 of the
-    39 that went past 20 kHz, 2026-12-07)."""
+    """Why the song is kept as it is, or None to swap it: a lossless file; an MP3 above
+    256 kbps whose sound goes past 20 kHz (`tags.sound_reaches_khz`); or an AAC file of
+    256 kbps whose sound reaches 19 kHz (the owner's iTunes rips, 2026-12-08). Neither
+    lossy one may be a copy a converter site made from a YouTube video
+    (`scan.youtube_converted`, by its own name or `origin`, the name it had before it was
+    copied in: the owner, keeping 37 of the 39 MP3s that went past 20 kHz, 2026-12-07)."""
     probe = tags.probe(path)
     codec = (probe.codec or "").lower()
+    kbps = probe.bitrate_kbps or 0
     if codec in LOSSLESS:
         return "it's lossless, better than 256 kbps"
-    if codec != "mp3" or (probe.bitrate_kbps or 0) <= SWAP_KEEP_ABOVE_KBPS:
+    if codec == "aac":
+        if kbps < SWAP_KEEP_AAC_FROM_KBPS:
+            return None
+    elif codec != "mp3" or kbps <= SWAP_KEEP_ABOVE_KBPS:
         return None
     extra = tags.read_extra(path)
     if any(scan.youtube_converted(extra, name) for name in (path.name, _name_of(origin))):
         return None  # a copy of YouTube's own sound, whatever its bitrate says
     reaches = tags.sound_reaches_khz(path)
-    if reaches is not None and reaches > SWAP_KEEP_PAST_KHZ:
+    if reaches is None:
+        return None
+    if codec == "aac" and reaches >= SWAP_KEEP_AAC_REACHES_KHZ:
+        return f"a real {kbps} kbps AAC file (its sound reaches {reaches} kHz), as good as 256 kbps"
+    if codec == "mp3" and reaches > SWAP_KEEP_PAST_KHZ:
         return (
-            f"a real {probe.bitrate_kbps} kbps MP3 (its sound goes past {SWAP_KEEP_PAST_KHZ} "
+            f"a real {kbps} kbps MP3 (its sound goes past {SWAP_KEEP_PAST_KHZ} "
             "kHz), better than 256 kbps"
         )
     return None

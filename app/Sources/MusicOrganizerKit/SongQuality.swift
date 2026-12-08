@@ -73,9 +73,9 @@ public enum SongQuality {
                 : own == songs ? "All of them are files"
                 : "\(own.formatted()) of them \(own == 1 ? "is a file" : "are files")"
             words.append(
-                "\(which) of your own: one of real high quality (lossless, or an MP3 above 256 kbps "
-                    + "whose sound goes past 20 kHz, not a converter site's copy) is kept as it is, with "
-                    + "nothing downloaded.")
+                "\(which) of your own: one of real high quality (lossless, an MP3 above 256 kbps "
+                    + "whose sound goes past 20 kHz, or a 256 kbps AAC file whose sound reaches 19 kHz, "
+                    + "never a converter site's copy) is kept as it is, with nothing downloaded.")
         }
         words.append(
             "A song is replaced only when the new download is the same recording by its sound. "
