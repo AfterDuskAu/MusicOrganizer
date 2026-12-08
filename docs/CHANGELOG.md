@@ -3873,3 +3873,17 @@ measured first as well. The app's words before a swap say so.
 
 Tests: `test_swap.py` (what's better than 256, a converter's AAC, what the plan counts as
 checked first); Kit `SongQualityTests`.
+
+2026-12-09. **Bear Media makes its window if macOS didn't** (the owner: "Yes, fix it", of the
+app opening with only the bear in the menu bar). Opened after the rebuild of 8 December, the app
+had no window: SwiftUI hadn't made it, so nothing of the app started (no engine, no library, no
+login file) until it was opened a second time. Why isn't known: a test app made the same way made
+its window after every kind of quit tried (its window put away, closed, its Dock icon gone,
+killed), and macOS keeps no saved window state on the owner's Mac.
+- Three seconds after the owner's own start (never at login, never in the unseen copy), the app
+  looks for its main window, and if it isn't showing, isn't put away in the menu bar and the app
+  isn't hidden, it makes it by the Window menu's own item for it (else brings the window
+  forward, else asks itself to reopen), and says so in the system log (`launch`).
+  `MenuBarSync.mainWindowMissing`, `AppDelegate.makeMainWindowIfMissing`.
+
+Tests: Kit `MenuBarSyncTests` (when the window is made by hand).

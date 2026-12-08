@@ -120,6 +120,26 @@ public enum MenuBarSync {
         !atLogin && (status == .enabled || status == .requiresApproval)
     }
 
+    // MARK: the main window, made if SwiftUI didn't make it (2026-12-08)
+
+    /// How long after the app has started it looks for its main window.
+    public static let mainWindowCheckDelay: TimeInterval = 3
+
+    /// Whether the main window has to be made by hand, `mainWindowCheckDelay` after the app
+    /// started. On 8 December, opened after a rebuild, Bear Media showed only the bear: SwiftUI
+    /// hadn't made its window, so nothing started (no engine, no library) until it was opened a
+    /// second time. Why isn't known: a test app like it made its window after every kind of quit
+    /// tried (its window put away, closed, its Dock icon gone, killed), and macOS had no saved
+    /// window state on the Mac. So it's made when it's missing: only at the owner's own start
+    /// (`ownersStart`; at login the window is meant to be away), never in the unseen copy, not
+    /// once it's been closed to the menu bar or the app hidden (the owner's doing), and not when
+    /// it's showing.
+    public static func mainWindowMissing(
+        ownersStart: Bool, unseen: Bool, windowShowing: Bool, inMenuBar: Bool, hidden: Bool
+    ) -> Bool {
+        ownersStart && !unseen && !windowShowing && !inMenuBar && !hidden
+    }
+
     /// What a start of the app does.
     public enum Launch: Equatable, Sendable {
         /// The owner's start: the window, as ever.

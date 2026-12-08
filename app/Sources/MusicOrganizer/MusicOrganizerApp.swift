@@ -10,6 +10,9 @@ struct MusicOrganizerApp: App {
     /// library is shared: closing leaves the bear there only with both (`MenuBarSync`).
     @AppStorage(MenuBarSync.key) private var keepSyncing = true
     @AppStorage(AppModel.sharingKey) private var sharing = false
+    /// The main window's scene: its id, and its title, which is its item in the Window menu.
+    static let mainWindowID = "main"
+    static let mainWindowTitle = "Bear Media"
 
     init() {
         // Started by macOS at login (2026-11-30): with nothing to do this copy stops here,
@@ -29,7 +32,7 @@ struct MusicOrganizerApp: App {
 
     var body: some Scene {
         // The main window comes first: the first scene is the one opened at launch.
-        Window("Bear Media", id: "main") {
+        Window(Self.mainWindowTitle, id: Self.mainWindowID) {
             RootView()
                 .environment(model)
                 .frame(minWidth: 880, minHeight: 540)

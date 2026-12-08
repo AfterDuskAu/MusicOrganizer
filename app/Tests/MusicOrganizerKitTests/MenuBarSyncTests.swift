@@ -126,6 +126,23 @@ final class MenuBarSyncTests: XCTestCase {
         XCTAssertNil(MenuBarSync.lastingProgram(""))
     }
 
+    func testTheMainWindowIsMadeOnlyWhenItsMissingAtTheOwnersStart() {
+        func missing(
+            ownersStart: Bool = true, unseen: Bool = false, showing: Bool = false, inMenuBar: Bool = false,
+            hidden: Bool = false
+        ) -> Bool {
+            MenuBarSync.mainWindowMissing(
+                ownersStart: ownersStart, unseen: unseen, windowShowing: showing, inMenuBar: inMenuBar, hidden: hidden)
+        }
+        XCTAssertTrue(missing())  // 8 Dec: only the bear, no window
+        XCTAssertFalse(missing(showing: true))
+        XCTAssertFalse(missing(ownersStart: false))  // at login it's meant to be away
+        XCTAssertFalse(missing(unseen: true))
+        XCTAssertFalse(missing(inMenuBar: true))  // the owner closed it to the menu bar
+        XCTAssertFalse(missing(hidden: true))  // or hid the app
+        XCTAssertGreaterThan(MenuBarSync.mainWindowCheckDelay, 1)
+    }
+
     func testTheOldAgentIsTakenOutByTheOwnersStartOnly() {
         XCTAssertTrue(MenuBarSync.oldAgentGoes(status: .enabled, atLogin: false))
         XCTAssertTrue(MenuBarSync.oldAgentGoes(status: .requiresApproval, atLogin: false))
