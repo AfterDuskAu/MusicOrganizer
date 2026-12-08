@@ -3887,3 +3887,26 @@ killed), and macOS keeps no saved window state on the owner's Mac.
   `MenuBarSync.mainWindowMissing`, `AppDelegate.makeMainWindowIfMissing`.
 
 Tests: Kit `MenuBarSyncTests` (when the window is made by hand).
+
+2026-12-09, later. **The loading screen goes sooner** (the owner: "is there any way to improve
+the opening time of the app, it normally take quite a while"). The engine log of the last
+fortnight's openings: the engine itself starts in under a second, but from the library being
+opened to sharing being switched on took 13-23 s on an ordinary day and 47 s to 3 min 20 s
+while the disk was busy (after the Mac restarted, during the 256 swap's scan), and the loading
+screen waited for that and more.
+- **It waits only for what the first page shows**: the songs listed and sorted, and what paired
+  devices sent while the app was shut (Home's Continue Watching). Downloads, accounts, sharing,
+  a phone's shared songs and every profile's watching given to the engine are done behind the
+  first page, as they always were after a switch of profile. CLAUDE.md's rule is unchanged: the
+  film plays through, three seconds at least, and the library is read under it.
+- **Each opening says where its time went**, in the system log (category `opening`): the moment
+  of each step since the app started, the same marks `MUSICORG_BENCH` writes. And the engine
+  logs any request that takes a second or more, by its method's name alone (`rpc:
+  library.tracks took 7.9 s`; `SLOW_CALL_LOG_S`), never what it was asked.
+- **Measured, not yet changed:** `library.tracks` looks at every song's file, its `.lrc` and its
+  folder's cover on the disk (2,016 songs in 1,378 folders, about 5,400 looks); read-only on the
+  owner's library that took 7.9 s with the disk's cache cold and 0.1 s warm. The disk is a
+  spinning one with APFS, which is slow at this. Whether it's worth changing waits on the
+  owner's next openings' own figures.
+
+Tests: engine `test_rpc.py` (a slow request logged by its name, a quick one not).

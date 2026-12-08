@@ -43,6 +43,7 @@ final class AppModel {
         bearGoing = Task { [weak self] in
             if left > 0 { try? await Task.sleep(for: .seconds(left)) }
             self?.showingBear = false
+            Bench.mark("the loading screen may go")
         }
     }
     /// The main library's lists. Without the owner's downloads, if they're kept separate.
@@ -4052,6 +4053,16 @@ final class AppModel {
             Bench.mark("the followed channels were read")
             try await load()
             phase = .ready
+            // A paired video app's watching: what devices sent while the app was shut is
+            // taken before the first page shows (Home's Continue Watching), and the engine is
+            // given every profile's at the end.
+            await takeWatching()
+            Bench.mark("what devices sent was taken")
+            // The first page has what it shows: the loading screen may go, and the rest is
+            // done behind the page (2026-12-09, the owner: "is there any way to improve the
+            // opening time of the app"), as it always was after a switch of profile. Until
+            // then it waited for all of it, sharing and every profile's watching included.
+            bearMayGo()
             // Downloads asked for before the app was last closed carry on in the engine.
             await refreshDownloads()
             watchDownloads()
@@ -4067,11 +4078,10 @@ final class AppModel {
             } else {
                 loadSharing()  // off: Settings still lists the paired devices
             }
+            Bench.mark("sharing was told")
             await receiveShares()
-            // A paired video app's watching: what devices sent while the app was shut is
-            // taken, and the engine is given every profile's.
-            await takeWatching()
             await giveWatching(all: true)
+            Bench.mark("every profile's watching was given")
         } catch {
             phase = .failed(error.localizedDescription)
         }

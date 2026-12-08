@@ -140,6 +140,23 @@ def test_protocol_errors(server: rpc.Server, out: Capture) -> None:
     assert server.handle({"jsonrpc": "2.0", "method": "no.such.method"}) is None
 
 
+def test_a_slow_request_is_logged_by_its_name_alone(
+    server: rpc.Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """2026-12-09: which request an opening's time went on, never what it was asked."""
+    result(server, "engine.hello", client="pytest")
+    seen: list[str] = []
+    monkeypatch.setitem(server.methods, "library.status", lambda params: seen.append("ran") or {})
+    clock = iter([100.0, 100.2, 200.0, 203.5])
+    with monkeypatch.context() as timed, caplog.at_level("INFO", logger="musicorg.rpc"):
+        timed.setattr(rpc.time, "monotonic", lambda: next(clock))
+        result(server, "library.status", secret="a song's name")  # 0.2 s: not logged
+        result(server, "library.status", secret="a song's name")  # 3.5 s: logged
+    said = [r.getMessage() for r in caplog.records if "took" in r.getMessage()]
+    assert said == ["rpc: library.status took 3.5 s"]
+    assert "song" not in caplog.text and seen == ["ran", "ran"]
+
+
 def test_engine_errors(opened: rpc.Server, tmp_path: Path) -> None:
     assert code(opened, "plan.get", plan_id="p_nope") == rpc.NOT_FOUND
     assert code(opened, "journal.undo", batch_id="b_nope", dry_run=True) == rpc.NOT_FOUND

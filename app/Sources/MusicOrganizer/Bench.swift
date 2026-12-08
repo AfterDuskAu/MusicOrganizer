@@ -1,4 +1,5 @@
 import AppKit
+import os
 
 /// A developer's check, like `Snapshot`: how long the app can't answer after each click.
 /// With `MUSICORG_BENCH=<steps>` the app takes the steps by itself once the library has
@@ -157,10 +158,17 @@ enum Bench {
         if isOn { meter.start() }
     }
 
-    /// A moment of the app's opening, written with how long after its start it came.
+    /// A moment of the app's opening, written with how long after its start it came. Also
+    /// in the system log at every opening (2026-12-09, category `opening`): the owner's own
+    /// openings are the ones worth timing, on their library and their disk, and there's no
+    /// bench on those. Read with `/usr/bin/log show --predicate 'subsystem ==
+    /// "org.musicorganizer.app" AND category == "opening"'` (zsh's own `log` isn't it).
     static func mark(_ what: String) {
-        if isOn { say(String(format: "BENCH opening: %.2f s %@", sinceLaunch(), what)) }
+        let seconds = sinceLaunch()
+        openingLog.notice("opening: \(String(format: "%.2f", seconds), privacy: .public) s \(what, privacy: .public)")
+        if isOn { say(String(format: "BENCH opening: %.2f s %@", seconds, what)) }
     }
+    private static let openingLog = Logger(subsystem: "org.musicorganizer.app", category: "opening")
 
     /// How long ago macOS started this app: by its own record, so the time the app
     /// takes to be loaded is in it too.

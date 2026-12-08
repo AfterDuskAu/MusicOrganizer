@@ -157,6 +157,7 @@ SLOW_METHODS = frozenset(
      "tmdb.genres", "tmdb.episodes", "tmdb.search",
      "tmdb.recommendations"}  # a title's Recommended row (2026-11-26)
 )  # fmt: skip
+SLOW_CALL_LOG_S = 1.0  # a request that takes this long is logged (`_note_if_slow`)
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
 
@@ -213,6 +214,14 @@ def _answered_aside(message: dict[str, Any]) -> bool:
         return True
     params = message.get("params")
     return method == "plan.create" and isinstance(params, dict) and params.get("kind") == "swap"
+
+
+def _note_if_slow(method: str, seconds: float) -> None:
+    """A request that took a second or more is logged, by its method's name alone (2026-12-09:
+    the owner's openings took from 13 s to over 3 minutes, and nothing said which request
+    the time went on). Never its params: they may name a song, a file or an address."""
+    if seconds >= SLOW_CALL_LOG_S:
+        log.info("rpc: %s took %.1f s", method, seconds)
 
 
 def _now() -> str:
@@ -593,11 +602,15 @@ class Server:
                 raise RpcError(INVALID_REQUEST, "Send engine.hello first.")
             if self.stopping.is_set():
                 raise RpcError(USER_ERROR, "The engine is shutting down.")
-            if method in WAITED_ON:
-                with youtube.waited_on():
+            began = time.monotonic()
+            try:
+                if method in WAITED_ON:
+                    with youtube.waited_on():
+                        result = handler(params)
+                else:
                     result = handler(params)
-            else:
-                result = handler(params)
+            finally:
+                _note_if_slow(method, time.monotonic() - began)
         except Exception as exc:  # every error becomes a reply, never a crash
             if "id" not in (message if isinstance(message, dict) else {}):
                 return None
