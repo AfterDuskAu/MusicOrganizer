@@ -22,7 +22,8 @@ import os
 /// `SMAppService`. The app is signed by the owner's own certificate, with no team behind it, so
 /// macOS held that agent to the fingerprint of the build that first added it and killed every
 /// later build's copy at login ("Launch Constraint Violation", 2026-12-04); taking it out and
-/// adding it again didn't free it (tried on the owner's Mac, 7 December). A plain file is held
+/// adding it again freed it only from the next login, with a crash report at every rebuild
+/// (tried on the owner's Mac, 7 and 8 December). A plain file is held
 /// to nothing but the path it names: tried the same day, the same build ran from one. The old
 /// agent is taken out of the login items by the owner's next start (`takeOutOldAgent`).
 @MainActor

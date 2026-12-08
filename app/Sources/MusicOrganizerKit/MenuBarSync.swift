@@ -45,7 +45,9 @@ public enum MenuBarSync {
     /// app, added through macOS's `SMAppService`; with no team behind the owner's certificate,
     /// macOS held that agent to the fingerprint of the build that first added it, and killed
     /// every later build's copy at login, "Launch Constraint Violation". Taking it out and adding
-    /// it again, 2026-12-04, didn't free it: tried on the owner's Mac on 7 December.)
+    /// it again, 2026-12-04, freed it only from the next login, and macOS killed the copy it
+    /// starts as an agent is added, leaving a crash report, at every rebuild: tried on the
+    /// owner's Mac on 7 and 8 December.)
     public static let loginLabel = "org.musicorganizer.app.menubar-at-login"
     public static var loginFile: String { "\(loginLabel).plist" }
 

@@ -3783,10 +3783,11 @@ name. Tests: `test_swap.py`.
 
 2026-12-07, evening. **Bear Media starts in the menu bar at login from a file of its own** (the
 owner: "we can start the bear media menu at login thats fine, not the whole app"). The fix of 4
-December didn't work: built and opened on the owner's Mac today, the app took its agent out of
+December wasn't enough: built and opened on the owner's Mac today, the app took its agent out of
 the login items and added it again, and macOS still killed the agent's copy as it was added
-("Launch Constraint Violation") and refused it when started by hand. macOS keeps its record of an
-`SMAppService` agent, and the fingerprint of the build that first added it, through a removal.
+("Launch Constraint Violation") and refused it when started by hand. (Correction, 8 December:
+after the Mac restarted it did run at login, exit 0, so macOS takes the new build only from the
+next login, with a crash report at every rebuild till then. A plain file needs neither.)
 - **The login file** (`MenuBarSync.loginFile`, `LoginStart`): while Settings → Sync's two
   switches are on and the library is shared, the app keeps a plain launchd file in the owner's
   `~/Library/LaunchAgents`, naming its own program by its full path with `--menu-bar-at-login`;
