@@ -33,7 +33,7 @@ struct CalendarView: View {
                     Text("Watchlisted").tag("watchlisted")
                     Text("General").tag("general")
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).goldSegments()
                 .labelsHidden()
                 .fixedSize()
                 .padding(.top, 12)

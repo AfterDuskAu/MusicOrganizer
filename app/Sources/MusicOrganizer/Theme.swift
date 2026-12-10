@@ -11,7 +11,7 @@ import SwiftUI
 ///
 /// The native look changes nothing: every value here is then macOS's own, so the app is
 /// exactly as it was before there were looks. The other looks' colours are in the Kit
-/// (`WarmPalette`, `GoldPalette`), where a test checks the words can be read on them.
+/// (`WarmPalette`, `MonoPalette`), where a test checks the words can be read on them.
 struct Theme {
     let look: AppLook
 
@@ -20,33 +20,35 @@ struct Theme {
 
     var isWarm: Bool { look == .warm }
 
-    /// The black look's colours (Black and Gold, White and Gold); nil in any other look.
-    var gold: GoldPalette? { look.gold }
+    /// The black-and-white look's colours (Black and White, White and Black); nil in any
+    /// other look.
+    var mono: MonoPalette? { look.mono }
 
     // MARK: surfaces
 
     /// Behind the pages.
     var page: AnyShapeStyle {
-        if let gold { return AnyShapeStyle(Color(gold.page)) }
+        if let mono { return AnyShapeStyle(Color(mono.page)) }
         return isWarm ? AnyShapeStyle(Color(WarmPalette.page)) : AnyShapeStyle(.clear)
     }
 
     /// Behind the sidebar.
     var sidebar: AnyShapeStyle {
-        // The black look's sidebar is the page's own colour, as the owner's picture has it.
-        if let gold { return AnyShapeStyle(Color(gold.page)) }
+        // The black-and-white look's sidebar is the page's own colour, as the owner's
+        // picture has it.
+        if let mono { return AnyShapeStyle(Color(mono.page)) }
         return isWarm ? AnyShapeStyle(Color(WarmPalette.sidebar)) : AnyShapeStyle(.clear)
     }
 
     /// The player bar along the bottom.
     var bar: AnyShapeStyle {
-        if let gold { return AnyShapeStyle(Color(gold.panel)) }
+        if let mono { return AnyShapeStyle(Color(mono.panel)) }
         return isWarm ? AnyShapeStyle(Color(WarmPalette.bar)) : AnyShapeStyle(.bar)
     }
 
     /// A panel beside or on a page (the lyrics beside the library, a list's footer).
     var panel: AnyShapeStyle {
-        if let gold { return AnyShapeStyle(Color(gold.panel)) }
+        if let mono { return AnyShapeStyle(Color(mono.panel)) }
         return isWarm ? AnyShapeStyle(Color(WarmPalette.panel)) : AnyShapeStyle(.background.secondary)
     }
 
@@ -58,12 +60,12 @@ struct Theme {
 
     /// The colour of words; nil leaves them to macOS.
     var text: Color? {
-        if let gold { return Color(gold.text) }
+        if let mono { return Color(mono.text) }
         return isWarm ? Color(WarmPalette.text) : nil
     }
 
     /// The type a heading is set in; nil is macOS's own. Apple's New York in the Warm Look
-    /// and the black look: built into every Mac, so nothing is bundled.
+    /// and the black-and-white look: built into every Mac, so nothing is bundled.
     var headingDesign: Font.Design? { look == .native ? nil : .serif }
 
     // MARK: what macOS has to be told
@@ -76,21 +78,21 @@ struct Theme {
     func putOn() {
         Theme.saveHighlight(for: look)
         switch look {
-        case .warm, .blackGold: NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
-        case .whiteGold: NSApplication.shared.appearance = NSAppearance(named: .aqua)
+        case .warm, .blackWhite: NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        case .whiteBlack: NSApplication.shared.appearance = NSAppearance(named: .aqua)
         case .native: break
         }
     }
 
     /// The highlight colour that goes with a look, saved among the app's own settings
     /// (nothing of the Mac's is touched): orange for the Warm Look, yellow (the nearest to
-    /// gold) for the black look, and for the native look none, which is whatever the Mac
+    /// gold) for the black-and-white look, and for the native look none, which is whatever the Mac
     /// is set to. macOS reads it when the app opens.
     static func saveHighlight(for look: AppLook) {
         let saved = UserDefaults.standard
         switch look {
         case .warm: saved.set(WarmPalette.highlight, forKey: highlightKey)
-        case .blackGold, .whiteGold: saved.set(GoldPalette.highlight, forKey: highlightKey)
+        case .blackWhite, .whiteBlack: saved.set(MonoPalette.highlight, forKey: highlightKey)
         case .native: saved.removeObject(forKey: highlightKey)
         }
     }
@@ -140,19 +142,22 @@ extension View {
     /// A window's or a sheet's whole content, in the look: its words' colour, and a
     /// surface behind it. Natively nothing changes.
     ///
-    /// In the black look, too: every button with no style of its own is a black card with
-    /// a gold edge (`GoldCard`), and what macOS colours (a ticked box, a slider) is gold.
+    /// In the black-and-white look, too: every button with no style of its own is a black
+    /// card with a white edge (`MonoCard`; white with a black edge in White and Black), and
+    /// what macOS colours to show it's chosen (a ticked box, a switch that's on, the chosen
+    /// radio button) is gold. A slider and a progress bar aren't chosen things: they're the
+    /// words' colour (`levelTint`).
     /// The quieter words (`.secondary`) are the look's words let through less, as in the
     /// Warm Look: SwiftUI makes them from the first colour, whatever second one is given
     /// (measured, 2026-12-11), so making them as strong as the rest would be a change at
     /// each of them.
     @ViewBuilder
     func dressed(_ surface: KeyPath<Theme, AnyShapeStyle> = \.page) -> some View {
-        if let gold = Theme.current.gold {
-            foregroundStyle(Color(gold.text))
+        if let mono = Theme.current.mono {
+            foregroundStyle(Color(mono.text))
                 .background(Theme.current[keyPath: surface])
-                .buttonStyle(GoldCard())
-                .tint(Color(gold.gold))
+                .buttonStyle(MonoCard())
+                .tint(Color(mono.gold))
         } else if let text = Theme.current.text {
             foregroundStyle(text).background(Theme.current[keyPath: surface])
         } else {
@@ -168,11 +173,12 @@ extension View {
     }
 
     /// A page's main button (Play): filled with the highlight colour in the Warm Look, and
-    /// in the black look a card with the gold edge and glow.
+    /// in the black-and-white look a card with a whole edge of the words' colour and a glow
+    /// (not gold: it isn't chosen, the owner's rule).
     @ViewBuilder
     func mainButton() -> some View {
-        if Theme.current.gold != nil {
-            buttonStyle(GoldCard(.chosen))
+        if Theme.current.mono != nil {
+            buttonStyle(MonoCard(.main))
         } else if Theme.current.isWarm {
             buttonStyle(.borderedProminent)
         } else {
@@ -181,7 +187,7 @@ extension View {
     }
 
     /// For a page that scrolls right up to the title bar. Every look but the native one has
-    /// a see-through title bar (the Warm Look's glow shows in it, the black look's page
+    /// a see-through title bar (the Warm Look's glow shows in it, the black-and-white look's page
     /// runs to the top), so a list must stop below it, not slide under its buttons.
     /// Natively the title bar hides what's under it, and nothing changes.
     @ViewBuilder
@@ -190,23 +196,37 @@ extension View {
     }
 
     /// A row of a list down the side (the sidebar's, Settings' groups), chosen or not. In
-    /// the black look the chosen one is a solid gold bar with its words on it, drawn here
+    /// the black-and-white look the chosen one is a solid gold bar with its words on it, drawn here
     /// rather than by macOS (`SidebarHighlightOff`): macOS's own is the highlight colour,
     /// and grey whenever the window isn't the one in front. `reach` is how far the bar
     /// goes past the row's words, across and up and down. Elsewhere nothing changes.
     @ViewBuilder
     func chosenRow(_ chosen: Bool, reach: CGSize = .zero) -> some View {
-        if let gold = Theme.current.gold, chosen {
-            foregroundStyle(Color(gold.textOnBar))
+        if let mono = Theme.current.mono, chosen {
+            foregroundStyle(Color(mono.textOnBar))
                 .background {
-                    RoundedRectangle(cornerRadius: GoldPalette.barCorner)
-                        .fill(Color(gold.bar))
+                    RoundedRectangle(cornerRadius: MonoPalette.barCorner)
+                        .fill(Color(mono.bar))
                         .padding(.horizontal, -reach.width)
                         .padding(.vertical, -reach.height)
                 }
         } else {
             self
         }
+    }
+
+    /// A slider or a progress bar: in the black-and-white look the words' colour, not the
+    /// gold that's kept for what's chosen. Elsewhere nothing changes.
+    @ViewBuilder
+    func levelTint() -> some View {
+        if let mono = Theme.current.mono { tint(Color(mono.text)) } else { self }
+    }
+
+    /// A segmented switch: in the black-and-white look its chosen segment is gold (macOS
+    /// draws it grey). Elsewhere nothing changes.
+    @ViewBuilder
+    func goldSegments() -> some View {
+        if Theme.current.mono != nil { background(SegmentsInGold()) } else { self }
     }
 
     /// A heading: a page's or a section's title.
@@ -225,22 +245,24 @@ struct WindowLook: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard Theme.current.look.seeThroughTitleBar, let window else { return }
-            window.backgroundColor = Theme.current.gold.map { NSColor($0.page) } ?? NSColor(WarmPalette.page)
+            window.backgroundColor = Theme.current.mono.map { NSColor($0.page) } ?? NSColor(WarmPalette.page)
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
         }
     }
 }
 
-/// The black look's button (the owner, 2026-12-11, from their photo app): a card with
-/// almost square corners, black in Black and Gold and white in White and Gold, edged with
-/// a hairline of gold. The chosen one (a page's main button, what's on) has a gold edge,
-/// gold words and a soft glow; one that takes something away (a role of `.destructive`)
-/// has a red edge. Its words are small capitals in New York, spaced out. Set once on a
-/// window's whole content (`dressed()`), so a button with no style of its own takes it;
-/// a `.plain`, `.borderless` or `.link` button keeps its own.
-struct GoldCard: ButtonStyle {
-    enum Edge { case plain, chosen }
+/// The black-and-white look's button (the owner, 2026-12-11, from their photo app; then "it
+/// should be blck nd white, nd white nd blck, goldish color for selected items"): a card
+/// with almost square corners, black with a white edge in Black and White, white with a
+/// black edge in White and Black, its words the edge's colour, in small capitals of New
+/// York, spaced out. A page's main button (`.main`) has the edge whole and a soft glow of
+/// it; a card that's on or chosen (`.chosen`) is gold, edge, words and glow; one that takes
+/// something away (a role of `.destructive`) has a red edge. Set once on a window's whole
+/// content (`dressed()`), so a button with no style of its own takes it; a `.plain`,
+/// `.borderless` or `.link` button keeps its own.
+struct MonoCard: ButtonStyle {
+    enum Edge { case plain, main, chosen }
 
     var edge: Edge = .plain
 
@@ -248,41 +270,48 @@ struct GoldCard: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         Card(
-            label: configuration.label, chosen: edge == .chosen,
+            label: configuration.label, edge: edge,
             destructive: configuration.role == .destructive, pressed: configuration.isPressed)
     }
 
     private struct Card<Label: View>: View {
         let label: Label
-        let chosen: Bool
+        let edge: Edge
         let destructive: Bool
         let pressed: Bool
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.controlSize) private var controlSize
 
         var body: some View {
-            let gold = Theme.current.gold ?? .black
-            let shape = RoundedRectangle(cornerRadius: GoldPalette.buttonCorner)
-            let line =
-                destructive
-                ? Color(gold.danger) : chosen ? Color(gold.gold) : Color(gold.gold).opacity(gold.lineStrength)
-            let words = destructive ? Color(gold.danger) : chosen ? Color(gold.gold) : Color(gold.text)
+            let mono = Theme.current.mono ?? .black
+            let shape = RoundedRectangle(cornerRadius: MonoPalette.buttonCorner)
+            let (line, words) = MonoCard.colours(mono, edge: edge, destructive: destructive)
             let small = controlSize == .small || controlSize == .mini
             label
                 // Small capitals, not upper case: VoiceOver still reads the words as they are.
                 .font(.system(small ? .footnote : .callout, design: .serif).weight(.medium).smallCaps())
-                .tracking(GoldPalette.buttonTracking)
+                .tracking(MonoPalette.buttonTracking)
                 .lineLimit(1)
                 // A card's words are never cut short: the row around it gives way instead.
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(words)
                 .padding(.horizontal, small ? 8 : 14)
                 .padding(.vertical, small ? 3 : 6)
-                .background(shape.fill(Color(gold.card)))
+                .background(shape.fill(Color(mono.card)))
                 .overlay(shape.strokeBorder(line, lineWidth: 1))
-                .modifier(Glow(colour: line.opacity(0.35), on: (chosen || destructive) && isEnabled))
+                .modifier(Glow(colour: line.opacity(0.35), on: (edge != .plain || destructive) && isEnabled))
                 .contentShape(shape)
                 .opacity(isEnabled ? (pressed ? 0.7 : 1) : 0.45)
+        }
+    }
+
+    /// A card's edge and words.
+    private static func colours(_ mono: MonoPalette, edge: Edge, destructive: Bool) -> (Color, Color) {
+        if destructive { return (Color(mono.danger), Color(mono.danger)) }
+        switch edge {
+        case .plain: return (Color(mono.text).opacity(mono.lineStrength), Color(mono.text))
+        case .main: return (Color(mono.text), Color(mono.text))
+        case .chosen: return (Color(mono.gold), Color(mono.gold))
         }
     }
 
@@ -293,12 +322,12 @@ struct GoldCard: ButtonStyle {
         let on: Bool
 
         func body(content: Content) -> some View {
-            if on { content.shadow(color: colour, radius: GoldPalette.glowRadius) } else { content }
+            if on { content.shadow(color: colour, radius: MonoPalette.glowRadius) } else { content }
         }
     }
 }
 
-/// In the black look, macOS's own highlight on the sidebar's chosen row is turned off, so
+/// In the black-and-white look, macOS's own highlight on the sidebar's chosen row is turned off, so
 /// the solid gold bar drawn under it (`chosenRow`) shows as it is, whether the window is
 /// the one in front or not. Put behind the sidebar's list; elsewhere it does nothing.
 struct SidebarHighlightOff: NSViewRepresentable {
@@ -317,7 +346,7 @@ struct SidebarHighlightOff: NSViewRepresentable {
         }
 
         func turnOff() {
-            guard Theme.current.gold != nil else { return }
+            guard Theme.current.mono != nil else { return }
             if list == nil { list = Self.sidebarList(near: self) }
             guard let list else { return }
             if list.selectionHighlightStyle != .none { list.selectionHighlightStyle = .none }
@@ -410,6 +439,59 @@ struct CoverWash: View {
             RGB(
                 red: Double(bytes[point * 4]) / 255, green: Double(bytes[point * 4 + 1]) / 255,
                 blue: Double(bytes[point * 4 + 2]) / 255)
+        }
+    }
+}
+
+/// The chosen segment of a segmented switch in gold, in the black-and-white look: macOS
+/// draws it grey, and gold is what's chosen there (the owner's "goldish color for selected
+/// items"). Put behind the switch; it finds the switch beside it and colours its chosen
+/// segment's face, which SwiftUI leaves alone.
+struct SegmentsInGold: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Finder() }
+
+    func updateNSView(_ view: NSView, context: Context) { (view as? Finder)?.colour() }
+
+    private final class Finder: NSView {
+        private weak var segments: NSSegmentedControl?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // The switch is made beside this view, a moment after it.
+            DispatchQueue.main.async { [weak self] in self?.colour() }
+        }
+
+        override func setFrameSize(_ size: NSSize) {
+            super.setFrameSize(size)
+            if segments == nil { DispatchQueue.main.async { [weak self] in self?.colour() } }
+        }
+
+        func colour() {
+            guard let mono = Theme.current.mono else { return }
+            if segments == nil { segments = switchUnder() }
+            let gold = NSColor(mono.bar)
+            if let segments, segments.selectedSegmentBezelColor != gold {
+                segments.selectedSegmentBezelColor = gold
+            }
+        }
+
+        /// The segmented switch this view is behind: the one in its window whose place
+        /// takes in this view's middle. (Two switches can sit side by side on a page.)
+        private func switchUnder() -> NSSegmentedControl? {
+            guard let window, let content = window.contentView, bounds.width > 0 else { return nil }
+            let middle = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
+            func find(in view: NSView) -> NSSegmentedControl? {
+                if let found = view as? NSSegmentedControl,
+                    found.convert(found.bounds, to: nil).contains(middle)
+                {
+                    return found
+                }
+                for child in view.subviews {
+                    if let found = find(in: child) { return found }
+                }
+                return nil
+            }
+            return find(in: content)
         }
     }
 }

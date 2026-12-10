@@ -30,7 +30,7 @@ struct MusicFinderView: View {
             ) {
                 ForEach(MusicFinderTab.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).goldSegments()
             .labelsHidden()
             .fixedSize()
             .padding(.top, 10)
@@ -45,7 +45,7 @@ struct MusicFinderView: View {
                 Picker("Search", selection: $source) {
                     ForEach(MusicSearchSource.allCases) { Text($0.title).tag($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).goldSegments()
                 .labelsHidden()
                 .fixedSize()
                 .help("Where to search: the music service, or SoundCloud")

@@ -3946,3 +3946,20 @@ values are copied from that app, not shared with it (`GoldPalette` in the Kit).
 
 Tests: Kit `testTheBlackLooksWordsCanBeReadOnEverySurface`, and the looks' names and versions in
 `testTheLookIsReadBackAndIsTheComputersOwn`.
+
+2026-12-11, later. **Black and White, and White and Black: gold only for what's chosen** (the
+owner, on the look above: "it should be blck nd white, nd white nd blck, goldish color for
+selected items"). The two looks are now **Black and White** and **White and Black**
+(`AppLook.blackWhite`, `.whiteBlack`; `MonoPalette`, `MonoCard`), and nothing but what's chosen
+is gold.
+- **A button** is a black card with a white edge (a white card with a black edge in White and
+  Black), its words the edge's colour. A page's main button (Play) has the whole edge and a soft
+  glow of it (`MonoCard(.main)`), no longer gold. A card that's on or chosen is gold
+  (`MonoCard(.chosen)`), and one that takes something away keeps its red edge.
+- **Gold is for what's chosen:** the chosen row's bar (the sidebar, the song lists, Settings'
+  groups), the chosen segment of a segmented switch (macOS draws it grey: `goldSegments()`, on
+  the nine there are), a ticked box, a switch that's on, the chosen radio button (the window's
+  tint). A list's lines are the words' colour, faint.
+- **Sliders and progress bars aren't chosen things:** they're the words' colour (`levelTint()`,
+  on the five sliders and every progress bar that shows how far along it is).
+- Nothing else changed: the cards' shape, the small capitals, the serif headings, the layout.

@@ -411,7 +411,7 @@ private struct HomeRow: View {
                             MediaCard(item: item, marks: marks[item.id] ?? CardMarks())
                                 .overlay(alignment: .top) {
                                     if entry.isUnfinished {
-                                        ProgressView(value: entry.progress)
+                                        ProgressView(value: entry.progress).levelTint()
                                             .tint(.accentColor)
                                             .padding(.horizontal, 6)
                                             .padding(.top, 172)
@@ -920,7 +920,7 @@ private struct VideoCard: View {
                     }
                     .overlay(alignment: .bottom) {
                         if let progress {
-                            ProgressView(value: progress).tint(.accentColor).padding(.horizontal, 6)
+                            ProgressView(value: progress).levelTint().tint(.accentColor).padding(.horizontal, 6)
                                 .padding(.bottom, 4)
                         }
                     }

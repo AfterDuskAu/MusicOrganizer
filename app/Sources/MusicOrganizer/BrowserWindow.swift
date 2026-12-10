@@ -917,7 +917,7 @@ struct FoundVideosPanel: View {
             }
             if let save {
                 if let progress = save.progress, save.running {
-                    ProgressView(value: progress).progressViewStyle(.linear)
+                    ProgressView(value: progress).levelTint().progressViewStyle(.linear)
                 }
                 Text(save.line)
                     .font(.callout)
@@ -949,7 +949,7 @@ struct BrowserSavesList: View {
                         VStack(alignment: .leading, spacing: 3) {
                             if save.running {
                                 if let progress = save.progress {
-                                    ProgressView(value: progress).progressViewStyle(.linear)
+                                    ProgressView(value: progress).levelTint().progressViewStyle(.linear)
                                 } else {
                                     ProgressView().progressViewStyle(.linear)
                                 }

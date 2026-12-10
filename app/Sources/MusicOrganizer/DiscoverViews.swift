@@ -117,7 +117,7 @@ struct FindView: View {
                         ForEach(Self.counts, id: \.self) { Text("\($0)").tag($0) }
                         if !Self.counts.contains(count) { Text("\(count)").tag(count) }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.segmented).goldSegments()
                     .labelsHidden()
                     .fixedSize()
                     TextField("Other", text: $otherCount)
@@ -330,7 +330,7 @@ struct PicksView: View {
         if page.working {
             VStack(spacing: 12) {
                 if page.of > 0 {
-                    ProgressView(value: Double(page.done), total: Double(page.of))
+                    ProgressView(value: Double(page.done), total: Double(page.of)).levelTint()
                         .frame(width: 260)
                 } else {
                     ProgressView()

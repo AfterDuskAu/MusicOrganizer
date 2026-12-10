@@ -531,6 +531,7 @@ struct FilmPlayerView: View {
                         self.dragging = nil
                     }
                 }
+                .levelTint()
                 .disabled(film.duration == 0)
                 Text(Self.clock(film.duration)).monospacedDigit()
             }
@@ -604,7 +605,7 @@ struct FilmPlayerView: View {
                     .help("The subtitles that are showing. Click to choose others, or none.")
                 }
                 Image(systemName: "speaker.wave.2.fill")
-                Slider(value: Bindable(film).volume, in: 0...100).frame(width: 110)
+                Slider(value: Bindable(film).volume, in: 0...100).levelTint().frame(width: 110)
                 Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
                     NSApp.keyWindow?.toggleFullScreen(nil)
                 }

@@ -127,7 +127,7 @@ struct GuideSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 question("Finding \(count) \(count == 1 ? "song" : "songs") for you…")
                 if page.of > 0 {
-                    ProgressView(value: Double(page.done), total: Double(page.of))
+                    ProgressView(value: Double(page.done), total: Double(page.of)).levelTint()
                         .frame(width: 260)
                 } else {
                     ProgressView().controlSize(.small)

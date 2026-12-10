@@ -2438,7 +2438,7 @@ struct DeviceFilmCard: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             if let arriving = film.arriving {
-                ProgressView(value: arriving)
+                ProgressView(value: arriving).levelTint()
                     .frame(width: 120)
                 Text("Arriving \(Int((arriving * 100).rounded(.down)))%")
                     .font(.caption)
@@ -2524,7 +2524,7 @@ struct WatchlistView: View {
                     Text("To Watch").tag("towatch")
                     Text("Watched").tag("watched")
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).goldSegments()
                 .labelsHidden()
                 .fixedSize()
                 Spacer()

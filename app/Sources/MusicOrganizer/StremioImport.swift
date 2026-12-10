@@ -234,7 +234,7 @@ struct StremioImportSection: View {
             case .fetching(let done, let total):
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Reading each title's details from your plugins…")
-                    ProgressView(value: Double(done), total: Double(max(total, 1)))
+                    ProgressView(value: Double(done), total: Double(max(total, 1))).levelTint()
                     Text("\(done.formatted()) of \(total.formatted())").font(.callout).foregroundStyle(.secondary)
                 }
             case .done(let said):

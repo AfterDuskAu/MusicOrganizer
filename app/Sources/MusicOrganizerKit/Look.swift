@@ -8,12 +8,13 @@ public enum AppLook: String, CaseIterable, Sendable {
     /// Warm near-black with cream text, an amber highlight and serif headings. Always dark.
     case warm
     /// The owner's black look (2026-12-11, from their photo app: "black, solid square
-    /// bars, it also has a white version in settings"): near-black, every button a black
-    /// card with almost square corners and a gold edge, serif headings, the chosen row a
-    /// solid gold bar. Always dark.
-    case blackGold
-    /// The same look with black and white swapped, and a deeper gold. Always light.
-    case whiteGold
+    /// bars, it also has a white version in settings"; and the same day "it should be blck
+    /// nd white, nd white nd blck, goldish color for selected items"): near-black, every
+    /// button a black card with almost square corners and a white edge, serif headings,
+    /// and gold only for what's chosen (a row, a segment, a ticked box). Always dark.
+    case blackWhite
+    /// The same look with black and white swapped. Always light.
+    case whiteBlack
 
     /// Where the choice is saved. It's the computer's, not a profile's: a look is put on
     /// when the app opens, and switching profiles doesn't reopen it.
@@ -29,19 +30,19 @@ public enum AppLook: String, CaseIterable, Sendable {
         switch self {
         case .native: "Apple Native Build"
         case .warm: "Warm Look"
-        case .blackGold: "Black and Gold"
-        case .whiteGold: "White and Gold"
+        case .blackWhite: "Black and White"
+        case .whiteBlack: "White and Black"
         }
     }
 
-    /// The black look, in either of its versions.
-    public var isGold: Bool { self == .blackGold || self == .whiteGold }
+    /// The black-and-white look, in either of its versions.
+    public var isMono: Bool { self == .blackWhite || self == .whiteBlack }
 
-    /// The gold look's colours for this version; nil for a look that isn't it.
-    public var gold: GoldPalette? {
+    /// The black-and-white look's colours for this version; nil for a look that isn't it.
+    public var mono: MonoPalette? {
         switch self {
-        case .blackGold: .black
-        case .whiteGold: .white
+        case .blackWhite: .black
+        case .whiteBlack: .white
         case .native, .warm: nil
         }
     }
@@ -57,11 +58,11 @@ public enum AppLook: String, CaseIterable, Sendable {
         case .warm:
             "Warm near-black with cream text, an amber highlight and serif headings; the top "
                 + "of the window takes its colour from the song that's playing. Always dark."
-        case .blackGold:
-            "Near-black, with every button a black card edged in gold, serif headings, and "
-                + "the chosen row a solid gold bar."
-        case .whiteGold:
-            "Black and Gold's white version: black and white swapped, with a deeper gold."
+        case .blackWhite:
+            "Near-black, with every button a black card edged in white, serif headings, and "
+                + "gold only for what's chosen: a row, a segment, a ticked box."
+        case .whiteBlack:
+            "Black and White's white version: black and white swapped."
         }
     }
 }
@@ -162,20 +163,22 @@ public enum WarmPalette {
     public static let highlight = 1
 }
 
-/// The black look's colours, in its two versions (the owner, 2026-12-11: their photo
-/// app's look, its values copied here, not shared). The white version is the black one
-/// with black and white swapped, and a deeper gold so words in gold stay readable on white.
-/// A test checks the words can be read on every surface, and on the chosen row's bar.
-public struct GoldPalette: Equatable, Sendable {
+/// The black-and-white look's colours, in its two versions (the owner, 2026-12-11: their
+/// photo app's look, its values copied here, not shared; then "it should be blck nd white,
+/// nd white nd blck, goldish color for selected items"). Black and white only, but for gold
+/// on what's chosen: a row's bar, a segment, a ticked box, a card that's on. The white
+/// version is the black one swapped, with a deeper gold so words in it stay readable on
+/// white. A test checks the words can be read on every surface, and on the chosen row's bar.
+public struct MonoPalette: Equatable, Sendable {
     /// Behind the pages and the sidebar.
     public let page: RGB
     /// A panel beside or on a page, and the player bar: a shade apart from the page.
     public let panel: RGB
     /// A button's face: black in the black version, white in the white one.
     public let card: RGB
-    /// Words.
+    /// Words, and a button's edge (let through less: `lineStrength`).
     public let text: RGB
-    /// The gold: a chosen button's edge and words, ticked boxes, sliders.
+    /// What's chosen: the words and edge of a card that's on, a ticked box, a segment.
     public let gold: RGB
     /// The chosen row's solid bar (the sidebar's, a list's), as the owner's picture has it.
     public let bar: RGB
@@ -183,18 +186,20 @@ public struct GoldPalette: Equatable, Sendable {
     public let textOnBar: RGB
     /// A button that takes something away: its edge and words.
     public let danger: RGB
-    /// How strongly the gold shows as a plain button's hairline edge and a list's lines.
+    /// How strongly a plain button's edge shows (the page's main button has it whole).
     public let lineStrength: Double
+    /// How strongly the thin line under a list's rows shows.
+    public let ruleStrength: Double
 
-    public static let black = GoldPalette(
+    public static let black = MonoPalette(
         page: RGB(0x07070B), panel: RGB(0x0E0E16), card: RGB(0x000000), text: RGB(0xF4F1EA),
         gold: RGB(0xD8B36A), bar: RGB(0x89783E), textOnBar: RGB(0xF4F1EA),
-        danger: RGB(0xC8574E), lineStrength: 0.22)
+        danger: RGB(0xC8574E), lineStrength: 0.4, ruleStrength: 0.14)
 
-    public static let white = GoldPalette(
+    public static let white = MonoPalette(
         page: RGB(0xF8F8F4), panel: RGB(0xF1F1E9), card: RGB(0xFFFFFF), text: RGB(0x0B0E15),
         gold: RGB(0x7D5F24), bar: RGB(0x5E4E1E), textOnBar: RGB(0xF8F8F4),
-        danger: RGB(0xA33A32), lineStrength: 0.35)
+        danger: RGB(0xA33A32), lineStrength: 0.4, ruleStrength: 0.14)
 
     public var surfaces: [RGB] { [page, panel, card] }
 
@@ -204,10 +209,11 @@ public struct GoldPalette: Equatable, Sendable {
     public static let buttonCorner = 3.0
     /// The chosen row's bar's corners.
     public static let barCorner = 4.0
-    /// A chosen button's glow, in points.
+    /// The glow round the page's main button and a card that's on, in points.
     public static let glowRadius = 7.0
 
-    /// macOS's own highlight colour for the look (a text field's ring, chosen words), by
-    /// the number macOS saves it under: yellow, the nearest of them to gold.
+    /// macOS's own highlight colour for the look (a ring round a text field, a row chosen in
+    /// a list macOS draws), by the number macOS saves it under: yellow, the nearest of them
+    /// to gold.
     public static let highlight = 2
 }

@@ -56,7 +56,7 @@ struct ImportView: View {
                 Picker("From", selection: $source) {
                     ForEach(Source.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).goldSegments()
                 .labelsHidden()
                 .fixedSize()
                 .disabled(page.isBusy)
@@ -341,7 +341,7 @@ struct ImportView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(page.name).font(.title3.weight(.semibold)).heading().lineLimit(1)
                 if page.phase == .finding {
-                    ProgressView(value: Double(page.done), total: Double(max(page.rows.count, 1)))
+                    ProgressView(value: Double(page.done), total: Double(max(page.rows.count, 1))).levelTint()
                         .frame(maxWidth: 260)
                     Text("Finding its songs on the music service: \(page.done) of \(page.rows.count)")
                         .font(.callout)

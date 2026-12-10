@@ -172,11 +172,11 @@ struct SettingsView: View {
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isChosen && Theme.current.gold == nil
+                            isChosen && Theme.current.mono == nil
                                 ? AnyShapeStyle(.quaternary.opacity(0.7)) : AnyShapeStyle(.clear),
                             in: Capsule()
                         )
-                        // In the black look, the gold bar.
+                        // In the black-and-white look, the gold bar.
                         .chosenRow(isChosen)
                         .contentShape(Capsule())
                 }
@@ -354,7 +354,7 @@ private struct MovingSettings: View {
                     if let working {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(working.kind == "export" ? "Exporting…" : "Importing…")
-                            ProgressView(value: Double(working.done), total: Double(max(working.total, 1)))
+                            ProgressView(value: Double(working.done), total: Double(max(working.total, 1))).levelTint()
                             Text(
                                 working.total > 0
                                     ? "\(working.done.formatted()) of \(working.total.formatted()): \(working.name)"
@@ -794,7 +794,7 @@ private struct DownloadSettings: View {
                         Text(choice.name).tag(choice.value)
                     }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.segmented).goldSegments()
                 .disabled(settings == nil || stops)
                 Toggle(
                     "Once a download is complete, move upload speed to 0 MB/s",
@@ -1396,7 +1396,7 @@ private struct LyricsSettings: View {
                 case .working(let done, let total):
                     VStack(alignment: .trailing, spacing: 4) {
                         if total > 0 {
-                            ProgressView(value: Double(done), total: Double(total)).frame(width: 200)
+                            ProgressView(value: Double(done), total: Double(total)).levelTint().frame(width: 200)
                             Text("\(done.formatted()) of \(total.formatted())")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)

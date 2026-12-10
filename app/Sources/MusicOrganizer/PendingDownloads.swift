@@ -101,7 +101,7 @@ struct PendingDownloads: View {
                     // A bar that fills while the engine can say how far along it is; a
                     // moving one while it waits its turn or works on what has arrived.
                     if let progress = download.progress, download.isRunning, progress < 1 {
-                        ProgressView(value: progress).progressViewStyle(.linear)
+                        ProgressView(value: progress).levelTint().progressViewStyle(.linear)
                     } else {
                         ProgressView().progressViewStyle(.linear)
                     }
@@ -210,7 +210,7 @@ struct FilmKeeps: View {
             VStack(alignment: .leading, spacing: 3) {
                 if keeping {
                     if let progress = status?.keepProgress {
-                        ProgressView(value: progress).progressViewStyle(.linear)
+                        ProgressView(value: progress).levelTint().progressViewStyle(.linear)
                     } else {
                         ProgressView().progressViewStyle(.linear)
                     }

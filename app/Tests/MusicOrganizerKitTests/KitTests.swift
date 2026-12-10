@@ -1139,14 +1139,15 @@ final class SongVideoTests: XCTestCase {
         // A look from a newer version, or a typo: the app opens as it always did.
         XCTAssertEqual(AppLook(saved: "neon"), .native)
         XCTAssertEqual(
-            AppLook.allCases.map(\.title), ["Apple Native Build", "Warm Look", "Black and Gold", "White and Gold"])
-        XCTAssertEqual(AppLook(saved: "blackGold"), .blackGold)
-        XCTAssertEqual(AppLook(saved: "whiteGold"), .whiteGold)
-        // Only the black look has the gold, and only the native look keeps macOS's title bar.
-        XCTAssertEqual(AppLook.allCases.filter(\.isGold), [.blackGold, .whiteGold])
-        XCTAssertEqual(AppLook.blackGold.gold, .black)
-        XCTAssertEqual(AppLook.whiteGold.gold, .white)
-        XCTAssertNil(AppLook.warm.gold)
+            AppLook.allCases.map(\.title), ["Apple Native Build", "Warm Look", "Black and White", "White and Black"])
+        XCTAssertEqual(AppLook(saved: "blackWhite"), .blackWhite)
+        XCTAssertEqual(AppLook(saved: "whiteBlack"), .whiteBlack)
+        // Only the black-and-white look has these colours, and only the native look keeps
+        // macOS's title bar.
+        XCTAssertEqual(AppLook.allCases.filter(\.isMono), [.blackWhite, .whiteBlack])
+        XCTAssertEqual(AppLook.blackWhite.mono, .black)
+        XCTAssertEqual(AppLook.whiteBlack.mono, .white)
+        XCTAssertNil(AppLook.warm.mono)
         XCTAssertEqual(AppLook.allCases.filter { !$0.seeThroughTitleBar }, [.native])
         // The look is put on when the app opens, so it isn't put away with a profile's
         // settings; nor is the highlight colour macOS keeps for the app.
@@ -1169,27 +1170,36 @@ final class SongVideoTests: XCTestCase {
         }
     }
 
-    func testTheBlackLooksWordsCanBeReadOnEverySurface() {
-        for gold in [GoldPalette.black, GoldPalette.white] {
-            for surface in gold.surfaces {
+    func testTheBlackAndWhiteLooksWordsCanBeReadOnEverySurface() {
+        for mono in [MonoPalette.black, MonoPalette.white] {
+            for surface in mono.surfaces {
                 // The words are as strong everywhere, quieter ones included (no dimmed grey).
-                XCTAssertGreaterThan(gold.text.contrast(with: surface), 15)
-                // A chosen button's words are gold: readable on every surface.
-                XCTAssertGreaterThan(gold.gold.contrast(with: surface), 4.5)
-                XCTAssertGreaterThan(gold.danger.contrast(with: surface), 4.5)
+                XCTAssertGreaterThan(mono.text.contrast(with: surface), 15)
+                // What's chosen is gold: words in it are readable on every surface.
+                XCTAssertGreaterThan(mono.gold.contrast(with: surface), 4.5)
+                XCTAssertGreaterThan(mono.danger.contrast(with: surface), 4.5)
             }
             // The words on the chosen row's bar: a sidebar row's name is large enough for
             // 3 to read well (WCAG's mark for large words); the owner's own picture of the
             // black version has 4.
-            XCTAssertGreaterThan(gold.textOnBar.contrast(with: gold.bar), 3.5)
+            XCTAssertGreaterThan(mono.textOnBar.contrast(with: mono.bar), 3.5)
         }
-        // The white version is the black one with black and white swapped.
-        XCTAssertLessThan(GoldPalette.black.page.luminance, 0.01)
-        XCTAssertGreaterThan(GoldPalette.white.page.luminance, 0.9)
-        XCTAssertEqual(GoldPalette.black.card, RGB(0x000000))
-        XCTAssertEqual(GoldPalette.white.card, RGB(0xFFFFFF))
+        // The white version is the black one with black and white swapped: a button's
+        // face and its words.
+        XCTAssertLessThan(MonoPalette.black.page.luminance, 0.01)
+        XCTAssertGreaterThan(MonoPalette.white.page.luminance, 0.9)
+        XCTAssertEqual(MonoPalette.black.card, RGB(0x000000))
+        XCTAssertEqual(MonoPalette.white.card, RGB(0xFFFFFF))
+        XCTAssertGreaterThan(MonoPalette.black.text.luminance, 0.85)
+        XCTAssertLessThan(MonoPalette.white.text.luminance, 0.01)
+        // A plain button's edge shows: on its own face, its strength of the words' colour
+        // still reads apart from the face.
+        for mono in [MonoPalette.black, MonoPalette.white] {
+            XCTAssertGreaterThan(mono.lineStrength, 0.3)
+            XCTAssertLessThanOrEqual(mono.ruleStrength, mono.lineStrength)
+        }
         // And its gold is deeper, so words in it stay readable on white.
-        XCTAssertLessThan(GoldPalette.white.gold.luminance, GoldPalette.black.gold.luminance)
+        XCTAssertLessThan(MonoPalette.white.gold.luminance, MonoPalette.black.gold.luminance)
     }
 
     func testWhatACoverGivesTheGlow() {

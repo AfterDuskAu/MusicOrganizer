@@ -160,7 +160,7 @@ private struct ShowPicker: View {
         ) {
             ForEach(PagePicture.allCases, id: \.self) { Text($0.label).tag($0) }
         }
-        .pickerStyle(.segmented)
+        .pickerStyle(.segmented).goldSegments()
         .labelsHidden()
         .fixedSize()
         .help(

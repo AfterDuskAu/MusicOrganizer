@@ -140,7 +140,7 @@ struct PlayerBar: View {
                         + "Play and Pause then act at once there. Leave the Mac's own sound "
                         + "output on its speakers when you use this.")
             Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-            Slider(value: $player.volume, in: 0...1)
+            Slider(value: $player.volume, in: 0...1).levelTint()
                 .controlSize(.small)
                 .frame(width: 90)
             Button { showLyrics.toggle() } label: {
@@ -176,6 +176,7 @@ struct Scrubber: View {
                     self.dragging = nil
                 }
             }
+            .levelTint()
             .controlSize(.mini)
             .disabled(player.current == nil)
             Text(clockTime(player.current == nil ? nil : clock.duration))

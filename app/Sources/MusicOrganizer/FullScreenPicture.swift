@@ -147,7 +147,7 @@ struct FullScreenPicture: View {
                 .help("Next")
             Scrubber(player: player)
             Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-            Slider(value: $player.volume, in: 0...1)
+            Slider(value: $player.volume, in: 0...1).levelTint()
                 .controlSize(.small)
                 .frame(width: 90)
             QualityMenu()

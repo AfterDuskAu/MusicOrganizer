@@ -395,7 +395,7 @@ struct MainView: View {
                             }
                     }
                 }
-                // The Warm Look's glow shows through the title bar, and the black look's page
+                // The Warm Look's glow shows through the title bar, and the black-and-white look's page
                 // runs up to the top.
                 .toolbarBackground(
                     Theme.current.look.seeThroughTitleBar ? .hidden : .automatic, for: .windowToolbar)
@@ -550,9 +550,9 @@ struct MainView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(Theme.current.listBackground)
-        // In the black look the rows' names are in New York, as the owner's picture has
+        // In the black-and-white look the rows' names are in New York, as the owner's picture has
         // them, and the chosen row is a gold bar of its own (`chosenRow`).
-        .fontDesign(Theme.current.gold != nil ? .serif : nil)
+        .fontDesign(Theme.current.mono != nil ? .serif : nil)
         .background(SidebarHighlightOff())
     }
 

@@ -82,7 +82,7 @@ struct DownloadsByGenre: View {
                 Text("Videos First").tag(true)
                 Text("Songs First").tag(false)
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).goldSegments()
             .labelsHidden()
             .fixedSize()
             .help("Which box comes first")

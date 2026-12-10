@@ -531,22 +531,22 @@ private final class LinedRow: NSTableRowView {
             .intersection(dirtyRect).fill()
     }
 
-    /// In the black look a chosen song is a solid gold bar, as the sidebar's chosen row is,
+    /// In the black-and-white look a chosen song is a solid gold bar, as the sidebar's chosen row is,
     /// whether the list is the one being typed in or not. Elsewhere macOS draws its own.
     override func drawSelection(in dirtyRect: NSRect) {
-        guard let gold = Theme.current.gold else { return super.drawSelection(in: dirtyRect) }
-        NSColor(gold.bar).setFill()
+        guard let mono = Theme.current.mono else { return super.drawSelection(in: dirtyRect) }
+        NSColor(mono.bar).setFill()
         NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 4, dy: 0.5), xRadius: GoldPalette.barCorner,
-            yRadius: GoldPalette.barCorner
+            roundedRect: bounds.insetBy(dx: 4, dy: 0.5), xRadius: MonoPalette.barCorner,
+            yRadius: MonoPalette.barCorner
         ).fill()
     }
 
-    /// White and Gold's words are dark, and on the gold bar they're light: a chosen row is
+    /// White and Black's words are dark, and on the gold bar they're light: a chosen row is
     /// drawn as if it were dark, and the words' colours (`Ink`) follow it.
     override var isSelected: Bool {
         didSet {
-            guard Theme.current.look == .whiteGold, isSelected != oldValue else { return }
+            guard Theme.current.look == .whiteBlack, isSelected != oldValue else { return }
             appearance = isSelected ? NSAppearance(named: .darkAqua) : nil
         }
     }
@@ -556,35 +556,35 @@ private final class LinedRow: NSTableRowView {
 @MainActor
 private enum Ink {
     static var words: NSColor {
-        if let goldWords { return goldWords }
+        if let monoWords { return monoWords }
         return Theme.current.isWarm ? NSColor(WarmPalette.text) : .labelColor
     }
     /// SwiftUI's second, third and fourth levels of a colour are that colour let through
     /// less and less.
     static var quiet: NSColor {
-        if let goldWords { return goldWords.withAlphaComponent(0.5) }
+        if let monoWords { return monoWords.withAlphaComponent(0.5) }
         return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.5) : .secondaryLabelColor
     }
     static var faint: NSColor {
-        if let goldWords { return goldWords.withAlphaComponent(0.25) }
+        if let monoWords { return monoWords.withAlphaComponent(0.25) }
         return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.25) : .tertiaryLabelColor
     }
     static var faintest: NSColor {
-        if let goldWords { return goldWords.withAlphaComponent(0.2) }
+        if let monoWords { return monoWords.withAlphaComponent(0.2) }
         return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.2) : .quaternaryLabelColor
     }
-    /// The thin line under each row: in the black look a line of gold.
+    /// The thin line under each row: in the black-and-white look, of the words' colour.
     static var rule: NSColor {
-        guard let gold = Theme.current.gold else { return .separatorColor }
-        return NSColor(gold.gold).withAlphaComponent(gold.lineStrength)
+        guard let mono = Theme.current.mono else { return .separatorColor }
+        return NSColor(mono.text).withAlphaComponent(mono.ruleStrength)
     }
 
-    /// The black look's words: its own colour, and on a chosen row (drawn as if dark:
+    /// The black-and-white look's words: its own colour, and on a chosen row (drawn as if dark:
     /// `LinedRow.isSelected`) the colour for words on the gold bar. Made once: a colour
     /// that follows what it's drawn on is worked out each time it's drawn.
-    private static let goldWords: NSColor? = Theme.current.gold.map { gold in
+    private static let monoWords: NSColor? = Theme.current.mono.map { mono in
         NSColor(name: nil) { drawnOn in
-            drawnOn.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(gold.textOnBar) : NSColor(gold.text)
+            drawnOn.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(mono.textOnBar) : NSColor(mono.text)
         }
     }
 
