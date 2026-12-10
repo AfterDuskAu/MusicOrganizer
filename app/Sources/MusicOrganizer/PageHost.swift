@@ -23,6 +23,18 @@ final class PageStore<Page: Hashable> {
         return window.contentView ?? NSView()
     }()
     private var waitingRoom: NSWindow?
+
+    /// The rooms SwiftUI has made for the pages and not yet taken apart, oldest first, each
+    /// with the page it was last told to show. It sometimes makes a new room before taking
+    /// the old one apart, and updates the old one after the new (`PageHost.dismantleNSView`).
+    fileprivate final class Room {
+        weak var view: NSView?
+        var showing: Page?
+        init(_ view: NSView) { self.view = view }
+    }
+    fileprivate var rooms: [Room] = []
+
+    fileprivate func room(for view: NSView) -> Room? { rooms.first { $0.view === view } }
 }
 
 /// Shows the page that's chosen, and keeps every other page opened so far exactly as it
@@ -45,7 +57,11 @@ struct PageHost<Page: Hashable>: NSViewRepresentable {
     /// A page, told whether it's the one showing.
     let make: (_ entry: Page, _ showing: Bool) -> AnyView
 
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        let room = NSView()
+        context.coordinator.rooms.append(PageStore<Page>.Room(room))
+        return room
+    }
 
     func updateNSView(_ room: NSView, context: Context) {
         for (entry, host) in store.hosts where !visited.contains(entry) && entry != current {
@@ -60,6 +76,7 @@ struct PageHost<Page: Hashable>: NSViewRepresentable {
             if host.superview !== store.parked { store.parked.addSubview(host) }
         }
         show(current, in: room)
+        store.room(for: room)?.showing = current
     }
 
     /// Taken apart with the window, or while an album's page covers the pages: they're
@@ -67,9 +84,23 @@ struct PageHost<Page: Hashable>: NSViewRepresentable {
     /// SwiftUI sometimes makes a new room before it takes the old one apart, and the
     /// page showing has moved to the new one by then (put away from there, the app
     /// opened on an empty page: 2026-10-09).
+    ///
+    /// And sometimes it updates the old room once more after the new one has the page,
+    /// so the page goes back to the old room, and then it takes the old room apart and
+    /// never updates the new one again: put away from there too, the app opened on an
+    /// empty page, about one quick start in three (caught 2026-12-11). So
+    /// a page that's showing here goes to the newest room still there that was told to
+    /// show it, and only otherwise to the parking window.
     static func dismantleNSView(_ room: NSView, coordinator: PageStore<Page>) {
-        for host in coordinator.hosts.values where host.superview === room {
-            coordinator.parked.addSubview(host)
+        coordinator.rooms.removeAll { $0.view == nil || $0.view === room }
+        let newest = coordinator.rooms.last
+        for (entry, host) in coordinator.hosts where host.superview === room {
+            if let newest, newest.showing == entry, let other = newest.view {
+                host.frame = other.bounds
+                other.addSubview(host, positioned: .above, relativeTo: nil)
+            } else {
+                coordinator.parked.addSubview(host)
+            }
         }
     }
 

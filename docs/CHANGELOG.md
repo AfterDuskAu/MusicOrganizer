@@ -3963,3 +3963,14 @@ is gold.
 - **Sliders and progress bars aren't chosen things:** they're the words' colour (`levelTint()`,
   on the five sliders and every progress bar that shows how far along it is).
 - Nothing else changed: the cards' shape, the small capitals, the serif headings, the layout.
+
+2026-12-11. **The app no longer opens on an empty page when it starts quickly.** Found while
+taking pictures of the looks above: on a quick start (the engine and the disk warm) the window
+showed the sidebar and nothing beside it, about one start in three, in every look, and stayed
+so until another page was chosen. SwiftUI made a new room for the pages, gave it the first page,
+updated the old room once more (which took the page back), took the old room apart with the page
+in it, and never updated the new room again: the page went to the window where pages wait
+unseen (`PageHost`). A room taken apart now gives the page it's showing to the newest room still
+there that was told to show it (`PageStore.rooms`). Checked with twelve quick starts of the
+unseen copy: none empty, and the race happened in four of them. The owner's own starts are slow
+(the library is read from a busy spinning disk), so it would have been rare for them.
