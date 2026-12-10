@@ -172,9 +172,12 @@ struct SettingsView: View {
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            isChosen ? AnyShapeStyle(.quaternary.opacity(0.7)) : AnyShapeStyle(.clear),
+                            isChosen && Theme.current.gold == nil
+                                ? AnyShapeStyle(.quaternary.opacity(0.7)) : AnyShapeStyle(.clear),
                             in: Capsule()
                         )
+                        // In the black look, the gold bar.
+                        .chosenRow(isChosen)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -523,8 +526,8 @@ private struct LayoutSettings: View {
                     SideNote("\(look.title): \(look.about)")
                 }
                 SideNote(
-                    "The pages and everything on them are the same in both. The look is for "
-                        + "everyone who uses Bear Media on this Mac, not one profile.")
+                    "The pages and everything on them are the same in every look. The look is "
+                        + "for everyone who uses Bear Media on this Mac, not one profile.")
             }
             if chosen != Theme.current.look {
                 Section {

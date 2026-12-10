@@ -395,8 +395,10 @@ struct MainView: View {
                             }
                     }
                 }
-                // The Warm Look's glow shows through the title bar.
-                .toolbarBackground(Theme.current.isWarm ? .hidden : .automatic, for: .windowToolbar)
+                // The Warm Look's glow shows through the title bar, and the black look's page
+                // runs up to the top.
+                .toolbarBackground(
+                    Theme.current.look.seeThroughTitleBar ? .hidden : .automatic, for: .windowToolbar)
                 .onChange(of: item, initial: true) { opened(current) }
                 // (The library's lists were built ahead here, one by one, just after the
                 // app opened, when a list took a second to build. With AppKit's table a
@@ -548,6 +550,10 @@ struct MainView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(Theme.current.listBackground)
+        // In the black look the rows' names are in New York, as the owner's picture has
+        // them, and the chosen row is a gold bar of its own (`chosenRow`).
+        .fontDesign(Theme.current.gold != nil ? .serif : nil)
+        .background(SidebarHighlightOff())
     }
 
     /// Each section of the sidebar folds away, and stays as it was left.
@@ -725,6 +731,8 @@ struct MainView: View {
                     model.clickedInSidebar(entry)
                 })
             .takesFirstClick()
+            // The bar reaches out to where macOS draws a chosen row's.
+            .chosenRow(item == entry, reach: CGSize(width: 8, height: 5))
     }
 
     private func header(_ title: String, @ViewBuilder button: () -> some View) -> some View {

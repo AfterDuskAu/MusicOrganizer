@@ -60,11 +60,12 @@ struct SongTable: NSViewRepresentable {
         // all does the table scroll sideways.
         table.autoresizingMask = [.width]
         table.focusRingType = .none
-        // macOS stripes a table with greys of its own, which don't sit on a warm page;
-        // there the page's own colour shows through instead, with a thin line under
-        // each row (as SwiftUI's table drew it).
-        table.usesAlternatingRowBackgroundColors = !Theme.current.isWarm
-        if Theme.current.isWarm {
+        // macOS stripes a table with greys of its own, which don't sit on a warm or a
+        // black page; there the page's own colour shows through instead, with a thin line
+        // under each row (as SwiftUI's table drew it).
+        let native = Theme.current.look == .native
+        table.usesAlternatingRowBackgroundColors = native
+        if !native {
             table.backgroundColor = .clear
             table.gridStyleMask = .solidHorizontalGridLineMask
         }
@@ -98,7 +99,7 @@ struct SongTable: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        scroll.drawsBackground = !Theme.current.isWarm
+        scroll.drawsBackground = Theme.current.look == .native
         return scroll
     }
 
@@ -505,7 +506,7 @@ private final class SongTableView: NSTableView {
     /// are set afresh.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        if !Theme.current.isWarm { reloadData() }
+        if Theme.current.look == .native { reloadData() }
     }
 }
 
@@ -525,26 +526,66 @@ private final class LinedRow: NSTableRowView {
 
     override func drawSeparator(in dirtyRect: NSRect) {
         guard !isSelected, !isNextRowSelected else { return }
-        NSColor.separatorColor.setFill()
+        Ink.rule.setFill()
         NSRect(x: Self.inset, y: bounds.maxY - 1, width: bounds.width - Self.inset * 2, height: 1)
             .intersection(dirtyRect).fill()
+    }
+
+    /// In the black look a chosen song is a solid gold bar, as the sidebar's chosen row is,
+    /// whether the list is the one being typed in or not. Elsewhere macOS draws its own.
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard let gold = Theme.current.gold else { return super.drawSelection(in: dirtyRect) }
+        NSColor(gold.bar).setFill()
+        NSBezierPath(
+            roundedRect: bounds.insetBy(dx: 4, dy: 0.5), xRadius: GoldPalette.barCorner,
+            yRadius: GoldPalette.barCorner
+        ).fill()
+    }
+
+    /// White and Gold's words are dark, and on the gold bar they're light: a chosen row is
+    /// drawn as if it were dark, and the words' colours (`Ink`) follow it.
+    override var isSelected: Bool {
+        didSet {
+            guard Theme.current.look == .whiteGold, isSelected != oldValue else { return }
+            appearance = isSelected ? NSAppearance(named: .darkAqua) : nil
+        }
     }
 }
 
 /// The colours of the words and marks in a row: the look's, or macOS's own.
 @MainActor
 private enum Ink {
-    static var words: NSColor { Theme.current.isWarm ? NSColor(WarmPalette.text) : .labelColor }
+    static var words: NSColor {
+        if let goldWords { return goldWords }
+        return Theme.current.isWarm ? NSColor(WarmPalette.text) : .labelColor
+    }
     /// SwiftUI's second, third and fourth levels of a colour are that colour let through
     /// less and less.
     static var quiet: NSColor {
-        Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.5) : .secondaryLabelColor
+        if let goldWords { return goldWords.withAlphaComponent(0.5) }
+        return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.5) : .secondaryLabelColor
     }
     static var faint: NSColor {
-        Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.25) : .tertiaryLabelColor
+        if let goldWords { return goldWords.withAlphaComponent(0.25) }
+        return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.25) : .tertiaryLabelColor
     }
     static var faintest: NSColor {
-        Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.2) : .quaternaryLabelColor
+        if let goldWords { return goldWords.withAlphaComponent(0.2) }
+        return Theme.current.isWarm ? NSColor(WarmPalette.text).withAlphaComponent(0.2) : .quaternaryLabelColor
+    }
+    /// The thin line under each row: in the black look a line of gold.
+    static var rule: NSColor {
+        guard let gold = Theme.current.gold else { return .separatorColor }
+        return NSColor(gold.gold).withAlphaComponent(gold.lineStrength)
+    }
+
+    /// The black look's words: its own colour, and on a chosen row (drawn as if dark:
+    /// `LinedRow.isSelected`) the colour for words on the gold bar. Made once: a colour
+    /// that follows what it's drawn on is worked out each time it's drawn.
+    private static let goldWords: NSColor? = Theme.current.gold.map { gold in
+        NSColor(name: nil) { drawnOn in
+            drawnOn.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(gold.textOnBar) : NSColor(gold.text)
+        }
     }
 
     /// A small symbol, the size of the words beside it. Each is made once and used in

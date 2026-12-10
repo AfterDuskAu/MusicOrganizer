@@ -2472,7 +2472,7 @@ final class AppModel {
     /// macOS's plain one from the moment full screen begins, which it leaves out of the
     /// picture; and it's the look's again when the picture goes, or full screen ends.
     private func plainTitleBar(of window: NSWindow?, _ plain: Bool) {
-        guard Theme.current.isWarm, let window else { return }
+        guard Theme.current.look.seeThroughTitleBar, let window else { return }
         if plain {
             guard film.isOpen || pictureFullScreen, window.titlebarAppearsTransparent else { return }
             window.titlebarAppearsTransparent = false

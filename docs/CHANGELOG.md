@@ -3910,3 +3910,39 @@ screen waited for that and more.
   owner's next openings' own figures.
 
 Tests: engine `test_rpc.py` (a slow request logged by its name, a quick one not).
+
+2026-12-11. **The owner's black look, Black and Gold, and its white version** (the owner:
+"I think i would like Bear media on ALL apps, to be in this style, black, solid square bars, it
+also has a white version in settings", with two pictures of their photo app's look; the Mac
+first). Two more choices in Settings → General → App Layout, beside Apple Native Build and the
+Warm Look: **Black and Gold** and **White and Gold** (`AppLook.blackGold`, `.whiteGold`). Its
+values are copied from that app, not shared with it (`GoldPalette` in the Kit).
+- **What it is:** a near-black window (white in White and Gold), the sidebar the page's own
+  colour, the player bar and panels a shade apart. **Every button with no style of its own is a
+  card** (`GoldCard`): black (white), almost square corners, a hairline of gold round it, its
+  words small capitals in New York, spaced out; a page's main button (Play) has a gold edge,
+  gold words and a soft glow, and a button that takes something away a red edge. **The chosen
+  row is a solid gold bar**, in the sidebar and in the song lists, whether the window is in
+  front or not: macOS's own highlight is turned off there and the bar drawn under the row
+  (`chosenRow`, `SidebarHighlightOff`, `LinedRow.drawSelection`); and in Settings' list of
+  groups. (`listRowBackground` draws nothing in a sidebar on macOS 15: tried.) Headings, and the sidebar's
+  rows, in New York (built into every Mac, nothing bundled). What macOS colours (a ticked box, a
+  slider) is gold, and its own highlight is yellow, the nearest of its colours to gold.
+- **Not yet: no grey words**, as the owner's photo app has it ("a lot of lettering that is grey,
+  please turn these letters white so it's easier to read"). Here the quieter words are the
+  look's own let through less, as in the Warm Look: SwiftUI makes `.secondary` from the first
+  colour whatever second one is given (measured), so it would be a change at each of the
+  three hundred places that use it.
+- **Deviation from the owner's picture:** in White and Gold their picture has black words on
+  the chosen row's dark gold bar, which reads poorly (2.4 to 1); here they're white there (7.5
+  to 1). A test checks every surface and the bar.
+- **The title bar is see-through in every look but the native one**, so what was done for the
+  Warm Look's (lists stopping below it, macOS's plain title bar while a film or picture has the
+  whole screen) is done for the black look too (`AppLook.seeThroughTitleBar`). Not checked on
+  the real screen in full screen yet.
+- Nothing is re-laid out, and the native and Warm looks are as they were. Not yet: the other
+  Bear Media apps (one at a time, at the owner's word), and switches of two or three choices
+  drawn as a row of cards in place of macOS's segmented control, as the photo app has them.
+
+Tests: Kit `testTheBlackLooksWordsCanBeReadOnEverySurface`, and the looks' names and versions in
+`testTheLookIsReadBackAndIsTheComputersOwn`.
