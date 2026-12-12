@@ -48,8 +48,9 @@ What the owner was promised, and where each promise is kept:
   downloads). Nobody without a key can, and switching sharing off ends it at once.
 - **What's watched, and films, for a video app** (2026-10-16, the owner's words in
   docs/ENGINE_API.md section 3). A paired device of **any** profile on this computer
-  may hand over its own watching (its Watchlist, what it watched, where it got to, and
-  since 2026-11-17 the titles it gave a thumbs down) and ask for its profile's
+  may hand over its own watching (its Watchlist, what it watched, where it got to,
+  since 2026-11-17 the titles it gave a thumbs down, and since 2026-12-12 the titles it
+  took out of Continue Watching or New Episodes) and ask for its profile's
   (`watching.json`, through `config`: never the library or `state.json`; the app adds
   what came to its own records, and nothing is ever taken away); list the films in the
   Movies folder and fetch one; and send a film of its own, which arrives a part at a
@@ -227,6 +228,11 @@ MAX_DEVICE_FILMS_BODY = 2 * 1024 * 1024  # 2 MB: a device's whole list of films
 MOST_TITLES = 5000  # on a Watchlist
 MOST_WATCHED = 75_000  # films and episodes watched (the owner, 2026-11-14)
 MOST_PROGRESS = 5000  # places got to
+# Titles taken out of Continue Watching or New Episodes (2026-12-12): one line a title and a row,
+# so twice a Watchlist's. More is cut to the newest, not refused.
+MOST_HIDDEN = 2 * MOST_TITLES
+# The rows a title can be taken out of (`hidden`'s `list`).
+HIDDEN_ROWS = ("continueWatching", "newEpisodes")
 MOST_ID = 100  # characters of a plugin's id for a title or an episode
 MOST_NAME = 300  # characters of a title's name (and of an episode's `detail`)
 MOST_POSTER = 1000  # characters of a poster's address
@@ -861,16 +867,19 @@ def _mark(kind: str, key: str) -> str:
 
 # ---- what's watched, for a video app (2026-10-16) -------------------------------------------
 #
-# A profile's watching is four lists (docs/ENGINE_API.md section 3): the titles on its
-# Watchlist, what has been watched, where each title was got to, and (2026-11-17, the
-# owner's yes: "Should thumbs downs travel with the sync ... ?" "yes") the titles given a
-# thumbs down. The app gives the engine each profile's (`watching.set`) for a paired
+# A profile's watching is five lists (docs/ENGINE_API.md section 3): the titles on its
+# Watchlist, what has been watched, where each title was got to, (2026-11-17, the owner's
+# yes: "Should thumbs downs travel with the sync ... ?" "yes") the titles given a thumbs
+# down, and (2026-12-12, the owner: "maybe we just add an option on holding down, to remove
+# from the list, targeting continue watching, new episodes", and of it travelling: "Yes,
+# sync it") the titles taken out of Home's Continue Watching or New Episodes, each with when.
+# The app gives the engine each profile's (`watching.set`) for a paired
 # device to have; a device sends its own, which waits here until the app takes it
 # (`watching.sent`, `watching.done`) and adds it to the profile's records. Both are kept in
 # watching.json, by `config`. The engine never merges them itself, and never touches the
 # library or state.json for them.
 
-WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown")
+WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown", "hidden")
 _watching_lock = threading.Lock()
 # Told whenever a profile's watching is given afresh, or sharing is switched off: a
 # request waiting for a change (`wait_for_watching`) looks again.
@@ -892,11 +901,13 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
     no id or name, a time that isn't one); a field that can't be is left off its entry
     (a poster that isn't an `https` address). A title is on the Watchlist (or has a thumbs
     down), and an id watched, once (the first); of two places for one title the later is
-    kept. A time later than `now` counts as now, so a device whose clock is wrong can't win
-    forever.
+    kept, and so is the later of two removals of one title from one row (`hidden`). A time
+    later than `now` counts as now, so a device whose clock is wrong can't win forever.
 
     WatchingError when it isn't a watching at all (400), or has more in a list than is
-    taken at once (413): then nothing of it is kept."""
+    taken at once (413): then nothing of it is kept. The removals are the one list that's
+    cut instead (to the newest MOST_HIDDEN), so a device that has taken a great many titles
+    out of its rows still syncs."""
     if not isinstance(sent, dict):
         raise WatchingError(400, "That isn't a list of what's been watched.")
     most = {"watchlist": (MOST_TITLES, "titles on a Watchlist"),
@@ -910,6 +921,9 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             given = []
         if not isinstance(given, list):
             raise WatchingError(400, "That isn't a list of what's been watched.")
+        if field not in most:  # hidden: cut below, never refused
+            lists[field] = given
+            continue
         count, what = most[field]
         if len(given) > count:
             raise WatchingError(
@@ -941,9 +955,32 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             line["id"] not in progress or line["at"] > progress[line["id"]]["at"]
         ):
             progress[line["id"]] = line
+    hidden: dict[tuple[str, str], dict[str, Any]] = {}
+    for one in lists["hidden"]:
+        line = _hidden(one, moment)
+        if line is not None:
+            key = (line["id"], line["list"])
+            if key not in hidden or line["at"] > hidden[key]["at"]:
+                hidden[key] = line
+    # The newest first (two at one moment by row, then id), so the same removals are always
+    # kept in the same order and give the same revision; past MOST_HIDDEN, the oldest go.
+    newest = sorted(hidden.values(), key=lambda line: (line["list"], line["id"]))
+    newest.sort(key=lambda line: line["at"], reverse=True)
     return {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
             "progress": list(progress.values()),
-            "thumbsDown": list(thumbs_down.values())}  # fmt: skip
+            "thumbsDown": list(thumbs_down.values()),
+            "hidden": newest[:MOST_HIDDEN]}  # fmt: skip
+
+
+def _hidden(one: object, moment: str) -> dict[str, Any] | None:
+    """A title taken out of one of Home's rows (a Hidden line: its id, the row, and when),
+    or None."""
+    if not isinstance(one, dict):
+        return None
+    title_id, row, at = _an_id(one.get("id")), one.get("list"), _moment(one.get("at"), moment)
+    if title_id is None or row not in HIDDEN_ROWS or at is None:
+        return None
+    return {"id": title_id, "list": row, "at": at}
 
 
 def _title(one: object) -> dict[str, Any] | None:
@@ -1186,8 +1223,8 @@ def done_watching(ids: Iterable[str]) -> int:
 
 
 def _lists(found: object) -> dict[str, list[dict[str, Any]]]:
-    """The four lists of a kept watching, each always a list (one kept before the thumbs
-    downs travelled has none: an empty list)."""
+    """The five lists of a kept watching, each always a list (one kept before the thumbs
+    downs travelled, or before the removals from Home's rows did, has none: an empty list)."""
     found = found if isinstance(found, dict) else {}
     return {
         field: [one for one in found.get(field) or [] if isinstance(one, dict)]

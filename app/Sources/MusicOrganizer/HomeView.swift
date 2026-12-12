@@ -378,10 +378,8 @@ private struct HomeRow: View {
             // A series is carried on with between episodes too, the one watched last first
             // (`WatchHistory.continuing`); a film only part way through, and not marked watched
             // since (2026-11-11).
-            let continuing =
-                historyKind == .series
-                ? model.continuingSeries
-                : model.history.recent(historyKind).filter { $0.isPartWay(finished: model.finished) }
+            // Never one taken out of the row and not played since (2026-12-12).
+            let continuing = historyKind == .series ? model.continuingSeries : model.continuingFilms
             let entries = (section.kind == "continue" ? continuing : model.history.recent(historyKind))
                 .filter { $0.item != nil }
             if entries.isEmpty {
@@ -426,7 +424,17 @@ private struct HomeRow: View {
                         .help(entry.detail ?? item.name)
                         .contextMenu {
                             Button("Open Its Page") { model.open(item) }
-                            Button("Remove From This Row") { model.forgetWatched(entry) }
+                            if section.kind == "continue" {
+                                // Out of Continue Watching until it's played again, here and on
+                                // the paired video apps (2026-12-12): what's watched and where it
+                                // got to stay as they were. Forgetting it, as Remove From This Row
+                                // did here, only lasted until the next sync brought it back.
+                                Button("Remove From Continue Watching") {
+                                    model.removeFromRow(entry.id, .continueWatching)
+                                }
+                            } else {
+                                Button("Remove From This Row") { model.forgetWatched(entry) }
+                            }
                         }
                     }
                 }
@@ -456,6 +464,10 @@ private struct HomeRow: View {
                     .help(count == 1 ? "1 new episode" : "\(count) new episodes")
                     .contextMenu {
                         Button("Open Its Page") { model.open(item) }
+                        // Out of New Episodes until another episode of it comes out, here and on
+                        // the paired video apps (2026-12-12). Its "+N" elsewhere, the Watchlist
+                        // and what's watched stay as they were.
+                        Button("Remove From New Episodes") { model.removeFromRow(item.id, .newEpisodes) }
                     }
                 }
             }

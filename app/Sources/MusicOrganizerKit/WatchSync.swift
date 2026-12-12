@@ -7,7 +7,10 @@ import Foundation
 /// (docs/ENGINE_API.md, section 3: Title, Watched, Progress). Each side adds what the
 /// other sent to its own: nothing is ever taken away. Since 2026-11-17 (the owner, asked
 /// "Should thumbs downs travel with the sync to paired devices, the way the Watchlist and
-/// what's watched do?": "yes") the titles given a thumbs down travel too (`thumbsDown`).
+/// what's watched do?": "yes") the titles given a thumbs down travel too (`thumbsDown`); and
+/// since 2026-12-12 (the owner, asked whether a title taken out of Home's Continue Watching or
+/// New Episodes should be taken out on their other devices too: "Yes, sync it") the removals
+/// from those rows (`hidden`, `RowRemovals`).
 public enum WatchSync {
     /// A film or series, as a list has it.
     public struct Title: Codable, Equatable, Sendable {
@@ -53,6 +56,18 @@ public enum WatchSync {
         public var title: Title?
     }
 
+    /// A title taken out of one of Home's rows, and when (2026-12-12). `list` is the row's name
+    /// as the sync has it ("continueWatching", "newEpisodes"); another is left alone.
+    public struct Hidden: Codable, Equatable, Sendable {
+        public var id: String
+        public var list: String
+        public var at: String
+
+        public init(id: String, list: String, at: String) {
+            (self.id, self.list, self.at) = (id, list, at)
+        }
+    }
+
     public struct State: Codable, Equatable, Sendable {
         public var format: Int?
         public var revision: String?
@@ -62,17 +77,23 @@ public enum WatchSync {
         /// The titles given a thumbs down (2026-11-17). Nil from an engine or a device from
         /// before: then there's nothing to add.
         public var thumbsDown: [Title]?
+        /// The titles taken out of Continue Watching or New Episodes (2026-12-12). Nil from an
+        /// engine or a device from before: then there's nothing to add.
+        public var hidden: [Hidden]?
 
         public init(
-            watchlist: [Title] = [], watched: [Watched] = [], progress: [Progress] = [], thumbsDown: [Title]? = nil
+            watchlist: [Title] = [], watched: [Watched] = [], progress: [Progress] = [], thumbsDown: [Title]? = nil,
+            hidden: [Hidden]? = nil
         ) {
             (self.watchlist, self.watched, self.progress, self.thumbsDown) = (watchlist, watched, progress, thumbsDown)
+            self.hidden = hidden
         }
     }
 
     /// A profile's (or an account's) watching, to send.
     public static func state(
-        watchlist: Watchlist, finished: Finished, history: WatchHistory, thumbsDown: ThumbsDown = ThumbsDown()
+        watchlist: Watchlist, finished: Finished, history: WatchHistory, thumbsDown: ThumbsDown = ThumbsDown(),
+        removals: RowRemovals = RowRemovals()
     ) -> State {
         let watched = finished.days.sorted { $0.key < $1.key }.map { Watched(id: $0.key, at: stamp($0.value)) }
         let progress = history.entries.compactMap { entry -> Progress? in
@@ -84,7 +105,8 @@ public enum WatchSync {
         }
         return State(
             watchlist: watchlist.items.map(Title.init), watched: watched, progress: progress,
-            thumbsDown: thumbsDown.items.map(Title.init))
+            thumbsDown: thumbsDown.items.map(Title.init),
+            hidden: removals.all.map { Hidden(id: $0.id, list: $0.list.rawValue, at: stamp($0.at)) })
     }
 
     /// What the other side sent, added to these records: a title not on the Watchlist goes
@@ -140,6 +162,21 @@ public enum WatchSync {
         guard let titles = sent.thumbsDown, !titles.isEmpty else { return false }
         let loved = Set(hearted.items.map(\.id))
         return thumbsDown.add(titles.map(\.item), hearted: loved.contains) > 0
+    }
+
+    /// The removals from Home's rows the other side sent, added to these (2026-12-12): one not
+    /// here is kept, and of two for one title and row the later; nothing is taken away. A row
+    /// this app doesn't know, or a time it can't read, is left alone. Each side works out for
+    /// itself when a removal has ended (`RowRemovals`), so none ever needs deleting. Returns
+    /// whether anything changed.
+    @discardableResult
+    public static func mergeHidden(_ sent: State, into removals: inout RowRemovals) -> Bool {
+        guard let hidden = sent.hidden, !hidden.isEmpty else { return false }
+        return removals.add(
+            hidden.compactMap { one in
+                guard let row = RowRemovals.Row(rawValue: one.list), let at = Released.date(one.at) else { return nil }
+                return RowRemovals.Removal(id: one.id, list: row, at: at)
+            })
     }
 
     /// A moment as the sync writes it: "2026-10-16T05:30:00Z".

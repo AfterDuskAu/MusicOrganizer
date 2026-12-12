@@ -3974,3 +3974,31 @@ unseen (`PageHost`). A room taken apart now gives the page it's showing to the n
 there that was told to show it (`PageStore.rooms`). Checked with twelve quick starts of the
 unseen copy: none empty, and the race happened in four of them. The owner's own starts are slow
 (the library is read from a busy spinning disk), so it would have been rare for them.
+
+2026-12-12. **Remove From Continue Watching, and Remove From New Episodes, and they travel with
+the sync** (the owner, after a series sampled for forty-six seconds stayed in an account's New
+Episodes on the iPad with no way to clear it: "maybe we just add an option on holding down, to
+remove from the list, targeting continue watching, new episodes"; asked whether a removal should
+reach their other devices: "Yes, sync it").
+- **Home's cards:** a right-click on a card in Continue Watching Movies or Series gives Remove From
+  Continue Watching, in place of Remove From This Row there (which forgot the history entry, and
+  the next sync brought it back); a card in New Episodes gives Remove From New Episodes. Recently
+  Watched keeps Remove From This Row.
+- **Each ends by itself** (`RowRemovals` in the Kit): a title is back in Continue Watching once
+  it's played after its removal, here or on a device; a series is back in New Episodes once an
+  episode of it comes out on a later day than its removal (the day in UTC, as the plugins date
+  episodes, by `SeriesProgress.newSince`). A removal changes nothing else: not the Watchlist,
+  what's watched, where a film got to, a thumbs down, or a series' "+N" on its other cards.
+- **A profile's own**, put away with the rest when the profile is switched, in an export's records
+  (`SettingsCarrier.records`), written off the main thread (`Records`), never in the Finder kept
+  apart (it has no Home).
+- **The sync:** a fifth list in a profile's watching, `hidden`: `{ "id", "list":
+  "continueWatching" | "newEpisodes", "at" }`, one line a title and a row, the later `at` kept,
+  never deleted by either side (`sharing.check_watching`, `WatchSync.mergeHidden`; ENGINE_API
+  section 3). The engine keeps 10,000 at most (`MOST_HIDDEN`, twice a Watchlist's), cutting to the
+  newest rather than refusing a sending. A watching kept, or a device, from before has none. The
+  privacy policy says so (dated 12 December 2026, the terms too).
+- **The unseen copy:** `seed=12x12+6~3` gives three of the made-up series a new episode, and
+  `rowremove=movies:1`, `series:1` or `new:1` takes a card out of its row as its menu does.
+
+Tests: engine `test_removals_from_homes_rows_travel_with_the_watching`; Kit `RowRemovalsTests`.

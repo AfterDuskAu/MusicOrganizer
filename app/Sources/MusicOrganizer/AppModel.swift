@@ -375,6 +375,10 @@ final class AppModel {
     /// The movies and series given a thumbs down (2026-11-17): never recommended, and a series
     /// never says it has new episodes (`ThumbsDown`). A profile's own.
     private(set) var thumbsDown = ThumbsDown.saved()
+    /// The titles taken out of Home's Continue Watching or New Episodes (2026-12-12), each until
+    /// it's played again or, for New Episodes, until another episode comes out (`RowRemovals`).
+    /// A profile's own, and it travels with the sync.
+    private(set) var rowRemovals = RowRemovals.saved()
     /// An episode whose ways to play its series' page is to show: the next one, when it
     /// couldn't be played by itself the way the last one was (`playEpisode(after:)`).
     struct EpisodeAsk: Equatable {
@@ -470,6 +474,12 @@ final class AppModel {
         saver.save(ThumbsDown.key) { down.save() }
     }
 
+    private func keepRowRemovals() {
+        changedRecords()
+        let removals = rowRemovals
+        saver.save(RowRemovals.key) { removals.save() }
+    }
+
     private func keepBegun() {
         let part = begun
         saver.save(PartWatched.key) { part.save() }
@@ -500,6 +510,18 @@ final class AppModel {
             }
             // Whether it's watched and has a new episode go by it (the quiet rule).
             recountWatched()
+        }
+    }
+
+    /// A card's Remove From Continue Watching, or Remove From New Episodes (the owner, 2026-12-12:
+    /// "maybe we just add an option on holding down, to remove from the list, targeting continue
+    /// watching, new episodes"): it's out of that row until it's played again, or until another
+    /// episode of it comes out, here and on the paired video apps ("Yes, sync it"). Nothing else
+    /// changes: not the Watchlist, what's watched, where it got to or a thumbs down.
+    func removeFromRow(_ id: String, _ row: RowRemovals.Row) {
+        Bench.time("removeFromRow") {
+            rowRemovals.remove(id, from: row)
+            keepRowRemovals()
         }
     }
 
@@ -620,7 +642,9 @@ final class AppModel {
     /// watched and the newest in the history. **Only ever with a scratch copy's own profile**
     /// — it writes over what that profile has watched — and nothing of it runs without
     /// `MUSICORG_BENCH`. The ids are the ones a made-up plugin on this computer answers for.
-    func seedRecords(series: Int, episodesEach: Int, movies: Int) {
+    /// `fresh`: how many of the series not caught up have their last episode as a new one, out
+    /// three days ago (Home's New Episodes; none unless asked, 2026-12-12).
+    func seedRecords(series: Int, episodesEach: Int, movies: Int, fresh: Int = 0) {
         guard Bench.isOn else { return }
         func made(_ id: String, _ type: String, _ name: String) -> MediaItem {
             MediaItem(
@@ -642,9 +666,11 @@ final class AppModel {
                 days["\(id):\(one / 11 + 1):\(one % 10 + 1)"] = now.addingTimeInterval(-Double(one) * 3600)
             }
             let last = "\(id):\(episodesEach / 11 + 1):\(episodesEach % 10 + 1)"
+            let isFresh = watchedTo < episodesEach && progress.values.filter { $0.fresh != nil }.count < fresh
             progress[id] = SeriesProgress.Known(
                 latest: last, caughtUp: watchedTo >= episodesEach ? last : nil,
-                read: now.addingTimeInterval(-7 * 3600), seen: "")
+                read: now.addingTimeInterval(-7 * 3600), seen: "", fresh: isFresh ? [last] : nil,
+                freshAt: isFresh ? now.addingTimeInterval(-3 * 86_400 - Double(number) * 60) : nil)
             if number < 100 {
                 var entry = WatchHistory.Entry.watching(item)
                 entry.seconds = 600
@@ -673,12 +699,14 @@ final class AppModel {
         history = WatchHistory(entries.sorted { $0.at > $1.at })
         mediaFavourites = MediaFavourites(Array(listed.prefix(60)))
         thumbsDown = ThumbsDown()  // none: a title hearted here can't have one too
+        rowRemovals = RowRemovals()
         watchlist.save()
         finished.save()
         seriesProgress.save()
         history.save()
         mediaFavourites.save()
         thumbsDown.save()
+        rowRemovals.save()
         changedRecords()
         recountWatched()
         Bench.say(
@@ -987,7 +1015,9 @@ final class AppModel {
          history.entries.count, Int(history.entries.lazy.map(\.at.timeIntervalSince1970).max() ?? 0),
          history.entries.first?.id.hashValue ?? 0,
          // Which titles have a thumbs down (2026-11-17): a few hundred ids at most.
-         thumbsDown.ids.hashValue]
+         thumbsDown.ids.hashValue,
+         // The removals from Home's rows (2026-12-12): one more, or one taken out again later.
+         rowRemovals.count, Int(rowRemovals.newest?.timeIntervalSince1970 ?? 0)]
     }
 
     /// Give the engine a profile's watching, for a paired video app to have (docs/ENGINE_API.md,
@@ -1004,11 +1034,11 @@ final class AppModel {
         // The records as they are now; written out and encoded off the main thread (2026-11-09:
         // for a profile with two thousand titles watched, a few seconds at each of a paired
         // device's syncs, the window unable to answer meanwhile).
-        var records = [profiles.currentId: (watchlist, finished, history, thumbsDown)]
+        var records = [profiles.currentId: (watchlist, finished, history, thumbsDown, rowRemovals)]
         if all {
             for profile in profiles.profiles where profile.id != profiles.currentId {
                 let away = putAwayWatching(of: profile.id)
-                records[profile.id] = (away.watchlist, away.finished, away.history, away.thumbsDown)
+                records[profile.id] = (away.watchlist, away.finished, away.history, away.thumbsDown, away.removals)
             }
         }
         let given = records
@@ -1016,7 +1046,8 @@ final class AppModel {
             given.compactMapValues { record -> Data? in
                 try? JSONEncoder().encode(
                     WatchSync.state(
-                        watchlist: record.0, finished: record.1, history: record.2, thumbsDown: record.3))
+                        watchlist: record.0, finished: record.1, history: record.2, thumbsDown: record.3,
+                        removals: record.4))
             }
         }.value
         for (id, data) in encoded {
@@ -1082,6 +1113,14 @@ final class AppModel {
                         keepThumbsDown()
                     }
                     if merged != nil || downs { recountWatched() }
+                    // Its removals from Home's rows (2026-12-12), the later of two kept: added to a
+                    // copy, and put back only when one changed (as the thumbs downs), so a sync
+                    // that brings nothing new doesn't draw Home again.
+                    var removals = rowRemovals
+                    if WatchSync.mergeHidden(one.watching, into: &removals) {
+                        rowRemovals = removals
+                        keepRowRemovals()
+                    }
                 }
             } else if profiles.profile(one.profile) != nil {
                 var records = putAwayWatching(of: one.profile)
@@ -1089,7 +1128,8 @@ final class AppModel {
                     one.watching, into: &records.watchlist, finished: &records.finished, history: &records.history)
                 let downs = WatchSync.mergeThumbsDown(
                     one.watching, into: &records.thumbsDown, hearted: records.favourites)
-                if watching || downs {
+                let removals = WatchSync.mergeHidden(one.watching, into: &records.removals)
+                if watching || downs || removals {
                     records.progress.notice(records.finished)
                     putAway(records, of: one.profile)
                 }
@@ -1108,6 +1148,8 @@ final class AppModel {
         /// Its thumbs downs (2026-11-17), and its hearts, which a thumbs down sent never takes off.
         var thumbsDown: ThumbsDown
         var favourites: MediaFavourites
+        /// Its removals from Home's rows (2026-12-12).
+        var removals: RowRemovals
     }
 
     private func putAwayWatching(of id: String) -> PutAwayWatching {
@@ -1129,7 +1171,8 @@ final class AppModel {
             thumbsDown: ThumbsDown(
                 read(ThumbsDown.key, as: [MediaItem].self) ?? [],
                 takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? [])),
-            favourites: MediaFavourites(read(MediaFavourites.key, as: [MediaItem].self) ?? []))
+            favourites: MediaFavourites(read(MediaFavourites.key, as: [MediaItem].self) ?? []),
+            removals: RowRemovals(read(RowRemovals.key, as: [RowRemovals.Removal].self) ?? []))
     }
 
     private func putAway(_ records: PutAwayWatching, of id: String) {
@@ -1143,15 +1186,28 @@ final class AppModel {
         stash[SeriesProgress.key] = try? encoder.encode(records.progress.series)
         stash[ThumbsDown.key] = try? encoder.encode(records.thumbsDown.items)
         stash[ThumbsDown.takenOffKey] = records.thumbsDown.takenOff.sorted()
+        stash[RowRemovals.key] = try? encoder.encode(records.removals.all)
         UserDefaults.standard.set(stash, forKey: Self.settingsKey(id))
     }
 
     /// Home's Continue Watching Series: part way through an episode, or between episodes
-    /// and not caught up; the one watched last first (`WatchHistory.continuing`).
-    /// Worked out from all of what's been watched, so it's kept until the records change
+    /// and not caught up; the one watched last first (`WatchHistory.continuing`); never one
+    /// taken out of the row and not played since (2026-12-12, `RowRemovals`). Worked out from all of what's been watched, so it's kept until the records change
     /// rather than worked out again for each of Home's rows (2026-11-14).
     var continuingSeries: [WatchHistory.Entry] {
-        worked("continuing") { history.continuing(finished: finished, progress: seriesProgress, quiet: thumbsDown.ids) }
+        worked("continuing") {
+            history.continuing(finished: finished, progress: seriesProgress, quiet: thumbsDown.ids)
+                .filter { !rowRemovals.hides($0) }
+        }
+    }
+
+    /// Home's Continue Watching Movies: the films left part way and not marked watched since
+    /// (2026-11-11), the one watched last first, without one taken out of the row and not played
+    /// since (2026-12-12).
+    var continuingFilms: [WatchHistory.Entry] {
+        worked("continuingFilms") {
+            history.recent(.movie).filter { $0.isPartWay(finished: finished) && !rowRemovals.hides($0) }
+        }
     }
 
     /// The owner's series: on the Watchlist, hearted, or watched. The ones the Watchlist
@@ -1404,10 +1460,14 @@ final class AppModel {
 
     /// Home's New Episodes: the series with episodes out that the owner hasn't watched
     /// ("+1, +2"), the one whose latest came out last first (the owner, 2026-10-18).
-    /// Never a series with a thumbs down (2026-11-17).
+    /// Never a series with a thumbs down (2026-11-17), nor one taken out of the row until
+    /// another episode of it comes out (2026-12-12).
     var newEpisodeSeries: [MediaItem] {
         worked("newEpisodes") {
-            seriesProgress.withFreshEpisodes(finished: finished, quiet: thumbsDown.ids).compactMap(knownItem)
+            seriesProgress.withFreshEpisodes(finished: finished, quiet: thumbsDown.ids)
+                // Taken out of the row, until another episode comes out (2026-12-12).
+                .filter { !rowRemovals.hidesNewEpisodes(of: $0, newestOut: seriesProgress.newSince($0)) }
+                .compactMap(knownItem)
         }
     }
 
@@ -4011,6 +4071,7 @@ final class AppModel {
         history = WatchHistory.saved()
         mediaFavourites = MediaFavourites.saved()
         thumbsDown = ThumbsDown.saved()
+        rowRemovals = RowRemovals.saved()
         watchlist = Watchlist.saved()
         finished = Self.keptFinished()
         seriesProgress = SeriesProgress.saved()

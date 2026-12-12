@@ -22,7 +22,7 @@ import os
 import socket
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -244,7 +244,7 @@ def test_only_the_agreements_fields_are_kept_checked_and_cut() -> None:
         "somethingElse": ["never kept"],
     }  # fmt: skip
     checked = sharing.check_watching(sent, now=now)
-    assert set(checked) == {"watchlist", "watched", "progress", "thumbsDown"}
+    assert set(checked) == {"watchlist", "watched", "progress", "thumbsDown", "hidden"}
 
     first, second, anime, cut = checked["watchlist"]
     genres = [(f"Genre {n}" * 10)[:50].rstrip() for n in range(20)]  # 20, of 50 characters
@@ -322,7 +322,13 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
     assert (status, answer["error"]) == (401, "not_paired")
     assert raw(share, "POST", "/sync/v1/watching", b"", sent)[0] == 200
     (empty,) = sharing.sent_watching()
-    assert empty["watching"] == {"watchlist": [], "watched": [], "progress": [], "thumbsDown": []}
+    assert empty["watching"] == {
+        "watchlist": [],
+        "watched": [],
+        "progress": [],
+        "thumbsDown": [],
+        "hidden": [],
+    }
 
 
 def test_a_profiles_watching_is_given_as_the_app_last_gave_it(
@@ -363,6 +369,86 @@ def test_what_was_sent_waits_across_a_restart(
         assert kept_at.stat().st_mode & 0o077 == 0
     text = kept_at.read_text(encoding="utf-8")
     assert theirs not in text and hashlib.sha256(theirs.encode()).hexdigest() not in text
+
+
+def test_removals_from_homes_rows_travel_with_the_watching(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The titles taken out of Continue Watching or New Episodes (2026-12-12, the owner: "Yes,
+    sync it") are a fifth list: one line a title and a row, the later of two kept, checked and
+    given both ways; past MOST_HIDDEN only the newest are kept, never refused; a device or a
+    watching from before them has none."""
+    theirs = paired_with(share, monkeypatch, KID)
+    now = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
+    sent = [
+        {"id": "tt0000007", "list": "newEpisodes", "at": "2026-12-10T08:00:00Z"},
+        {"id": "tt0000007", "list": "continueWatching", "at": "2026-12-09T08:00:00Z"},
+        {"id": "tt0000007", "list": "newEpisodes", "at": "2026-12-11T08:00:00Z"},  # the later
+        {"id": "tt0000007", "list": "newEpisodes", "at": "2026-12-01T08:00:00Z"},  # earlier: no
+        {"id": "kitsu:12", "list": "continueWatching", "at": "2026-12-11T18:00:00+10:00"},
+        {"id": "tt0000008", "list": "continueWatching", "at": "2027-06-01T00:00:00Z"},  # now
+        {"id": "tt0000009", "list": "watchlist", "at": "2026-12-10T08:00:00Z"},  # not a row
+        {"id": "tt0000009", "list": "newEpisodes"},  # no time
+        {"id": " tt0000009", "list": "newEpisodes", "at": "2026-12-10T08:00:00Z"},  # spaces
+        {"list": "newEpisodes", "at": "2026-12-10T08:00:00Z"},  # no id
+        {"id": "tt0000009", "list": "newEpisodes", "at": "yesterday"},
+        "not even a line",
+    ]
+    checked = sharing.check_watching({**WATCHING, "hidden": sent}, now=now)
+    # The newest first, each moment as the agreement writes it.
+    assert checked["hidden"] == [
+        {"id": "tt0000008", "list": "continueWatching", "at": "2026-12-12T12:00:00Z"},
+        {"id": "kitsu:12", "list": "continueWatching", "at": "2026-12-11T08:00:00Z"},
+        {"id": "tt0000007", "list": "newEpisodes", "at": "2026-12-11T08:00:00Z"},
+        {"id": "tt0000007", "list": "continueWatching", "at": "2026-12-09T08:00:00Z"},
+    ]
+    # Sent in another order, the same removals are kept the same way (the same revision).
+    again = sharing.check_watching({**WATCHING, "hidden": list(reversed(sent))}, now=now)
+    assert again["hidden"] == checked["hidden"]
+    # The rest is as it was without them.
+    assert {k: v for k, v in checked.items() if k != "hidden"} == {
+        k: v for k, v in sharing.check_watching(WATCHING, now=now).items() if k != "hidden"
+    }
+    assert sharing.check_watching(WATCHING)["hidden"] == []
+    with pytest.raises(sharing.WatchingError):
+        sharing.check_watching({"hidden": {"id": "tt0000007"}})
+
+    # More than are kept: the newest MOST_HIDDEN, never a refusal.
+    many = [{"id": f"tt{n:07d}", "list": "newEpisodes",
+             "at": (now - timedelta(minutes=n)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            for n in range(sharing.MOST_HIDDEN + 5)]  # fmt: skip
+    cut = sharing.check_watching({"hidden": many}, now=now)["hidden"]
+    assert len(cut) == sharing.MOST_HIDDEN
+    assert [line["id"] for line in cut] == [one["id"] for one in many[: sharing.MOST_HIDDEN]]
+    assert send_watching(share, theirs, {"hidden": many})[0] == 200
+    (kept,) = sharing.sent_watching()
+    assert len(kept["watching"]["hidden"]) == sharing.MOST_HIDDEN
+    sharing.done_watching([kept["id"]])
+
+    # Given by the app, a device has them; changed, the revision changes.
+    revision = sharing.set_watching(KID, WATCHING)
+    with_hidden = sharing.set_watching(KID, {**WATCHING, "hidden": sent[:1]})
+    assert with_hidden != revision
+    status, given = ask(share, "/sync/v1/watching", key=theirs)
+    assert status == 200 and given["revision"] == with_hidden
+    assert given["hidden"] == [
+        {"id": "tt0000007", "list": "newEpisodes", "at": "2026-12-10T08:00:00Z"}
+    ]
+    # Sent by a device, the app is handed them.
+    assert send_watching(share, theirs, {"hidden": sent[1:2]})[0] == 200
+    (one,) = sharing.sent_watching()
+    assert one["watching"]["hidden"] == [sent[1]]
+
+    # A watching kept before the removals travelled (no list) is given with an empty one.
+    kept_now = config.load_watching()
+    for watching in [
+        kept_now["given"][KID],
+        *(sending["watching"] for sending in kept_now["sent"]),
+    ]:
+        watching.pop("hidden", None)
+    config.save_watching(kept_now)
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["hidden"] == []
+    assert sharing.sent_watching()[0]["watching"]["hidden"] == []
 
 
 def test_thumbs_downs_travel_with_the_watching(
@@ -449,6 +535,7 @@ def test_the_app_gives_and_takes_watching(
         "watched": [],
         "progress": [],
         "thumbsDown": [],
+        "hidden": [],
     }
     assert code(opened, "watching.done", ids=[1]) == rpc.INVALID_PARAMS
     assert result(opened, "watching.done", ids=[sent["id"], "w_not_there"]) == {"left": 0}

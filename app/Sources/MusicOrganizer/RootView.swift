@@ -1145,13 +1145,39 @@ struct MainView: View {
                 }
             } else if step.name.hasPrefix("seed=") {
                 // Records the size of the owner's, made up and put in the profile in use
-                // (never one that matters: a scratch copy's own). `seed=150x40+150`.
-                let spec = String(step.name.dropFirst(5))
-                let halves = spec.split(separator: "+").map(String.init)
+                // (never one that matters: a scratch copy's own). `seed=150x40+150`; with
+                // `~3`, three of the series have a new episode (`seed=12x12+6~3`).
+                let spec = String(step.name.dropFirst(5)).split(separator: "~").map(String.init)
+                let halves = (spec.first ?? "").split(separator: "+").map(String.init)
                 let each = halves.first?.split(separator: "x").compactMap { Int($0) } ?? []
                 model.seedRecords(
                     series: each.first ?? 150, episodesEach: each.count > 1 ? each[1] : 40,
-                    movies: halves.count > 1 ? Int(halves[1]) ?? 150 : 150)
+                    movies: halves.count > 1 ? Int(halves[1]) ?? 150 : 150,
+                    fresh: spec.count > 1 ? Int(spec[1]) ?? 0 : 0)
+            } else if step.name.hasPrefix("rowremove=") {
+                // The nth card of Home's Continue Watching Movies or Series, or New Episodes,
+                // taken out of its row as its right-click menu does (2026-12-12):
+                // `rowremove=movies:1`, `rowremove=series:2`, `rowremove=new:1`; then what each
+                // row has.
+                let named = step.name.dropFirst("rowremove=".count).split(separator: ":").map(String.init)
+                let which = named.count > 1 ? Int(named[1]) ?? 1 : 1
+                let row = named.first ?? ""
+                // As the row shows them: an entry with no title isn't a card (`HomeRow`).
+                let ids: [String] = row == "new" ? model.newEpisodeSeries.map(\.id)
+                    : (row == "series" ? model.continuingSeries : model.continuingFilms)
+                        .filter { $0.item != nil }.map(\.id)
+                if ids.indices.contains(which - 1) {
+                    let id = ids[which - 1]
+                    model.removeFromRow(id, row == "new" ? .newEpisodes : .continueWatching)
+                    Bench.say("BENCH rowremove: \(id) out of \(row)")
+                } else {
+                    Bench.say("BENCH rowremove: there is no card \(which) in \(row), of \(ids.count)")
+                }
+                Bench.say(
+                    "BENCH rows: continue movies \(model.continuingFilms.prefix(6).map(\.id)), "
+                        + "continue series \(model.continuingSeries.prefix(6).map(\.id)), "
+                        + "new episodes \(model.newEpisodeSeries.prefix(6).map(\.id)), "
+                        + "removals \(model.rowRemovals.all.map { "\($0.list.rawValue) \($0.id)" })")
             } else if step.name.hasPrefix("mark=") {
                 // The nth title of the Watchlist's To Watch marked watched, or not if it is,
                 // as a click in its card's right-click menu does.
