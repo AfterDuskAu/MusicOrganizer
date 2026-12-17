@@ -1020,11 +1020,43 @@ final class AppModel {
          rowRemovals.count, Int(rowRemovals.newest?.timeIntervalSince1970 ?? 0)]
     }
 
+    /// The giving of the watching under way, or the last (`giveWatching`).
+    @ObservationIgnored private var watchingGiving: Task<Void, Never>?
+    /// The giving waiting for that one to end, which every ask meanwhile joins; and whether
+    /// one of them asked for every profile's.
+    @ObservationIgnored private var watchingRound: Task<Void, Never>?
+    @ObservationIgnored private var watchingRoundAll = false
+
     /// Give the engine a profile's watching, for a paired video app to have (docs/ENGINE_API.md,
     /// section 3): the open profile's whenever it has changed; with `all`, every profile's
     /// (the others' from where they're put away), as when the app opens. Only while
     /// sharing is on: no device can ask otherwise.
+    ///
+    /// One at a time (2026-12-17): asked while one is under way, it's given once that one
+    /// ends, however many ask meanwhile, and each ask returns once its own has been given.
+    /// While a film plays it's asked every ten seconds (where it got to), and each new ask
+    /// started another: on the busy disk each took the engine from ten seconds to over a
+    /// minute, they piled up, and the film's own requests waited behind them for minutes.
     func giveWatching(all: Bool) async {
+        watchingRoundAll = watchingRoundAll || all
+        if let waiting = watchingRound {
+            await waiting.value
+            return
+        }
+        let before = watchingGiving
+        let round = Task { @MainActor [weak self] in
+            await before?.value
+            guard let self else { return }
+            // From here on, an ask waits for the next round.
+            let all = self.watchingRoundAll
+            (self.watchingRound, self.watchingRoundAll) = (nil, false)
+            await self.giveWatchingNow(all: all)
+        }
+        (watchingRound, watchingGiving) = (round, round)
+        await round.value
+    }
+
+    private func giveWatchingNow(all: Bool) async {
         guard phase == .ready, sharing?.on == true, engine?.connection != nil else { return }
         let look = recordsLook
         if !all, look == watchingLook { return }

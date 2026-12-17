@@ -4026,3 +4026,30 @@ no request for full screen.
   the middle and one higher up each asked for full screen; one beside the volume didn't; the pause
   button and single clicks were each heard as the owner there, and the pause button still paused.
 - **Not seen:** the real thing on the owner's screen (the unseen copy never takes the screen).
+
+2026-12-17, later. **A film no longer waits minutes behind the sync** (the owner: "on the latest
+opening of bear media, i get a black screen, no video", then "now its showing, but its been 2
+minutes+"). The film was a torrent's, and the engine's log said why it was black: while a film
+plays the app gives the engine the profile's watching every ten seconds (where it got to), and
+each `watching.set` reads and writes watching.json (1.1 MB for the owner) on the spinning disk.
+With the disk busy (another project's builds), each took from 10 to 68 seconds; every ten-second
+tick started another, they piled up, and the engine answers requests in turn, so the film's own
+waited behind all of them. Slow ones (a second or more) went from 5 on 15 December to 29 on the
+16th and 218 on the 17th.
+- **The app gives one at a time** (`AppModel.giveWatching`): asked while one is under way, it's
+  given once that one ends, however many ask meanwhile, and each ask returns once its own has
+  been given.
+- **The engine answers the watching on a lane of its own** (`rpc.WATCHING_LANE`: `watching.set`,
+  `watching.sent`, `watching.done`), in the order they came, on one thread of its own, never on
+  the main line: the app's other requests, a film's among them, never wait behind them.
+- **The watching sent before the engine stops is written first** (`rpc.Server._drain_watching`,
+  for up to 10 s), as the main line's requests always were: on its own lane, a `watching.set`
+  still waiting there would have been refused once the engine began to stop (a reviewer's find; nothing was
+  lost, since the app gives every profile's watching again as it opens).
+- **Not changed:** what's given, how often, and what a device is given. Each `watching.set`
+  still rewrites the whole file, about a second when the disk is quiet; making that cheaper is
+  apart from this.
+
+Tests: engine `test_the_watching_has_a_lane_of_its_own` (a watching.set held for as long as it
+takes doesn't hold up another request, and the watching's own are answered in order).
+`test_the_watching_sent_before_the_engine_stops_is_written_first`.

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from queue import SimpleQueue
 from typing import IO, Any
 
 from musicorg import (
@@ -158,6 +159,13 @@ SLOW_METHODS = frozenset(
      "tmdb.recommendations"}  # a title's Recommended row (2026-11-26)
 )  # fmt: skip
 SLOW_CALL_LOG_S = 1.0  # a request that takes this long is logged (`_note_if_slow`)
+# A profile's watching, given by the app and taken from paired devices (2026-12-17): answered
+# in turn on a lane of their own, never on the main line. Each reads and writes watching.json
+# (a megabyte, for the owner), and while a film plays the app gives it every ten seconds; on
+# the busy disk each took from ten seconds to over a minute, and the film's own requests
+# waited behind them: a black screen, the film showing two minutes and more later.
+WATCHING_LANE = frozenset({"watching.set", "watching.sent", "watching.done"})
+_DRAINED = "musicorg.drained"  # (not a request: put in the lane by `_drain_watching`)
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
 
@@ -410,6 +418,10 @@ class Server:
         self._converter: convert.Converter | None = None  # a kept film being converted
         self._transfer = transfer.Runner()  # a profile's export or import under way
         self._relay: relay.Relay | None = None  # long videos' playlists, if any were asked for
+        # The watching's own lane (`WATCHING_LANE`): its requests, answered in the order they
+        # came by one thread, made when the first arrives.
+        self._watching_lane: SimpleQueue[dict[str, Any]] | None = None
+        self._watching_lane_lock = threading.Lock()
         self.methods: dict[str, Callable[[dict[str, Any]], Any]] = {
             "engine.hello": self.engine_hello,
             "library.init": self.library_init,
@@ -569,6 +581,9 @@ class Server:
         if isinstance(message, list):
             self._error(None, RpcError(INVALID_REQUEST, "Batch requests (arrays) aren't accepted."))
             return
+        if isinstance(message, dict) and message.get("method") in WATCHING_LANE and self.greeted:
+            self._in_watching_lane(message)
+            return
         if isinstance(message, dict) and _answered_aside(message) and self.greeted:
             # A YouTube lookup takes seconds: answer it from its own thread, so the app's
             # other requests (lyrics, a favourite) aren't kept waiting behind it.
@@ -580,6 +595,40 @@ class Server:
         reply = self.handle(message)
         if reply is not None:
             self.writer.send(reply)
+
+    def _in_watching_lane(self, message: dict[str, Any]) -> None:
+        """A watching request, answered after the ones before it on the watching's own
+        thread (`WATCHING_LANE`), so the app's other requests never wait behind it."""
+        with self._watching_lane_lock:
+            if self._watching_lane is None:
+                self._watching_lane = SimpleQueue()
+                lane = threading.Thread(
+                    target=self._answer_watching, args=(self._watching_lane,), name="watching"
+                )
+                lane.daemon = True
+                lane.start()
+            self._watching_lane.put(message)
+
+    def _answer_watching(self, lane: SimpleQueue[dict[str, Any]]) -> None:
+        while not self.stopping.is_set():
+            message = lane.get()
+            drained = message.get(_DRAINED)
+            if isinstance(drained, threading.Event):
+                drained.set()  # everything before it has been answered (`_drain_watching`)
+                continue
+            self._answer(message)
+
+    def _drain_watching(self, wait_s: float) -> None:
+        """The watching the app sent before it closed the engine is answered (written) before
+        the engine stops, as the main line's requests are: for up to `wait_s`."""
+        with self._watching_lane_lock:
+            lane = self._watching_lane
+        if lane is None:
+            return
+        drained = threading.Event()
+        lane.put({_DRAINED: drained})
+        if not drained.wait(wait_s):
+            log.warning("serve: the watching sent last wasn't all written in %.0f s", wait_s)
 
     def handle(self, message: Any) -> dict[str, Any] | None:
         """One request → its response (None for a notification from the app)."""
@@ -632,6 +681,8 @@ class Server:
         """Stop taking work, give the queue's job 10 s, release the lock."""
         if self.stopping.is_set() and self.lib is None:
             return
+        if not self.stopping.is_set():
+            self._drain_watching(SHUTDOWN_GRACE_S)  # (once stopping, a request is refused)
         self.stopping.set()
         if self.on_stopping is not None:
             self.on_stopping()

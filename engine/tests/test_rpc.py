@@ -157,6 +157,65 @@ def test_a_slow_request_is_logged_by_its_name_alone(
     assert "song" not in caplog.text and seen == ["ran", "ran"]
 
 
+def test_the_watching_has_a_lane_of_its_own(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-17: a watching.set that takes a minute (the busy disk) never holds up the app's
+    other requests, a film's among them, and the watching's own are answered in the order they
+    came, one at a time."""
+    result(server, "engine.hello", client="pytest")
+    let_go = threading.Event()
+    order: list[str] = []
+
+    def slow_set(params: dict[str, Any]) -> dict[str, Any]:
+        let_go.wait(10)
+        order.append(params["profile"])
+        return {"revision": params["profile"]}
+
+    monkeypatch.setitem(server.methods, "watching.set", slow_set)
+    sent = lambda _: order.append("sent") or {"sent": []}  # noqa: E731
+    monkeypatch.setitem(server.methods, "watching.sent", sent)
+    monkeypatch.setitem(server.methods, "torrent.status", lambda _: {"state": "playing"})
+    asked = [("watching.set", {"profile": "p_one"}), ("watching.set", {"profile": "p_two"}),
+             ("watching.sent", {}), ("torrent.status", {})]  # fmt: skip
+    for number, (method, params) in enumerate(asked, start=1):
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        server.handle_line(json.dumps(line).encode() + b"\n")
+    # The film's request is answered while the first watching.set is still at work.
+    assert [m["id"] for m in out.lines() if "id" in m and m["id"] in (1, 2, 3, 4)] == [4]
+    assert order == []
+    let_go.set()
+    until = time.monotonic() + 10
+    while len([m for m in out.lines() if m.get("id") in (1, 2, 3)]) < 3:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert order == ["p_one", "p_two", "sent"]
+    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3, 4)] == [4, 1, 2, 3]
+
+
+def test_the_watching_sent_before_the_engine_stops_is_written_first(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As the main line's requests are: the app closing the engine after giving the watching
+    doesn't lose what it gave."""
+    result(server, "engine.hello", client="pytest")
+    written: list[str] = []
+
+    def slow_set(params: dict[str, Any]) -> dict[str, Any]:
+        time.sleep(0.3)
+        written.append(params["profile"])
+        return {"revision": params["profile"]}
+
+    monkeypatch.setitem(server.methods, "watching.set", slow_set)
+    for number, profile in enumerate(("p_one", "p_two"), start=1):
+        line = {"jsonrpc": "2.0", "id": number, "method": "watching.set",
+                "params": {"profile": profile}}  # fmt: skip
+        server.handle_line(json.dumps(line).encode() + b"\n")
+    server.shutdown()
+    assert written == ["p_one", "p_two"]
+    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2) and "result" in m] == [1, 2]
+
+
 def test_engine_errors(opened: rpc.Server, tmp_path: Path) -> None:
     assert code(opened, "plan.get", plan_id="p_nope") == rpc.NOT_FOUND
     assert code(opened, "journal.undo", batch_id="b_nope", dry_run=True) == rpc.NOT_FOUND
