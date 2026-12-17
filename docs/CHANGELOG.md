@@ -4002,3 +4002,27 @@ reach their other devices: "Yes, sync it").
   `rowremove=movies:1`, `series:1` or `new:1` takes a card out of its row as its menu does.
 
 Tests: engine `test_removals_from_homes_rows_travel_with_the_watching`; Kit `RowRemovalsTests`.
+
+2026-12-17. **A double click on a film goes into full screen, and out of it again** (the owner:
+"id like double click to open and close a full screen"). The film player has had a double click
+for full screen since it was built, and it worked in October, but from 2026-11-09 it was never
+heard: "Are you still watching?" added a click of SwiftUI's own to the whole player, to hear that
+the owner was there, and SwiftUI gave every click to it, so the player's double click never
+completed. Found in the unseen copy before the fix: a film open, a double click in its middle, and
+no request for full screen.
+- **The fix:** the player's double click is its only click of SwiftUI's own again. That the owner
+  is there is heard by the model's own watch on the mouse (`installSpaceBar`), at the press, for
+  any press in the film's window while a film is open. With the two clicks nested the other way
+  round, SwiftUI held a single click back until the next one came.
+- **The film's window, not whichever is in front**: the double click and the Full Screen button
+  ask `AppModel.toggleFilmFullScreen`, which puts the film's own window into full screen or takes it
+  out. In the unseen copy it only writes that it was asked: it never takes the screen.
+- **Unchanged:** a double click on a control (the skip buttons, the bars) is the control's, as
+  before; Esc and a double click still bring a song's video or the visualizer back from the whole
+  screen, and a double click on either still gives it the screen (nothing around those had
+  changed since they last worked).
+- **The unseen copy:** `double=<x>x<y>` is a double click there, as one by hand arrives, and a
+  press in the film's window writes "the owner is here". With a test film open: a double click in
+  the middle and one higher up each asked for full screen; one beside the volume didn't; the pause
+  button and single clicks were each heard as the owner there, and the pause button still paused.
+- **Not seen:** the real thing on the owner's screen (the unseen copy never takes the screen).

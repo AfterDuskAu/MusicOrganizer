@@ -360,8 +360,6 @@ struct FilmPlayerView: View {
             }
             if model.askingStillWatching { stillWatching }
         }
-        // A click anywhere in the player: the owner is there ("Are you still watching?" counts again).
-        .simultaneousGesture(TapGesture().onEnded { model.ownerIsHere() })
         // The ✕ is in the top left corner (the owner, 2026-10-12), with the controls; and
         // an episode's Next Episode in the top right, opposite it (2026-10-15), once the
         // next one is known to be out.
@@ -400,7 +398,11 @@ struct FilmPlayerView: View {
             lastMove = Date()
             controlsShown = true
         }
-        .onTapGesture(count: 2) { NSApp.keyWindow?.toggleFullScreen(nil) }
+        // A double click on the film: into full screen, and out of it again (the owner,
+        // 2026-12-17). The player's only click of SwiftUI's own: with a single click inside
+        // it (2026-11-09 to 12-17), the double click was never heard. A click is heard by the
+        // model, at the press (`installSpaceBar`): the owner is there.
+        .onTapGesture(count: 2) { model.toggleFilmFullScreen() }
         // A key that worked the film (space, an arrow) brings the controls up as the
         // mouse does, so the sound's or the film's bar is seen to move.
         .onChange(of: model.keyPresses) {
@@ -607,7 +609,7 @@ struct FilmPlayerView: View {
                 Image(systemName: "speaker.wave.2.fill")
                 Slider(value: Bindable(film).volume, in: 0...100).levelTint().frame(width: 110)
                 Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                    NSApp.keyWindow?.toggleFullScreen(nil)
+                    model.toggleFilmFullScreen()
                 }
                 }
                 .fixedSize()

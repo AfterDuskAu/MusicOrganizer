@@ -2381,6 +2381,7 @@ final class AppModel {
 
     /// A click or a key in the player: the owner is there, and the count starts again.
     func ownerIsHere() {
+        if Bench.isOn { Bench.say("BENCH player: the owner is here") }
         startedByThemselves = 0
     }
 
@@ -5670,6 +5671,20 @@ final class AppModel {
         }
     }
 
+    /// A film's window into macOS's full screen, or out of it: a double click on the film, and
+    /// its Full Screen button (the owner, 2026-12-17: "double click to open and close a full
+    /// screen"). The window the film is in, not whichever is in front. The unseen copy only
+    /// says it was asked: it never takes the screen.
+    func toggleFilmFullScreen() {
+        let window = film.surface.window ?? mainWindow
+        if Bench.isOn {
+            let full = window?.styleMask.contains(.fullScreen) == true
+            Bench.say("BENCH full screen: asked, \(full ? "out of it" : "into it")")
+        }
+        guard !Snapshot.isOn, let window else { return }
+        window.toggleFullScreen(nil)
+    }
+
     /// The library's window (not Settings, and not a sheet).
     private var mainWindow: NSWindow? {
         NSApp.windows.first { $0.isVisible && $0.canBecomeMain && $0.styleMask.contains(.resizable) }
@@ -6182,9 +6197,19 @@ final class AppModel {
     private func installSpaceBar() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
-            // A click anywhere: the sidebar isn't being gone through by key any more.
+            // A click anywhere: the sidebar isn't being gone through by key any more. In the
+            // film's window while it's open, the owner is there ("Are you still watching?"
+            // counts again): heard here, at the press, since a click of SwiftUI's own on the
+            // player kept its double click from being heard (2026-11-09 to 12-17), and under it
+            // was held back until the next click.
             if event.type == .leftMouseDown {
-                MainActor.assumeIsolated { self?.arrowingSidebar = false }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.arrowingSidebar = false
+                    if self.film.isOpen, let window = event.window, window === self.film.surface.window {
+                        self.ownerIsHere()
+                    }
+                }
                 return event
             }
             // While the loading screen is up, the page under it is made and live but unseen: no

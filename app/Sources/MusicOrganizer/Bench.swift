@@ -31,6 +31,8 @@ import os
 ///   (with the unseen copy, which is never in front, that's a click on an app behind
 ///   another; it works the pages' own lines and buttons, but a song list's rows don't
 ///   answer a made-up press at all, in front or not)
+/// - `double=<x>x<y>`: a double click at this spot, as one by hand arrives (a film's double
+///   click asks for full screen, which the unseen copy only writes out)
 /// - `down=<points>`: the page that's showing (one that isn't a song list) scrolled down
 ///   this far, and how long it is written out
 /// - `size=<w>x<h>`: the window dragged to this size in twelve steps, and how long a
@@ -377,10 +379,22 @@ enum Bench {
         ) {}
     }
 
-    private static func mouse(_ kind: NSEvent.EventType, at spot: NSPoint, in window: NSWindow) -> NSEvent? {
+    private static func mouse(
+        _ kind: NSEvent.EventType, at spot: NSPoint, in window: NSWindow, count: Int = 1
+    ) -> NSEvent? {
         NSEvent.mouseEvent(
             with: kind, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)
+    }
+
+    /// A press and a let-go at this spot of the window, the let-go waiting when the press is
+    /// answered, as a click by hand arrives; `count` 2 is a double click's second.
+    private static func click(at place: NSPoint, in window: NSWindow, count: Int = 1) {
+        guard let down = mouse(.leftMouseDown, at: place, in: window, count: count),
+            let up = mouse(.leftMouseUp, at: place, in: window, count: count)
+        else { return }
+        window.postEvent(up, atStart: false)
+        NSApp.sendEvent(down)
     }
 
     /// The editor of the page's search box (the widest box that can be typed in), given
@@ -444,10 +458,18 @@ enum Bench {
             // own rule for a click on an app that isn't in front is the one applied.
             let spot = name.dropFirst(6).split(separator: "x").compactMap { Double($0) }
             guard spot.count == 2, let window else { return true }
+            click(at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            return true
+        }
+        if name.hasPrefix("double=") {
+            // A double click at this spot: a click, and a tenth of a second later (once the
+            // first let-go has been answered) the second, as one by hand arrives.
+            let spot = name.dropFirst(7).split(separator: "x").compactMap { Double($0) }
+            guard spot.count == 2, let window else { return true }
             let place = NSPoint(x: spot[0], y: window.frame.height - spot[1])
-            if let down = mouse(.leftMouseDown, at: place, in: window), let up = mouse(.leftMouseUp, at: place, in: window) {
-                window.postEvent(up, atStart: false)
-                NSApp.sendEvent(down)
+            click(at: place, in: window)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                MainActor.assumeIsolated { click(at: place, in: window, count: 2) }
             }
             return true
         }
