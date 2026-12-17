@@ -4053,3 +4053,59 @@ waited behind all of them. Slow ones (a second or more) went from 5 on 15 Decemb
 Tests: engine `test_the_watching_has_a_lane_of_its_own` (a watching.set held for as long as it
 takes doesn't hold up another request, and the watching's own are answered in order).
 `test_the_watching_sent_before_the_engine_stops_is_written_first`.
+
+2026-12-17, later still. **A film from a torrent no longer stops dead part way** (the owner: "all
+the film is there, but it stalled for over a minute", then "its completly stuck, even if i
+backtrack, and press play, or tryh to fastforward the show"). The episode (the sixth of a season
+in one torrent) arrived while it played, from 21:52:53 to 22:00:02 by its file's own dates, and
+stopped at 9:00, which is exactly the first byte of one of the torrent's 16 MB pieces (piece 227,
+150.12 MB into the file). Why:
+- **The engine gave a piece up after 30 seconds.** libtorrent's disk work is at macOS's lowest
+  priority, and with the spinning disk at its limit (builds) it didn't hand over a piece it had
+  within the 30 s the engine gave it, five times: 21:54:21, :54:51, :55:22, :55:56 and :56:33.
+  Each time the engine cut the player's answer short.
+- **The player takes the fifth answer cut short for the film's end.** FFmpeg, inside the film
+  player, asks again after 0, 1, 3 and 7 seconds (the five waits above are 30 s plus exactly
+  those apart), then decides the film ends there. From then on the player holds what it has read
+  as the whole film and asks for nothing more: not when the rest has arrived, not at a jump either
+  way (each is made inside what it holds), not when Play is pressed. It played on for the nine
+  minutes it held, and stopped. The engine was never asked for that episode again, so it never
+  even noticed it had all arrived.
+- **Proved** in the unseen copy, with the app's own player and a scratch film whose address gave
+  nothing at one place for a minute: five answers cut short, "EOF reached", the film stopped at
+  that place for good, and jumps forward and back changed nothing, all as the owner saw.
+
+What changed:
+- **The engine waits for a piece that's only slow** (`torrents._Joined._piece`): it asks
+  libtorrent again every 30 s (`READ_WAIT_S`), while the player still wants it, until 150 s after
+  the player's question came (`HANDOVER_MOST_S`, waiting for the piece to arrive included, so the
+  answer is never quiet past the player's own 180 s), and gives up at once on a question the
+  player has left for a newer one (`_note_reader`, so this is known of a film that has all arrived
+  too). Only the question that asked libtorrent asks again, so the busy disk isn't asked once for
+  each question waiting. If the film has all arrived meanwhile, the piece is read from its file,
+  as such a film's are. A film still arriving is still never read from its file (CLAUDE.md).
+- **The app opens a film again where it stopped** (`FilmPlayer.reopen`): a film from a web
+  address (a torrent's, a plugin's) that the player takes for ended far from its real end is
+  opened again at that place, with the sound and subtitles it had, playing or paused as the owner
+  left it; once every ten seconds at most, and three times at most at the same place (a film
+  whose file overstates its length ends there each time, and is then left on its last picture, as
+  before). One that can't be opened again says "This film couldn't be opened", where it would
+  have stayed black with nothing said. Seen in the unseen copy with the same scratch film, three
+  ways: its stretch back after a minute ("taken for ended at 22 s of 360: opened again there",
+  and it played on past 89 s); its address gone ("This film couldn't be opened"); and its stretch
+  never back (opened again three times, then left on its last picture). Whether it plays or
+  waits paused is given with the film as it's opened again: set before, the player met the same
+  end and paused itself again first. It's in macOS's log (category `film`) whenever it happens.
+- **Not changed:** libtorrent's disk work is still at macOS's lowest priority (`low_prio_disk`),
+  which is the owner's call (offered on 18 November); and a piece that hasn't arrived is still
+  waited for up to two minutes before the answer is cut short, as before.
+- **Checked with the owner's own episode** (a copy of the film cache, offline): its first and
+  last pieces, which it shares with the episodes either side and which hold the MP4's index, came
+  through libtorrent, and the stretch round 9:00 from its file, unchanged.
+
+Tests: engine `test_a_piece_slow_to_be_handed_over_is_asked_for_again`,
+`test_a_piece_never_handed_over_is_given_up_in_the_end`,
+`test_waiting_for_a_piece_to_arrive_counts_towards_the_wait`,
+`test_only_the_question_that_asked_asks_again`,
+`test_a_question_the_player_has_left_isnt_waited_on`,
+`test_a_film_that_arrives_while_a_piece_is_awaited_is_read_from_its_file`.

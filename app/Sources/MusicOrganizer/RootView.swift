@@ -1001,6 +1001,7 @@ struct MainView: View {
                                 ? "subtitles menu says \(FilmTrack.chosen(film.subtitleTracks, of: .subtitles)) of "
                                     + film.subtitleTracks.map(\.label).joined(separator: ", ")
                                 : "no subtitles menu")
+                            + (film.problem.map { "; says: \($0)" } ?? "")
                         : "BENCH film: none open")
             } else if step.name == "picks" {
                 // What's New, Find and Covers & Remixes filled with cards made from the

@@ -75,7 +75,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -164,7 +164,11 @@ RETRY_FOR_S = 15.0
 KEEP_S = 24 * 3600  # what arrived of a film stays in the cache this long after it was played
 SWEEP_EVERY_S = 600
 CHUNK = 256 * 1024
-READ_WAIT_S = 30  # how long libtorrent is given to hand over a piece it has
+READ_WAIT_S = 30  # how long libtorrent is given to hand over a piece it has, then asked again
+# How long a piece libtorrent has is waited for in all, while the player still wants it, before
+# the player's answer is cut short (2026-12-17). Under the player's own 180 s (`network-timeout`
+# in the app): a player whose answer is cut short five times takes the film for ended there.
+HANDOVER_MOST_S = 150
 PIECES_KEPT = 48 * 1024 * 1024  # of pieces just read, this much is kept in memory a torrent
 # Whether all of a film has arrived is asked of libtorrent this often at most, until it has
 # (from then on its pieces are read from its file: `_Joined.read_file`, 2026-11-17).
@@ -1164,6 +1168,7 @@ class _Joined:
         that day with an open film all here and not in memory: two megabytes after a jump
         took 0.8 s through libtorrent, 0.07 s from its file."""
         self.asked_now()
+        began = time.monotonic()  # what's waited for in all is counted from here (`_piece`)
         if self.closed or self.piece_length <= 0 or not 0 <= offset < size:
             return None
         place = file_offset + offset
@@ -1202,7 +1207,17 @@ class _Joined:
                     return file.read(length) or None
             except OSError:
                 return None
-        whole = self._piece(piece, (path, file_offset, size) if arrived else None)
+
+        # A question the player has left for a newer one isn't waited on (`_piece`).
+        def still() -> bool:
+            return reader is None or not self._newer_reader(file_offset, reader)
+
+        if arrived and reader is not None:
+            self._note_reader(file_offset, reader, piece)
+        whole = self._piece(
+            piece, (path, file_offset, size), arrived=arrived, still=still,
+            until=began + HANDOVER_MOST_S,
+        )  # fmt: skip
         if whole is None:
             return None
         inside = place - piece * self.piece_length
@@ -1264,12 +1279,48 @@ class _Joined:
             return None
         return data
 
-    def _piece(self, piece: int, arrived: tuple[Path, int, int] | None = None) -> bytes | None:
+    def _note_reader(self, file_offset: int, reader: int, piece: int) -> None:
+        """Reader `reader` is at `piece` of a file that has all arrived: nothing is asked for
+        first there, but which of the player's questions is its newest is still known, so a
+        question it has left isn't waited on (`_piece`)."""
+        with self._readers_lock:
+            newest = self._newest.get(file_offset)
+            if newest is None or reader > newest[0]:
+                self._newest[file_offset] = (reader, piece)
+
+    def _piece(
+        self,
+        piece: int,
+        where: tuple[Path, int, int],
+        *,
+        arrived: bool = False,
+        still: Callable[[], bool] | None = None,
+        until: float | None = None,
+    ) -> bytes | None:
         """One piece libtorrent has, as it holds it; or, of a file that has all arrived
-        (`arrived`: its path, where it starts in the torrent, and its size), as its file
+        (`where`: its path, where it starts in the torrent, and its size), as its file
         holds it, when that's the torrent's own (`_from_file`). The pieces just read are
         kept (a player reads a piece in several goes, and goes back a little), so each is
-        asked for once."""
+        asked for once.
+
+        **A piece that's slow to come is waited for while the player still wants it**
+        (`still`), and asked for again every `READ_WAIT_S`, until `until` (`HANDOVER_MOST_S`
+        from when the player's question came, waiting for the piece to arrive included)
+        (2026-12-17). It was given up after 30 s, and the player's answer cut short: the
+        player asks again four times (after 0, 1, 3 and 7 s), and the fifth answer cut
+        short makes it take the film for ended there. It asks for nothing more after that:
+        not when the rest has arrived, not at a jump either way (it takes what it holds
+        for the whole film), not when Play is pressed. The owner, that evening, with an
+        episode of a season arriving while it played and the Mac's spinning disk at its
+        limit, libtorrent's own disk work being at macOS's lowest priority: five waits of
+        30 s for one piece, 30 s plus 0, 1, 3 and 7 s apart, and nine minutes later the
+        episode stopped dead at that piece's first byte, "even if i backtrack, and press
+        play, or try to fastforward". Proved with the app's own player and a film whose
+        address cut its answers short at one place. While it waits, a file that has all
+        arrived meanwhile is read from its file instead. Only the question that asked
+        libtorrent asks it again (or one still waiting after that one has gone): the others
+        look for the piece among those handed over, and the disk isn't asked twice."""
+        path, file_offset, size = where
         with self._pieces_lock:
             held = self._pieces.get(piece)
             if held is not None:
@@ -1280,20 +1331,47 @@ class _Joined:
             if waiting is None:
                 waiting = self._asked[piece] = threading.Event()
         if first:
-            found = self._from_file(piece, *arrived) if arrived is not None else None
+            found = self._from_file(piece, path, file_offset, size) if arrived else None
             if found is not None:
                 self.piece_arrived(piece, found)
                 return found
             self.handle.read_piece(piece)  # answered by `piece_arrived`, from the alerts
-        until = time.monotonic() + READ_WAIT_S
+        asked = time.monotonic()
+        deadline = until if until is not None else asked + HANDOVER_MOST_S
+        asker, said = first, False
         while not waiting.wait(0.25):
-            if self.closed or time.monotonic() > until:
+            with self._pieces_lock:
+                held = self._pieces.get(piece)  # handed over for another question meanwhile
+            if held is not None:
+                return held
+            now = time.monotonic()
+            left = self.closed or (still is not None and not still())
+            if left or now > deadline:
                 with self._pieces_lock:
-                    self._asked.pop(piece, None)
-                if not self.closed:
+                    if self._asked.get(piece) is waiting:
+                        self._asked.pop(piece, None)  # the next question asks afresh
+                if not left:
                     log.info("torrents: libtorrent didn't hand over a piece of a film in %d s",
-                             READ_WAIT_S)  # fmt: skip
+                             HANDOVER_MOST_S)  # fmt: skip
                 return None
+            if now - asked >= READ_WAIT_S:
+                asked = now
+                with self._pieces_lock:
+                    if self._asked.get(piece) is None:  # the one that asked has gone
+                        self._asked[piece] = waiting
+                        asker = True
+                if not asker:
+                    continue
+                if not said:
+                    said = True
+                    log.info("torrents: libtorrent hasn't handed over a piece of a film in %d s; "
+                             "asked again", READ_WAIT_S)  # fmt: skip
+                arrived = arrived or self._arrived_all(file_offset, size)
+                found = self._from_file(piece, path, file_offset, size) if arrived else None
+                if found is not None:
+                    self.piece_arrived(piece, found)
+                    return found
+                self.handle.read_piece(piece)
         with self._pieces_lock:
             return self._pieces.get(piece)
 

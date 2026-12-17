@@ -369,6 +369,104 @@ def test_a_piece_that_cant_be_handed_over_ends_the_read(tmp_path: Path) -> None:
     assert joined.read(128, 1000) == WHOLE[128:256]
 
 
+# ---- a piece slow to be handed over is asked for again (2026-12-17) ----------------------
+#
+# Given up after 30 s, the player's answer was cut short; the fifth cut short made the player
+# take the episode for ended there, and nine minutes later it stopped dead at that piece.
+
+
+def slow(handle: StandInHandle, quiet: int, only: set[int] | None = None) -> None:
+    """The first `quiet` asks for a piece (of `only`, or any) go unanswered, as libtorrent's
+    with a disk at its limit."""
+    answer = handle.read_piece
+
+    def read_piece(piece: int) -> None:
+        nonlocal quiet
+        if quiet > 0 and (only is None or piece in only):
+            quiet -= 1
+            handle.asked.append(piece)
+            return
+        answer(piece)
+
+    handle.read_piece = read_piece  # type: ignore[method-assign]
+
+
+def test_a_piece_slow_to_be_handed_over_is_asked_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
+    joined, handle = joined_for(tmp_path, 0)
+    slow(handle, 2)
+    assert joined.read(0, 1000) == WHOLE[0:128]
+    assert handle.asked == [0, 0, 0]
+
+
+def test_a_piece_never_handed_over_is_given_up_in_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
+    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 0.5)
+    joined, handle = joined_for(tmp_path, 0)
+    slow(handle, 99)
+    began = time.monotonic()
+    assert joined.read(0, 1000) is None  # the player asks again
+    assert 0.5 <= time.monotonic() - began < 2
+    assert not joined._asked  # and its next question asks afresh
+
+
+def test_waiting_for_a_piece_to_arrive_counts_towards_the_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Both waits together stay under the player's own 180 s, or its own giving up counts too.
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 10.0)
+    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 0.8)
+    joined, handle = joined_for(tmp_path, 0)
+    slow(handle, 99)
+    handle.missing = {0}
+    threading.Timer(0.4, handle.missing.clear).start()  # it arrives, and isn't handed over
+    began = time.monotonic()
+    assert joined.read(0, 1000) is None
+    assert 0.8 <= time.monotonic() - began < 1.15
+
+
+def test_only_the_question_that_asked_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two questions waiting on one piece: the disk, at its limit, isn't asked twice as often.
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
+    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 0.7)
+    joined, handle = joined_for(tmp_path, 0)
+    slow(handle, 99)
+    got: list[bytes | None] = []
+    readers = [
+        threading.Thread(target=lambda at=at: got.append(joined.read(at, 10))) for at in (0, 50)
+    ]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(3)
+    assert got == [None, None]
+    assert handle.asked == [0, 0, 0]  # asked, then twice again (looked at every 0.25 s): by one
+
+
+def test_a_question_the_player_has_left_isnt_waited_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
+    joined, handle = joined_for(tmp_path, 1)
+    slow(handle, 99, only={4})
+    left = joined.film(None)
+    assert left is not None
+    got: list[bytes | None] = []
+    waiting = threading.Thread(target=lambda: got.append(left.read(4 * PIECE - 300, 1000)))
+    waiting.start()
+    time.sleep(0.3)
+    newer = joined.film(None)  # the player has jumped back
+    assert newer is not None and newer.read(3 * PIECE - 300, 1000) == WHOLE[3 * PIECE : 4 * PIECE]
+    waiting.join(2)
+    assert got == [None] and not waiting.is_alive()
+
+
 def test_only_the_pieces_just_read_are_kept_in_memory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -469,6 +567,23 @@ def test_a_film_is_read_from_its_file_from_when_it_has_all_arrived(
     handle.arrived.add(1)
     assert joined.read(4 * PIECE - 300, 1000) == WHOLE[4 * PIECE : 5 * PIECE]  # all here
     assert handle.asked == [3]
+
+
+def test_a_film_that_arrives_while_a_piece_is_awaited_is_read_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2026-12-17: the episode had all arrived while the player waited on libtorrent for a piece.
+    monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
+    monkeypatch.setattr(torrents, "ARRIVED_LOOK_S", 0.0)
+    joined, handle = arrived_for(tmp_path, 1, set())
+    slow(handle, 99)
+    got: list[bytes | None] = []
+    waiting = threading.Thread(target=lambda: got.append(joined.read(4 * PIECE - 300, 1000)))
+    waiting.start()
+    time.sleep(0.1)
+    handle.arrived.add(1)
+    waiting.join(2)
+    assert got == [WHOLE[4 * PIECE : 5 * PIECE]] and handle.asked == [4]
 
 
 def test_another_file_of_the_torrent_is_read_from_its_file_once_its_all_here(

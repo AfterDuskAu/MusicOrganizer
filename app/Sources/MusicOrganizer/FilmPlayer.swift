@@ -40,6 +40,10 @@ final class FilmPlayer {
     /// shuts the player then (`AppModel.filmEnded`).
     @ObservationIgnored var onEnded: (() -> Void)?
     @ObservationIgnored private var ended = false
+    /// The film's web address (a torrent's, a plugin's: not a file on this Mac), and where
+    /// and when it was last opened again where it stopped, how many times there (`reopen`).
+    @ObservationIgnored private var streamed: String?
+    @ObservationIgnored private var reopened: (place: Double, when: Date, times: Int)?
 
     var isOpen: Bool { title != nil }
     var soundTracks: [FilmTrack] { tracks.filter { $0.kind == .sound } }
@@ -108,6 +112,7 @@ final class FilmPlayer {
             mpv_set_property_string(made, "start", String(Int(place)))
         }
         let location = address.isFileURL ? address.path : address.absoluteString
+        (streamed, reopened) = (address.isFileURL ? nil : location, nil)
         command(["loadfile", location])
         clock = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.look() }
@@ -194,6 +199,46 @@ final class FilmPlayer {
     func skip(_ seconds: Double) {
         skipping = Skipping(from: time, to: time + seconds)
         command(["seek", String(seconds), "relative"])
+    }
+
+    // MARK: a stream that ended part way, opened again
+
+    /// A film from a web address that the player took for ended part way is opened again
+    /// where it stopped, with the sound and subtitles it had (2026-12-17). The player (FFmpeg,
+    /// inside mpv) asks again four times when an answer is cut short, after 0, 1, 3 and 7 s,
+    /// and the fifth cut short makes it take the film for ended there: from then on it holds
+    /// what it has read as the whole film, and asks for nothing more, not when the rest has
+    /// come, not at a jump either way, not when Play is pressed. The owner that evening: an
+    /// episode arriving from a torrent, the engine waiting on a piece the Mac's busy disk was
+    /// slow to give, stopped dead at that piece nine minutes later, "even if i backtrack, and
+    /// press play, or tryh to fastforward the show". (The engine no longer cuts an answer
+    /// short for a piece that's only slow: `torrents._Joined._piece`.) Once every ten
+    /// seconds at most, and three times at most at the same place: a film whose length its
+    /// file overstates ends there each time, and is then left on its last picture, as before.
+    /// One that can't be opened again says so ("This film couldn't be opened").
+    private func reopen(_ location: String) {
+        let now = Date()
+        var times = 1
+        if let last = reopened {
+            if now.timeIntervalSince(last.when) < 10 { return }
+            if abs(time - last.place) < 5 { times = last.times + 1 }
+            if times > 3 { return }  // (`times` stays at three: left where it stopped)
+        }
+        reopened = (time, now, times)
+        var options = [String(format: "start=%.2f", time)]
+        if let sound = text("aid") { options.append("aid=\(sound)") }
+        if let subtitles = text("sid") { options.append("sid=\(subtitles)") }
+        Self.log.notice(
+            "A film from a web address was taken for ended at \(Int(self.time), privacy: .public) s of \(Int(self.duration), privacy: .public): opened again there")
+        if Bench.isOn { Bench.say("BENCH film: taken for ended at \(Int(time)) s of \(Int(duration)): opened again there") }
+        // Paused by the owner, or not: the player paused itself at what it took for the end.
+        // (Given with the film, not before it: unpaused there, it met the same end and paused
+        // itself again before the film was opened again, found in the unseen copy.)
+        options.append(paused ? "pause=yes" : "pause=no")
+        command(["loadfile", location, "replace", "-1", options.joined(separator: ",")])
+        // Its length is read afresh: until then the spinner shows, and if it can't be opened
+        // again, that's said (`look`).
+        duration = 0
     }
 
     // MARK: a skip that's slow, noted
@@ -287,15 +332,16 @@ final class FilmPlayer {
         // The film has played to its end (it stays on its last frame: `keep-open`). Only
         // near its real end (its last minute or so, and never more than its last tenth):
         // a film whose stream stopped part way is left where it stopped, not taken for
-        // finished and shut.
+        // finished and shut; and one from a web address is opened again there (`reopen`).
         var atEnd: Int32 = 0
         mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &atEnd)
-        if atEnd != 0, duration > 0, duration - time <= min(max(60, duration * 0.02), duration * 0.1),
-            !ended
-        {
+        let nearItsEnd = duration - time <= min(max(60, duration * 0.02), duration * 0.1)
+        if atEnd != 0, duration > 0, nearItsEnd, !ended {
             ended = true
             remember()
             onEnded?()
+        } else if atEnd != 0, duration > 0, !nearItsEnd, !ended, let streamed {
+            reopen(streamed)
         }
         // Once a second: its tracks (they arrive with the film). Every ten: where it is.
         looks += 1
