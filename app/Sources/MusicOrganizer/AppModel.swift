@@ -2236,7 +2236,8 @@ final class AppModel {
         // The next episode, started by itself, starts at its beginning: where it was
         // left another time isn't where anyone expects it to carry on from. Otherwise a
         // film this way to play hasn't been opened by before starts where it was left
-        // another way (an import from Stremio brings only where, not how).
+        // another way (an import from Stremio brings only where, not how); and one it has
+        // been opened by starts there or where the history has it, whichever was later.
         film.open(
             address, title: title, key: key, fromStart: startsAfresh,
             otherwiseAt: startsAfresh || !remembering ? nil : leftAt(episode: episodeToBe?.episodeId),
@@ -2342,14 +2343,17 @@ final class AppModel {
         film.isOpen && episodeNow?.episodeId == now.episodeId
     }
 
-    /// Where the film about to open was left, by what's been watched (not by the way to
-    /// play it): only part way, and only the same episode.
-    private func leftAt(episode: String?) -> Double? {
-        guard let id = watchingFilm, let entry = history.entries.first(where: { $0.id == id }),
-            entry.episodeId == episode, entry.isUnfinished
+    /// Where the film about to open was left, and when, by what's been watched (not by the
+    /// way to play it): only part way, and only the same episode.
+    private func leftAt(episode: String?) -> FilmPositions.Place? {
+        guard let id = watchingFilm, let before = placeBefore, before.id == id, before.episodeId == episode
         else { return nil }
-        return entry.seconds
+        return before.place
     }
+    /// Where the history had the film or the series being played left, and when, as it was
+    /// played (`play`): by the time its way to play opens (a torrent's, a moment later), being
+    /// watched now has changed its time.
+    @ObservationIgnored private var placeBefore: (id: String, episodeId: String?, place: FilmPositions.Place)?
 
     /// The next film to open starts at its beginning (`playEpisode(after:)`).
     @ObservationIgnored private var startsAfresh = false
@@ -2833,6 +2837,10 @@ final class AppModel {
             tried.keys.insert(stream.key)
             started = Started(
                 stream: stream, title: title, entry: entry, episode: episode, apart: !remembering, item: item)
+            // Where the history has it left, and when, before being watched now changes when
+            // (`leftAt`).
+            placeBefore = entry.flatMap { asked in history.entries.first { $0.id == asked.id } }
+                .flatMap { here in here.place.map { (here.id, here.episodeId, $0) } }
             // Remembered as watched, when it's a film or an episode from its page: with the
             // way it was played, so Home's Continue Watching can play it again.
             if var entry {

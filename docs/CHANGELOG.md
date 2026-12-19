@@ -4109,3 +4109,31 @@ Tests: engine `test_a_piece_slow_to_be_handed_over_is_asked_for_again`,
 `test_only_the_question_that_asked_asks_again`,
 `test_a_question_the_player_has_left_isnt_waited_on`,
 `test_a_film_that_arrives_while_a_piece_is_awaited_is_read_from_its_file`.
+
+2026-12-20. **A film opens where it was left last, here or on a paired device** (the owner: "Fix
+the sync", after the iPad died part way through an episode on 14 December and the tablet that
+took over wasn't where they were up to; the same was checked here, since a hand-over to this Mac
+could go the same way).
+- **The later place wins** (`FilmPositions.start`). A film opened by a way to play it had been
+  opened by before always started where it was left that way on this Mac, however much later it
+  was watched on a paired device, or here another way. Now it starts at whichever was left later:
+  that way's own place, or the history's for the same film or episode (`WatchHistory.Entry.place`:
+  only part way through; one only started, with no place or length yet, is never a place). The
+  history's time is read as the film is played, before being watched now changes it
+  (`AppModel.placeBefore`). Starting from the beginning (the next episode started by itself) and
+  the rules for near the start and the end are as they were. Every place this Mac keeps has had
+  its time since it was first kept (2026-10-08), so none counts as older for having none.
+- **A start alone doesn't wipe a place** (`WatchHistory.merge`): a paired device's newer entry
+  with no place or length yet (an episode started there, the device dying before it said where it
+  got to) keeps the place here when it's the same episode, as one started on this Mac always has
+  (`watched`); its time is the device's. Before, it replaced the place, and the film's card left
+  Continue Watching.
+- **Not changed: how often this Mac gives where a film has got to.** While one plays, its place is
+  noted every 10 s and the profile's watching is given to the engine for paired devices whenever
+  it has changed (`giveWatching`, one at a time since 2026-12-17), so a device taking over is at
+  most about ten seconds behind; it was never only at the film's close.
+- The unseen copy can play a film as Home's Continue Watching does, with the history's place set
+  (`MUSICORG_BENCH`'s `playwatched=<seconds>@<minutes ago>`).
+
+Tests: Kit `testAFilmOpensWhereItWasLeftLatest`, `testOnlyAnEntryLeftPartWayIsAPlace`,
+`testAnEntryOnlyStartedElsewhereKeepsThePlaceHere`.

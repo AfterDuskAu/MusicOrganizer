@@ -251,14 +251,20 @@ public enum StremioLibrary {
 }
 
 extension WatchHistory {
-    /// Entries from elsewhere (an import) put with these: one that isn't here is added;
-    /// one that is takes the newer of the two (the later watched). Nothing is taken away.
-    /// The latest watched first, at most `most`.
+    /// Entries from elsewhere (an import, a paired device) put with these: one that isn't here
+    /// is added; one that is takes the newer of the two (the later watched). Nothing is taken
+    /// away: a newer one that was only started, with no place or length yet, keeps the place
+    /// here when it's the same episode (2026-12-20: a device that died just after starting an
+    /// episode left only that, and this Mac forgot where it was up to), as one started on this
+    /// Mac does (`watched`). The latest watched first, at most `most`.
     public mutating func merge(_ others: [Entry]) {
         var byId = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for other in others {
             if let here = byId[other.id], here.at >= other.at { continue }
             var taken = other
+            if let here = byId[other.id], taken.length == 0, here.episodeId == other.episodeId {
+                (taken.seconds, taken.length) = (here.seconds, here.length)
+            }
             // The way it was played here is kept, when it's the same episode.
             if let here = byId[other.id], taken.stream == nil, here.episodeId == other.episodeId {
                 (taken.stream, taken.playName, taken.source) = (here.stream, here.playName, here.source)

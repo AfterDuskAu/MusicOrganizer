@@ -293,6 +293,12 @@ public struct WatchHistory: Equatable, Sendable {
         /// How far through it is, 0 to 1.
         public var progress: Double { length > 0 ? min(max(seconds / length, 0), 1) : 0 }
 
+        /// Where it was left, and when, for opening it there (`FilmPositions.start`): only part
+        /// way through. One only started, with no place and no length yet, is never a place.
+        public var place: FilmPositions.Place? {
+            isUnfinished ? FilmPositions.Place(seconds: seconds, at: at) : nil
+        }
+
         /// Left part way, for Continue Watching: part way through (`isUnfinished`), and not
         /// marked watched since it was last played (2026-11-11: a film, or a whole series from
         /// its card, marked watched by the owner, here or on a paired device, isn't carried on

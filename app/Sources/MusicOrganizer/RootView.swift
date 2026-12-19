@@ -1051,6 +1051,30 @@ struct MainView: View {
                     let url = what.hasPrefix("http") ? URL(string: what) : URL(fileURLWithPath: what)
                     if let url { model.playFilm(url, title: "Check") }
                 }
+            } else if step.name.hasPrefix("playwatched=") {
+                // The first film named by MUSICORG_BENCH_FILM played as Home's Continue
+                // Watching plays one: `playwatched=<seconds>@<minutes ago>` puts a made-up film
+                // in the history, left at that place that long ago, and plays it by its way
+                // (2026-12-20: which of that and this way's own place it starts at).
+                let parts = step.name.dropFirst(12).split(separator: "@").compactMap { Double($0) }
+                let named = (ProcessInfo.processInfo.environment["MUSICORG_BENCH_FILM"] ?? "")
+                    .split(separator: " ").map(String.init)
+                if parts.count == 2, let what = named.first,
+                    let url = what.hasPrefix("http") ? URL(string: what) : URL(fileURLWithPath: what)
+                {
+                    let way = MediaStream.file(url)  // (a plain address of kind "url", a web one too)
+                    let item = MediaItem(
+                        id: "tt_bench", type: "movie", name: "Check", poster: nil, posterShape: "poster",
+                        year: nil, rating: nil, genres: [])
+                    var entry = WatchHistory.Entry(
+                        id: item.id, kind: .movie, name: item.name, item: item, seconds: parts[0], length: 360,
+                        at: Date().addingTimeInterval(-60 * parts[1]))
+                    (entry.stream, entry.playName) = (way, "Check")
+                    model.watching(entry)
+                    model.film.volume = 0
+                    Bench.say("BENCH playwatched: the history has it at \(Int(parts[0])) s, \(Int(parts[1])) min ago")
+                    model.play(way, title: "Check", watching: entry)
+                }
             } else if step.name.hasPrefix("sound=") || step.name.hasPrefix("subs=") {
                 // A sound track or subtitles chosen, as the film's menus do: by its place
                 // in the menu, from 1; `subs=off` for none.

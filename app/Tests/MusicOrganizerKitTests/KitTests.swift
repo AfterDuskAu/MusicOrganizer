@@ -2796,6 +2796,59 @@ final class FilmExtrasTests: XCTestCase {
         XCTAssertEqual(FilmPositions.saved(in: defaults), places)
         defaults.removePersistentDomain(forName: "film-positions-test")
     }
+
+    func testAFilmOpensWhereItWasLeftLatest() {
+        // 2026-12-20: this Mac's own place, or the history's (another way, a paired device),
+        // whichever was left later. This Mac's no longer always wins.
+        let early = Date(timeIntervalSince1970: 1_000_000)
+        let later = early.addingTimeInterval(3600)
+        let own = FilmPositions.Place(seconds: 1800, at: early)
+        let device = FilmPositions.Place(seconds: 2700, at: later)
+        XCTAssertEqual(FilmPositions.start(own: own, history: device), 2700)
+        let deviceEarlier = FilmPositions.Place(seconds: 2700, at: early)
+        XCTAssertEqual(FilmPositions.start(own: FilmPositions.Place(seconds: 1800, at: later), history: deviceEarlier), 1800)
+        XCTAssertEqual(FilmPositions.start(own: own, history: nil), 1800)
+        XCTAssertEqual(FilmPositions.start(own: nil, history: device), 2700)
+        XCTAssertNil(FilmPositions.start(own: nil, history: nil))
+        // Left at the same moment (the history is this Mac's own, noted with it): this way's.
+        XCTAssertEqual(FilmPositions.start(own: own, history: FilmPositions.Place(seconds: 1700, at: early)), 1800)
+    }
+
+    func testOnlyAnEntryLeftPartWayIsAPlace() {
+        let at = Date(timeIntervalSince1970: 1_000_000)
+        var entry = WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: 1800, length: 6000, at: at)
+        XCTAssertEqual(entry.place, FilmPositions.Place(seconds: 1800, at: at))
+        // Only started (no place and no length yet), hardly begun, or watched: not a place.
+        for (seconds, length) in [(0.0, 0.0), (10, 6000), (5500, 6000)] {
+            (entry.seconds, entry.length) = (seconds, length)
+            XCTAssertNil(entry.place, "\(seconds) of \(length)")
+        }
+    }
+
+    func testAnEntryOnlyStartedElsewhereKeepsThePlaceHere() {
+        // 2026-12-20: a device that died just after starting an episode sent only that: newer,
+        // with no place or length. The place here stays, the time is the device's.
+        let early = Date(timeIntervalSince1970: 1_000_000)
+        let later = early.addingTimeInterval(3600)
+        func episode(_ id: String, _ seconds: Double, _ length: Double, _ at: Date) -> WatchHistory.Entry {
+            var entry = WatchHistory.Entry(
+                id: "tt9", kind: .series, name: "A Series", seconds: seconds, length: length, at: at)
+            entry.episodeId = id
+            return entry
+        }
+        var history = WatchHistory([episode("tt9:1:3", 1500, 2600, early)])
+        history.merge([episode("tt9:1:3", 0, 0, later)])
+        XCTAssertEqual(history.entries.map(\.seconds), [1500])
+        XCTAssertEqual(history.entries.map(\.length), [2600])
+        XCTAssertEqual(history.entries.map(\.at), [later])
+        // The next episode, only started there: it's the one to carry on with, from its start.
+        history.merge([episode("tt9:1:4", 0, 0, later.addingTimeInterval(60))])
+        XCTAssertEqual(history.entries.map(\.episodeId), ["tt9:1:4"])
+        XCTAssertEqual(history.entries.map(\.seconds), [0])
+        // A newer place there is taken whole, as before.
+        history.merge([episode("tt9:1:4", 900, 2600, later.addingTimeInterval(120))])
+        XCTAssertEqual(history.entries.map(\.seconds), [900])
+    }
 }
 
 final class SeriesTests: XCTestCase {

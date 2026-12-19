@@ -55,7 +55,8 @@ final class FilmPlayer {
     /// `remembering` false: nothing of it is kept, not even where it was got to, and it
     /// starts at its beginning (2026-10-17: a film for adults).
     func open(
-        _ address: URL, title: String, key: String? = nil, fromStart: Bool = false, otherwiseAt: Double? = nil,
+        _ address: URL, title: String, key: String? = nil, fromStart: Bool = false,
+        otherwiseAt: FilmPositions.Place? = nil,
         remembering: Bool = true
     ) {
         close()
@@ -104,10 +105,11 @@ final class FilmPlayer {
             return
         }
         set("volume", volume)
-        // Where it was left this way; or, opened this way for the first time, where it was
-        // left another (`otherwiseAt`).
+        // Where it was left this way, or where the history has it left (`otherwiseAt`: another
+        // way, or on a paired device), whichever was later (`FilmPositions.start`).
         if !fromStart, remembering,
-            let place = remembered.flatMap(FilmPositions.saved().place(of:)) ?? otherwiseAt
+            let place = FilmPositions.start(
+                own: remembered.flatMap(FilmPositions.saved().placed), history: otherwiseAt)
         {
             mpv_set_property_string(made, "start", String(Int(place)))
         }

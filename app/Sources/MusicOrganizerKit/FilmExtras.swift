@@ -113,6 +113,8 @@ public struct FilmPositions: Equatable, Sendable {
     public struct Place: Codable, Equatable, Sendable {
         public let seconds: Double
         public let at: Date
+
+        public init(seconds: Double, at: Date) { (self.seconds, self.at) = (seconds, at) }
     }
 
     /// Films remembered at most: the one watched longest ago is forgotten first.
@@ -128,6 +130,22 @@ public struct FilmPositions: Equatable, Sendable {
 
     /// Where to open a film: nil to start at the beginning.
     public func place(of key: String) -> Double? { places[key]?.seconds }
+
+    /// Where a film was left this way to play, and when.
+    public func placed(_ key: String) -> Place? { places[key] }
+
+    /// Where a film opens, of the place it was left this way to play on this Mac (`own`) and
+    /// the place the history has for the same film or episode (`history`: this Mac's, by any
+    /// way to play, or a paired device's, taken at a sync): whichever was left later (2026-12-20,
+    /// the owner: "Fix the sync", after the iPad died part way through an episode and the
+    /// tablet that took over wasn't where they were up to). Until then this Mac's own place
+    /// always won, however much later the film was watched on a device, or here another way.
+    /// Nil: from its beginning. Both have their times (this Mac's has since its first version).
+    public static func start(own: Place?, history: Place?) -> Double? {
+        guard let history else { return own?.seconds }
+        guard let own else { return history.seconds }
+        return history.at > own.at ? history.seconds : own.seconds
+    }
 
     /// The film was at `seconds` of `length` when it was last looked at. One that's
     /// hardly begun, or has been watched (in its last minute and a half, or past nine
