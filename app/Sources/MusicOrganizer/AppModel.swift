@@ -863,20 +863,20 @@ final class AppModel {
         var since: [String: Date] = [:]
         for one in wanted { since[one.series.id] = listed.since(one.series.id) }
         let following = since
-        var learned = await Task.detached(priority: .userInitiated) {
+        let worked = await Task.detached(priority: .userInitiated) {
             progress.learning(asked, finished: done, since: following)
         }.value
         Bench.time("learn") {
-            // What changed here while they were worked out (2026-12-21, found by a review): a
-            // series put on or taken off the Watchlist is worked out again as it is now, and none
-            // off it keeps new episodes (else Continue Watching, which leaves out a series with
-            // new episodes, would leave it out of both rows); what's been watched is noticed.
-            if finished != done { learned.notice(finished) }
-            for one in asked where one.listed != watchlist.contains(id: one.id) {
-                learned.learned(
-                    one.id, episodes: one.episodes, finished: finished, listed: !one.listed,
-                    since: watchlist.since(one.id))
-            }
+            // Only the series read are put with what's here now (2026-12-21, found by a review):
+            // whatever else changed meanwhile is kept, and one read whose footing changed (put on
+            // or taken off the Watchlist, an episode marked) is worked out again as it is now.
+            // Until then the whole of it was put back as it was, and a series taken off the
+            // Watchlist meanwhile had its new episodes back (so Continue Watching, which leaves
+            // out a series with new episodes, left it out of both rows).
+            var learned = seriesProgress
+            learned.take(
+                worked, read: asked, from: progress, finished: done, since: following, finished: finished,
+                watchlist: watchlist)
             _ = learned.onlyFollowing(watchlist)
             // Put back here in one go.
             var episodes = seriesEpisodes

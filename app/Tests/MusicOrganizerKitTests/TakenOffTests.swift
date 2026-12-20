@@ -490,4 +490,54 @@ final class NewEpisodesFollowTheWatchlistTests: XCTestCase {
         XCTAssertTrue(progress.hasNewEpisode("tt7", finished: done))
         XCTAssertEqual(progress.newEpisodes("tt7", finished: done), [])
     }
+
+    /// Series worked out away from the screen are put with what's here now (2026-12-21, found by a
+    /// review): until then the whole of it was put back as it had been when the reading began. The
+    /// paired video apps have the same test, by the same name.
+    func testSeriesReadMeanwhileArePutWithWhatsHereNow() throws {
+        let later = day("2027-04-01")  // E1, watched on the 2nd of January, is long past
+        func of(_ id: String) throws -> [MediaDetails.Video] {
+            let lines = ["2027-01-01", "2027-01-10", "2027-01-12", "2027-01-14"].enumerated().map { index, day in
+                #"{"id":"\#(id):1:\#(index + 1)","title":"E\#(index + 1)","season":1,"episode":\#(index + 1),"released":"\#(day)T01:00:00.000Z"}"#
+            }
+            return try JSONDecoder().decode(
+                [MediaDetails.Video].self, from: Data(("[" + lines.joined(separator: ",") + "]").utf8))
+        }
+        var done = Finished()
+        done.mark("tt7:1:1", watched: true, now: day("2027-01-02"))
+        done.mark("tt9:1:1", watched: true, now: day("2027-01-02"))
+        var list = Watchlist()
+        list.toggle(series(), now: day("2027-01-02"))
+        let before = SeriesProgress()
+        let read = [(id: "tt7", episodes: try of("tt7"), listed: true), (id: "tt9", episodes: try of("tt9"), listed: false)]
+        let since = ["tt7": try XCTUnwrap(list.since("tt7"))]
+        let learned = before.learning(read, finished: done, now: later, since: since)
+        XCTAssertEqual(learned.newEpisodes("tt7", finished: done), ["tt7:1:2", "tt7:1:3", "tt7:1:4"])
+
+        // Meanwhile: tt7 is taken off the Watchlist, another series is read here, and tt9's
+        // second episode is marked watched.
+        list.toggle(series(), now: day("2027-03-31"))
+        var live = before
+        live.learned("tt8", episodes: try of("tt8"), finished: done, now: later)
+        var marked = done
+        marked.mark("tt9:1:2", watched: true, now: day("2027-03-31"))
+        live.take(
+            learned, read: read, from: before, finished: done, since: since, finished: marked, watchlist: list, now: later)
+
+        // Off the list: no new episodes (taken whole, it still had three).
+        XCTAssertEqual(live.newEpisodes("tt7", finished: marked), [])
+        // The one read here meanwhile stays.
+        XCTAssertNotNil(live.series["tt8"])
+        // The one marked meanwhile is as if it had been read now.
+        var expected = before
+        expected.learned("tt9", episodes: try of("tt9"), finished: marked, now: later)
+        XCTAssertEqual(live.series["tt9"], expected.series["tt9"])
+
+        // Nothing changed meanwhile: what was worked out is taken as it is.
+        var on = Watchlist()
+        on.toggle(series(), now: day("2027-01-02"))
+        var steady = before
+        steady.take(learned, read: read, from: before, finished: done, since: since, finished: done, watchlist: on, now: later)
+        XCTAssertEqual(steady, learned)
+    }
 }

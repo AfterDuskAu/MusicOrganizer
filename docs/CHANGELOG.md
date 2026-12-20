@@ -4304,8 +4304,11 @@ names, as the paired video apps.
   was being added up off the main thread (a title taken off, a film marked) was lost under it,
   and its take-off never sent: it's added up again with what's here now when anything changed
   meanwhile (the comment that nothing could change was wrong since 2026-11-14). Series read in
-  the background are worked out again for any put on or taken off the Watchlist meanwhile, and
-  what's been watched meanwhile is noticed, instead of being put back as they were. A settings
+  the background are put with what's here now (`SeriesProgress.take`, the iPad's, after it took
+  the same review): only the series read change, another series changed meanwhile keeps its
+  change, and one read whose footing changed meanwhile (on or off the Watchlist, an episode
+  marked) is worked out again, instead of everything being put back as it was when the reading
+  began. A settings
   import follows the Watchlist (`followWatchlist`). An import from Stremio never puts back a
   title taken off here. Times are weighed to the second, as the sync sends them (`TakenOff.second`):
   a fraction kept here made the same moment win on one side and lose on the other. A series put
@@ -4323,4 +4326,4 @@ names, as the paired video apps.
 
 Tests: `test_what_was_taken_off_travels_with_the_watching`,
 `test_a_watchlist_title_and_a_thumbs_down_may_say_when` (engine); `TakenOffTests` (17) and
-`NewEpisodesFollowTheWatchlistTests` (6) in the Kit, and the older tests moved to the new rule.
+`NewEpisodesFollowTheWatchlistTests` (7) in the Kit, and the older tests moved to the new rule.

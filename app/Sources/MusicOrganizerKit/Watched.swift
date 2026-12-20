@@ -299,6 +299,32 @@ public struct SeriesProgress: Equatable, Sendable {
         return made
     }
 
+    /// What `learning` worked out away from the screen, from `before` with `then` and `thenSince`,
+    /// put with what's here now (2026-12-21, found by a review; the paired video apps do the same):
+    /// only the series it read are changed, so another series changed meanwhile (its page opened,
+    /// an episode of it marked) keeps its change; and one it read whose footing changed meanwhile
+    /// (its own entry, being on the Watchlist or since when, or any of its episodes marked or
+    /// unmarked) is worked out again here, from the records as they are now. Until then the whole
+    /// of it was put back as it was when the reading began.
+    public mutating func take(
+        _ learned: SeriesProgress, read: [(id: String, episodes: [MediaDetails.Video], listed: Bool)],
+        from before: SeriesProgress, finished then: Finished, since thenSince: [String: Date],
+        finished: Finished, watchlist: Watchlist, now: Date = Date()
+    ) {
+        for one in read {
+            let listed = watchlist.contains(id: one.id)
+            let since = watchlist.since(one.id)
+            let steady =
+                series[one.id] == before.series[one.id] && listed == one.listed && since == thenSince[one.id]
+                && one.episodes.allSatisfy { finished.day(of: $0.id) == then.day(of: $0.id) }
+            if steady {
+                series[one.id] = learned.series[one.id]
+            } else {
+                self.learned(one.id, episodes: one.episodes, finished: finished, now: now, listed: listed, since: since)
+            }
+        }
+    }
+
     /// New episodes only for a series on the Watchlist (2026-12-20): those off it have theirs
     /// forgotten at once, rather than when they're next read (a list kept before, or a series
     /// taken off by a sync whose episodes haven't been read since). Returns whether any was.
