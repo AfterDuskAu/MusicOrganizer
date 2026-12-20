@@ -709,6 +709,90 @@ def test_what_the_player_reads_next_is_asked_for_first_and_again_while_it_waits(
     assert asked.count(4) >= 3  # and the piece it waited for, again and again
 
 
+# ---- a piece held up by a sharer sending almost nothing (2026-12-20) ----------------------
+
+
+def far(n: int) -> str:
+    """A sharer's address on the internet, made up while the test runs (no address is ever
+    written in the repository)."""
+    return ".".join(str(part) for part in (11, 22, 33, n))
+
+
+def sharer(n: int, speed: int, *, has: bool = True, seed: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(ip=(far(n), 6881), down_speed=speed, seed=seed, pieces=[has] * 8)
+
+
+def holding_up(joined: torrents._Joined, handle: StandInHandle, piece: int) -> list[list[str]]:
+    """Piece `piece` has a block asked of sharer 1 and one of sharer 2: what's let go."""
+    asked = torrents.BLOCK_ASKED
+    queue = [
+        {"piece_index": piece, "blocks": [
+            {"state": 3, "peer": (far(9), 6881)},
+            {"state": asked, "peer": (far(1), 6881)},
+            {"state": asked, "peer": (far(2), 6881)},
+        ]},
+        {"piece_index": piece + 1, "blocks": [{"state": asked, "peer": (far(3), 6881)}]},
+    ]  # fmt: skip
+    handle.get_download_queue = lambda: queue  # type: ignore[attr-defined]
+    let_go: list[list[str]] = []
+    joined.let_go = let_go.append
+    return let_go
+
+
+def test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go(
+    tmp_path: Path,
+) -> None:
+    """libtorrent asks for a film's first blocks before it knows who's quick, and never asks
+    again elsewhere while every quick sharer is busy: one block held by a seed sending 0 to
+    4 kB/s kept a film from starting until all of it had arrived (93 s at film pace)."""
+    joined, handle = joined_for(tmp_path, None)
+    let_go = holding_up(joined, handle, 2)
+    slow, quick = 2000, 400_000
+    others = [sharer(n, quick) for n in (4, 5)] + [sharer(6, quick, has=False, seed=True)]
+    handle.get_peer_info = lambda: [sharer(1, slow), sharer(2, quick), *others]  # type: ignore[attr-defined]
+    joined._free_stuck(2)
+    assert let_go == [[far(1)]]  # the slow one; never the quick one, nor piece 3's
+
+    # Only while enough others that have the piece send faster: two aren't (the third has
+    # nothing of it, and isn't a seed: a film shared by a slow few still waits on them).
+    let_go.clear()
+    others[2] = sharer(6, quick, has=False)
+    joined._free_stuck(2)
+    assert let_go == []
+
+    # Never a sharer nearby (a device at home, or this computer), however slow.
+    others[2] = sharer(6, quick, seed=True)
+    near = SimpleNamespace(ip=("127.0.0.1", 6881), down_speed=0, seed=True, pieces=[])
+    queue = handle.get_download_queue()  # type: ignore[attr-defined]
+    queue[0]["blocks"][1]["peer"] = ("127.0.0.1", 6881)
+    handle.get_peer_info = lambda: [near, sharer(2, quick), *others]  # type: ignore[attr-defined]
+    joined._free_stuck(2)
+    assert let_go == []
+
+
+def test_a_read_held_up_lets_go_of_who_holds_it_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(torrents, "NUDGE_S", 0.1)
+    monkeypatch.setattr(torrents, "STUCK_S", 0.2)
+    joined, handle = joined_for(tmp_path, 0)  # the first episode: from piece 0
+    let_go = holding_up(joined, handle, 1)
+    quick = [sharer(n, 400_000, seed=True) for n in (4, 5, 6)]
+    handle.get_peer_info = lambda: [sharer(1, 0), sharer(2, 0), *quick]  # type: ignore[attr-defined]
+    handle.missing = {1}
+    threading.Timer(0.5, handle.missing.clear).start()
+    assert joined.read(PIECE, 10) == WHOLE[PIECE : PIECE + 10]
+    assert let_go and let_go[0] == [far(1), far(2)]
+
+    # A piece that comes within `STUCK_S` lets go of nobody.
+    let_go.clear()
+    monkeypatch.setattr(torrents, "STUCK_S", 5)
+    handle.missing = {1}
+    threading.Timer(0.3, handle.missing.clear).start()
+    assert joined.read(PIECE, 10) == WHOLE[PIECE : PIECE + 10]
+    assert let_go == []
+
+
 def test_what_comes_after_is_wanted_sooner_than_the_rest_and_moves_on_as_its_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -862,6 +946,39 @@ def test_each_file_of_a_torrent_has_its_own_address(
             connection = http.client.HTTPConnection(wrong.split("/")[2], timeout=10)
             connection.request("GET", "/" + wrong.split("/", 3)[3])
             assert connection.getresponse().status == 404
+    finally:
+        player.stop()
+
+
+class TurningAway(StandInSession):
+    def __init__(self) -> None:
+        super().__init__()
+        self.filters: list[object] = []
+
+    def set_ip_filter(self, rules: object) -> None:
+        self.filters.append(rules)
+
+
+def test_sharers_let_go_are_turned_away_for_a_while_then_let_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = TurningAway()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    monkeypatch.setattr(torrents.Player, "_close_idle", lambda self: None)
+    player = torrents.Player(tmp_path)
+    try:
+        player.play(HASH, 0, [])
+        assert player._joined[HASH].let_go == player._let_go_of
+        player._let_go_of([far(1)])
+        rules = session.filters[-1]
+        assert rules.access(far(1)) == 1 and rules.access(far(2)) == 0  # type: ignore[attr-defined]
+        player._let_go_of([far(1)])  # already turned away: libtorrent isn't told again
+        player._let_go_of([])  # nobody's time is up: nor now
+        assert len(session.filters) == 1
+        player._turned_away[far(1)] = time.monotonic() - 1  # its time is up
+        player._let_go_of([])
+        assert session.filters[-1].access(far(1)) == 0  # type: ignore[attr-defined]
+        assert player._turned_away == {}
     finally:
         player.stop()
 

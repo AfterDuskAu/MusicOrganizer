@@ -65,6 +65,7 @@ In replay mode (`MUSICORG_REPLAY_DIR`, every test) no torrent is ever joined:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import re
@@ -136,6 +137,18 @@ SOON_PRIORITY = 6
 LATER_PRIORITY = 5
 DEADLINE_MS = 250  # each piece asked for first is wanted this much after the one before it
 NUDGE_S = 2.0  # a range still waiting for its piece asks for it again this often
+# A piece the player has waited this long for, whose last blocks are asked of sharers sending
+# almost nothing, has those sharers let go, so the blocks are asked of others (2026-12-20,
+# `_Joined._free_stuck`). libtorrent asks for a film's first blocks before it knows who's
+# quick, one block a sharer, and never asks again elsewhere while every quick sharer's queue
+# is full: one block held by a seed sending 0 to 4 kB/s kept a film from starting until all
+# of it had arrived (93 s at film pace; 2 of 15 starts paced, 5 of 25 at full speed). Measured
+# with it: none of 15 paced starts waited longer than 13 s, and 2 of 25 at full speed.
+STUCK_S = 3.0
+SLOW_HOLDER_BPS = 16 * 1024  # under a block a second
+QUICK_OTHERS = 3  # only with at least this many others that have the piece sending faster
+LET_GO_FOR_S = 600  # a sharer let go is turned away this long (libtorrent's IP filter)
+BLOCK_ASKED = 1  # libtorrent's state of a block asked of a sharer and not yet here
 # A player's question that starts further on than this from where it was reading, or anywhere
 # before it, is a jump (`_Joined._reading`): what was asked for first at the place it left is
 # let go (2026-12-01, as the iPad and Android have it).
@@ -713,6 +726,16 @@ def who_has(told: Any) -> tuple[int, int]:
     return seeds, seeds + leechers
 
 
+def _nearby(address: str) -> bool:
+    """Whether a sharer's address is this computer's or on the home network (or can't be
+    read): such a sharer is never let go (`_Joined._free_stuck`)."""
+    try:
+        place = ipaddress.ip_address(address)
+    except ValueError:
+        return True
+    return place.is_private or place.is_loopback or place.is_link_local
+
+
 def _pieces_for(length: int, piece_length: int, least: int, most: int | None = None) -> int:
     """How many pieces `length` bytes take: at least `least`, at most `most`."""
     wanted = max(least, -(-length // max(piece_length, 1)))
@@ -877,6 +900,9 @@ class _Joined:
     leaves: int = 0
     removing: bool = False
     since: float = field(default_factory=time.monotonic)  # when it was joined (`TCP_HEAD_START_S`)
+    # Lets go of sharers (by address) holding up a piece the player waits for
+    # (`_free_stuck`); the player's, which turns them away from every torrent for a while.
+    let_go: Callable[[list[str]], None] | None = field(default=None, repr=False)
 
     def asked_now(self) -> None:
         self.last_asked = time.monotonic()
@@ -1126,6 +1152,49 @@ class _Joined:
         ahead = _pieces_for(NEXT_BYTES, self.piece_length, 2, most=NEXT_PIECES)
         self._soon(list(range(piece, min(piece + ahead - 1, last_piece) + 1)))
 
+    def _free_stuck(self, piece: int) -> None:
+        """The player has waited `STUCK_S` for `piece`: the sharers its missing blocks were
+        asked of and that are sending almost nothing (under `SLOW_HOLDER_BPS`) are let go,
+        so libtorrent asks others for them. Only while at least `QUICK_OTHERS` other sharers
+        that have the piece are sending faster (a film shared by a slow few still waits on
+        them), and never one nearby (a device at home, or this computer)."""
+        # (A test's stand-in may have neither.)
+        queue = getattr(self.handle, "get_download_queue", None)
+        peers = getattr(self.handle, "get_peer_info", None)
+        if self.let_go is None or queue is None or peers is None:
+            return
+        try:
+            holders = {
+                tuple(block["peer"])
+                for partial in queue()
+                if partial["piece_index"] == piece
+                for block in partial["blocks"]
+                if block["state"] == BLOCK_ASKED
+            }
+            if not holders:
+                return
+            sharers = list(peers())
+            slow = [
+                p.ip[0]
+                for p in sharers
+                if tuple(p.ip) in holders
+                and p.down_speed < SLOW_HOLDER_BPS
+                and not _nearby(p.ip[0])
+            ]  # fmt: skip
+            if not slow:
+                return
+            quick = sum(
+                1
+                for p in sharers
+                if tuple(p.ip) not in holders
+                and p.down_speed >= SLOW_HOLDER_BPS
+                and (p.seed or (piece < len(p.pieces) and p.pieces[piece]))
+            )  # fmt: skip
+        except (RuntimeError, KeyError, TypeError, ValueError, IndexError):
+            return
+        if quick >= QUICK_OTHERS:
+            self.let_go(slow)
+
     def _wants(self, file_offset: int) -> bool:
         """Whether the file that starts at `file_offset` is one this torrent fetches now
         (its film, or the one played beside a kept film). A player still reading one it
@@ -1197,6 +1266,7 @@ class _Joined:
                 self._ahead(file_offset, piece, last_piece)
             until = time.monotonic() + PIECE_WAIT_S
             nudge = time.monotonic() + NUDGE_S
+            stuck = time.monotonic() + STUCK_S
             while not self.handle.have_piece(piece):
                 if self.closed or time.monotonic() > until:
                     return None
@@ -1207,6 +1277,9 @@ class _Joined:
                 if time.monotonic() > nudge:
                     self._again(piece, last_piece)
                     nudge = time.monotonic() + NUDGE_S
+                if time.monotonic() > stuck:
+                    self._free_stuck(piece)
+                    stuck = time.monotonic() + NUDGE_S
                 time.sleep(0.1)
         if not self.through_libtorrent:
             try:
@@ -1570,6 +1643,9 @@ class Player:
         self._hearing: threading.Thread | None = None  # what libtorrent says back, heard
         self._lock = threading.Lock()
         self._stopping = threading.Event()
+        # Sharers let go for holding up a film (`_let_go_of`): by address, until when they're
+        # turned away.
+        self._turned_away: dict[str, float] = {}
 
     # -- what the app asks for --
 
@@ -1600,6 +1676,7 @@ class Player:
                 handle = self._session.add_torrent(self._params(info_hash, link))
                 joined = _Joined(handle, info_hash, file_index, self.folder)
                 joined.through_libtorrent = True
+                joined.let_go = self._let_go_of
                 self._joined[info_hash] = joined
             else:
                 # Joined already: perhaps for another file of it (the episode before).
@@ -1615,6 +1692,35 @@ class Player:
             "info_hash": info_hash,
             "url": f"http://127.0.0.1:{port}/{self._key}/{info_hash}{which}",
         }
+
+    def _let_go_of(self, addresses: list[str]) -> None:
+        """Turn these sharers away for `LET_GO_FOR_S` (`_Joined._free_stuck`): libtorrent's
+        IP filter disconnects them now, and what they'd been asked for is asked of others.
+        Those turned away long enough are let back, which is all an empty list does. The
+        addresses are never logged."""
+        import libtorrent as lt
+
+        now = time.monotonic()
+        with self._lock:
+            new = [a for a in addresses if a not in self._turned_away]
+            for address in new:
+                self._turned_away[address] = now + LET_GO_FOR_S
+            over = [a for a, until in self._turned_away.items() if until <= now]
+            for address in over:
+                del self._turned_away[address]
+            if not new and not over:
+                return
+            rules = lt.ip_filter()
+            for address in self._turned_away:
+                rules.add_rule(address, address, 1)  # (1: turned away)
+            turn_away = getattr(self._session, "set_ip_filter", None)  # (none in a stand-in)
+            try:
+                if turn_away is not None:
+                    turn_away(rules)
+            except (RuntimeError, ValueError):
+                return
+        if new:
+            log.info("torrents: %d sharer(s) holding up a film's next piece were let go", len(new))
 
     def status(self, info_hash: str) -> dict[str, Any]:
         joined = self._joined.get(info_hash.lower())
@@ -2292,6 +2398,7 @@ class Player:
             now = time.monotonic()
             self._apply_upload()  # a film that has all arrived comes under the owner's limit
             self._tell_transport()  # a film's head start over TCP ends, and its quick retries
+            self._let_go_of([])  # sharers turned away long enough are let back
             if now - swept > SWEEP_EVERY_S:
                 swept = now
                 self.sweep()

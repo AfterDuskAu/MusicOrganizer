@@ -4191,3 +4191,31 @@ scratch cache, run in turns with libtorrent's own setting:
   once nearly all of it had arrived (3 of 19 starts, with either setting).
 
 Tests: `test_every_tracker_a_way_names_is_asked_at_once`.
+
+2026-12-21. **A film from a torrent no longer waits for all of itself to arrive before it
+starts** (the main chat, at the owner's word: "fix everything you can"). Found while measuring
+the request queue and the disk's priority on Blender's open film Sintel: now and then the
+film's first part came only once nearly all of the film had arrived (at film pace, 1.5 MB/s,
+the start waited 50 to 93 s; 3 of 30 starts), with either setting. The film's first piece had
+every block here but one, and that one was asked of a seed sending 0 to 4 kB/s. libtorrent
+asks for a film's first blocks before it knows which sharers are quick, one block to a sharer,
+and it never asked anyone else for that block, since every quick sharer's queue was full. The
+engine's own nudge every two seconds (`_again`) only set the piece's deadline again, which
+doesn't take back a request already sent.
+- **Now, a piece the player has waited 3 s for** (`STUCK_S`) **has the sharers its missing
+  blocks were asked of let go, if they're sending under 16 kB/s** (`_Joined._free_stuck`). Only
+  while at least three other sharers that have the piece are sending faster (a film shared by a
+  slow few still waits on them), never a sharer on the home network or this computer, and each
+  for ten minutes (`LET_GO_FOR_S`). Python's libtorrent can't drop one sharer, so it's done with
+  libtorrent's IP filter (`Player._let_go_of`), which disconnects them at once; their blocks are
+  asked of others. The addresses are never logged, only how many.
+- Measured at film pace, the first part came in 3.5 to 12.7 s in all of 30 starts with it
+  (median about 8 s, as before), against 3 of 30 that waited 50 to 93 s without it. At full
+  speed it waited for nearly all of the film in 2 of 25 starts with it, against 5 of 25 without
+  it (but there that's 8 to 13 s). Jumps took the same time (median about 5.5 s). Three to six
+  of about fifty sharers were let go in a run with three jumps, and about fifty stayed connected.
+  Read through at film pace, all 494 parts matched the finished film.
+
+Tests: `test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go`,
+`test_a_read_held_up_lets_go_of_who_holds_it_up`,
+`test_sharers_let_go_are_turned_away_for_a_while_then_let_back`.
