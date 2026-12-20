@@ -1300,7 +1300,16 @@ struct MainView: View {
                         let how = MainWindowNet.make() ?? "no way"
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             Bench.say("BENCH windownet: main windows showing \(before) after closing, \(showing()) after the net (\(how)); the model's window is the new one: \(model.window !== window && model.window != nil)")
-                            NSApp.terminate(nil)
+                            // And the net's other ways, as when `openWindow` made nothing.
+                            NSApp.windows.first { $0.identifier?.rawValue == MusicOrganizerApp.mainWindowID }?.close()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                                let closed = showing()
+                                let other = MainWindowNet.make(withoutOpenWindow: true) ?? "no way"
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                    Bench.say("BENCH windownet: without openWindow, \(closed) showing after closing, \(showing()) after the net (\(other))")
+                                    NSApp.terminate(nil)
+                                }
+                            }
                         }
                     }
                 }

@@ -4249,3 +4249,12 @@ session starts with nobody turned away.
 Tests: `test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go` (the quick sharers
 without the piece), `test_sharers_let_go_are_turned_away_for_a_while_then_let_back` (a filter
 turned down).
+
+2026-12-21. **The window net looks again after SwiftUI's `openWindow`** (found by a review of
+the change of 20 December). `openWindow` is always kept before the net's look three seconds
+in, so its other ways (the window brought forward, the Window menu, the reopen message that
+brought the window back on 8 December) were never reached, even if `openWindow` made nothing.
+Now, a second after `openWindow`, if no window shows, they're tried (`MainWindowNet.make`'s
+`withoutOpenWindow`). Checked in the unseen copy: the bench step `windownet` now closes the
+window again and makes it without `openWindow` ("without openWindow, 0 showing after closing,
+1 after the net (shown)").

@@ -101,15 +101,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (`MenuBarSync.mainWindowMissing`, 2026-12-08: only the bear showed, and nothing started
     /// until the app was opened again): `MainWindowNet.make`.
     @MainActor
-    private func makeMainWindowIfMissing() {
+    private func makeMainWindowIfMissing(again: Bool = false) {
         let main = MainWindowNet.mainWindow
         guard MenuBarSync.mainWindowMissing(
             ownersStart: !LoginStart.intoMenuBar, unseen: Snapshot.isOn, windowShowing: main?.isVisible == true,
             inMenuBar: model?.inMenuBar ?? false, hidden: NSApp.isHidden)
         else { return }
-        guard let how = MainWindowNet.make() else { return }
+        guard let how = MainWindowNet.make(withoutOpenWindow: again) else { return }
         NSApp.activate(ignoringOtherApps: true)
         if Bench.isOn { Bench.say("BENCH launch: the main window wasn't made: made it (\(how))") }
+        // SwiftUI's `openWindow` is looked at again a second later: if still no window shows,
+        // the net's other ways are tried (the reopen message brought it back on 8 December).
+        guard how == "openWindow", !again else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated { self?.makeMainWindowIfMissing(again: true) }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -152,11 +158,14 @@ enum MainWindowNet {
 
     /// Makes the main window, or shows it if it's made but not showing; says how, in the
     /// system log (`launch`) and back. Nil: there was no way to. SwiftUI's `openWindow` first,
-    /// for either; the rest only if it wasn't kept.
+    /// for either, unless it was tried a moment ago and no window came (`withoutOpenWindow`);
+    /// the rest only if it wasn't kept or didn't work.
     @discardableResult
-    static func make() -> String? {
+    static func make(withoutOpenWindow: Bool = false) -> String? {
         let made = mainWindow != nil
-        if let openWindow {
+        if withoutOpenWindow {
+            log.notice("SwiftUI's openWindow made no window a second ago: trying the other ways.")
+        } else if let openWindow {
             // (A window that's made but not showing, SwiftUI brings forward.)
             log.notice("The main window wasn't showing as Bear Media started (made already: \(made)): opening it.")
             openWindow(id: MusicOrganizerApp.mainWindowID)
