@@ -4258,3 +4258,69 @@ Now, a second after `openWindow`, if no window shows, they're tried (`MainWindow
 `withoutOpenWindow`). Checked in the unseen copy: the bench step `windownet` now closes the
 window again and makes it without `openWindow` ("without openWindow, 0 showing after closing,
 1 after the net (shown)").
+
+2026-12-21, later. **Taking things off travels with the sync, and New Episodes follow the
+Watchlist** (the owner, 2026-12-20: "yes, taking things off watchlist affect other devices, that
+rule so that nothing important was lost in music"; asked whether Mark as Not Watched and taking a
+thumbs down off should too: "Yes, all three"; and of New Episodes: "new epiodes if followed in
+general, watched or unwatched", following being on the Watchlist). The same rule, by the same
+names, as the paired video apps.
+
+- **The engine** keeps a new list in a watching, `takenOff` (`{ "id", "list", "at" }`, `list`
+  "watchlist", "watched" or "thumbsDown"), one line an id and a list, the later kept, cut to the
+  newest 20,000 (`MOST_TAKEN_OFF`) and never refused; and a Watchlist title's and a thumbs down's
+  optional `at` (of two for one title, the later). A line or an `at` that isn't a time is left
+  out (the title is kept). It reckons with none of it: the app does. docs/ENGINE_API.md,
+  section 3.
+- **The app's records** (`Watchlist`, `Finished`, `ThumbsDown`) keep when each title was put on
+  (`added`), when each was taken off (`takenOffAt`, `Finished.unmarkedAt`), and for a Watchlist
+  title with no time of its own, when this Mac first saw it there (`firstSeen`, kept here only:
+  never sent, never weighed against a take-off). What was taken off before has no time: it stays
+  on this Mac, isn't sent, and still keeps that title from being put back here, as before.
+- **The newer word wins, both ways** (`TakenOff`, `WatchSync.merge`, `mergeThumbsDown`): another
+  side's take-off takes a title off here when it's later than it was put on here (one with no
+  time is older); another side's title isn't taken when it was taken off here later; a tie goes
+  to the title; a take-off taken is kept, so it goes on to the other devices; putting something
+  back gives it a new time and forgets the take-off. A series' card's Mark as Not Watched is a
+  line for each episode. A thumbs down sent for a title hearted here still isn't taken.
+- **Deviation from the iPad's version, told to its chat:** a film or episode watched on both
+  sides keeps the later of the two times (the spec's "keep the later"), so a take-off passed on
+  between two watchings, met here after the second, doesn't unmark it. The iPad kept the earlier.
+- **New Episodes only for a series on the Watchlist** (`SeriesProgress.learned`'s rule 4: every
+  series is read again once). Begun: every episode out after the last one watched, as before.
+  Not begun: those out on a later UTC day than it was put on (`Watchlist.since`: when it was put
+  on, else first seen). The 60 days off the Watchlist are gone (how a series sampled for 46
+  seconds came into New Episodes). A series taken off the Watchlist, here or by a sync, loses its
+  new episodes at once (`SeriesProgress.onlyFollowing`); one put on or off by a sync has them
+  worked out again. **The Watchlist page's NEW EPISODE is its own rule** (`hasNewEpisode`: caught
+  up, on the list or not) and is unchanged.
+- **Records**: `watchlistAdded`, `watchlistTakenOffAt`, `watchlistFirstSeen`,
+  `finishedUnmarkedAt`, `mediaThumbsDownAdded`, `mediaThumbsDownTakenOffAt`, a profile's own,
+  put away with it and in an export's records.
+- **The privacy policy and the terms** (`Legal`, docs/PRIVACY.md, docs/TERMS.md) say that what's
+  taken off is sent with when and taken off on the others; dated 21 December 2026.
+
+- **Found by a review before it was committed, and fixed:** a click while a device's watching
+  was being added up off the main thread (a title taken off, a film marked) was lost under it,
+  and its take-off never sent: it's added up again with what's here now when anything changed
+  meanwhile (the comment that nothing could change was wrong since 2026-11-14). Series read in
+  the background are worked out again for any put on or taken off the Watchlist meanwhile, and
+  what's been watched meanwhile is noticed, instead of being put back as they were. A settings
+  import follows the Watchlist (`followWatchlist`). An import from Stremio never puts back a
+  title taken off here. Times are weighed to the second, as the sync sends them (`TakenOff.second`):
+  a fraction kept here made the same moment win on one side and lose on the other. A series put
+  back on the Watchlist whose episodes weren't read since the app opened is read at once, so its
+  "+N" comes back then and not up to six hours later.
+- **Left as they are, with the video apps:** a film played through again where it's already
+  watched keeps its first time (a take-off timed between the two, met after the second, still
+  unmarks it: rare, and moving the time on every report would change the records every few
+  seconds); and a device whose clock is ahead wins, and moves its times on, until its clock's
+  error has passed (times later than now count as now, as places already did).
+- **Checked in the unseen copy** (a made-up plugin, records seeded, the new bench step
+  `watchlist=<id>`): taken off, a series is sent as a take-off, leaves New Episodes and stays in
+  Continue Watching; put back, it's sent with its time, the take-off is gone and its "+N" is
+  back at once (read from the plugin).
+
+Tests: `test_what_was_taken_off_travels_with_the_watching`,
+`test_a_watchlist_title_and_a_thumbs_down_may_say_when` (engine); `TakenOffTests` (17) and
+`NewEpisodesFollowTheWatchlistTests` (6) in the Kit, and the older tests moved to the new rule.

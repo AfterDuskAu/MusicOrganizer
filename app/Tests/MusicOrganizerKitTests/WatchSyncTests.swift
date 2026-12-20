@@ -39,8 +39,8 @@ final class WatchSyncTests: XCTestCase {
         }
         let fromMac = try carried(WatchSync.state(watchlist: macList, finished: macDone, history: macHistory))
         let fromPad = try carried(WatchSync.state(watchlist: padList, finished: padDone, history: padHistory))
-        XCTAssertTrue(WatchSync.merge(fromPad, into: &macList, finished: &macDone, history: &macHistory))
-        WatchSync.merge(fromMac, into: &padList, finished: &padDone, history: &padHistory)
+        XCTAssertTrue(WatchSync.merge(fromPad, into: &macList, finished: &macDone, history: &macHistory, now: at(1000)))
+        WatchSync.merge(fromMac, into: &padList, finished: &padDone, history: &padHistory, now: at(1000))
 
         for (list, done, history) in [(macList, macDone, macHistory), (padList, padDone, padHistory)] {
             XCTAssertEqual(Set(list.items.map(\.id)), ["tt1", "tt2"])
@@ -50,7 +50,8 @@ final class WatchSyncTests: XCTestCase {
         }
         XCTAssertEqual(macList.items.map(\.id), ["tt1", "tt2"])  // its own first, the new after
         // Taking the same again changes nothing.
-        XCTAssertFalse(WatchSync.merge(fromPad, into: &macList, finished: &macDone, history: &macHistory))
+        XCTAssertFalse(
+            WatchSync.merge(fromPad, into: &macList, finished: &macDone, history: &macHistory, now: at(1000)))
     }
 
     func testWhatsTakenOffHereStaysOffHere() {
@@ -77,7 +78,8 @@ final class WatchSyncTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         list.toggle(show("tt2"))
         list.save(in: defaults)
-        XCTAssertEqual(Watchlist.saved(in: defaults).takenOff, ["tt2"])
+        XCTAssertEqual(Set(Watchlist.saved(in: defaults).takenOffAt.keys), ["tt2"])  // with when (2026-12-20)
+        XCTAssertEqual(Watchlist.saved(in: defaults), list)
     }
 
     func testAChannelsVideosArentSent() {

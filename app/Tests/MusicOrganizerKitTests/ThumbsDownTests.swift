@@ -229,24 +229,27 @@ final class ThumbsDownTests: XCTestCase {
         var down = ThumbsDown()
         down.toggle(item("a"))
         down.toggle(item("b"))
-        XCTAssertEqual(down.takenOff, [])
-        down.toggle(item("a"))  // its button
-        down.remove("b")  // a heart given
-        XCTAssertEqual(down.takenOff, ["a", "b"])
+        XCTAssertEqual(down.takenOffAt, [:])
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        down.toggle(item("a"), now: now)  // its button
+        down.remove("b", now: now)  // a heart given
+        XCTAssertEqual(down.takenOffAt, ["a": now, "b": now])  // with when, to travel (2026-12-20)
         down.remove("z")  // one that never had one isn't "taken off"
-        XCTAssertEqual(down.takenOff, ["a", "b"])
+        XCTAssertEqual(Set(down.takenOffAt.keys), ["a", "b"])
         down.toggle(item("a"))  // given again here: no longer taken off
-        XCTAssertEqual(down.takenOff, ["b"])
+        XCTAssertEqual(Set(down.takenOffAt.keys), ["b"])
 
         let name = "thumbs-down-off-test-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         down.save(in: defaults)
         XCTAssertEqual(ThumbsDown.saved(in: defaults), down)
-        XCTAssertEqual(ThumbsDown.saved(in: defaults).takenOff, ["b"])
+        XCTAssertEqual(Set(ThumbsDown.saved(in: defaults).takenOffAt.keys), ["b"])
         // A profile's own record, in an export's records and put away with the profile.
-        XCTAssertTrue(SettingsCarrier.records.contains(ThumbsDown.takenOffKey))
-        XCTAssertTrue(ProfileSettings.belongsToProfile(ThumbsDown.takenOffKey))
+        for key in [ThumbsDown.takenOffKey, ThumbsDown.addedKey, ThumbsDown.takenOffAtKey] {
+            XCTAssertTrue(SettingsCarrier.records.contains(key))
+            XCTAssertTrue(ProfileSettings.belongsToProfile(key))
+        }
     }
 
     func testThumbsDownsAreSentWithTheWatching() throws {
@@ -276,12 +279,12 @@ final class ThumbsDownTests: XCTestCase {
         let sent = WatchSync.State(thumbsDown: ["a", "b", "c", "d", "e"].map { WatchSync.Title(item($0)) })
         var down = ThumbsDown([item("x"), item("a")])
         down.toggle(item("b"))  // given here...
-        down.toggle(item("b"))  // ...and taken off here: a sync doesn't put it back
+        down.toggle(item("b"))  // ...and taken off here, later than any sent with no time: not put back
         let hearts = MediaFavourites([item("c")])  // hearted here: the heart stays
         XCTAssertTrue(WatchSync.mergeThumbsDown(sent, into: &down, hearted: hearts))
         // The new ones after the ones here, in the order sent; nothing here taken off.
         XCTAssertEqual(down.items.map(\.id), ["x", "a", "d", "e"])
-        XCTAssertEqual(down.takenOff, ["b"])
+        XCTAssertEqual(Set(down.takenOffAt.keys), ["b"])
         // The same again changes nothing.
         XCTAssertFalse(WatchSync.mergeThumbsDown(sent, into: &down, hearted: hearts))
         // A device that has taken one off sends none for it: it stays here (nothing is removed).

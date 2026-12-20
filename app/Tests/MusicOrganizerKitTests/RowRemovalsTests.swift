@@ -116,15 +116,23 @@ final class RowRemovalsTests: XCTestCase {
         }
         let finished = Finished()
         var progress = SeriesProgress()
-        // Read with seven out (the seventh a week before the eighth), then the eighth.
-        progress.learned("tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38]), finished: finished, now: at(-37 * 24))
-        progress.learned("tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38, -31]), finished: finished, now: at(0))
+        // On the Watchlist since before the eighth, not begun (2026-12-20: only a series on it has
+        // new episodes). Read with seven out (the seventh a week before the eighth), then the eighth.
+        let since = at(-37 * 24)
+        progress.learned(
+            "tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38]), finished: finished, now: since,
+            listed: true, since: since)
+        progress.learned(
+            "tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38, -31]), finished: finished, now: at(0),
+            listed: true, since: since)
         XCTAssertEqual(progress.newEpisodes("tt9", finished: finished), ["tt9:1:8"])
         var removals = RowRemovals()
         removals.remove("tt9", from: .newEpisodes, now: at(10))
         XCTAssertTrue(removals.hidesNewEpisodes(of: "tt9", newestOut: progress.newSince("tt9")))
         // Read again a week later with a ninth: back, with both.
-        progress.learned("tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38, -31, 6]), finished: finished, now: at(7 * 24))
+        progress.learned(
+            "tt9", episodes: try episodes([-45, -44, -43, -42, -41, -40, -38, -31, 6]), finished: finished,
+            now: at(7 * 24), listed: true, since: since)
         XCTAssertEqual(progress.newEpisodes("tt9", finished: finished), ["tt9:1:8", "tt9:1:9"])
         XCTAssertFalse(removals.hidesNewEpisodes(of: "tt9", newestOut: progress.newSince("tt9")))
     }

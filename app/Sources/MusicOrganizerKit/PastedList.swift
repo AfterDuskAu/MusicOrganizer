@@ -520,14 +520,20 @@ public struct MarkedTitles: Equatable, Sendable {
 
 extension Watchlist {
     /// Titles put on the list by the owner's word (a pasted list, 2026-11-13): those not on it
-    /// go first, in the order given; one on it already stays where it is. Nothing is taken off.
+    /// go first, in the order given, each put on `now` (2026-12-20: so they win over an earlier
+    /// take-off on the paired devices); one on it already stays where it is. Nothing is taken off.
     /// Each is no longer "taken off here", as when it's added from its page. Returns how many
     /// were added.
     @discardableResult
-    public mutating func put(_ these: [MediaItem]) -> Int {
+    public mutating func put(_ these: [MediaItem], now: Date = Date()) -> Int {
         var seen = Set(items.map(\.id))
         let fresh = these.filter { seen.insert($0.id).inserted }
-        self = Watchlist(fresh + items, takenOff: takenOff.subtracting(these.map(\.id)))
+        let named = Set(these.map(\.id))
+        var when = added
+        for item in fresh { when[item.id] = now }
+        self = Watchlist(
+            fresh + items, takenOff: takenOff.subtracting(named), added: when,
+            takenOffAt: takenOffAt.filter { !named.contains($0.key) }, firstSeen: firstSeen)
         return fresh.count
     }
 }

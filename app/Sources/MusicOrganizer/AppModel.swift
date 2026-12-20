@@ -535,8 +535,37 @@ final class AppModel {
         watchlist.toggle(item)
         keepWatchlist()
         // Its new episodes go by whether it's on the Watchlist (2026-11-10): worked out again
-        // from its episodes, when they've been read.
-        if let episodes = seriesEpisodes[item.id] { learn(item, episodes: episodes) }
+        // from its episodes, when they've been read; taken off, they go at once even when they
+        // haven't (2026-12-20: else Continue Watching, which leaves out a series with new
+        // episodes, would leave it out of both rows).
+        if let episodes = seriesEpisodes[item.id] {
+            learn(item, episodes: episodes)
+        } else if item.type == "series", watchlist.contains(item) {
+            // Put (back) on with its episodes not read since the app opened: read now, as Mark as
+            // Watched does, so a series being watched through has its "+N" at once rather than at
+            // its next reading, up to six hours on.
+            Task {
+                guard let found = try? await ask(
+                    "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
+                    watchlist.contains(item)
+                else { return }
+                learn(item, episodes: found.videos)
+            }
+        }
+        followWatchlist()
+    }
+
+    /// As a profile's records are read (2026-12-20): what's on the Watchlist with no time it was
+    /// put on is first seen now (a series not begun counts its new episodes from then:
+    /// `Watchlist.since`), and only a series on it has new episodes (`SeriesProgress.onlyFollowing`;
+    /// the owner: "new epiodes if followed in general, watched or unwatched").
+    private func followWatchlist() {
+        if watchlist.seeFirst() { keepWatchlist() }
+        var progress = seriesProgress
+        if progress.onlyFollowing(watchlist) {
+            seriesProgress = progress
+            keepProgress()
+        }
     }
 
     // MARK: what's been watched to its end (the owner, 2026-10-15)
@@ -767,6 +796,7 @@ final class AppModel {
     /// import) give its latest. Returns how many went on the Watchlist.
     func takeStremio(_ plan: StremioLibrary.Plan, details: [String: MediaDetails]) -> Int {
         let added = watchlist.add(plan.watchlist)
+        watchlist.seeFirst()  // an import's titles say no time: followed from now (2026-12-20)
         keepWatchlist()
         for (id, when) in plan.finished where !finished.contains(id) { finished.mark(id, watched: true, now: when) }
         keepFinished()
@@ -775,7 +805,8 @@ final class AppModel {
         for (id, found) in details where found.type == "series" && !found.videos.isEmpty {
             seriesEpisodes[id] = found.videos
             seriesProgress.learned(
-                id, episodes: found.videos, finished: finished, listed: watchlist.items.contains { $0.id == id })
+                id, episodes: found.videos, finished: finished, listed: watchlist.contains(id: id),
+                since: watchlist.since(id))
         }
         keepProgress()
         seriesRead += 1
@@ -800,7 +831,9 @@ final class AppModel {
                 episodes[series.id] = videos
                 // On the Watchlist: every unwatched episode after the last one watched is new
                 // (the owner, 2026-11-10, for every app).
-                progress.learned(series.id, episodes: videos, finished: finished, listed: watchlist.contains(series))
+                progress.learned(
+                    series.id, episodes: videos, finished: finished, listed: watchlist.contains(series),
+                    since: watchlist.since(series.id))
             }
             (seriesEpisodes, seriesProgress) = (episodes, progress)
             keepProgress()
@@ -826,11 +859,26 @@ final class AppModel {
         let asked = wanted.map {
             (id: $0.series.id, episodes: $0.episodes, listed: listed.contains($0.series))
         }
-        let learned = await Task.detached(priority: .userInitiated) {
-            progress.learning(asked, finished: done)
+        // Since when each listed series is followed, for one not begun (2026-12-20).
+        var since: [String: Date] = [:]
+        for one in wanted { since[one.series.id] = listed.since(one.series.id) }
+        let following = since
+        var learned = await Task.detached(priority: .userInitiated) {
+            progress.learning(asked, finished: done, since: following)
         }.value
         Bench.time("learn") {
-            // Put back here, where nothing else can have changed meanwhile, in one go.
+            // What changed here while they were worked out (2026-12-21, found by a review): a
+            // series put on or taken off the Watchlist is worked out again as it is now, and none
+            // off it keeps new episodes (else Continue Watching, which leaves out a series with
+            // new episodes, would leave it out of both rows); what's been watched is noticed.
+            if finished != done { learned.notice(finished) }
+            for one in asked where one.listed != watchlist.contains(id: one.id) {
+                learned.learned(
+                    one.id, episodes: one.episodes, finished: finished, listed: !one.listed,
+                    since: watchlist.since(one.id))
+            }
+            _ = learned.onlyFollowing(watchlist)
+            // Put back here in one go.
             var episodes = seriesEpisodes
             for one in wanted { episodes[one.series.id] = one.episodes }
             seriesEpisodes = episodes
@@ -923,7 +971,9 @@ final class AppModel {
                     SeriesProgress.everyOut(in: videos), watched: true, of: series.id, in: &done)
                 episodes[series.id] = videos
                 // On the Watchlist: every unwatched episode after the last one watched is new.
-                progress.learned(series.id, episodes: videos, finished: done, listed: watchlist.contains(series))
+                progress.learned(
+                    series.id, episodes: videos, finished: done, listed: watchlist.contains(series),
+                    since: watchlist.since(series.id))
             }
             (finished, seriesProgress, seriesEpisodes) = (done, progress, episodes)
             keepFinished()
@@ -1011,7 +1061,13 @@ final class AppModel {
     @ObservationIgnored private var watchingLook: [Int]?
 
     private var recordsLook: [Int] {
-        [watchlist.items.count, watchlist.takenOff.count, finished.days.count, finished.unmarked.count,
+        // The take-offs that travel, and when the newest of each was (2026-12-20): one more, or
+        // one taken off again later.
+        func newest(_ times: [String: Date]) -> Int { Int(times.values.max()?.timeIntervalSince1970 ?? 0) }
+        return [watchlist.items.count, watchlist.takenOff.count, finished.days.count, finished.unmarked.count,
+         watchlist.takenOffAt.count, newest(watchlist.takenOffAt), finished.unmarkedAt.count,
+         newest(finished.unmarkedAt), thumbsDown.takenOffAt.count, newest(thumbsDown.takenOffAt),
+         newest(watchlist.added), newest(thumbsDown.added),
          history.entries.count, Int(history.entries.lazy.map(\.at.timeIntervalSince1970).max() ?? 0),
          history.entries.first?.id.hashValue ?? 0,
          // Which titles have a thumbs down (2026-11-17): a few hundred ids at most.
@@ -1114,10 +1170,9 @@ final class AppModel {
             if one.profile == profiles.currentId {
                 // Added up off the main thread (2026-11-14: about 30 ms of work with the
                 // owner's records, and a paired video app's sync brings one whenever another
-                // device changes anything), then put in place here, where nothing else can
-                // have changed meanwhile (one thing at a time on the main thread).
+                // device changes anything), then put in place here.
                 let (was, wasDone, wasPlaces) = (watchlist, finished, history)
-                let merged = await Task.detached(priority: .utility) {
+                var merged = await Task.detached(priority: .utility) {
                     () -> (Watchlist, Finished, WatchHistory)? in
                     var (list, done, places) = (was, wasDone, wasPlaces)
                     guard WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
@@ -1126,7 +1181,22 @@ final class AppModel {
                 }.value
                 // The profile may have been switched while it was being added up.
                 if one.profile == profiles.currentId {
-                    if let (list, done, places) = merged {
+                    // Something changed here while it was added up (a title taken off, a film
+                    // marked: the main thread isn't held while it's away): added up again, here,
+                    // with what's here now, or that click would be lost under it, and a take-off
+                    // never sent (2026-12-21, found by a review).
+                    if watchlist != was || finished != wasDone || history != wasPlaces {
+                        var (list, done, places) = (watchlist, finished, history)
+                        merged = WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
+                            ? (list, done, places) : nil
+                    }
+                    if var (list, done, places) = merged {
+                        // Put on there with no time: first seen here now (2026-12-20, `Watchlist.since`).
+                        list.seeFirst()
+                        // On or off the Watchlist now (taking off travels, 2026-12-20): its new
+                        // episodes are worked out again from its episodes, as when it's put on or
+                        // taken off here.
+                        let moved = Set(watchlist.items.map(\.id)).symmetricDifference(list.items.map(\.id))
                         (watchlist, finished, history) = (list, done, places)
                         keepWatchlist()
                         keepFinished()
@@ -1134,6 +1204,15 @@ final class AppModel {
                         seriesProgress.notice(finished)
                         keepProgress()
                         seriesRead += 1
+                        let relearn = moved.compactMap { id in
+                            seriesEpisodes[id].flatMap { episodes in knownItem(id).map { (series: $0, episodes: episodes) } }
+                        }
+                        if !relearn.isEmpty { learn(relearn) }
+                        var progress = seriesProgress
+                        if progress.onlyFollowing(watchlist) {
+                            seriesProgress = progress
+                            keepProgress()
+                        }
                     }
                     // The thumbs downs it sent (2026-11-17), added here and now (a few hundred
                     // titles at most), so a heart or a thumbs down given meanwhile counts: never
@@ -1162,7 +1241,9 @@ final class AppModel {
                     one.watching, into: &records.thumbsDown, hearted: records.favourites)
                 let removals = WatchSync.mergeHidden(one.watching, into: &records.removals)
                 if watching || downs || removals {
+                    records.watchlist.seeFirst()
                     records.progress.notice(records.finished)
+                    records.progress.onlyFollowing(records.watchlist)
                     putAway(records, of: one.profile)
                 }
             }
@@ -1191,18 +1272,24 @@ final class AppModel {
         }
         let history = WatchHistory(read(WatchHistory.key, as: [WatchHistory.Entry].self) ?? [])
         let unmarked = Set(stash[Finished.unmarkedKey] as? [String] ?? [])
+        // The times of the take-offs and of what was put on (2026-12-20).
+        func times(_ key: String) -> [String: Date] { read(key, as: [String: Date].self) ?? [:] }
+        let unmarkedAt = times(Finished.unmarkedAtKey)
         return PutAwayWatching(
             watchlist: Watchlist(
                 read(Watchlist.key, as: [MediaItem].self) ?? [],
-                takenOff: Set(stash[Watchlist.takenOffKey] as? [String] ?? [])),
+                takenOff: Set(stash[Watchlist.takenOffKey] as? [String] ?? []), added: times(Watchlist.addedKey),
+                takenOffAt: times(Watchlist.takenOffAtKey), firstSeen: times(Watchlist.firstSeenKey)),
             // Never opened since what's finished was kept: what its history says, as when it opens.
-            finished: read(Finished.key, as: [String: Date].self).map { Finished($0, unmarked: unmarked) }
-                ?? Finished.seeded(from: history),
+            finished: read(Finished.key, as: [String: Date].self).map {
+                Finished($0, unmarked: unmarked, unmarkedAt: unmarkedAt)
+            } ?? Finished.seeded(from: history),
             history: history,
             progress: SeriesProgress(read(SeriesProgress.key, as: [String: SeriesProgress.Known].self) ?? [:]),
             thumbsDown: ThumbsDown(
                 read(ThumbsDown.key, as: [MediaItem].self) ?? [],
-                takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? [])),
+                takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? []), added: times(ThumbsDown.addedKey),
+                takenOffAt: times(ThumbsDown.takenOffAtKey)),
             favourites: MediaFavourites(read(MediaFavourites.key, as: [MediaItem].self) ?? []),
             removals: RowRemovals(read(RowRemovals.key, as: [RowRemovals.Removal].self) ?? []))
     }
@@ -1212,12 +1299,18 @@ final class AppModel {
         let encoder = JSONEncoder()
         stash[Watchlist.key] = try? encoder.encode(records.watchlist.items)
         stash[Watchlist.takenOffKey] = records.watchlist.takenOff.sorted()
+        stash[Watchlist.addedKey] = try? encoder.encode(records.watchlist.added)
+        stash[Watchlist.takenOffAtKey] = try? encoder.encode(records.watchlist.takenOffAt)
+        stash[Watchlist.firstSeenKey] = try? encoder.encode(records.watchlist.firstSeen)
         stash[Finished.key] = try? encoder.encode(records.finished.days)
         stash[Finished.unmarkedKey] = records.finished.unmarked.sorted()
+        stash[Finished.unmarkedAtKey] = try? encoder.encode(records.finished.unmarkedAt)
         stash[WatchHistory.key] = try? encoder.encode(records.history.entries)
         stash[SeriesProgress.key] = try? encoder.encode(records.progress.series)
         stash[ThumbsDown.key] = try? encoder.encode(records.thumbsDown.items)
         stash[ThumbsDown.takenOffKey] = records.thumbsDown.takenOff.sorted()
+        stash[ThumbsDown.addedKey] = try? encoder.encode(records.thumbsDown.added)
+        stash[ThumbsDown.takenOffAtKey] = try? encoder.encode(records.thumbsDown.takenOffAt)
         stash[RowRemovals.key] = try? encoder.encode(records.removals.all)
         UserDefaults.standard.set(stash, forKey: Self.settingsKey(id))
     }
@@ -1496,7 +1589,9 @@ final class AppModel {
     /// another episode of it comes out (2026-12-12).
     var newEpisodeSeries: [MediaItem] {
         worked("newEpisodes") {
-            seriesProgress.withFreshEpisodes(finished: finished, quiet: thumbsDown.ids)
+            // Only a series on the Watchlist (2026-12-20, the owner: "new epiodes if followed in
+            // general, watched or unwatched").
+            seriesProgress.withFreshEpisodes(finished: finished, quiet: thumbsDown.ids, on: watchlist)
                 // Taken out of the row, until another episode comes out (2026-12-12).
                 .filter { !rowRemovals.hidesNewEpisodes(of: $0, newestOut: seriesProgress.newSince($0)) }
                 .compactMap(knownItem)
@@ -1504,9 +1599,9 @@ final class AppModel {
     }
 
     /// How many episodes of a series are out that the owner hasn't watched: its "+N". None for a
-    /// series with a thumbs down (2026-11-17).
+    /// series with a thumbs down (2026-11-17), nor one off the Watchlist (2026-12-20).
     func newEpisodeCount(_ id: String) -> Int {
-        seriesProgress.newEpisodes(id, finished: finished, quiet: thumbsDown.contains(id)).count
+        seriesProgress.newEpisodes(id, finished: finished, quiet: thumbsDown.contains(id), on: watchlist).count
     }
 
     /// The calendar's series: the owner's (`ownSeries`), without any with a thumbs down
@@ -1857,6 +1952,7 @@ final class AppModel {
         guard !appStarted else { return }
         appStarted = true
         Bench.mark("the app's own start")
+        followWatchlist()
         recountWatched()
         installSpaceBar()
         NotificationCenter.default.addObserver(
@@ -4096,6 +4192,7 @@ final class AppModel {
         // a Stremio import into D showed in C), and anything C saved would have written
         // D's records over C's own.
         readRecords()
+        followWatchlist()
         (seriesEpisodes, calendarUploads, uploadsRead) = ([:], [], nil)
         seriesRead += 1
         changedRecords()  // the next profile's: nothing worked out from the last one's holds
@@ -4401,6 +4498,9 @@ final class AppModel {
         saver.flush()
         SettingsCarrier.unpack(app)
         readRecords()
+        // An export from before 2026-12-20 brings new episodes by the old rule, and Watchlist
+        // titles with no time (2026-12-21, found by a review).
+        followWatchlist()
         changedRecords()
     }
 

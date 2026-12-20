@@ -229,7 +229,8 @@ final class WatchedTests: XCTestCase {
         XCTAssertNil(places.place(of: "m1"))  // opened again, it starts again
     }
 
-    // MARK: new episodes, "+1, +2" (2026-10-18, as the video app on a tablet counts them)
+    // MARK: new episodes, "+1, +2" (2026-10-18, as the video app on a tablet counts them; only on
+    // the Watchlist since 2026-12-20)
 
     func testNewEpisodesAreCountedFromWhenTheOwnerLastHadNoneNew() throws {
         let all = try episodes([
@@ -239,10 +240,10 @@ final class WatchedTests: XCTestCase {
         var progress = SeriesProgress()
         done.mark("s:1:1", watched: true)
         done.mark("s:1:2", watched: true)
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-09"))
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-09"), listed: true)
         XCTAssertEqual(progress.newEpisodes("s", finished: done), [])
         // Two come out (and a special, which isn't counted): +2, the newest's day kept.
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-23"))
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-23"), listed: true)
         XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:3", "s:1:4"])
         XCTAssertEqual(progress.series["s"]?.freshAt, ISO8601DateFormatter().date(from: "2026-10-22T01:00:00Z"))
         done.mark("s:1:3", watched: true)
@@ -255,51 +256,45 @@ final class WatchedTests: XCTestCase {
         XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:4"])
         done.mark("s:1:4", watched: true)
         // Read with none of them left to watch: from then, all of them have been seen.
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-24"))
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-24"), listed: true)
         done.mark("s:1:4", watched: false)
         XCTAssertEqual(progress.newEpisodes("s", finished: done), [])
     }
 
-    func testPartWayThroughOnlyWhatCameOutSinceIsNew() throws {
+    func testPartWayThroughOnTheWatchlistEveryEpisodeAfterTheLastWatchedIsNew() throws {
         let all = try episodes([(1, 1, "2026-10-01"), (1, 2, "2026-10-08"), (1, 3, "2026-10-15")])
         var done = Finished()
         done.mark("s:1:1", watched: true)
         var progress = SeriesProgress()
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-09"))
-        // Episode 2 was out already: not new. Episode 3 is.
+        // Off the Watchlist: none (2026-12-20; until then what came out since was).
         progress.learned("s", episodes: all, finished: done, now: day("2026-10-16"))
-        XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:3"])
+        XCTAssertEqual(progress.newEpisodes("s", finished: done), [])
+        // On it: every episode after the last one watched, whenever it came out.
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-16"), listed: true)
+        XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:2", "s:1:3"])
         XCTAssertFalse(progress.isWatched("s", finished: done))
         // The Watchlist's NEW EPISODE keeps its own rule (the owner, 2026-10-18: "Watchlist
         // stays how it is"): only for someone who had caught up.
         XCTAssertFalse(progress.hasNewEpisode("s", finished: done))
     }
 
-    func testFirstReadWhatCameOutSinceItWasLastWatchedIsNew() throws {
-        // An account filled by a sync: episode 1 watched on 2 October, the series read for the
-        // first time on the 20th. What came out since the 2nd is new; what was out then isn't.
+    func testOffTheWatchlistAWatchedSeriesHasNoNewEpisodes() throws {
+        // Episode 1 watched on 2 October, read on the 20th, not on the Watchlist: until 2026-12-20
+        // what came out since the 2nd was new (watched in the last 60 days), which is how a series
+        // the owner had only sampled came into New Episodes. Now nothing is.
         let all = try episodes([(1, 1, "2026-10-01"), (1, 2, "2026-10-08"), (1, 3, "2026-10-15")])
         var done = Finished()
         done.mark("s:1:1", watched: true, now: day("2026-10-02"))
         var progress = SeriesProgress()
         progress.learned("s", episodes: all, finished: done, now: day("2026-10-20"))
-        XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:2", "s:1:3"])
-        // Never watched: nothing out when first read is new.
-        var other = SeriesProgress()
-        other.learned("s", episodes: all, finished: Finished(), now: day("2026-10-20"))
-        XCTAssertEqual(other.newEpisodes("s", finished: Finished()), [])
-        // Watched after the last came out: caught up, nothing new.
+        XCTAssertEqual(progress.newEpisodes("s", finished: done), [])
+        XCTAssertEqual(progress.withFreshEpisodes(finished: done), [])
+        // On the Watchlist and caught up: nothing new either.
         var late = Finished()
         late.mark("s:1:3", watched: true, now: day("2026-10-16"))
         var caught = SeriesProgress()
-        caught.learned("s", episodes: all, finished: late, now: day("2026-10-20"))
+        caught.learned("s", episodes: all, finished: late, now: day("2026-10-20"), listed: true)
         XCTAssertEqual(caught.newEpisodes("s", finished: late), [])
-        // Watched more than 60 days before it's first read (the owner's choice): not followed, nothing new.
-        var long = Finished()
-        long.mark("s:1:1", watched: true, now: day("2026-08-01"))
-        var left = SeriesProgress()
-        left.learned("s", episodes: all, finished: long, now: day("2026-10-20"))
-        XCTAssertEqual(left.newEpisodes("s", finished: long), [])
     }
 
     func testReadBeforeItsWatchingCameWhatCameOutSinceIsNew() throws {
@@ -307,10 +302,11 @@ final class WatchedTests: XCTestCase {
         // episode 1, watched on the 2nd: read again, what came out since the 2nd is new.
         let all = try episodes([(1, 1, "2026-10-01"), (1, 2, "2026-10-08"), (1, 3, "2026-10-15")])
         var progress = SeriesProgress()
-        progress.learned("s", episodes: all, finished: Finished(), now: day("2026-10-20"))
+        progress.learned("s", episodes: all, finished: Finished(), now: day("2026-10-20"), listed: true)
+        XCTAssertEqual(progress.newEpisodes("s", finished: Finished()), [])
         var done = Finished()
         done.mark("s:1:1", watched: true, now: day("2026-10-02"))
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-21"))
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-21"), listed: true)
         XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:2", "s:1:3"])
     }
 
@@ -354,9 +350,11 @@ final class WatchedTests: XCTestCase {
     func testASeriesWithNothingOutYetHasItsFirstEpisodeAsNew() throws {
         let all = try episodes([(1, 1, "2026-10-20"), (1, 2, "2026-10-20")])
         var progress = SeriesProgress()
-        progress.learned("s", episodes: all, finished: Finished(), now: day("2026-10-16"))
+        // On the Watchlist since the 16th, not begun: what comes out after it was put on is new.
+        let since = day("2026-10-16")
+        progress.learned("s", episodes: all, finished: Finished(), now: since, listed: true, since: since)
         XCTAssertNil(progress.latest(of: "s"))
-        progress.learned("s", episodes: all, finished: Finished(), now: day("2026-10-21"))
+        progress.learned("s", episodes: all, finished: Finished(), now: day("2026-10-21"), listed: true, since: since)
         XCTAssertEqual(progress.newEpisodes("s", finished: Finished()).count, 2)
     }
 
@@ -370,7 +368,7 @@ final class WatchedTests: XCTestCase {
         var progress = SeriesProgress(try JSONDecoder().decode([String: SeriesProgress.Known].self, from: saved))
         // Read once more straight away, whenever it was read last, to count them.
         XCTAssertTrue(progress.isDue("s", every: 86_400 * 365 * 100, now: day("2026-10-16")))
-        progress.learned("s", episodes: all, finished: done, now: day("2026-10-16"))
+        progress.learned("s", episodes: all, finished: done, now: day("2026-10-16"), listed: true)
         XCTAssertFalse(progress.isDue("s", every: 3600, now: day("2026-10-16")))
         XCTAssertEqual(progress.newEpisodes("s", finished: done), ["s:1:3"])
         XCTAssertTrue(progress.hasNewEpisode("s", finished: done))  // the Watchlist's too
@@ -381,10 +379,14 @@ final class WatchedTests: XCTestCase {
         let late = try episodes([(1, 1, "2026-10-01"), (1, 2, "2026-10-12")])
         let one = try episodes([(1, 1, "2026-10-01")])
         var progress = SeriesProgress()
-        for id in ["a", "b", "c"] { progress.learned(id, episodes: one, finished: Finished(), now: day("2026-10-02")) }
-        progress.learned("a", episodes: early, finished: Finished(), now: day("2026-10-13"))
-        progress.learned("b", episodes: late, finished: Finished(), now: day("2026-10-13"))
-        progress.learned("c", episodes: one, finished: Finished(), now: day("2026-10-13"))
+        // On the Watchlist since the 2nd, none of them begun.
+        let since = day("2026-10-02")
+        for id in ["a", "b", "c"] {
+            progress.learned(id, episodes: one, finished: Finished(), now: since, listed: true, since: since)
+        }
+        progress.learned("a", episodes: early, finished: Finished(), now: day("2026-10-13"), listed: true, since: since)
+        progress.learned("b", episodes: late, finished: Finished(), now: day("2026-10-13"), listed: true, since: since)
+        progress.learned("c", episodes: one, finished: Finished(), now: day("2026-10-13"), listed: true, since: since)
         XCTAssertEqual(progress.withFreshEpisodes(finished: Finished()), ["b", "a"])
     }
 

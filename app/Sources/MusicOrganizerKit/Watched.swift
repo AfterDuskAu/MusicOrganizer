@@ -3,8 +3,10 @@ import Foundation
 /// What's been watched to its end (the owner, 2026-10-15: "movie from start to 90%. this
 /// 10% accounts for credits"): a movie played to nine tenths of it, and each episode of a
 /// series the same way. Kept by the app on this Mac by the film's or the episode's id,
-/// with when it was finished; nothing of it is in the library or sent anywhere. Watching
-/// it again doesn't take it off: the owner does that from an episode's or a card's menu.
+/// with when it was finished; nothing of it is in the library, and it goes to the paired video
+/// apps with the profile's watching (`WatchSync`). Watching it again doesn't take it off: the
+/// owner does that from an episode's or a card's menu, and since 2026-12-20 that travels too
+/// (`unmarkedAt`).
 public struct Finished: Equatable, Sendable {
     /// How much of a film or an episode is all of it: the rest is its credits.
     public static let mark = 0.9
@@ -19,13 +21,21 @@ public struct Finished: Equatable, Sendable {
     public static let most = 75_000
 
     public private(set) var days: [String: Date]
-    /// Films and episodes the owner marked Not Watched here, by id: a sync never marks one
-    /// watched again (2026-10-16), until it's watched or marked watched here.
+    /// Films and episodes the owner marked Not Watched here **before take-offs travelled**, by
+    /// id, with no time: a sync never marks one watched again (2026-10-16), until it's watched or
+    /// marked watched here. Never sent: stamped with a time now, one could take a film off another
+    /// device where it was watched again since (2026-12-20).
     public private(set) var unmarked: Set<String>
+    /// Films and episodes marked Not Watched since 2026-12-20 (the owner: "Yes, all three"), by
+    /// id, with when: sent with the watching as `takenOff` lines ("watched"), so they're
+    /// unmarked on every device. **The newer word wins** (`take(watched:at:)`,
+    /// `take(unmarked:at:)`). The newest `TakenOff.most` are kept.
+    public private(set) var unmarkedAt: [String: Date]
 
-    public init(_ days: [String: Date] = [:], unmarked: Set<String> = []) {
+    public init(_ days: [String: Date] = [:], unmarked: Set<String> = [], unmarkedAt: [String: Date] = [:]) {
         self.days = days
         self.unmarked = unmarked
+        self.unmarkedAt = unmarkedAt
     }
 
     public func contains(_ id: String) -> Bool { days[id] != nil }
@@ -41,16 +51,57 @@ public struct Finished: Equatable, Sendable {
     }
 
     /// The owner's own word, from a menu: watched, or not. `trimming` false leaves the oldest
-    /// to be forgotten afterwards, for a whole series marked at once (`trim`).
+    /// to be forgotten afterwards, for a whole series marked at once (`trim`, `trimUnmarked`).
+    /// Marked Not Watched, it's remembered with its time (`unmarkedAt`), which goes to the other
+    /// devices; marked or played watched again, that's forgotten, and the newer time wins there.
     public mutating func mark(_ id: String, watched: Bool, now: Date = Date(), trimming: Bool = true) {
         guard watched else {
             days[id] = nil
-            unmarked.insert(id)
+            unmarked.remove(id)
+            unmarkedAt[id] = now
+            if trimming { trimUnmarked() }
             return
         }
         unmarked.remove(id)
+        unmarkedAt[id] = nil
         if days[id] == nil { days[id] = now }
         if trimming { trim() }
+    }
+
+    /// Watched on another device at `at` (a sync): marked here at that time, unless it was marked
+    /// Not Watched here before take-offs travelled (no time), or later than `at` (2026-12-20: the
+    /// newer word wins; a tie goes to the watching). **Watched here already, the later of the two
+    /// times is kept** (the spec's "of two times for one title, the later"): so a take-off sent
+    /// between a film's two watchings, met here after the second, doesn't unmark it. Returns
+    /// whether anything changed.
+    @discardableResult
+    public mutating func take(watched id: String, at: Date) -> Bool {
+        if let day = days[id] {
+            guard TakenOff.second(at) > TakenOff.second(day) else { return false }
+            days[id] = at
+            return true
+        }
+        guard !unmarked.contains(id) else { return false }
+        if let off = unmarkedAt[id], TakenOff.second(off) > TakenOff.second(at) { return false }
+        unmarkedAt[id] = nil
+        days[id] = at
+        return true
+    }
+
+    /// Marked Not Watched on another device at `at` (a sync): unmarked here if it was watched
+    /// here before that, and remembered with that time either way (the later of two), so it
+    /// carries on to the other devices. Watched here since (or at the same moment): it stays
+    /// watched. Returns whether anything changed.
+    @discardableResult
+    public mutating func take(unmarked id: String, at: Date) -> Bool {
+        if let day = days[id] {
+            guard TakenOff.second(at) > TakenOff.second(day) else { return false }
+            days[id] = nil
+        } else if let here = unmarkedAt[id], TakenOff.second(here) >= TakenOff.second(at) {
+            return false
+        }
+        unmarkedAt[id] = max(at, unmarkedAt[id] ?? at)
+        return true
     }
 
     /// Only `most` are kept: the ones finished longest ago are forgotten, in one go (2026-11-13).
@@ -60,6 +111,11 @@ public struct Finished: Equatable, Sendable {
         guard days.count > Self.most else { return }
         let oldest = days.sorted { $0.value < $1.value }.prefix(days.count - Self.most)
         for one in oldest { days[one.key] = nil }
+    }
+
+    /// Only the newest `TakenOff.most` marked Not Watched are kept, as the engine passes on.
+    public mutating func trimUnmarked() {
+        TakenOff.trim(&unmarkedAt)
     }
 
     /// From what was remembered before this was kept (2026-10-15): a movie, or the
@@ -78,18 +134,22 @@ public struct Finished: Equatable, Sendable {
 
     public static let key = "finishedFilms"
     public static let unmarkedKey = "finishedUnmarked"
+    public static let unmarkedAtKey = "finishedUnmarkedAt"
 
     /// What's kept, or nil when nothing ever was (then it's seeded from the history).
     public static func saved(in defaults: UserDefaults = .standard) -> Finished? {
         guard let data = defaults.data(forKey: key),
             let days = try? JSONDecoder().decode([String: Date].self, from: data)
         else { return nil }
-        return Finished(days, unmarked: Set(defaults.stringArray(forKey: unmarkedKey) ?? []))
+        return Finished(
+            days, unmarked: Set(defaults.stringArray(forKey: unmarkedKey) ?? []),
+            unmarkedAt: TakenOff.decoded(defaults, unmarkedAtKey))
     }
 
     public func save(in defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(days) { defaults.set(data, forKey: Self.key) }
         defaults.set(unmarked.sorted(), forKey: Self.unmarkedKey)
+        TakenOff.encode(unmarkedAt, in: defaults, Self.unmarkedAtKey)
     }
 }
 
@@ -147,9 +207,11 @@ public struct SeriesProgress: Equatable, Sendable {
 
     public func latest(of id: String) -> String? { series[id]?.latest }
 
-    /// A series' episodes have been read.
+    /// A series' episodes have been read. `listed`: it's on the Watchlist, followed since `since`
+    /// (`Watchlist.since`: when it was put on, else when this Mac first saw it there).
     public mutating func learned(
-        _ id: String, episodes: [MediaDetails.Video], finished: Finished, now: Date = Date(), listed: Bool = false
+        _ id: String, episodes: [MediaDetails.Video], finished: Finished, now: Date = Date(), listed: Bool = false,
+        since: Date? = nil
     ) {
         let out = Self.out(in: episodes, now: now)
         let latest = out.last?.id
@@ -179,15 +241,23 @@ public struct SeriesProgress: Equatable, Sendable {
         let seen = known.seen ?? ""
         let after = seen.isEmpty ? out[...] : out.firstIndex { $0.id == seen }.map { out[($0 + 1)...] } ?? []
         if after.allSatisfy({ finished.contains($0.id) }) { known.seen = latest ?? seen }
-        // On the Watchlist (`listed`; the owner, 2026-11-10, for every app: "New Episodes, should
-        // only follow watchlisted series ... Any unwatched episodes show up at +N", "it shouldnt
-        // matter based on dates"): every episode out after the last one watched, whenever it
-        // came out. One not begun has none. Off the Watchlist, what's above: what came out
-        // since it was seen ("It can keep the 60 day new episode for just generally watched
-        // series").
-        let shown: ArraySlice<MediaDetails.Video> = listed
-            ? out.lastIndex { finished.contains($0.id) }.map { out[($0 + 1)...] } ?? []
-            : after
+        // **Only on the Watchlist** (2026-12-20, the owner: "new epiodes if followed in general,
+        // watched or unwatched"; following is being on the Watchlist). Until then a series watched
+        // in the last 60 days had them off it too, which is how one the owner had sampled came into
+        // New Episodes. Begun (2026-11-10, for every app: "Any unwatched episodes show up at +N",
+        // "it shouldnt matter based on dates"): every episode out after the last one watched,
+        // whenever it came out. Not begun: the episodes that came out on a later day than it was
+        // followed from (`since`; UTC days, as the plugins' release times are); none without
+        // one. Off the Watchlist: none (the Watchlist page's NEW EPISODE has its own rule,
+        // `hasNewEpisode`).
+        let begun = out.lastIndex { finished.contains($0.id) }
+        let shown: ArraySlice<MediaDetails.Video> =
+            !listed ? []
+            : begun.map { out[($0 + 1)...] }
+                ?? since.map { since in
+                    let day = RowRemovals.dayAfter(since)
+                    return out.filter { video in video.releasedAt.map { $0 >= day } ?? false }[...]
+                } ?? []
         if shown.allSatisfy({ finished.contains($0.id) }) {
             (known.fresh, known.freshAt) = (nil, nil)
         } else {
@@ -219,20 +289,36 @@ public struct SeriesProgress: Equatable, Sendable {
     /// thread it was what made the Watchlist and Home stutter while they read them.
     public func learning(
         _ read: [(id: String, episodes: [MediaDetails.Video], listed: Bool)], finished: Finished,
-        now: Date = Date()
+        now: Date = Date(), since: [String: Date] = [:]
     ) -> SeriesProgress {
         var made = self
         for one in read {
-            made.learned(one.id, episodes: one.episodes, finished: finished, now: now, listed: one.listed)
+            made.learned(
+                one.id, episodes: one.episodes, finished: finished, now: now, listed: one.listed, since: since[one.id])
         }
         return made
+    }
+
+    /// New episodes only for a series on the Watchlist (2026-12-20): those off it have theirs
+    /// forgotten at once, rather than when they're next read (a list kept before, or a series
+    /// taken off by a sync whose episodes haven't been read since). Returns whether any was.
+    @discardableResult
+    public mutating func onlyFollowing(_ watchlist: Watchlist) -> Bool {
+        var changed = false
+        for (id, known) in series where known.fresh != nil && !watchlist.contains(id: id) {
+            series[id]?.fresh = nil
+            series[id]?.freshAt = nil
+            changed = true
+        }
+        return changed
     }
 
     /// Films or episodes marked watched, or not, by the owner, from a menu: one, every episode
     /// before one, or every episode of a series that's out (a series' card, 2026-11-11: "Add a
     /// new option as mark as watched, this would include every episode in it"). Episodes say
     /// their series, which may be caught up by them. Marked not watched, each is kept as the
-    /// owner's word (`Finished.unmarked`), so a paired device's sync doesn't mark it again.
+    /// owner's word with its time (`Finished.unmarkedAt`), one `takenOff` line an episode, which
+    /// unmarks it on the paired devices too (2026-12-20), and so a sync doesn't mark it again.
     public mutating func marked(
         _ ids: [String], watched: Bool, of series: String?, in done: inout Finished, now: Date = Date()
     ) {
@@ -241,6 +327,7 @@ public struct SeriesProgress: Equatable, Sendable {
             if watched, let series { finished(id, of: series) }
         }
         done.trim()
+        done.trimUnmarked()
     }
 
     /// Every episode of a series that's out, by season and number, specials left out: what a
@@ -305,6 +392,19 @@ public struct SeriesProgress: Equatable, Sendable {
             .sorted { (series[$0]?.freshAt ?? .distantPast, $1) > (series[$1]?.freshAt ?? .distantPast, $0) }
     }
 
+    /// The "+N" on a series' card (2026-12-20, the owner: "new epiodes if followed in general,
+    /// watched or unwatched"; following is being on the Watchlist): **only a series on the
+    /// Watchlist**, begun or not. `learned` gives none to a series off it; this holds for one
+    /// taken off since it was last read too.
+    public func newEpisodes(_ id: String, finished: Finished, quiet: Bool = false, on watchlist: Watchlist) -> [String] {
+        watchlist.contains(id: id) ? newEpisodes(id, finished: finished, quiet: quiet) : []
+    }
+
+    /// Home's New Episodes, the newest first: only series on the Watchlist (above).
+    public func withFreshEpisodes(finished: Finished, quiet: Set<String> = [], on watchlist: Watchlist) -> [String] {
+        withFreshEpisodes(finished: finished, quiet: quiet).filter { watchlist.contains(id: $0) }
+    }
+
     /// The owner had caught up, and an episode has come out since that they haven't
     /// watched: the Watchlist's NEW EPISODE (its own rule, kept as it was: 2026-10-18). Never
     /// for a series with a thumbs down (`quiet`, 2026-11-17).
@@ -338,12 +438,13 @@ public struct SeriesProgress: Equatable, Sendable {
     /// since is new (the owner's choice, 2026-11-10, as the video apps have it).
     public static let followingFor: TimeInterval = 60 * 86_400
 
-    /// The rule the progress was kept by: 3 since a series on the Watchlist has every episode
-    /// after the last one watched as new, and one off it what came out after its last watch in
-    /// 60 days (2026-11-10, as the video apps count it). One kept before has every series read
-    /// again at once, instead of in up to six hours. Kept per profile, as every setting is.
+    /// The rule the progress was kept by: 4 since only a series on the Watchlist has new
+    /// episodes, one not begun those out after it was followed from (2026-12-20); 3 had one off
+    /// it what came out after its last watch in 60 days (2026-11-10). One kept before has every
+    /// series read again at once, instead of in up to six hours. Kept per profile, as every
+    /// setting is.
     public static let ruleKey = "seriesProgressRule"
-    public static let ruleNow = 3
+    public static let ruleNow = 4
 
     public static func saved(in defaults: UserDefaults = .standard) -> SeriesProgress {
         guard let data = defaults.data(forKey: key),

@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "12 December 2026"
+    public static let dated = "21 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -89,7 +89,10 @@ public enum Legal {
                 + "on it (your Watchlist, what you've watched, where you got to, what you've "
                 + "given a thumbs down and what you've taken out of Continue Watching or New "
                 + "Episodes), which is added to your profile here, and is given the "
-                + "same of your profile's; and it can copy its downloaded films into your "
+                + "same of your profile's. What you take off your Watchlist, mark as Not "
+                + "Watched or take a thumbs down off, on one or here, is sent with it, with "
+                + "when, and is taken off on the others too, unless it was put back there "
+                + "later; and it can copy its downloaded films into your "
                 + "Movies folder. It tells this Mac which films are downloaded on it (their names, "
                 + "sizes and posters), so that you can ask for one here; all of it over your home "
                 + "network only. If you've given "

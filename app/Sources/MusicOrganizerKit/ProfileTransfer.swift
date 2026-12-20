@@ -146,6 +146,9 @@ public enum SettingsCarrier {
         WatchHistory.key, MediaFavourites.key, Watchlist.key, FilmPositions.key, ChannelPictures.key,
         Finished.key, SeriesProgress.key, Watchlist.takenOffKey, Finished.unmarkedKey,
         MarkedTitles.key, ThumbsDown.key, ThumbsDown.takenOffKey, RowRemovals.key,
+        // When each was put on and taken off, and first seen here (2026-12-20: taking off travels).
+        Watchlist.addedKey, Watchlist.takenOffAtKey, Watchlist.firstSeenKey, Finished.unmarkedAtKey,
+        ThumbsDown.addedKey, ThumbsDown.takenOffAtKey,
     ]
 
     public static var carried: Set<String> { Set(settings + records) }

@@ -1124,6 +1124,12 @@ struct MainView: View {
                         + "\(model.watchlistPage("movie", watched: true).count) movies, Finder's Watchlist "
                         + "\(model.listed("series").count) series, thumbs down taken off "
                         + "\(model.thumbsDown.takenOff.sorted())")
+                // The times kept for the sync's newer-wins rule (2026-12-20).
+                Bench.say(
+                    "BENCH records: Watchlist put on \(model.watchlist.added.count), first seen "
+                        + "\(model.watchlist.firstSeen.count), taken off \(model.watchlist.takenOffAt.keys.sorted()), "
+                        + "Not Watched \(model.finished.unmarkedAt.count), thumbs downs given "
+                        + "\(model.thumbsDown.added.count), taken off \(model.thumbsDown.takenOffAt.keys.sorted())")
             } else if step.name.hasPrefix("open=") {
                 // A title's page opened over the page showing, as a click on its card does: one of
                 // the profile's records by its id; or one named with its kind and name,
@@ -1167,6 +1173,26 @@ struct MainView: View {
                             + "on the calendar \(model.calendarSeries.contains { $0.id == id })")
                 } else {
                     Bench.say("BENCH \(step.name): no title with that id in this profile's records")
+                }
+            } else if step.name.hasPrefix("watchlist=") {
+                // A title put on the Watchlist or taken off, as its page's button does (2026-12-20:
+                // taking off travels); then where it stands, and the take-offs the profile's watching
+                // gives the paired devices.
+                let id = String(step.name.dropFirst("watchlist=".count))
+                if let title = model.knownItem(id) {
+                    model.toggleWatchlist(title)
+                    let given = WatchSync.state(
+                        watchlist: model.watchlist, finished: model.finished, history: model.history,
+                        thumbsDown: model.thumbsDown, removals: model.rowRemovals)
+                    Bench.say(
+                        "BENCH watchlist: \(title.name) (\(id)): on it \(model.watchlist.contains(title)), "
+                            + "given at \(given.watchlist.first { $0.id == id }?.at ?? "none"), "
+                            + "+\(model.newEpisodeCount(id)), in New Episodes "
+                            + "\(model.newEpisodeSeries.contains { $0.id == id }), continue series "
+                            + "\(model.continuingSeries.contains { $0.id == id }), takenOff given "
+                            + "\((given.takenOff ?? []).map { "\($0.list) \($0.id) \($0.at)" })")
+                } else {
+                    Bench.say("BENCH watchlist: no \(id)")
                 }
             } else if step.name.hasPrefix("seed=") {
                 // Records the size of the owner's, made up and put in the profile in use

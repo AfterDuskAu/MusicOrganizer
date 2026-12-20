@@ -480,8 +480,9 @@ public struct MediaFavourites: Equatable, Sendable {
 /// new episodes"). Beside the heart on a film's or a series' page, and in a card's right-click
 /// menu. Kept by the app on this Mac, a profile's own, the newest first; nothing of it is in the
 /// library. **Given to a paired video app with the profile's watching, and taken from one**
-/// (2026-11-17, the owner's yes: `WatchSync`): what one sends is added, never taken away, and a
-/// thumbs down the owner took off here (`takenOff`) isn't put back by a sync.
+/// (2026-11-17, the owner's yes: `WatchSync`); **since 2026-12-20 taking one off travels too**
+/// (the owner, of the Watchlist, Mark as Not Watched and a thumbs down taken off: "Yes, all
+/// three"), the newer word winning both ways (`TakenOff`).
 ///
 /// What it does: the title is never recommended, and doesn't count towards the taste the
 /// Recommended rows are made from (`Recommending`); a series never says it has new episodes
@@ -493,54 +494,77 @@ public struct ThumbsDown: Equatable, Sendable {
     public private(set) var items: [MediaItem]
     /// The same, by id: asked for every series and every title a Recommended row shows.
     public private(set) var ids: Set<String>
-    /// Titles whose thumbs down the owner took off here (by its button, or by giving a heart), by
-    /// id: a sync with a video app never puts one back (the device keeps its own; nothing is
-    /// removed across a sync), until the owner gives it a thumbs down here again (2026-11-17).
+    /// Titles whose thumbs down the owner took off here **before take-offs travelled** (by its
+    /// button, or by giving a heart), by id, with no time: a sync never puts one back, until the
+    /// owner gives it a thumbs down here again (2026-11-17). Never sent (`TakenOff`).
     public private(set) var takenOff: Set<String>
+    /// When each was given its thumbs down, when known (since 2026-12-20, or from a device that
+    /// knew): sent as its title's `at`, and the only time a take-off is weighed against.
+    public private(set) var added: [String: Date]
+    /// When each thumbs down was taken off, since 2026-12-20: sent as `takenOff` lines
+    /// ("thumbsDown"), so it's taken off on every device. The newer word wins (`TakenOff`).
+    public private(set) var takenOffAt: [String: Date]
 
-    public init(_ items: [MediaItem] = [], takenOff: Set<String> = []) {
+    public init(
+        _ items: [MediaItem] = [], takenOff: Set<String> = [], added: [String: Date] = [:],
+        takenOffAt: [String: Date] = [:]
+    ) {
         var seen = Set<String>()
         self.items = items.filter { seen.insert($0.id).inserted }
         ids = seen
         self.takenOff = takenOff
+        self.added = added.filter { seen.contains($0.key) }
+        self.takenOffAt = takenOffAt
     }
 
     public func contains(_ id: String) -> Bool { ids.contains(id) }
     public func contains(_ item: MediaItem) -> Bool { ids.contains(item.id) }
 
-    /// Give it a thumbs down, at the front; or, if it has one, take it off.
-    public mutating func toggle(_ item: MediaItem) {
+    /// Give it a thumbs down, at the front, now; or, if it has one, take it off.
+    public mutating func toggle(_ item: MediaItem, now: Date = Date()) {
         if contains(item) {
-            remove(item.id)
+            remove(item.id, now: now)
         } else {
             items.insert(item, at: 0)
             ids.insert(item.id)
+            added[item.id] = now
             takenOff.remove(item.id)
+            takenOffAt[item.id] = nil
         }
     }
 
     /// Take its thumbs down off, if it has one (a heart given: they take each other off). It's
-    /// remembered as taken off, so a sync doesn't put it back.
-    public mutating func remove(_ id: String) {
+    /// remembered as taken off now, which goes to the other devices (2026-12-20).
+    public mutating func remove(_ id: String, now: Date = Date()) {
         guard ids.remove(id) != nil else { return }
         items.removeAll { $0.id == id }
-        takenOff.insert(id)
+        added[id] = nil
+        takenOffAt[id] = now
+        TakenOff.trim(&takenOffAt)
     }
 
-    /// Thumbs downs from a paired video app (`WatchSync.mergeThumbsDown`): those not here go after
-    /// the ones that are, in the order given, unless the owner took that one off here, or
-    /// `hearted` says it has a heart here (the heart is this side's own word, and a sync never
-    /// takes anything away; it isn't remembered as taken off, so the thumbs down comes with the
-    /// next sync once the heart is gone). Nothing is taken off. Returns how many were added.
+    /// Thumbs downs from elsewhere with no times: the same as `take` with none. Returns how many
+    /// were added.
     @discardableResult
     public mutating func add(_ others: [MediaItem], hearted: (String) -> Bool = { _ in false }) -> Int {
-        var added = 0
-        for item in others where !ids.contains(item.id) && !takenOff.contains(item.id) && !hearted(item.id) {
-            items.append(item)
-            ids.insert(item.id)
-            added += 1
-        }
-        return added
+        let before = items.count
+        _ = take(others.map { ($0, nil) }, takenOff: [:], hearted: hearted)
+        return items.count - before
+    }
+
+    /// Thumbs downs from a paired video app, with when each was given, and its take-offs
+    /// (`WatchSync.mergeThumbsDown`), by the newer word (`TakenOff`): one not here goes after the
+    /// ones that are, in the order given. **One for a title `hearted` here isn't taken** (the heart
+    /// is this side's own word; it isn't remembered as taken off, so the thumbs down comes with
+    /// the next sync once the heart is gone). Returns whether anything changed.
+    @discardableResult
+    public mutating func take(
+        _ others: [(item: MediaItem, at: Date?)], takenOff lines: [String: Date],
+        hearted: (String) -> Bool = { _ in false }
+    ) -> Bool {
+        TakenOff.take(
+            others, takenOff: lines, items: &items, ids: &ids, added: &added, off: &takenOffAt, before: takenOff,
+            refused: hearted)
     }
 
     /// These titles without the ones with a thumbs down, in their order: what the Watchlist page
@@ -552,16 +576,22 @@ public struct ThumbsDown: Equatable, Sendable {
 
     public static let key = "mediaThumbsDown"
     public static let takenOffKey = "mediaThumbsDownTakenOff"
+    public static let addedKey = "mediaThumbsDownAdded"
+    public static let takenOffAtKey = "mediaThumbsDownTakenOffAt"
 
     public static func saved(in defaults: UserDefaults = .standard) -> ThumbsDown {
         let items = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([MediaItem].self, from: $0) }
         let off = defaults.stringArray(forKey: takenOffKey) ?? []
-        return ThumbsDown(items ?? [], takenOff: Set(off))
+        return ThumbsDown(
+            items ?? [], takenOff: Set(off), added: TakenOff.decoded(defaults, addedKey),
+            takenOffAt: TakenOff.decoded(defaults, takenOffAtKey))
     }
 
     public func save(in defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: Self.key) }
         defaults.set(takenOff.sorted(), forKey: Self.takenOffKey)
+        TakenOff.encode(added, in: defaults, Self.addedKey)
+        TakenOff.encode(takenOffAt, in: defaults, Self.takenOffAtKey)
     }
 }
 
@@ -569,57 +599,129 @@ public struct ThumbsDown: Equatable, Sendable {
 /// or a series' own page (the owner, 2026-10-14: "say you click on a tv show, you can add
 /// it to watchlist"). Kept by the app on this Mac, the newest first; nothing of it is in
 /// the library. What's been watched is `WatchHistory`'s, and shows as a green check on
-/// the same cards.
+/// the same cards. **Taking a title off travels with the sync** (2026-12-20, the owner: "yes,
+/// taking things off watchlist affect other devices, that rule so that nothing important was
+/// lost in music"), the newer word winning both ways (`TakenOff`).
 public struct Watchlist: Equatable, Sendable {
     public private(set) var items: [MediaItem]
-    /// Titles the owner took off this list, by id: a sync with a video app never puts one
-    /// back (the device keeps its own; nothing is removed across a sync), until the owner
-    /// puts it on again here (2026-10-16).
+    /// What's on it, by id.
+    private var ids: Set<String>
+    /// Titles the owner took off this list **before take-offs travelled**, by id, with no time:
+    /// a sync never puts one back, until the owner puts it on again here (2026-10-16). Never
+    /// sent (`TakenOff`).
     public private(set) var takenOff: Set<String>
+    /// When each title was put on the list, when known (since 2026-12-20, or from a device that
+    /// knew): sent as its title's `at`, and the only time a take-off is weighed against.
+    public private(set) var added: [String: Date]
+    /// When each title was taken off, since 2026-12-20: sent as `takenOff` lines ("watchlist"),
+    /// so it's taken off on every device. The newer word wins (`TakenOff`).
+    public private(set) var takenOffAt: [String: Date]
+    /// When this Mac first saw a title on the list that has no `added` (2026-12-20): what its
+    /// new episodes count from while none of it is watched (`since`). Kept here only: never
+    /// sent, never weighed against a take-off.
+    public private(set) var firstSeen: [String: Date]
 
-    public init(_ items: [MediaItem] = [], takenOff: Set<String> = []) {
+    public init(
+        _ items: [MediaItem] = [], takenOff: Set<String> = [], added: [String: Date] = [:],
+        takenOffAt: [String: Date] = [:], firstSeen: [String: Date] = [:]
+    ) {
         self.items = items
         self.takenOff = takenOff
+        let ids = Set(items.map(\.id))
+        self.ids = ids
+        self.added = added.filter { ids.contains($0.key) }
+        self.takenOffAt = takenOffAt
+        self.firstSeen = firstSeen.filter { ids.contains($0.key) }
     }
 
-    public func contains(_ item: MediaItem) -> Bool { items.contains { $0.id == item.id } }
+    public func contains(_ item: MediaItem) -> Bool { ids.contains(item.id) }
+    public func contains(id: String) -> Bool { ids.contains(id) }
 
-    /// Put it on the list, at the front; or, if it's on it, take it off.
-    public mutating func toggle(_ item: MediaItem) {
+    /// Put it on the list, at the front, now; or, if it's on it, take it off, remembered with
+    /// the time, which goes to the other devices (2026-12-20).
+    public mutating func toggle(_ item: MediaItem, now: Date = Date()) {
         if contains(item) {
             items.removeAll { $0.id == item.id }
-            takenOff.insert(item.id)
+            ids.remove(item.id)
+            (added[item.id], firstSeen[item.id]) = (nil, nil)
+            takenOffAt[item.id] = now
+            TakenOff.trim(&takenOffAt)
         } else {
             items.insert(item, at: 0)
+            ids.insert(item.id)
+            added[item.id] = now
             takenOff.remove(item.id)
+            takenOffAt[item.id] = nil
         }
+    }
+
+    /// What a series' new episodes count from while none of it is watched (2026-12-20, the
+    /// owner: "new epiodes if followed in general, watched or unwatched"; following is being on
+    /// the Watchlist): when it was put on, or else when this Mac first saw it there. Nil off
+    /// the list.
+    public func since(_ id: String) -> Date? { added[id] ?? firstSeen[id] }
+
+    /// Titles on the list with no time it was put on: this Mac sees them first now (a list from
+    /// before 2026-12-20, an import's, or one from a device that didn't say). Returns whether
+    /// any was.
+    @discardableResult
+    public mutating func seeFirst(now: Date = Date()) -> Bool {
+        var saw = false
+        for item in items where added[item.id] == nil && firstSeen[item.id] == nil {
+            firstSeen[item.id] = now
+            saw = true
+        }
+        return saw
     }
 
     /// The films ("movie"), or the series ("series"), on the list.
     public func of(type: String) -> [MediaItem] { items.filter { $0.type == type } }
 
-    /// Titles from elsewhere (an import): those not on the list already go after the ones
-    /// that are, in the order given. Nothing is taken off. Returns how many were added.
+    /// Titles from elsewhere with no times (an import): those not on the list already go after
+    /// the ones that are, in the order given, but never one taken off here (with no time it's
+    /// older than any take-off, 2026-12-20; else it would be on the list and sent as taken off at
+    /// once: 2026-12-21, found by a review). Nothing is taken off. Returns how many were added.
     @discardableResult
     public mutating func add(_ others: [MediaItem]) -> Int {
-        var seen = Set(items.map(\.id))
-        let fresh = others.filter { seen.insert($0.id).inserted }
+        let fresh = others.filter {
+            takenOffAt[$0.id] == nil && !takenOff.contains($0.id) && ids.insert($0.id).inserted
+        }
         items += fresh
         return fresh.count
     }
 
+    /// A paired video app's list, with when each was put on, and its take-offs (`WatchSync.merge`),
+    /// by the newer word (`TakenOff`): one not here goes after the ones that are, in the order
+    /// given; one taken off there later than it was put on here is taken off here. Returns
+    /// whether anything changed.
+    @discardableResult
+    public mutating func take(_ others: [(item: MediaItem, at: Date?)], takenOff lines: [String: Date]) -> Bool {
+        let changed = TakenOff.take(
+            others, takenOff: lines, items: &items, ids: &ids, added: &added, off: &takenOffAt, before: takenOff)
+        if changed { firstSeen = firstSeen.filter { ids.contains($0.key) && added[$0.key] == nil } }
+        return changed
+    }
+
     public static let key = "watchlist"
     public static let takenOffKey = "watchlistTakenOff"
+    public static let addedKey = "watchlistAdded"
+    public static let takenOffAtKey = "watchlistTakenOffAt"
+    public static let firstSeenKey = "watchlistFirstSeen"
 
     public static func saved(in defaults: UserDefaults = .standard) -> Watchlist {
         let items = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([MediaItem].self, from: $0) }
         let off = defaults.stringArray(forKey: takenOffKey) ?? []
-        return Watchlist(items ?? [], takenOff: Set(off))
+        return Watchlist(
+            items ?? [], takenOff: Set(off), added: TakenOff.decoded(defaults, addedKey),
+            takenOffAt: TakenOff.decoded(defaults, takenOffAtKey), firstSeen: TakenOff.decoded(defaults, firstSeenKey))
     }
 
     public func save(in defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: Self.key) }
         defaults.set(takenOff.sorted(), forKey: Self.takenOffKey)
+        TakenOff.encode(added, in: defaults, Self.addedKey)
+        TakenOff.encode(takenOffAt, in: defaults, Self.takenOffAtKey)
+        TakenOff.encode(firstSeen, in: defaults, Self.firstSeenKey)
     }
 }
 

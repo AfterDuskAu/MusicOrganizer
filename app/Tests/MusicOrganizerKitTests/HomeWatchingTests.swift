@@ -284,19 +284,26 @@ final class HomeWatchingTests: XCTestCase {
             }
             return (try? JSONDecoder().decode([MediaDetails.Video].self, from: Data(("[" + list.joined(separator: ",") + "]").utf8))) ?? []
         }
-        // Part way through episode 1 of a series with two out: Continue Watching.
+        // Part way through episode 2 of a series with two out: Continue Watching.
         finished.mark("tt5:1:1", watched: true, now: at(0))
         history.watched(episode("tt5", 1, 2, seconds: 600, length: 3000, minute: 10))
         progress.learned("tt5", episodes: outBy(2), finished: finished, now: at(20))
         XCTAssertEqual(history.continuing(finished: finished, progress: progress).map(\.id), ["tt5"])
-        // A third comes out, after the owner last watched (minute 10): "+1", and it's in New
+        // A third comes out, after the owner last watched (minute 10). Off the Watchlist nothing
+        // is new (2026-12-20), so it stays in Continue Watching.
+        let three = outBy(2) + [try video("tt5", 1, 3, released: at(25))]
+        progress.learned("tt5", episodes: three, finished: finished, now: at(30))
+        XCTAssertEqual(progress.newEpisodes("tt5", finished: finished), [])
+        XCTAssertEqual(history.continuing(finished: finished, progress: progress).map(\.id), ["tt5"])
+        // On the Watchlist: every episode after the last one watched is new, and it's in New
         // Episodes instead.
-        progress.learned("tt5", episodes: outBy(2) + [try video("tt5", 1, 3, released: at(25))], finished: finished, now: at(30))
-        XCTAssertEqual(progress.newEpisodes("tt5", finished: finished), ["tt5:1:3"])
+        progress.learned("tt5", episodes: three, finished: finished, now: at(30), listed: true, since: at(5))
+        XCTAssertEqual(progress.newEpisodes("tt5", finished: finished), ["tt5:1:2", "tt5:1:3"])
         XCTAssertTrue(history.continuing(finished: finished, progress: progress).isEmpty)
         XCTAssertEqual(progress.withFreshEpisodes(finished: finished), ["tt5"])
-        // Watched: back where it was.
+        // The newest watched: back where it was, part way through episode 2.
         finished.mark("tt5:1:3", watched: true, now: at(40))
+        progress.learned("tt5", episodes: three, finished: finished, now: at(40), listed: true, since: at(5))
         XCTAssertEqual(history.continuing(finished: finished, progress: progress).map(\.id), ["tt5"])
     }
 
@@ -367,7 +374,7 @@ final class HomeWatchingTests: XCTestCase {
         // Mark as Not Watched: every one of them, and a device that still has them watched
         // doesn't mark them again.
         progress.marked(every, watched: false, of: "tt9", in: &finished, now: at(50))
-        XCTAssertTrue(every.allSatisfy { !finished.contains($0) && finished.unmarked.contains($0) })
+        XCTAssertTrue(every.allSatisfy { !finished.contains($0) && finished.unmarkedAt[$0] == at(50) })
         var list = Watchlist()
         WatchSync.merge(given, into: &list, finished: &finished, history: &history)
         XCTAssertTrue(every.allSatisfy { !finished.contains($0) })
