@@ -244,7 +244,9 @@ def test_only_the_agreements_fields_are_kept_checked_and_cut() -> None:
         "somethingElse": ["never kept"],
     }  # fmt: skip
     checked = sharing.check_watching(sent, now=now)
-    assert set(checked) == {"watchlist", "watched", "progress", "thumbsDown", "hidden"}
+    assert set(checked) == {
+        "watchlist", "watched", "progress", "thumbsDown", "hidden", "takenOff",
+    }  # fmt: skip
 
     first, second, anime, cut = checked["watchlist"]
     genres = [(f"Genre {n}" * 10)[:50].rstrip() for n in range(20)]  # 20, of 50 characters
@@ -328,6 +330,7 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
         "progress": [],
         "thumbsDown": [],
         "hidden": [],
+        "takenOff": [],
     }
 
 
@@ -501,6 +504,116 @@ def test_thumbs_downs_travel_with_the_watching(
     assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == []
 
 
+def test_what_was_taken_off_travels_with_the_watching(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What was taken off the Watchlist, marked Not Watched or had its thumbs down taken off
+    (2026-12-20, the owner: "yes, taking things off watchlist affect other devices ... Yes,
+    all three") is a sixth list: one line an id and a list, the later of two kept, checked
+    and given both ways; past MOST_TAKEN_OFF only the newest, never refused; a device or a
+    watching from before has none."""
+    theirs = paired_with(share, monkeypatch, KID)
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    sent = [
+        {"id": "tt0000007", "list": "watchlist", "at": "2026-12-19T08:00:00Z"},
+        {"id": "tt0000007", "list": "thumbsDown", "at": "2026-12-18T08:00:00Z"},
+        {"id": "tt0000007", "list": "watchlist", "at": "2026-12-20T08:00:00Z"},  # the later
+        {"id": "tt0000007", "list": "watchlist", "at": "2026-12-01T08:00:00Z"},  # earlier: no
+        {"id": "tt0000002:1:3", "list": "watched", "at": "2026-12-19T18:00:00+10:00"},
+        {"id": "tt0000008", "list": "thumbsDown", "at": "2027-06-01T00:00:00Z"},  # now
+        {"id": "tt0000009", "list": "newEpisodes", "at": "2026-12-10T08:00:00Z"},  # no such
+        {"id": "tt0000009", "list": "watchlist"},  # no time: it doesn't travel
+        {"id": " tt0000009", "list": "watchlist", "at": "2026-12-10T08:00:00Z"},  # spaces
+        {"list": "watchlist", "at": "2026-12-10T08:00:00Z"},  # no id
+        {"id": "tt0000009", "list": "watched", "at": "yesterday"},
+        "not even a line",
+    ]
+    checked = sharing.check_watching({**WATCHING, "takenOff": sent}, now=now)
+    assert checked["takenOff"] == [
+        {"id": "tt0000008", "list": "thumbsDown", "at": "2026-12-20T12:00:00Z"},
+        {"id": "tt0000007", "list": "watchlist", "at": "2026-12-20T08:00:00Z"},
+        {"id": "tt0000002:1:3", "list": "watched", "at": "2026-12-19T08:00:00Z"},
+        {"id": "tt0000007", "list": "thumbsDown", "at": "2026-12-18T08:00:00Z"},
+    ]
+    again = sharing.check_watching({**WATCHING, "takenOff": list(reversed(sent))}, now=now)
+    assert again["takenOff"] == checked["takenOff"]
+    assert {k: v for k, v in checked.items() if k != "takenOff"} == {
+        k: v for k, v in sharing.check_watching(WATCHING, now=now).items() if k != "takenOff"
+    }
+    assert sharing.check_watching(WATCHING)["takenOff"] == []
+    with pytest.raises(sharing.WatchingError):
+        sharing.check_watching({"takenOff": {"id": "tt0000007"}})
+
+    # More than are kept: the newest MOST_TAKEN_OFF, never a refusal.
+    many = [{"id": f"tt{n:07d}:1:1", "list": "watched",
+             "at": (now - timedelta(seconds=n)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            for n in range(sharing.MOST_TAKEN_OFF + 5)]  # fmt: skip
+    cut = sharing.check_watching({"takenOff": many}, now=now)["takenOff"]
+    assert [line["id"] for line in cut] == [one["id"] for one in many[: sharing.MOST_TAKEN_OFF]]
+    assert send_watching(share, theirs, {"takenOff": many})[0] == 200
+    (kept,) = sharing.sent_watching()
+    assert len(kept["watching"]["takenOff"]) == sharing.MOST_TAKEN_OFF
+    sharing.done_watching([kept["id"]])
+
+    # Given by the app, a device has them; changed, the revision changes.
+    revision = sharing.set_watching(KID, WATCHING)
+    with_off = sharing.set_watching(KID, {**WATCHING, "takenOff": sent[:1]})
+    assert with_off != revision
+    status, given = ask(share, "/sync/v1/watching", key=theirs)
+    assert status == 200 and given["revision"] == with_off
+    assert given["takenOff"] == [sent[0]]
+    # Sent by a device, the app is handed them.
+    assert send_watching(share, theirs, {"takenOff": sent[1:2]})[0] == 200
+    (one,) = sharing.sent_watching()
+    assert one["watching"]["takenOff"] == [sent[1]]
+
+    # A watching kept before take-offs travelled (no list) is given with an empty one.
+    kept_now = config.load_watching()
+    for watching in [
+        kept_now["given"][KID],
+        *(sending["watching"] for sending in kept_now["sent"]),
+    ]:
+        watching.pop("takenOff", None)
+    config.save_watching(kept_now)
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["takenOff"] == []
+    assert sharing.sent_watching()[0]["watching"]["takenOff"] == []
+
+
+def test_a_watchlist_title_and_a_thumbs_down_may_say_when(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When a title was put on the Watchlist, or given its thumbs down (2026-12-20), so the
+    newer word wins against a take-off. Optional: a title that doesn't say is as before."""
+    theirs = paired_with(share, monkeypatch, KID)
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    listed = [
+        title(1),  # says no time: kept as it is
+        {**title(2), "at": "2026-12-19T08:00:00+10:00"},
+        {**title(3), "at": "not a time"},  # kept, without it
+        {**title(4), "at": "2027-01-01T00:00:00Z"},  # later than now: now
+        {**title(5), "at": "2026-12-10T08:00:00Z"},
+        {**title(5), "at": "2026-12-11T08:00:00Z"},  # the same title, later: this one
+        {**title(5), "at": "2026-12-01T08:00:00Z"},  # earlier: no
+        title(5),  # no time: older than any
+    ]
+    for field in ("watchlist", "thumbsDown"):
+        checked = sharing.check_watching({field: listed}, now=now)[field]
+        assert checked == [
+            title(1),
+            {**title(2), "at": "2026-12-18T22:00:00Z"},
+            title(3),
+            {**title(4), "at": "2026-12-20T12:00:00Z"},
+            {**title(5), "at": "2026-12-11T08:00:00Z"},
+        ], field
+    # Given and taken with it.
+    on = {**title(2), "at": "2026-12-19T08:00:00Z"}
+    sharing.set_watching(KID, {**WATCHING, "watchlist": [on]})
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["watchlist"] == [on]
+    down = {**title(6), "at": "2026-12-19T08:00:00Z"}
+    assert send_watching(share, theirs, {"thumbsDown": [down]})[0] == 200
+    assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == [down]
+
+
 def test_the_app_gives_and_takes_watching(
     opened: rpc.Server,  # noqa: F811
     out: Capture,  # noqa: F811
@@ -536,6 +649,7 @@ def test_the_app_gives_and_takes_watching(
         "progress": [],
         "thumbsDown": [],
         "hidden": [],
+        "takenOff": [],
     }
     assert code(opened, "watching.done", ids=[1]) == rpc.INVALID_PARAMS
     assert result(opened, "watching.done", ids=[sent["id"], "w_not_there"]) == {"left": 0}

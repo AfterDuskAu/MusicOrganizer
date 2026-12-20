@@ -233,6 +233,11 @@ MOST_PROGRESS = 5000  # places got to
 MOST_HIDDEN = 2 * MOST_TITLES
 # The rows a title can be taken out of (`hidden`'s `list`).
 HIDDEN_ROWS = ("continueWatching", "newEpisodes")
+# What was taken off a list (2026-12-20, the owner: "yes, taking things off watchlist affect
+# other devices", and of Not Watched and a thumbs down taken off, "Yes, all three"): one line a
+# title (or a film or episode watched) and a list, with when. Cut to the newest, never refused.
+MOST_TAKEN_OFF = 20_000
+TAKEN_OFF_LISTS = ("watchlist", "watched", "thumbsDown")
 MOST_ID = 100  # characters of a plugin's id for a title or an episode
 MOST_NAME = 300  # characters of a title's name (and of an episode's `detail`)
 MOST_POSTER = 1000  # characters of a poster's address
@@ -872,14 +877,18 @@ def _mark(kind: str, key: str) -> str:
 # yes: "Should thumbs downs travel with the sync ... ?" "yes") the titles given a thumbs
 # down, and (2026-12-12, the owner: "maybe we just add an option on holding down, to remove
 # from the list, targeting continue watching, new episodes", and of it travelling: "Yes,
-# sync it") the titles taken out of Home's Continue Watching or New Episodes, each with when.
+# sync it") the titles taken out of Home's Continue Watching or New Episodes, each with when;
+# and (2026-12-20, the owner: "yes, taking things off watchlist affect other devices ... Yes,
+# all three") what was taken off the Watchlist, marked Not Watched or had its thumbs down
+# taken off, each with when (`takenOff`). A title on the Watchlist or given a thumbs down may
+# say when (`at`), so the newer word wins on every side; the app does that reckoning.
 # The app gives the engine each profile's (`watching.set`) for a paired
 # device to have; a device sends its own, which waits here until the app takes it
 # (`watching.sent`, `watching.done`) and adds it to the profile's records. Both are kept in
 # watching.json, by `config`. The engine never merges them itself, and never touches the
 # library or state.json for them.
 
-WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown", "hidden")
+WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown", "hidden", "takenOff")
 _watching_lock = threading.Lock()
 # Told whenever a profile's watching is given afresh, or sharing is switched off: a
 # request waiting for a change (`wait_for_watching`) looks again.
@@ -899,15 +908,18 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
     """A watching, as the computer keeps it: only the fields the agreement names, each
     checked and cut to its length. An entry that can't be read is left out (a title with
     no id or name, a time that isn't one); a field that can't be is left off its entry
-    (a poster that isn't an `https` address). A title is on the Watchlist (or has a thumbs
-    down), and an id watched, once (the first); of two places for one title the later is
-    kept, and so is the later of two removals of one title from one row (`hidden`). A time
-    later than `now` counts as now, so a device whose clock is wrong can't win forever.
+    (a poster that isn't an `https` address, a Watchlist title's `at` that isn't a time). A
+    title is on the Watchlist (or has a thumbs down) once, the one that says the later `at`
+    (one that says none is older; of two alike, the first), and an id watched once (the
+    first); of two places for one title the later is kept, and so is the later of two
+    removals of one title from one row (`hidden`), and of two take-offs of one id from one
+    list (`takenOff`). A time later than `now` counts as now, so a device whose clock is
+    wrong can't win forever.
 
     WatchingError when it isn't a watching at all (400), or has more in a list than is
-    taken at once (413): then nothing of it is kept. The removals are the one list that's
-    cut instead (to the newest MOST_HIDDEN), so a device that has taken a great many titles
-    out of its rows still syncs."""
+    taken at once (413): then nothing of it is kept. The removals and the take-offs are the
+    lists that are cut instead (to the newest MOST_HIDDEN and MOST_TAKEN_OFF), so a device
+    that has taken a great many titles off still syncs."""
     if not isinstance(sent, dict):
         raise WatchingError(400, "That isn't a list of what's been watched.")
     most = {"watchlist": (MOST_TITLES, "titles on a Watchlist"),
@@ -921,7 +933,7 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             given = []
         if not isinstance(given, list):
             raise WatchingError(400, "That isn't a list of what's been watched.")
-        if field not in most:  # hidden: cut below, never refused
+        if field not in most:  # hidden, takenOff: cut below, never refused
             lists[field] = given
             continue
         count, what = most[field]
@@ -932,16 +944,8 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
         lists[field] = given
     moment = (now or datetime.now(UTC)).astimezone(UTC).strftime(_WHEN)
 
-    watchlist: dict[str, dict[str, Any]] = {}
-    for one in lists["watchlist"]:
-        title = _title(one)
-        if title is not None and title["id"] not in watchlist:
-            watchlist[title["id"]] = title
-    thumbs_down: dict[str, dict[str, Any]] = {}
-    for one in lists["thumbsDown"]:
-        title = _title(one)
-        if title is not None and title["id"] not in thumbs_down:
-            thumbs_down[title["id"]] = title
+    watchlist = _listed(lists["watchlist"], moment)
+    thumbs_down = _listed(lists["thumbsDown"], moment)
     watched: dict[str, dict[str, Any]] = {}
     for one in lists["watched"]:
         if isinstance(one, dict):
@@ -962,14 +966,56 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             key = (line["id"], line["list"])
             if key not in hidden or line["at"] > hidden[key]["at"]:
                 hidden[key] = line
-    # The newest first (two at one moment by row, then id), so the same removals are always
-    # kept in the same order and give the same revision; past MOST_HIDDEN, the oldest go.
-    newest = sorted(hidden.values(), key=lambda line: (line["list"], line["id"]))
-    newest.sort(key=lambda line: line["at"], reverse=True)
+    taken_off: dict[tuple[str, str], dict[str, Any]] = {}
+    for one in lists["takenOff"]:
+        line = _taken_off(one, moment)
+        if line is not None:
+            key = (line["id"], line["list"])
+            if key not in taken_off or line["at"] > taken_off[key]["at"]:
+                taken_off[key] = line
     return {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
             "progress": list(progress.values()),
             "thumbsDown": list(thumbs_down.values()),
-            "hidden": newest[:MOST_HIDDEN]}  # fmt: skip
+            "hidden": _newest(hidden.values(), MOST_HIDDEN),
+            "takenOff": _newest(taken_off.values(), MOST_TAKEN_OFF)}  # fmt: skip
+
+
+def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
+    """Lines with a list and a time (`hidden`, `takenOff`), the newest first (two at one moment
+    by list, then id), so the same lines are always kept in the same order and give the same
+    revision; past `most`, the oldest go."""
+    newest = sorted(lines, key=lambda line: (line["list"], line["id"]))
+    newest.sort(key=lambda line: line["at"], reverse=True)
+    return newest[:most]
+
+
+def _listed(given: list[Any], moment: str) -> dict[str, dict[str, Any]]:
+    """The titles of a Watchlist (or given a thumbs down), by id, each with when it was put
+    there (`at`) if it says and that's a time. One a title: the one that says the later
+    `at`, one that says none being older; of two alike, the first."""
+    titles: dict[str, dict[str, Any]] = {}
+    for one in given:
+        title = _title(one)
+        if title is None:
+            continue
+        at = _moment(one.get("at"), moment) if isinstance(one, dict) else None
+        if at is not None:
+            title["at"] = at
+        before = titles.get(title["id"])
+        if before is None or (at is not None and at > before.get("at", "")):
+            titles[title["id"]] = title
+    return titles
+
+
+def _taken_off(one: object, moment: str) -> dict[str, Any] | None:
+    """A title (or a film or episode watched) taken off one of the lists (a TakenOff line: its
+    id, the list, and when), or None."""
+    if not isinstance(one, dict):
+        return None
+    line_id, kind, at = _an_id(one.get("id")), one.get("list"), _moment(one.get("at"), moment)
+    if line_id is None or kind not in TAKEN_OFF_LISTS or at is None:
+        return None
+    return {"id": line_id, "list": kind, "at": at}
 
 
 def _hidden(one: object, moment: str) -> dict[str, Any] | None:
@@ -1223,8 +1269,9 @@ def done_watching(ids: Iterable[str]) -> int:
 
 
 def _lists(found: object) -> dict[str, list[dict[str, Any]]]:
-    """The five lists of a kept watching, each always a list (one kept before the thumbs
-    downs travelled, or before the removals from Home's rows did, has none: an empty list)."""
+    """The six lists of a kept watching, each always a list (one kept before the thumbs
+    downs travelled, before the removals from Home's rows did, or before the take-offs did,
+    has none: an empty list)."""
     found = found if isinstance(found, dict) else {}
     return {
         field: [one for one in found.get(field) or [] if isinstance(one, dict)]
