@@ -4349,3 +4349,12 @@ about a minute more; a probe of one of them is now 60 ms.
 
 Tests: `test_a_length_ffprobe_would_guess_is_read_from_the_packets` (a raw AAC stream, a varying
 MP3 without a header), `test_a_steady_mp3s_guessed_length_is_kept_without_reading_it_all`.
+
+2026-12-21, later. **CI's Intel Mac gets its tools as release builds, nothing built.** Homebrew
+had stopped offering Intel bottles for ffmpeg's dependencies and built them from source, so
+the macos-15-intel engine job ran out of its hour installing (it had taken about ten minutes on
+8 December). It now downloads pinned builds and checks each one's SHA-256: evermeet.cx's
+ffmpeg and ffprobe 9.0.2 (signed, with no published checksum: pinned from the zips, whose
+programs are byte for byte the iMac's own), Chromaprint's fpcalc 1.6.1 and deno 2.9.7 (as
+their releases publish them), the same four as on the iMac. The Apple Silicon job keeps
+Homebrew, which still has bottles there.

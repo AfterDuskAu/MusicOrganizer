@@ -45,8 +45,51 @@ jobs:
           cache: pip
           cache-dependency-path: engine/pyproject.toml
 
-      - name: Install tools (macOS)
-        if: runner.os == 'macOS'
+      - name: Install tools (Intel Mac)
+        # Release builds, downloaded and checked, nothing built (2026-12-21: Homebrew had no
+        # Intel bottles for ffmpeg's dependencies any more and built them from source, past the
+        # hour). The same builds as the iMac's own tools, byte for byte: evermeet.cx's ffmpeg
+        # and ffprobe (it signs them, with no checksum: the SHA-256 is of the zips as checked
+        # against the iMac's copies), Chromaprint's fpcalc and deno's own release (both as their
+        # releases publish).
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        env:
+          FFMPEG_VERSION: "9.0.2"
+          FFMPEG_SHA256: 4acc0be580f9b2788029eb7bd4d645ff87968911b0a62aeeb3940d42d54558d5
+          FFPROBE_SHA256: 24a9c968cd4da72d99c7245e914b921815835eb6dff01d99868031aebaf1d439
+          CHROMAPRINT_VERSION: "1.6.1"
+          FPCALC_SHA256: 0de8947c09dd93c44cece2f5947d408136a3b6692eed726d1f109506500bd773
+          DENO_VERSION: "2.9.7"
+          DENO_SHA256: 95daaff11c116a52ad54785e7914c8e9c9cdcaba793c5ed929c74ca2d8e6259a
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools"
+          cd "$RUNNER_TEMP"
+          fetch() {  # address, file, SHA-256
+            curl -fsSL --retry 3 --retry-all-errors -o "$2" "$1"
+            echo "$3  $2" | shasum -a 256 -c -
+          }
+          fetch "https://evermeet.cx/ffmpeg/ffmpeg-$FFMPEG_VERSION.zip" ffmpeg.zip "$FFMPEG_SHA256"
+          fetch "https://evermeet.cx/ffmpeg/ffprobe-$FFMPEG_VERSION.zip" ffprobe.zip "$FFPROBE_SHA256"
+          fpcalc="chromaprint-fpcalc-$CHROMAPRINT_VERSION-macos-x86_64"
+          fetch "https://github.com/acoustid/chromaprint/releases/download/v$CHROMAPRINT_VERSION/$fpcalc.tar.gz" fpcalc.tar.gz "$FPCALC_SHA256"
+          fetch "https://github.com/denoland/deno/releases/download/v$DENO_VERSION/deno-x86_64-apple-darwin.zip" deno.zip "$DENO_SHA256"
+          unzip -o -q ffmpeg.zip -d "$tools"
+          unzip -o -q ffprobe.zip -d "$tools"
+          unzip -o -q deno.zip -d "$tools"
+          tar -xzf fpcalc.tar.gz
+          cp "$fpcalc/fpcalc" "$tools/"
+          chmod +x "$tools"/*
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/ffmpeg" -version | head -1
+          "$tools/ffprobe" -version | head -1
+          "$tools/fpcalc" -version
+          "$tools/deno" --version | head -1
+
+      - name: Install tools (Apple Silicon Mac)
+        # Homebrew still has bottles here (2026-12-21), so nothing is built.
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
