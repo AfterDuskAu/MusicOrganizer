@@ -736,6 +736,18 @@ def _nearby(address: str) -> bool:
     return place.is_private or place.is_loopback or place.is_link_local
 
 
+def _has_piece(sharer: Any, piece: int) -> bool:
+    """Whether a sharer (libtorrent's `peer_info`) has `piece`: a seed has every one. Whether
+    it's a seed is in its `flags` (its `seed` is libtorrent's name for that flag, the same
+    number for every sharer, 2026-12-21)."""
+    import libtorrent as lt
+
+    if int(sharer.flags) & int(lt.peer_info.seed):
+        return True
+    pieces = sharer.pieces
+    return piece < len(pieces) and bool(pieces[piece])
+
+
 def _pieces_for(length: int, piece_length: int, least: int, most: int | None = None) -> int:
     """How many pieces `length` bytes take: at least `least`, at most `most`."""
     wanted = max(least, -(-length // max(piece_length, 1)))
@@ -1188,7 +1200,7 @@ class _Joined:
                 for p in sharers
                 if tuple(p.ip) not in holders
                 and p.down_speed >= SLOW_HOLDER_BPS
-                and (p.seed or (piece < len(p.pieces) and p.pieces[piece]))
+                and _has_piece(p, piece)
             )  # fmt: skip
         except (RuntimeError, KeyError, TypeError, ValueError, IndexError):
             return
@@ -1718,6 +1730,8 @@ class Player:
                 if turn_away is not None:
                     turn_away(rules)
             except (RuntimeError, ValueError):
+                for address in new:  # not turned away after all: let go again next time
+                    del self._turned_away[address]
                 return
         if new:
             log.info("torrents: %d sharer(s) holding up a film's next piece were let go", len(new))
@@ -2224,6 +2238,7 @@ class Player:
         if self._session is not None:
             return
         self._session = _new_session()
+        self._turned_away.clear()  # a new session turns nobody away
         self._apply_upload()
         self._stopping.clear()
         player = self

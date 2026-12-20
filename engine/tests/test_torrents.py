@@ -719,7 +719,15 @@ def far(n: int) -> str:
 
 
 def sharer(n: int, speed: int, *, has: bool = True, seed: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(ip=(far(n), 6881), down_speed=speed, seed=seed, pieces=[has] * 8)
+    """libtorrent's `peer_info` for one sharer. Whether it's a seed is in its flags: its own
+    `seed` is the flag's number, the same for every sharer (as in libtorrent)."""
+    import libtorrent as lt
+
+    flags = int(lt.peer_info.seed) if seed else 0
+    return SimpleNamespace(
+        ip=(far(n), 6881), down_speed=speed, flags=flags, seed=int(lt.peer_info.seed),
+        pieces=[has] * 8,
+    )  # fmt: skip
 
 
 def holding_up(joined: torrents._Joined, handle: StandInHandle, piece: int) -> list[list[str]]:
@@ -760,9 +768,19 @@ def test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go(
     joined._free_stuck(2)
     assert let_go == []
 
+    # Nor while the quick ones haven't the piece: the slow one may be the only one that has.
+    handle.get_peer_info = lambda: [  # type: ignore[attr-defined]
+        sharer(1, slow, seed=True), sharer(2, quick),
+        *[sharer(n, quick, has=False) for n in (4, 5, 6, 7)],
+    ]  # fmt: skip
+    joined._free_stuck(2)
+    assert let_go == []
+    handle.get_peer_info = lambda: [sharer(1, slow), sharer(2, quick), *others]  # type: ignore[attr-defined]
+
     # Never a sharer nearby (a device at home, or this computer), however slow.
     others[2] = sharer(6, quick, seed=True)
-    near = SimpleNamespace(ip=("127.0.0.1", 6881), down_speed=0, seed=True, pieces=[])
+    near = sharer(1, 0, seed=True)
+    near.ip = ("127.0.0.1", 6881)
     queue = handle.get_download_queue()  # type: ignore[attr-defined]
     queue[0]["blocks"][1]["peer"] = ("127.0.0.1", 6881)
     handle.get_peer_info = lambda: [near, sharer(2, quick), *others]  # type: ignore[attr-defined]
@@ -978,6 +996,14 @@ def test_sharers_let_go_are_turned_away_for_a_while_then_let_back(
         player._turned_away[far(1)] = time.monotonic() - 1  # its time is up
         player._let_go_of([])
         assert session.filters[-1].access(far(1)) == 0  # type: ignore[attr-defined]
+        assert player._turned_away == {}
+
+        # libtorrent turning the filter down: nobody's taken as turned away.
+        def refuses(rules: object) -> None:
+            raise RuntimeError("no")
+
+        session.set_ip_filter = refuses  # type: ignore[method-assign]
+        player._let_go_of([far(2)])
         assert player._turned_away == {}
     finally:
         player.stop()

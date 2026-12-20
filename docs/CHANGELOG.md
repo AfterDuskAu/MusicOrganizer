@@ -4236,3 +4236,16 @@ setting on (as it is) and off, on this Mac's spinning start-up disk kept busy by
   11.1 s off.
 
 Films gained nothing clear and nothing else suffered, so it's left as it is.
+
+2026-12-21, later. **A slow sharer is let go only when others that have the piece are quick**
+(found by a review of the change above). Whether a sharer is a seed was read from libtorrent's
+`peer_info.seed`, which is the flag's number (1024) and the same for every sharer, so every quick
+sharer counted as having the piece. A thin torrent's only seed, slow, could have been turned
+away for ten minutes while three quick sharers that hadn't the piece yet were counted in its
+place. Now it's read from the sharer's flags, as `who_has` does (`_has_piece`). Also, a sharer
+libtorrent's filter couldn't be told of isn't counted as turned away, and a new libtorrent
+session starts with nobody turned away.
+
+Tests: `test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go` (the quick sharers
+without the piece), `test_sharers_let_go_are_turned_away_for_a_while_then_let_back` (a filter
+turned down).
