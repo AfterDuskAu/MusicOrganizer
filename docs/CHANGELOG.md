@@ -4137,3 +4137,13 @@ could go the same way).
 
 Tests: Kit `testAFilmOpensWhereItWasLeftLatest`, `testOnlyAnEntryLeftPartWayIsAPlace`,
 `testAnEntryOnlyStartedElsewhereKeepsThePlaceHere`.
+
+2026-12-20, later. **The engine test that failed one run in four passes every time** (the main
+chat, at the owner's word: "fix everything you can"). `test_a_programs_torrent_being_downloaded_
+is_left_with_why` read the torrent as left the moment its status said `refused`, but a refused
+torrent is taken out of the films being played (so its status says `refused`) and only then told
+to libtorrent to leave, by whichever thread found it out (`Player._refuse`); asked in between,
+nothing had been removed yet. Nothing in the app waits on that order. The test now waits for the
+removal too (`removed_soon`), as does `test_a_programs_torrent_is_left_and_the_app_is_told_why`,
+which could meet the same moment more rarely. 30 runs of both in a row passed; before, 2 of 12
+and 1 of 8 failed.

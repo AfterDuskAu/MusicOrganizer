@@ -957,6 +957,17 @@ class ProgramSession(StandInSession):
         self.removed.append((handle, *how))
 
 
+def removed_soon(session: ProgramSession, wait_s: float = 5) -> list[tuple[object, ...]]:
+    """What the torrent was left with, once it has been. A refused torrent is said to be
+    refused the moment it's taken out of the films being played, and libtorrent is told to
+    leave it a moment later, by whichever thread found it out (`Player._refuse`): asked in
+    between, nothing has been removed yet (the test that asked failed one run in four)."""
+    until = time.monotonic() + wait_s
+    while not session.removed and time.monotonic() < until:
+        time.sleep(0.02)
+    return session.removed
+
+
 def ask_address(url: str) -> tuple[int, float]:
     began = time.monotonic()
     connection = http.client.HTTPConnection(url.split("/")[2], timeout=20)
@@ -993,7 +1004,7 @@ def test_a_programs_torrent_is_left_and_the_app_is_told_why(
         assert status == 415 and took < 3
         assert session.handle.read_from == []
         # The torrent is left, and libtorrent deletes what it fetched of it in the cache.
-        assert session.removed == [(session.handle, lt.session.delete_files)]
+        assert removed_soon(session) == [(session.handle, lt.session.delete_files)]
         assert not resume.exists() and other.exists()
         # The app is told why, in the owner's words, for as long as it asks.
         said = player.status(HASH)
@@ -1065,7 +1076,7 @@ def test_a_programs_torrent_being_downloaded_is_left_with_why(
         said = player.status(HASH)
         assert said["state"] == "refused" and not said["keeping"]
         assert said["keep_error"] == said["refused"] == torrents.not_a_film("x.exe")
-        assert session.removed == [(session.handle, lt.session.delete_files)]
+        assert removed_soon(session) == [(session.handle, lt.session.delete_files)]
         assert not (tmp_path / "Movies").exists()
     finally:
         player.stop()
