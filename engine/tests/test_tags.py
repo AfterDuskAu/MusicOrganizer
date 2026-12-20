@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -470,6 +471,73 @@ def test_probe(samples: dict[str, Path], kind: str) -> None:
     assert info.sample_rate in (44100, 48000)
     assert info.channels == (2 if kind == "ogg" else 1)  # see conftest._vorbis
     assert info.bitrate_kbps is not None and info.bitrate_kbps > 0
+
+
+# Two seconds of silence, then two of loud noise: a file whose bitrate starts at its lowest, so
+# a length guessed from it (ffprobe's, for a file that doesn't say its length) is far out.
+QUIET_THEN_LOUD = (
+    "anullsrc=r=44100:cl=mono:d=2[a];"
+    "anoisesrc=r=44100:d=2:a=0.5:seed=1,aformat=channel_layouts=mono[b];"
+    "[a][b]concat=n=2:v=0:a=1"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "encoding"),
+    [
+        # A raw AAC stream (ADTS), which never says its length (CI, 2026-12: 3.34 s for 3).
+        ("raw.aac", ("-c:a", "aac", "-b:a", "128k", "-f", "adts")),
+        # An MP3 at a varying bitrate with no Xing header to say its length.
+        ("vbr.mp3", ("-c:a", "libmp3lame", "-q:a", "2", "-write_xing", "0")),
+    ],
+)
+def test_a_length_ffprobe_would_guess_is_read_from_the_packets(
+    ffmpeg_path: Path, tmp_path: Path, name: str, encoding: tuple[str, ...]
+) -> None:
+    path = tmp_path / name
+    made = subprocess.run(
+        [str(ffmpeg_path), "-v", "error", "-nostdin", "-filter_complex", QUIET_THEN_LOUD,
+         *encoding, str(path)],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+    assert tags.probe(path).duration_s == pytest.approx(4.0, abs=0.1)
+
+
+def test_a_steady_mp3s_guessed_length_is_kept_without_reading_it_all(
+    ffmpeg_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A constant bitrate with no Xing header (a third of the owner's rips): the guess is right,
+    # and reading every packet of it would be another read of the file on a busy disk.
+    path = tmp_path / "cbr.mp3"
+    made = subprocess.run(
+        [str(ffmpeg_path), "-v", "error", "-nostdin", "-filter_complex", QUIET_THEN_LOUD,
+         "-c:a", "libmp3lame", "-b:a", "128k", "-write_xing", "0", str(path)],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+
+    def read_it_all(_path: Path) -> float:
+        raise AssertionError("a steady MP3's packets were all read")
+
+    asked: list[Path] = []
+    steady = tags._steady_bitrate
+
+    def asking(path: Path, kbps: float) -> bool:
+        asked.append(path)
+        return steady(path, kbps)
+
+    monkeypatch.setattr(tags, "_packets_length", read_it_all)
+    monkeypatch.setattr(tags, "_steady_bitrate", asking)
+    assert tags.probe(path).duration_s == pytest.approx(4.0, abs=0.1)
+    assert asked == [path]  # its length was guessed, and found right
+    # With a cover picture at the front a third of the file's size: still found steady.
+    cover = ID3()
+    cover.add(APIC(encoding=3, mime="image/jpeg", type=PictureType.COVER_FRONT, desc="",
+                   data=bytes(range(256)) * 128))  # fmt: skip
+    cover.save(path)
+    assert tags.probe(path).duration_s == pytest.approx(4.0, abs=0.1)
+    assert asked == [path, path]
 
 
 def test_probe_and_hash_refuse_what_isnt_audio(tmp_path: Path) -> None:

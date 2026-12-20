@@ -4327,3 +4327,25 @@ names, as the paired video apps.
 Tests: `test_what_was_taken_off_travels_with_the_watching`,
 `test_a_watchlist_title_and_a_thumbs_down_may_say_when` (engine); `TakenOffTests` (17) and
 `NewEpisodesFollowTheWatchlistTests` (7) in the Kit, and the older tests moved to the new rule.
+
+2026-12-21, later. **A file that doesn't say its length has it read, not guessed** (CI had
+failed on every push since 7 December on `test_probe[aac]`: 3.34 s for a 3 s raw AAC stream on
+Windows, 3.33 on macOS). ffprobe guesses the length of a raw AAC stream (ADTS), or of an MP3
+with no Xing or VBRI header, from its bitrate, and says so ("Estimating duration from
+bitrate"). `tags.probe` now listens for that and reads the length from the audio's packets
+instead (`_packets_length`: where the first starts to where the last ends; ffprobe demuxes,
+nothing is decoded), never for a video. Made of two seconds of silence and two of noise, a raw
+AAC file had been guessed at 72 s and an MP3 at a varying bitrate at 8 s; both read 4.0 now.
+**An MP3 at a steady bitrate keeps its guess**, which is right for it: the frames found at a
+quarter, a half and three quarters of the way through the file, by its bytes (8 KB each, read
+and parsed by the engine), are all at the bitrate the guess was made from (`_steady_bitrate`,
+`_layer3_bitrates`). Not by time: ffprobe finds a time in such a file by the guess, so for one
+that starts quietly the middle was past the end, and a first try at it took one such file in
+six for steady. Of 120 of the owner's MP3s taken at random, 37 have no header and all 37 are
+steady, guessed within a quarter of a second, so nothing changes for them (one has a cover
+picture a quarter of the file's size at the front, whose window is skipped). Reading their
+packets would have cost 0.13 s each (0.5 at most) on the spinning disk, a whole index rebuild
+about a minute more; a probe of one of them is now 60 ms.
+
+Tests: `test_a_length_ffprobe_would_guess_is_read_from_the_packets` (a raw AAC stream, a varying
+MP3 without a header), `test_a_steady_mp3s_guessed_length_is_kept_without_reading_it_all`.

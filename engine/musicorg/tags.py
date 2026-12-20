@@ -525,11 +525,11 @@ def probe(path: PurePath | str) -> Probe:
     """Codec, duration, bitrate, sample rate and channels, from ffprobe. Use this rather
     than durations in tags, which rips often get wrong."""
     path = Path(path)
-    output = _run(
+    output, warnings = _run_telling(
         [
             str(_tool("ffprobe")),
             "-v",
-            "error",
+            "warning",
             "-show_format",
             "-show_streams",
             "-of",
@@ -553,15 +553,136 @@ def probe(path: PurePath | str) -> Probe:
     bit_rate = _number(stream.get("bit_rate")) or (
         None if picture else _number(fmt.get("bit_rate"))
     )
+    duration = _number(stream.get("duration")) or _number(fmt.get("duration"))
+    # A file that doesn't say how long it is (a raw AAC stream, an MP3 with no Xing or VBRI
+    # header) had its length guessed from its bitrate, which can be a tenth out and more:
+    # read from its packets instead. Not an MP3 at a steady bitrate, whose guess is right (a
+    # third of the owner's MP3s, 2026-12-21), and never a video, whose packets are the
+    # picture's too.
+    if (
+        picture is None
+        and _GUESSED_LENGTH in warnings
+        and not (
+            fmt.get("format_name") == "mp3"
+            and _steady_bitrate(path, (_number(stream.get("bit_rate")) or 0.0) / 1000)
+        )
+    ):
+        duration = _packets_length(path) or duration
     return Probe(
         codec=stream.get("codec_name"),
-        duration_s=_number(stream.get("duration")) or _number(fmt.get("duration")),
+        duration_s=duration,
         bitrate_kbps=round(bit_rate / 1000) if bit_rate else None,
         sample_rate=int(_number(stream.get("sample_rate")) or 0) or None,
         channels=stream.get("channels"),
         video_codec=picture.get("codec_name") if picture else None,
         height=int(_number(picture.get("height")) or 0) or None if picture else None,
     )
+
+
+# What ffprobe says (at -v warning) when a file doesn't say its length and it's guessed from
+# the bitrate: libavformat's own words, the same in every language and on every system.
+_GUESSED_LENGTH = "Estimating duration from bitrate"
+
+
+def _steady_bitrate(path: Path, kbps: float) -> bool:
+    """Whether an MP3's frames are all at the bitrate its length was guessed from (`kbps`,
+    ffprobe's): a file at that constant bitrate, whose guess is right. A few frames are read at
+    a quarter, a half and three quarters of the way through the file, by its bytes (8 KB each,
+    not the file; frames at two of them at least): a file at a varying bitrate, one that
+    starts quietly say, whose first frames are all the smallest and gave the guess, has frames
+    at other bitrates there. (Not by time: a time is found in such a file by the guess, and its
+    middle can be past its end.)"""
+    if kbps <= 0:
+        return False
+    seen: set[int] = set()
+    places = 0
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as file:
+            for share in (0.25, 0.5, 0.75):
+                file.seek(int(size * share))
+                found = _layer3_bitrates(file.read(8192))
+                # None there: inside a large cover picture at the front, say.
+                places += bool(found)
+                seen.update(found)
+    except OSError:
+        return False
+    return places >= 2 and seen == {round(kbps)}
+
+
+# MPEG audio Layer III: bitrates in kbps by a frame header's index (MPEG-1, then MPEG-2 and
+# 2.5), and sample rates by its version bits (3 MPEG-1, 2 MPEG-2, 0 MPEG-2.5) and index.
+_LAYER3_KBPS = (
+    (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+    (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+)
+_LAYER3_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+
+def _layer3_bitrates(data: bytes) -> list[int]:
+    """The bitrates of the MP3 frames that follow one another in `data`, from the first place
+    four do in a row (one header alone can't be told from the same bytes in the sound)."""
+    for start in range(len(data) - 3):
+        found: list[int] = []
+        at = start
+        while (frame := _layer3_frame(data, at)) is not None:
+            found.append(frame[0])
+            at += frame[1]
+        if len(found) >= 4:
+            return found
+    return []
+
+
+def _layer3_frame(data: bytes, at: int) -> tuple[int, int] | None:
+    """The Layer III frame header at `at` in `data`, if there's one: its bitrate in kbps and
+    the frame's length in bytes."""
+    if at + 4 > len(data) or data[at] != 0xFF or (data[at + 1] & 0xE0) != 0xE0:
+        return None
+    version, layer = (data[at + 1] >> 3) & 3, (data[at + 1] >> 1) & 3
+    index, rate, padding = data[at + 2] >> 4, (data[at + 2] >> 2) & 3, (data[at + 2] >> 1) & 1
+    if version == 1 or layer != 1 or index in (0, 15) or rate == 3:
+        return None
+    kbps = _LAYER3_KBPS[0 if version == 3 else 1][index]
+    length = (144 if version == 3 else 72) * kbps * 1000 // _LAYER3_RATES[version][rate] + padding
+    return kbps, length
+
+
+def _packets_length(path: Path) -> float | None:
+    """How long a file's audio really is, from its packets: from where the first starts to where
+    the last ends. ffprobe only reads them (no decoding), about one read of the file, so it's
+    done only when the length was guessed (`probe`). None when it can't be told."""
+    try:
+        output = _run(
+            [
+                str(_tool("ffprobe")),
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "packet=pts_time,duration_time",
+                "-of",
+                "compact=p=0",
+                str(path),
+            ],
+            path,
+            "read",
+        )
+    except AudioError:
+        return None
+    first: float | None = None
+    end: float | None = None
+    for line in output.splitlines():
+        fields = dict(part.split("=", 1) for part in line.split("|") if "=" in part)
+        start = _number(fields.get("pts_time"))
+        if start is None:
+            continue
+        first = start if first is None else min(first, start)
+        stop = start + (_number(fields.get("duration_time")) or 0.0)
+        end = stop if end is None else max(end, stop)
+    if first is None or end is None or end <= first:
+        return None
+    return round(end - first, 6)
 
 
 def _is_picture_stream(stream: Any) -> bool:
@@ -678,6 +799,11 @@ def _tool(name: str) -> Path:
 
 
 def _run(command: list[str], path: Path, verb: str) -> str:
+    return _run_telling(command, path, verb)[0]
+
+
+def _run_telling(command: list[str], path: Path, verb: str) -> tuple[str, str]:
+    """A tool's output and what it said beside it (its warnings)."""
     if not path.is_file():
         raise NotFoundError(f"There's no file at {path}.")
     try:
@@ -696,7 +822,7 @@ def _run(command: list[str], path: Path, verb: str) -> str:
     if result.returncode != 0:
         detail = result.stderr.strip().splitlines()[-1:] or ["no details"]
         raise AudioError(f"Couldn't {verb} the audio in {path.name}: {detail[0]}")
-    return result.stdout
+    return result.stdout, result.stderr
 
 
 def _number(value: Any) -> float | None:
