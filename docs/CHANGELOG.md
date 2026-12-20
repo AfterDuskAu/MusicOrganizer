@@ -4219,3 +4219,20 @@ doesn't take back a request already sent.
 Tests: `test_a_sharer_sending_almost_nothing_of_a_waited_for_piece_is_let_go`,
 `test_a_read_held_up_lets_go_of_who_holds_it_up`,
 `test_sharers_let_go_are_turned_away_for_a_while_then_let_back`.
+
+2026-12-21. **libtorrent's disk work stays at macOS's lowest priority** (`low_prio_disk`, its
+own setting; measured at the main chat's word, nothing changed). Sintel, run in turns with the
+setting on (as it is) and off, on this Mac's spinning start-up disk kept busy by a scratch writer
+(16 MB written and synced, read back, a rest of 0.3 s, over and over):
+- Starts at film pace (21 each): the same, 3.8 to 17 s either way, apart from the starts that
+  waited for a sharer sending almost nothing (fixed above), which came with either setting.
+- Jumps at film pace (15 each): no quicker off (median about 5.4 s on, 7 s off).
+- Leaving a film part way until what's here was noted (4 each): 1.2 to 3.3 s on, 1.9 to 2.7 s
+  off; played again, it was all there at once either way.
+- What else on the disk felt it, while all of Sintel arrived at full speed (three times each):
+  random reads of 64 KB from a file not in memory took a median of 8.7 to 9.5 ms with nothing
+  else running, 8.8 to 9.1 ms on, 8.9 to 9.3 ms off; a song's 6 MB saved and synced took at
+  most 0.04 to 0.13 s, 0.03 to 0.2 s, 0.04 to 0.13 s. The download took 8.1 to 8.6 s on, 7.5 to
+  11.1 s off.
+
+Films gained nothing clear and nothing else suffered, so it's left as it is.
