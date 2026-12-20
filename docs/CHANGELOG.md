@@ -4167,3 +4167,27 @@ a window that was never made, and the reopen message (macOS's, or LaunchServices
   since it was added (the system log's `launch` lines).
 - The unseen copy's window is see-through from the moment it's made (`MainWindowHook`), so a
   window made again there is never seen.
+
+2026-12-20, later. **A film from a torrent starts sooner when the first tracker its way names is
+dead** (the main chat, at the owner's word: "fix everything you can"; on another app the owner
+saw a jump to the middle of a torrent film play within seconds where ours waited). Two leads
+from the notes of 12 November and 1 December, each measured on Blender's open film Sintel in a
+scratch cache, run in turns with libtorrent's own setting:
+- **Adopted: every tracker a way names is asked at once** (libtorrent's `announce_to_all_trackers`
+  and `announce_to_all_tiers`). A magnet's trackers are each a tier of their own, and libtorrent's
+  own way asked only the first until it failed. With a first tracker nobody answers at, the
+  film's details came in a median of 1.8 s against 5.3 s, and its first part in 3.3 s against
+  6.4 s (five runs each; with the DHT off, details in 1.7 s against 12 s). The engine's stop
+  took no longer (about 1.3 s). Read through at film pace afterwards, all 494 parts matched the
+  finished film. Only the trackers the way named are asked; a way with none (the DHT alone) is
+  as it was.
+- **Not adopted: a shorter request queue at each sharer** (libtorrent's `request_queue_time`, 3 s
+  of requests). At 1 s, jumps at film pace (1.5 MB/s) came in 2.0 to 6.1 s against 4.4 to 9.5 s
+  (medians about 3.6 s and 7 s), and a download at full speed was no slower; but the first part
+  of a film became erratic: at 1 s or 2 s, four of fifteen starts waited 12, 24, 29 and 49 s for
+  it, against 6.1 to 9.6 s in all fifteen at 3 s. A start that sometimes takes half a minute is
+  worse than jumps a few seconds quicker.
+- Seen in passing, not changed: at full speed, the first part of the film sometimes came only
+  once nearly all of it had arrived (3 of 19 starts, with either setting).
+
+Tests: `test_every_tracker_a_way_names_is_asked_at_once`.

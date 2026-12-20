@@ -599,6 +599,14 @@ def _new_session() -> Any:
             "smooth_connects": False,
             "peer_connect_timeout": 7,
             "torrent_connect_boost": 100,
+            # Every tracker a way names is asked who's sharing, all at once (2026-12-20). A
+            # magnet's trackers are each a tier of their own, and libtorrent's own way asked
+            # only the first until it failed, which takes seconds for one nobody answers at.
+            # Measured with an open film whose first tracker never answers: its details came in
+            # 1.8 s against 5.3 s (5 runs each; with the DHT off, 1.7 s against 12 s), its first
+            # part in 3.3 s against 6.4 s. The trackers are only those the way named.
+            "announce_to_all_trackers": True,
+            "announce_to_all_tiers": True,
             **QUEUE_SETTINGS,
         }
     )

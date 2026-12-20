@@ -1038,6 +1038,18 @@ def test_every_torrent_joined_runs_at_once(monkeypatch: pytest.MonkeyPatch) -> N
     assert told["active_limit"] == 40 and told["dont_count_slow_torrents"] is False
 
 
+def test_every_tracker_a_way_names_is_asked_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A magnet's trackers are each a tier of their own: libtorrent's own way asked only the
+    first until it failed, seconds for one that never answers (2026-12-20)."""
+    import libtorrent as lt
+
+    told: dict[str, object] = {}
+    monkeypatch.delenv(torrents.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(lt, "session", lambda settings: told.update(settings))
+    torrents._new_session()
+    assert told["announce_to_all_trackers"] is True and told["announce_to_all_tiers"] is True
+
+
 def test_a_film_played_goes_first_in_the_queue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
