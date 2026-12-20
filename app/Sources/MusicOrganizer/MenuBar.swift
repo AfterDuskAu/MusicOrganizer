@@ -58,6 +58,7 @@ struct MenuBarMenu: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        let _ = MainWindowNet.keep(openWindow)
         Text(MenuBarSync.heading(model.sharing, stopped: model.syncingStopped))
         ForEach(MenuBarSync.devices(model.sharing), id: \.self) { line in
             Text(line)
@@ -98,41 +99,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The main window made, if SwiftUI didn't make it as the app started
     /// (`MenuBarSync.mainWindowMissing`, 2026-12-08: only the bear showed, and nothing started
-    /// until the app was opened again). It's asked for as the Window menu's Bear Media item
-    /// does, SwiftUI's own way of opening it (tried on a test app: neither asking the app to
-    /// reopen nor sending it macOS's reopen message made a window SwiftUI hadn't).
+    /// until the app was opened again): `MainWindowNet.make`.
     @MainActor
     private func makeMainWindowIfMissing() {
-        let main = NSApp.windows.first { $0.identifier?.rawValue == MusicOrganizerApp.mainWindowID }
+        let main = MainWindowNet.mainWindow
         guard MenuBarSync.mainWindowMissing(
             ownersStart: !LoginStart.intoMenuBar, unseen: Snapshot.isOn, windowShowing: main?.isVisible == true,
             inMenuBar: model?.inMenuBar ?? false, hidden: NSApp.isHidden)
         else { return }
-        let menu = NSApp.windowsMenu
-        if let menu, let item = menu.items.firstIndex(where: { $0.title == MusicOrganizerApp.mainWindowTitle }) {
-            Self.log.notice("The main window wasn't made as Bear Media started (made already: \(main != nil)): making it.")
-            menu.performActionForItem(at: item)
-        } else if let main {
-            Self.log.notice("The main window wasn't showing as Bear Media started: showing it.")
-            main.makeKeyAndOrderFront(nil)
-        } else {
-            // What brought it back on 8 December: macOS's own message to an app opened again.
-            let items = menu?.items.map(\.title).joined(separator: ", ") ?? "no Window menu"
-            Self.log.notice("The main window wasn't made as Bear Media started, and isn't in the Window menu (\(items, privacy: .public)): opening the app again.")
-            let me = NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier)
-            let reopen = NSAppleEventDescriptor(
-                eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
-                targetDescriptor: me, returnID: AEReturnID(kAutoGenerateReturnID),
-                transactionID: AETransactionID(kAnyTransactionID))
-            do {
-                _ = try reopen.sendEvent(options: [.noReply], timeout: 2)
-            } catch {
-                Self.log.error("Couldn't open Bear Media's main window: \(error.localizedDescription, privacy: .public)")
-                return
-            }
-        }
+        guard let how = MainWindowNet.make() else { return }
         NSApp.activate(ignoringOtherApps: true)
-        if Bench.isOn { Bench.say("BENCH launch: the main window wasn't made: made it") }
+        if Bench.isOn { Bench.say("BENCH launch: the main window wasn't made: made it (\(how))") }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -143,7 +120,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        MainActor.assumeIsolated { !(model?.inMenuBar ?? false) }
+        // (`MUSICORG_BENCH`'s `windownet` closes the window for good, to make it again.)
+        MainActor.assumeIsolated { !(model?.inMenuBar ?? false) && !Bench.holdsOpen }
+    }
+}
+
+/// The main window made by hand, when SwiftUI didn't make it as the app started (2026-12-08;
+/// `AppDelegate.makeMainWindowIfMissing`). Why SwiftUI sometimes doesn't isn't known: test apps
+/// made like Bear Media made their window after every kind of quit and start tried (9 and 20
+/// December), the start at login and the quit with the window put away included.
+///
+/// **SwiftUI's own `openWindow` comes first** (2026-12-20). It's kept as the app starts, by the
+/// Settings… menu item (`SettingsCommand`) and the bear's menu (`MenuBarMenu`), whose views
+/// SwiftUI reads then to build the menus. Tried on a test app whose window SwiftUI was told not
+/// to make at launch: `openWindow` made it, but the Window menu had no item for a window that
+/// was never made, and asking the app to reopen (macOS's message, or LaunchServices) made
+/// nothing. Until then the net began with that item, then the reopen message, so on a start
+/// like 8 December's it would likely have made no window either.
+@MainActor
+enum MainWindowNet {
+    private static var openWindow: OpenWindowAction?
+
+    /// SwiftUI's way of opening a window, kept from a view of the menus as SwiftUI reads it.
+    static func keep(_ action: OpenWindowAction) {
+        if openWindow == nil { openWindow = action }
+    }
+
+    static var mainWindow: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue == MusicOrganizerApp.mainWindowID }
+    }
+
+    /// Makes the main window, or shows it if it's made but not showing; says how, in the
+    /// system log (`launch`) and back. Nil: there was no way to. SwiftUI's `openWindow` first,
+    /// for either; the rest only if it wasn't kept.
+    @discardableResult
+    static func make() -> String? {
+        let made = mainWindow != nil
+        if let openWindow {
+            // (A window that's made but not showing, SwiftUI brings forward.)
+            log.notice("The main window wasn't showing as Bear Media started (made already: \(made)): opening it.")
+            openWindow(id: MusicOrganizerApp.mainWindowID)
+            return "openWindow"
+        }
+        if let main = mainWindow {
+            log.notice("The main window wasn't showing as Bear Media started: showing it.")
+            main.makeKeyAndOrderFront(nil)
+            return "shown"
+        }
+        let menu = NSApp.windowsMenu
+        if let menu, let item = menu.items.firstIndex(where: { $0.title == MusicOrganizerApp.mainWindowTitle }) {
+            log.notice("The main window wasn't made as Bear Media started: making it from the Window menu.")
+            menu.performActionForItem(at: item)
+            return "Window menu"
+        }
+        // What brought it back on 8 December: macOS's own message to an app opened again.
+        let items = menu?.items.map(\.title).joined(separator: ", ") ?? "no Window menu"
+        log.notice("The main window wasn't made as Bear Media started, and isn't in the Window menu (\(items, privacy: .public)): opening the app again.")
+        let me = NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        let reopen = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: me, returnID: AEReturnID(kAutoGenerateReturnID),
+            transactionID: AETransactionID(kAnyTransactionID))
+        do {
+            _ = try reopen.sendEvent(options: [.noReply], timeout: 2)
+        } catch {
+            log.error("Couldn't open Bear Media's main window: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        return "reopen"
+    }
+
+    private static let log = Logger(subsystem: "org.musicorganizer.app", category: "launch")
+}
+
+/// The app menu's Settings… (a page of the app, not a window of its own: the owner, 2026-10-07).
+/// A view of its own so it can keep SwiftUI's `openWindow` for `MainWindowNet` as the menus are
+/// built, before any window is.
+struct SettingsCommand: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let _ = MainWindowNet.keep(openWindow)
+        Button("Settings…") { model.goTo = .settings }
+            .keyboardShortcut(",")
     }
 }
 
@@ -170,6 +230,9 @@ struct MainWindowHook: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
+            // The unseen copy's window, see-through from its first moment (`Snapshot` hides it
+            // a moment later too): a window made again by the net is never seen.
+            if Snapshot.isOn { (window.alphaValue, window.ignoresMouseEvents) = (0, true) }
             model.window = window
             model.takeCloseButton()
             // Started by macOS at login: the window is unseen from its first moment, and put

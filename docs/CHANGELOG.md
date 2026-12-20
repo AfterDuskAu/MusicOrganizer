@@ -4147,3 +4147,23 @@ nothing had been removed yet. Nothing in the app waits on that order. The test n
 removal too (`removed_soon`), as does `test_a_programs_torrent_is_left_and_the_app_is_told_why`,
 which could meet the same moment more rarely. 30 runs of both in a row passed; before, 2 of 12
 and 1 of 8 failed.
+
+2026-12-20, later. **Bear Media's window comes when SwiftUI doesn't make it, by SwiftUI's own
+way** (the main chat, at the owner's word: "fix everything you can"; the app opening with only
+the bear in the menu bar, 8 December). The net of 9 December, which makes the window three
+seconds after the owner's own start if it's missing, began with the Window menu's item for it,
+then asked the app to open again. Tried on a test app whose window SwiftUI was told not to make
+at launch (`defaultLaunchBehavior(.suppressed)`), neither worked: the Window menu has no item for
+a window that was never made, and the reopen message (macOS's, or LaunchServices') made nothing.
+- **SwiftUI's `openWindow` comes first now** (`MainWindowNet.make`). It's kept as the app starts
+  by the Settings… menu item (`SettingsCommand`, a view of its own for this) and the bear's menu,
+  whose views SwiftUI reads then to build the menus. On the test app it made the window every
+  time; in the unseen copy, the main window closed for good and opened again by it showed
+  (`MUSICORG_BENCH`'s new last step `windownet`). The menu item and the reopen message stay
+  after it, for a start where it wasn't kept.
+- Why SwiftUI sometimes doesn't make the window is still not known: the test app made its window
+  after the 8 December sequence too (started at login with its window put away, quit, opened
+  again), as it did after every kind of quit tried on 9 December. The net has never had to work
+  since it was added (the system log's `launch` lines).
+- The unseen copy's window is see-through from the moment it's made (`MainWindowHook`), so a
+  window made again there is never seen.

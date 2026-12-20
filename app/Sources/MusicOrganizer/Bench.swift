@@ -35,6 +35,8 @@ import os
 ///   click asks for full screen, which the unseen copy only writes out)
 /// - `down=<points>`: the page that's showing (one that isn't a song list) scrolled down
 ///   this far, and how long it is written out
+/// - `windownet`: the last step: the main window closed for good and made again by the net for a
+///   window SwiftUI didn't make as the app started (`MainWindowNet`); whether it showed
 /// - `size=<w>x<h>`: the window dragged to this size in twelve steps, and how long a
 ///   step took written out
 /// - `settings=<part>`: the Settings page gone to this group ("profile", "player", "plugins",
@@ -154,6 +156,8 @@ enum Bench {
             return Step(name: String(step), wait: 4)
         }
     static var isOn: Bool { !steps.isEmpty }
+    /// The app isn't to quit when its last window closes (`windownet`).
+    static var holdsOpen = false
     private static let meter = BusyMeter()
 
     static func startIfAsked() {

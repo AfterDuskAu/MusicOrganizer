@@ -1286,6 +1286,25 @@ struct MainView: View {
             } else if step.name == "reopen" {
                 // The app opened again from the Finder: macOS asks the app's delegate.
                 _ = NSApp.delegate?.applicationShouldHandleReopen?(NSApp, hasVisibleWindows: false)
+            } else if step.name == "windownet" {
+                // The last step: the main window closed for good, then made again by the net
+                // for a window SwiftUI didn't make as the app started (`MainWindowNet`), and
+                // whether it showed written out. Done away from this view, which goes with it.
+                Bench.holdsOpen = true
+                let window = model.window
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    window?.close()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        let showing = { NSApp.windows.filter { $0.identifier?.rawValue == MusicOrganizerApp.mainWindowID && $0.isVisible }.count }
+                        let before = showing()
+                        let how = MainWindowNet.make() ?? "no way"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            Bench.say("BENCH windownet: main windows showing \(before) after closing, \(showing()) after the net (\(how)); the model's window is the new one: \(model.window !== window && model.window != nil)")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+                return  // (this view goes with the window: the steps end here, and it quits itself)
             } else if step.name == "menubar" {
                 await model.sayMenuBar()
             } else if step.name == "picture" {

@@ -78,8 +78,7 @@ struct MusicOrganizerApp: App {
             }
             // Settings is a page of the app, not a window of its own (owner, 2026-10-07).
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { model.goTo = .settings }
-                    .keyboardShortcut(",")
+                SettingsCommand(model: model)
             }
             // View → Columns: what's shown beside each song, for every list at once.
             CommandGroup(after: .sidebar) {
