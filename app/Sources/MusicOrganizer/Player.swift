@@ -18,6 +18,10 @@ struct ShowingVideo: Equatable {
     let quality: SongVideo.Quality
     /// It's as long as the song, so the song's timed lyrics fit it too.
     let keepsTime: Bool
+
+    func placeInSong(at place: Double, songLength: Double?) -> Double {
+        source.placeInSong(at: place, keepsTime: keepsTime, songLength: songLength)
+    }
 }
 
 /// Plays the library's files, and songs and their videos straight from YouTube. It opens
@@ -52,9 +56,14 @@ final class Player {
     }
     let clock = PlaybackClock()
 
-    /// Show each song's official video in place of its cover. Off whenever the app
-    /// starts: while it's on, a song's sound comes from its video, not the library's file.
+    /// Show the song's official video in place of its cover: its sound then comes from the
+    /// video, not the library's file. Pressed on the player's own page, and only for as long
+    /// as that page is open (the owner, 2026-12-21: "only play the downloaded version in
+    /// music, unless they open the full video player and press video"): a song started from
+    /// anywhere else plays the owner's own copy, and the switch is back at Song.
     private(set) var videoOn = false
+    /// The player's own page, or its picture on the whole screen, is what's showing.
+    @ObservationIgnored var playerPageOpen: () -> Bool = { false }
     /// The video that's playing, when there is one.
     private(set) var video: ShowingVideo? {
         didSet {
@@ -64,6 +73,10 @@ final class Player {
     }
     /// What to say where the video would be: still looking, or why there's none.
     private(set) var videoNote: String?
+    /// The song's video is ready, but it's another cut of the song and the song is well
+    /// under way: it waits for a click (`playHeldVideo`) instead of starting it all again.
+    var videoWaits: Bool { heldVideo != nil }
+    private var heldVideo: (showing: ShowingVideo, item: AVPlayerItem)?
     /// The picture size last chosen. Nil is "the best there is".
     private(set) var videoPreference = Player.savedPreference()
     /// The owner switched a saved video to its cover: its sound plays on, unseen.
@@ -113,6 +126,8 @@ final class Player {
     @ObservationIgnored private var videoTicket = 0
     /// Nothing is playing because a video that stopped working is being fetched again.
     @ObservationIgnored private var waitingForVideo = false
+    /// Whether it was playing, not paused, when it stopped working.
+    @ObservationIgnored private var playsWhenBack = true
     /// A tap on the picture being played: it says whether new frames are still coming.
     @ObservationIgnored private var frames: AVPlayerItemVideoOutput?
     @ObservationIgnored private var lastFrame = Date()
@@ -122,6 +137,15 @@ final class Player {
     private(set) var pictureRefresh = 0
     /// How many fresh addresses have been asked for since this song was started.
     @ObservationIgnored private var retries = 0
+    /// The next song's sound, fetched while this one ends (`fetchNext`).
+    private struct Ahead {
+        let videoId: String
+        let asset: AVURLAsset
+        let length: Double?
+        let likes: Int?
+    }
+    @ObservationIgnored private var ahead: Ahead?
+    @ObservationIgnored private var askedAhead: String?
     private static let maxRetries = 2
     @ObservationIgnored private var itemWatch: NSKeyValueObservation?
     @ObservationIgnored private var waitingWatch: NSKeyValueObservation?
@@ -279,6 +303,7 @@ final class Player {
     }
 
     func stop() {
+        forgetAhead()
         ticket += 1
         videoTicket += 1
         audio.pause()
@@ -289,6 +314,7 @@ final class Player {
         isFetching = false
         video = nil
         videoNote = nil
+        heldVideo = nil
         clock.time = 0
         clock.duration = 0
         onTrackChange?(nil)
@@ -305,23 +331,47 @@ final class Player {
             return
         }
         guard on != videoOn else { return }
-        videoOn = on
+        guard on else { return leaveVideo() }
+        videoOn = true
+        heldVideo = nil
         guard let track = current else { return }
-        if on {
-            // The sound carries on (or goes on loading) while the video is looked for.
-            startVideo(track, at: exactTime, interrupt: false, playing: isPlaying)
-            return
-        }
+        // The sound carries on (or goes on loading) while the video is looked for.
+        startVideo(track, at: exactTime, interrupt: false, playing: isPlaying, asked: true)
+    }
+
+    /// Back to the song itself: Song was pressed, or the big player was closed.
+    func leaveVideo() {
+        guard videoOn else { return }
+        videoOn = false
+        heldVideo = nil
+        guard let track = current, !track.isVideo else { return }
         videoTicket += 1  // a video still being looked for isn't wanted any more
         videoNote = nil
-        let showing = loaded == .video && audio.currentItem != nil
-        let keepsTime = video?.keepsTime ?? false
-        video = nil
-        if showing {
-            startSound(track, at: keepsTime ? exactTime : 0, playing: isPlaying)
-        } else if waitingForVideo {  // nothing else is on its way: play the song
-            startSound(track, at: 0, playing: true)
+        if waitingForVideo {  // nothing else is on its way: play the song
+            playSong(track, insteadAt: clock.time, inVideoTime: video != nil, playing: playsWhenBack)
+        } else if loaded == .video, audio.currentItem != nil {
+            playSong(track, insteadAt: exactTime, inVideoTime: true, playing: isPlaying)
+        } else {
+            video = nil
         }
+    }
+
+    /// The song's own sound in place of its video, from the same part of the song.
+    /// `inVideoTime` says the place is one in the video that was showing.
+    private func playSong(
+        _ track: Track, insteadAt position: Double, inVideoTime: Bool, playing: Bool
+    ) {
+        let place = inVideoTime ? video?.placeInSong(at: position, songLength: track.durationS) : position
+        video = nil
+        startSound(track, at: place ?? 0, playing: playing)
+    }
+
+    /// The video that's waiting, from its beginning.
+    func playHeldVideo() {
+        guard let held = heldVideo, let track = current else { return }
+        ticket += 1
+        video = held.showing
+        begin(track, held.item, .video, at: 0, playing: true, length: held.showing.source.length)
     }
 
     /// Choose the picture's size, as on YouTube. Nil is "the best there is". It's
@@ -337,7 +387,7 @@ final class Player {
         Task {
             do {
                 // The size on screen plays on until the new one is ready to take over.
-                let item = try await Self.joined(showing.source, wanted)
+                let item = try await Self.joined(showing.source, wanted, direct: isSendingToAirPlay)
                 guard ticket == mine else { return }
                 video = ShowingVideo(
                     source: showing.source, quality: wanted, keepsTime: showing.keepsTime)
@@ -397,9 +447,11 @@ final class Player {
 
     private func start(_ track: Track?) {
         guard let track else { return }
+        if videoOn, !playerPageOpen() { videoOn = false }
         retries = 0
         video = nil
         videoNote = nil
+        heldVideo = nil
         pictureHidden = false
         songLikes = nil
         videoTicket += 1
@@ -438,8 +490,15 @@ final class Player {
         begin(track, AVPlayerItem(url: url), .file, at: position, playing: playing)
     }
 
+    /// The next song's sound isn't wanted any more (or it's what plays now).
+    private func forgetAhead() {
+        askedAhead = nil
+        ahead = nil
+    }
+
     /// Nothing can play yet: YouTube is being asked where the song or its video is.
     private func wait(for track: Track, at position: Double) {
+        forgetAhead()
         audio.pause()
         audio.replaceCurrentItem(with: nil)
         itemWatch = nil
@@ -463,6 +522,14 @@ final class Player {
         guard let findStream else { return }
         let mine = nextTicket()
         let again = retries > 0
+        if !again, !isSendingToAirPlay, let ready = ahead, ready.videoId == videoId {
+            ahead = nil
+            songLikes = ready.likes
+            begin(
+                track, AVPlayerItem(asset: ready.asset), .youtubeSound, at: position, playing: playing,
+                length: (track.durationS ?? 0) > 0 ? nil : ready.length)
+            return
+        }
         wait(for: track, at: position)
         stillLooking = nil
         Task {
@@ -475,8 +542,13 @@ final class Player {
                 let (url, headers, length, likes) = try await findStream(videoId, again)
                 guard ticket == mine else { return }  // something else was chosen meanwhile
                 songLikes = likes
-                let asset = AVURLAsset(
-                    url: Spoil.address(url), options: [Self.headersKey: headers])
+                // To an Apple TV by its own address, as it always was: macOS may hand that on,
+                // and can't hand on what only this app can answer.
+                let asset =
+                    isSendingToAirPlay
+                    ? AVURLAsset(url: Spoil.address(url), options: [Self.headersKey: headers])
+                    : FetchedMedia.asset(
+                        Spoil.address(url), headers: headers, headersKey: Self.headersKey)
                 begin(
                     track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
                     playing: playing, length: (track.durationS ?? 0) > 0 ? nil : length)
@@ -497,7 +569,7 @@ final class Player {
     /// video (a video being started again where it stopped).
     private func startVideo(
         _ track: Track, at position: Double, interrupt: Bool, playing: Bool,
-        inVideoTime: Bool = false
+        inVideoTime: Bool = false, asked: Bool = false
     ) {
         guard findVideo != nil else {
             if interrupt { startSound(track, at: position, playing: playing) }
@@ -509,6 +581,7 @@ final class Player {
             ticket += 1
             wait(for: track, at: position)
             waitingForVideo = true
+            playsWhenBack = playing
         }
         videoNote = "Looking for this song's video…"
         let again = retries > 0
@@ -518,27 +591,35 @@ final class Player {
                     guard videoTicket == mine, current == track else { return }
                     videoNote = "The music service has no official video for this song."
                     if interrupt {
-                        startSound(track, at: inVideoTime ? 0 : position, playing: playing)
+                        playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
                     }
                     return
                 }
                 guard videoTicket == mine, current == track else { return }
                 let quality = found.quality(for: wantedQuality)
-                let item = try await Self.joined(found, quality)
+                let item = try await Self.joined(found, quality, direct: isSendingToAirPlay)
                 guard videoTicket == mine, current == track else { return }
                 let keepsTime = found.keepsTime(with: track.durationS)
                 // The song's sound may still be loading (a song from YouTube): then the
                 // video simply starts. Otherwise it takes over where the song is, if
-                // it's the song second for second, and from its beginning if not.
+                // it's the song second for second. If not, it starts from its beginning,
+                // but by itself only while the song has barely begun (`takesOver`).
                 let soundOn = !isFetching && audio.currentItem != nil
                 let place = interrupt ? position : soundOn ? exactTime : 0
                 let goOn = interrupt ? playing : soundOn ? isPlaying : true
-                ticket += 1  // the song's own sound, if it's still on its way, is dropped
-                video = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
+                let showing = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
                 videoNote = nil
-                begin(
-                    track, item, .video, at: keepsTime || inVideoTime ? place : 0,
-                    playing: goOn, length: found.length)
+                guard
+                    let start = found.takesOver(
+                        at: place, keepsTime: keepsTime || inVideoTime, asked: asked || interrupt)
+                else {
+                    heldVideo = (showing, item)
+                    PlayerLog.note("the video of “\(track.title)” waits: another cut, \(Int(place)) s in")
+                    return
+                }
+                ticket += 1  // the song's own sound, if it's still on its way, is dropped
+                video = showing
+                begin(track, item, .video, at: start, playing: goOn, length: found.length)
             } catch {
                 guard videoTicket == mine, current == track else { return }
                 videos[track.id] = nil  // its addresses may be the trouble: ask afresh
@@ -546,13 +627,13 @@ final class Player {
                     retries += 1
                     startVideo(
                         track, at: position, interrupt: interrupt, playing: playing,
-                        inVideoTime: inVideoTime)
+                        inVideoTime: inVideoTime, asked: asked)
                     return
                 }
                 videoNote = "This song's video couldn't be loaded: \(error.localizedDescription)"
                 if interrupt {
                     retries = 0
-                    startSound(track, at: inVideoTime ? 0 : position, playing: playing)
+                    playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
                 }
             }
         }
@@ -572,38 +653,70 @@ final class Player {
         return found
     }
 
+    /// The next song's sound, when it comes from the service, is found and fetched in the last
+    /// half minute of this one, so it starts without a silence (finding one takes over two
+    /// seconds). Once for each song that follows, and nothing is kept if another is chosen.
+    private func fetchNext(_ seconds: Double) {
+        let left = clock.duration - seconds
+        guard isPlaying, left > 3, left < 30, let findStream, let next = queue.upNext.first,
+            let videoId = next.videoId, !next.isVideo, askedAhead != videoId,
+            !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one
+        else { return }
+        askedAhead = videoId
+        ahead = nil
+        Task {
+            guard let (url, headers, length, likes) = try? await findStream(videoId, false),
+                askedAhead == videoId
+            else { return }
+            let asset = FetchedMedia.asset(url, headers: headers, headersKey: Self.headersKey)
+            ahead = Ahead(videoId: videoId, asset: asset, length: length, likes: likes)
+        }
+    }
+
     /// Finding a video takes YouTube five to ten seconds. The next song's is looked for
     /// while this one plays, so one video follows another without a silence.
     private func lookAhead() {
-        guard videoOn, let next = queue.upNext.first, !next.isVideo else { return }
+        guard videoOn, playerPageOpen(), let next = queue.upNext.first, !next.isVideo
+        else { return }
         Task { _ = try? await lookUpVideo(of: next) }
     }
 
     /// YouTube serves a video's picture and its sound apart. Joined into one item they
-    /// play, pause and seek as one, so they can't drift apart.
+    /// play, pause and seek as one, so they can't drift apart. `direct`: by their own
+    /// addresses, as a song is while the sound goes to an AirPlay device.
     private static func joined(
-        _ video: SongVideo, _ quality: SongVideo.Quality
+        _ video: SongVideo, _ quality: SongVideo.Quality, direct: Bool
     ) async throws -> AVPlayerItem {
         if video.segmented {
             // A long video: the engine's playlist has this picture and the sound in
             // it already, in short segments, and plays as it is.
             return AVPlayerItem(asset: AVURLAsset(url: Spoil.address(quality.url)))
         }
-        return AVPlayerItem(
-            asset: try await join(
-                picture: Spoil.address(quality.url), sound: video.sound, headers: video.headers,
-                length: video.length))
+        let (whole, parts) = try await join(
+            picture: Spoil.address(quality.url), sound: video.sound, headers: video.headers,
+            length: video.length, direct: direct)
+        let item = AVPlayerItem(asset: whole)
+        FetchedMedia.keep(parts, with: item)
+        return item
     }
 
     /// Not on the main thread: opening the two addresses and joining them is real work.
     private nonisolated static func join(
-        picture: URL, sound: URL, headers: [String: String], length: Double
-    ) async throws -> AVAsset {
-        let options: [String: Any] = [headersKey: headers]
-        let pictureAsset = AVURLAsset(url: picture, options: options)
-        let soundAsset = AVURLAsset(url: sound, options: options)
-        guard let pictureTrack = try await pictureAsset.loadTracks(withMediaType: .video).first,
-            let soundTrack = try await soundAsset.loadTracks(withMediaType: .audio).first
+        picture: URL, sound: URL, headers: [String: String], length: Double, direct: Bool
+    ) async throws -> (AVAsset, [AVURLAsset]) {
+        let (pictureAsset, soundAsset) =
+            direct
+            ? (
+                AVURLAsset(url: picture, options: [headersKey: headers]),
+                AVURLAsset(url: sound, options: [headersKey: headers])
+            )
+            : (
+                FetchedMedia.asset(picture, headers: headers, headersKey: headersKey),
+                FetchedMedia.asset(sound, headers: headers, headersKey: headersKey)
+            )
+        async let pictures = pictureAsset.loadTracks(withMediaType: .video)
+        async let sounds = soundAsset.loadTracks(withMediaType: .audio)
+        guard let pictureTrack = try await pictures.first, let soundTrack = try await sounds.first
         else { throw CocoaError(.fileReadCorruptFile) }
         // Each of YouTube's streams claims to be twice as long as it is, so the length
         // YouTube gave for the video is the one that's used.
@@ -619,7 +732,7 @@ final class Player {
                 CMTimeRange(start: .zero, duration: CMTimeMinimum(wanted, has)), of: track,
                 at: .zero)
         }
-        return whole
+        return (whole, [pictureAsset, soundAsset])
     }
 
     private func begin(
@@ -629,6 +742,7 @@ final class Player {
         problem = nil
         isFetching = false
         waitingForVideo = false
+        heldVideo = nil
         loaded = kind
         watch(item)
         frames = nil
@@ -640,6 +754,7 @@ final class Player {
         lastFrame = Date()
         nudges = 0
         played.jumped()  // what's given to play now starts at a place of its own
+        forgetAhead()
         audio.replaceCurrentItem(with: item)
         if position > 0 {
             audio.seek(
@@ -694,6 +809,7 @@ final class Player {
         clock.time = seconds
         onTick?(seconds)
         checkPicture()
+        fetchNext(seconds)
     }
 
     /// The picture has been seen to stop on one frame while the song and its lyrics
@@ -792,11 +908,9 @@ final class Player {
             return
         }
         if loaded == .video {  // the song can still be heard
-            let keepsTime = video?.keepsTime ?? false
             retries = 0
-            video = nil
             videoNote = "This song's video stopped working, so its sound is playing instead."
-            startSound(track, at: keepsTime ? position : 0, playing: playing)
+            playSong(track, insteadAt: position, inVideoTime: true, playing: playing)
             return
         }
         audio.pause()

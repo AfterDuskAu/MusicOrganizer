@@ -257,6 +257,23 @@ def test_something_that_costs_youtube_a_download_counts_as_one(
     assert queue.status(lib.paths, now=later, config=cfg)["daily_count"] == 1
 
 
+def test_what_the_app_does_by_itself_leaves_a_fifth_of_the_days_downloads(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    cfg = settings(daily_cap=5)
+    for _ in range(4):
+        queue.spend_download(lib.paths, "timing", by_itself=True, now=clock.t, config=cfg)
+    with pytest.raises(DailyLimitError):
+        queue.spend_download(lib.paths, "timing", by_itself=True, now=clock.t, config=cfg)
+    queue.spend_download(lib.paths, "Karaoke", now=clock.t, config=cfg)  # the last is the owner's
+    assert queue.status(lib.paths, now=clock.t, config=cfg)["daily_count"] == 5
+    # A limit of one download is one for this too.
+    later = clock.t + timedelta(hours=25)
+    queue.spend_download(
+        lib.paths, "timing", by_itself=True, now=later, config=settings(daily_cap=1)
+    )
+
+
 def test_the_daily_limit_is_one_count_for_every_library_on_the_computer(
     lib: Library, clock: FakeClock, yt: FakeYouTube, tmp_path: Path
 ) -> None:

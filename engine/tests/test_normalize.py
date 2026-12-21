@@ -22,6 +22,7 @@ from musicorg.normalize import (
     parse_filename,
     parse_owner_title,
     parse_tags,
+    upload_name,
 )
 from musicorg.tags import TrackTags
 
@@ -507,3 +508,24 @@ def test_a_name_with_nothing_to_read_gives_no_title(name: str) -> None:
     # The same through the tags: an artist tag alone doesn't make a title.
     with_artist = normalize.best_parse(name, TrackTags(artist="Band"))
     assert (with_artist.title, with_artist.confidence) == (None, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("typed", "channel", "artists", "title"),
+    [
+        ("Band A / Band B / Someone - Pulse of a Tune [OFFICIAL MUSIC VIDEO] [FULL-HD] [MASHUP]",
+         "Maker", ("Band A", "Band B", "Someone"), "Pulse of a Tune (Mashup)"),
+        ("Band A - Tune (Maker Remix)", "Maker", ("Band A",), "Tune (Maker Remix)"),
+        # The song first, then whose channel it's on.
+        ("Tune One Tune Two Mashup - Maker", "Maker", ("Maker",), "Tune One Tune Two Mashup"),
+        # A short title isn't told by a channel that only begins with the same letters.
+        ("Some Singer - Go", "GoodMashups", ("Some Singer",), "Go"),
+        # A name that can't be told apart is left as it was typed, by its channel.
+        ("just some words", "Maker", ("Maker",), "just some words"),
+        ("just some words", None, (), "just some words"),
+    ],
+)  # fmt: skip
+def test_an_upload_is_named_as_the_library_would(
+    typed: str, channel: str | None, artists: tuple[str, ...], title: str
+) -> None:
+    assert upload_name(typed, channel) == (artists, title)

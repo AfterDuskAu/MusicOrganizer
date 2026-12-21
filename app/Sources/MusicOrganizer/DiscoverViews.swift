@@ -386,7 +386,13 @@ struct PicksView: View {
             if page.loadingMore {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Looking further…").foregroundStyle(.secondary)
+                    Text(
+                        page.of > 0
+                            ? "Looking further… \(page.done) of about \(page.of) places asked"
+                            : "Looking further…"
+                    )
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
                 }
             } else {
                 Button("Show \(DiscoverPage.moreStep) More", systemImage: "plus.circle") { page.more() }
@@ -545,6 +551,10 @@ private struct PickCard: View {
                     .font(.caption)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    // On one line whatever the look's buttons take: it was cut in two
+                    // ("2:" over "58") under every card in the black look (2026-12-21).
+                    .lineLimit(1)
+                    .fixedSize()
                 Menu {
                     ForEach(ElsewhereLink.allCases) { link in
                         if let url = link.url(title: pick.title, artist: pick.artists.first ?? "") {

@@ -40,6 +40,25 @@ struct LyricsView: View {
     }
 }
 
+/// Nothing to see: it waits until a song's untimed lyrics have been wanted on the screen
+/// for ten seconds, then has them timed (`LyricsTiming`). A view of its own, so the window
+/// isn't drawn again for it.
+struct LyricsTimer: View {
+    let wanted: Bool
+    @AppStorage(LyricsTiming.key) private var timesByItself = true
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let untimed = wanted && timesByItself ? model.untimedLyrics : nil
+        Color.clear
+            .task(id: untimed) {
+                guard untimed != nil else { return }
+                try? await Task.sleep(for: .seconds(LyricsTiming.waitS))
+                if !Task.isCancelled { model.timeLyricsByItself() }
+            }
+    }
+}
+
 private struct TimedLyrics: View {
     let lines: [LyricLine]
     let large: Bool

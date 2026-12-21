@@ -1076,3 +1076,50 @@ def _without_leading(title: str, artist: str) -> str:
         if compare_key(" ".join(words[:n])) == compare_key(artist):
             return " ".join(words[n:]).lstrip("-–—~:| ") or title
     return title
+
+
+# ---- an upload that isn't a release (a fan's mashup or remix, on a video) ------------------
+
+_UPLOAD_ARTISTS = re.compile(r"\s+(?:/|x|×|\+|vs?\.?)\s+|\s*/\s+", re.IGNORECASE)
+_SQUARE_VERSION = re.compile(r"\[([^\[\]]+)\]")
+SURE_OF_AN_UPLOAD = 0.75  # below this, the name as the uploader wrote it is better
+
+
+def upload_name(title: str, channel: str | None) -> tuple[tuple[str, ...], str]:
+    """Who and what a video's name says it is, for an upload that isn't a release (a fan's
+    mashup, remix or bootleg), as the library would name it: "Linkin Park / Slipknot /
+    Eminem - Pulse of a Soldier [OFFICIAL MUSIC VIDEO] [FULL-HD] [MASHUP]" is Linkin Park,
+    Slipknot and Eminem's "Pulse of a Soldier (Mashup)": the original artists, with the
+    version in the title (the owner's rule for mashups, 2026-12-13). A name written the
+    other way round, song first ("Jamiroquai Bee Gees Mashup - Pomplamoose"), is told by
+    the channel it's on. A name that can't be told apart is left as it was typed, by the
+    channel: a guess that's wrong is worse than a long title."""
+    typed = " ".join(title.split())
+    parsed = parse_filename(typed)
+    by = " ".join((channel or "").split())
+    if parsed.confidence < SURE_OF_AN_UPLOAD or not parsed.title or not parsed.artist:
+        return ((by,) if by else ()), typed
+    credited = parsed.credit or ", ".join(parsed.artists)
+    named, on = compare_key(parsed.title), compare_key(by)
+    # A channel is often its name with a word run on ("PomplamooseMusic"): a short one has
+    # to be a word of its own.
+    whole = f"{on} ".startswith(f"{named} ") or f"{named} ".startswith(f"{on} ")
+    run_on = min(len(named), len(on)) >= 5 and (on.startswith(named) or named.startswith(on))
+    if named and on and (whole or run_on):
+        return (parsed.title,), credited  # "What it is - Whose channel it's on"
+    artists: list[str] = []
+    for name in parsed.artists:
+        for part in _UPLOAD_ARTISTS.split(name):
+            part = part.strip()
+            # The full stop a file name's reader drops from the end of a name.
+            if part and not part.endswith(".") and "." in part and f"{part}." in typed:
+                part += "."
+            if part and compare_key(part) not in {compare_key(a) for a in artists}:
+                artists.append(part)
+    full = full_title(parsed) or parsed.title
+
+    def version(found: re.Match[str]) -> str:
+        words = found.group(1).strip()
+        return f"({words.title() if words.isupper() and ' ' not in words else words})"
+
+    return tuple(artists), _SQUARE_VERSION.sub(version, full)

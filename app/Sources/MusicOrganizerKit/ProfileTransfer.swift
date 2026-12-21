@@ -139,7 +139,7 @@ public enum SettingsCarrier {
         "visualizerLyrics", "fullScreenLyrics", "alwaysBestVideoDownload", "convertKeptFilms",
         "torrentUploadSpeed", NextEpisode.key, MusicSearchSource.key, "musicFinderTab", "sidebarHidden",
         SidebarLayout.key,
-        HomeLayout.key, "songColumnOrder",
+        HomeLayout.key, "songColumnOrder", ColumnWidths.key, MostCount.key,
     ]
     /// What the app remembers of what's been watched and liked.
     public static let records = [

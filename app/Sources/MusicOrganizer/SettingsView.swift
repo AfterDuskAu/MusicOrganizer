@@ -566,10 +566,17 @@ private struct PlaySettings: View {
     @AppStorage(PageChanges.key) private var changesLast = PageChanges.standard
     @AppStorage(NextEpisode.key) private var playsNextEpisode = false
     @AppStorage(FilmLanguage.key) private var filmLanguage = FilmLanguage.standard
+    @AppStorage(MostCount.key) private var most = MostCount.standard
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Form {
+            Section("Songs") {
+                Picker("Most Played and Most Listened show", selection: $most) {
+                    ForEach(MostCount.choices, id: \.self) { Text("\($0) songs").tag($0) }
+                }
+                SideNote("Both lists move as you listen: a song goes up as soon as it has earned it.")
+            }
             Section("Language") {
                 Picker("Standard language", selection: $filmLanguage) {
                     ForEach(FilmLanguage.listed, id: \.self) { code in
@@ -646,7 +653,10 @@ private struct PlaySettings: View {
                 yesNo(
                     "When Video is chosen, play the song while its video loads?", $playWhileLoading)
                 SideNote(
-                    "Yes: the song starts at once, and its video takes over when it's ready. No: "
+                    "Videos play only while the big player is open. "
+                        + "Yes: the song starts at once, and its video takes over when it's ready "
+                        + "(one that's a different cut of the song waits for you instead, once the "
+                        + "song is under way). No: "
                         + "nothing plays until the video is ready, then the video starts from its "
                         + "beginning. A song with no video plays as soon as that's known.")
             }
@@ -1387,11 +1397,20 @@ private struct AccountSettings: View {
 }
 
 private struct LyricsSettings: View {
+    @AppStorage(LyricsTiming.key) private var timesByItself = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
         Form {
-            LabeledContent("Songs without lyrics") {
+            Toggle("Time lyrics by themselves", isOn: $timesByItself)
+            SideNote(
+                "When a song or a video is playing and its lyrics aren't in time with it, Bear "
+                    + "Media works the timing out by itself, once the lyrics have been on the "
+                    + "screen for ten seconds. It takes up to a minute or so the first time, and "
+                    + "is remembered. Lining lyrics up can use one or two of the day's downloads; "
+                    + "it always leaves a fifth of them for songs you want. Off: only the Karaoke "
+                    + "button does it.")
+            LabeledContent("Songs without timed lyrics") {
                 switch model.lyricsSearch {
                 case .working(let done, let total):
                     VStack(alignment: .trailing, spacing: 4) {
@@ -1412,10 +1431,12 @@ private struct LyricsSettings: View {
                 Text(summary).fixedSize(horizontal: false, vertical: true)
             }
             SideNote(
-                "Looks up every song that has no lyrics, about one a second, and saves what it "
-                    + "finds: timed lyrics where they exist, plain ones otherwise. Lyrics are only "
-                    + "taken when they fit the song's length. You can keep using the app while it "
-                    + "runs, and the whole run can be undone.")
+                "Goes through every song that has no lyrics, or only plain ones, and saves what "
+                    + "it finds: timed lyrics where somebody has published them, or timed by "
+                    + "what's heard in the song where that can be done surely, and plain ones "
+                    + "otherwise. A song timed by what's heard uses one of the day's downloads. "
+                    + "It takes about fifteen seconds a song, you can keep using the app while "
+                    + "it runs, and the whole run can be undone.")
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)

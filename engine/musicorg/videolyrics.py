@@ -54,7 +54,11 @@ from musicorg.library import Library
 
 log = logging.getLogger(__name__)
 
-CACHE_DAYS = 30  # a video and its captions don't change
+CACHE_DAYS = 30  # a sound's fingerprint, which can be fetched again
+# Lyrics once timed to a video stay: neither changes. Kept for 30 days until 2026-12-21,
+# they went from every video a month after Karaoke had been pressed for it, unasked and
+# unsaid (the owner: "the lyric sync to unmatched videos disappeared, did we agree to this?").
+TIMED_DAYS = 36_500
 MISS_CACHE_DAYS = 1  # "couldn't be timed" is tried again the next day
 AGREE_S = 1.0  # two methods agree on a line when they put it this close
 AGREE_SHARE_MIN = 0.5  # fewer lines agreeing than this: they disagree altogether
@@ -814,6 +818,7 @@ def for_video(
     song_duration_s: float | None = None,
     video_path: str | None = None,
     full: bool = False,
+    by_itself: bool = False,
 ) -> Timed:
     """The song's lyrics, timed to this video of it.
 
@@ -821,7 +826,9 @@ def for_video(
     video that's played would spend requests on videos nobody is reading the lyrics
     of). The answer is then what's already known: lyrics timed to this video on an
     earlier request, or else a record on LRCLIB of the video's length that passes the
-    check in 4 below. With `full` (the app's Karaoke button) everything below is done.
+    check in 4 below. With `full` (the app's Karaoke button, and since 2026-12-21 the app
+    by itself once the lyrics have been on the screen for ten seconds, unless that's
+    switched off in Settings: `by_itself`) everything below is done.
 
     **Fetching a whole sound from YouTube counts as a download** (owner, 2026-10-03):
     one for the video's sound, and one more for the song's when the song isn't a file
@@ -863,7 +870,7 @@ def for_video(
         info = (lrc_file if lrc_file.is_file() else song_file).stat()
         stamp = f"{song_path}:{info.st_size}:{info.st_mtime_ns}"
     key = f"video lyrics 2 {video_id} {stamp or song_video_id or youtube.query_key(title)}"
-    kept = index.cached_search(key, max_age_days=CACHE_DAYS)
+    kept = index.cached_search(key, max_age_days=TIMED_DAYS)
     if isinstance(kept, dict) and (
         kept.get("synced") or index.cached_search(key, max_age_days=MISS_CACHE_DAYS)
     ):
@@ -872,7 +879,9 @@ def for_video(
         return _already_known(index, title, artist, video_duration_s, song_file, song_duration_s)
 
     def spend() -> None:
-        queue.spend_download(lib.paths, "lining lyrics up with a video (Karaoke)")
+        queue.spend_download(
+            lib.paths, "lining lyrics up with a video (Karaoke)", by_itself=by_itself
+        )
 
     found = _work_out(
         index, title=title, artist=artist, video_id=video_id,

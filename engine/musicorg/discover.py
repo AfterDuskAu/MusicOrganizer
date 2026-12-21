@@ -283,7 +283,7 @@ def suggest(
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
 
-    rows = [row for row in index.library_tracks() if is_there(lib, row)]
+    rows = browse.there(lib, index.library_tracks())
     owned = Owned(rows, lambda: browse.typed_titles(lib))
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
@@ -433,7 +433,7 @@ def remixes(
     to what's been played lately; the searches are kept in the index for 30 days."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
-    rows = [row for row in index.library_tracks() if is_there(lib, row)]
+    rows = browse.there(lib, index.library_tracks())
     owned = Owned(rows, lambda: browse.typed_titles(lib))
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
@@ -530,7 +530,7 @@ def playlists(
     `exclude` leaves out playlists already shown."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_PLAYLISTS:
         raise UserError(f"How many playlists should be 1 to {MAX_PLAYLISTS}.")
-    rows = [row for row in index.library_tracks() if is_there(lib, row)]
+    rows = browse.there(lib, index.library_tracks())
     starts = _listened(
         rows, listening.get(lib), random.Random(f"playlists {shuffle}"), newest=NEWEST_FIRST
     )
@@ -849,11 +849,6 @@ def _top_artist(songs: list[dict[str, Any]], plays: dict[str, Any]) -> str | Non
 def _video_id(row: dict[str, Any]) -> str | None:
     found = row.get("source_id")
     return found if isinstance(found, str) and youtube.VIDEO_ID.fullmatch(found) else None
-
-
-def is_there(lib: Library, row: dict[str, Any]) -> bool:
-    """The index is a cache: a song whose file has gone isn't the owner's any more."""
-    return lib.root.joinpath(*row["rel_path"].split("/")).is_file()
 
 
 # ---- asking YouTube Music ----------------------------------------------------------------

@@ -91,6 +91,7 @@ final class DiscoverPage {
     func more() {
         guard !working, !loadingMore, let last, let ask else { return }
         (loadingMore, noMore, problemWithMore) = (true, false, nil)
+        (done, of) = (0, 0)
         round += 1
         let shown = picks.map(\.videoId)
         Task {
@@ -117,7 +118,7 @@ final class DiscoverPage {
     }
 
     func progress(done: Int, of: Int) {
-        guard working else { return }
+        guard working || loadingMore else { return }
         (self.done, self.of) = (done, of)
     }
 

@@ -77,6 +77,7 @@ from musicorg import (
     browse,
     fileops,
     fingerprint,
+    heard,
     listening,
     lyrics,
     naming,
@@ -160,6 +161,8 @@ class ExtrasQuery:
     duration_s: float | None
     versions: tuple[str, ...]
     cache: Any
+    # The file is the candidate's own sound, downloaded from it, and not a rip matched to it.
+    its_own: bool = False
 
 
 ExtrasHook = Callable[[ExtrasQuery], Extras | None]
@@ -178,14 +181,27 @@ def lyrics_extras(query: ExtrasQuery) -> Extras | None:
     # A copy that's another cut of the official track would need its sound lined up with
     # the track's to be timed (a download's worth): the lyrics plan does that, not this.
     checked = found.complete and found.line_up is None
-    return Extras(lyrics=found.plain, synced_lyrics=found.synced, lyrics_checked=checked)
+    plain, synced = found.plain, found.synced
+    if synced is None and query.its_own and c.video_type not in (None, youtube.OFFICIAL_AUDIO):
+        # A video's sound: its own captions are of this very sound, so timing the words by
+        # what's heard fetches nothing more (2026-12-21). It's how a mashup gets lyrics.
+        song = heard.Song(c.title, ", ".join(c.artists), query.duration_s, plain,
+                          video_id=c.video_id, other_cuts=found.other_cuts)  # fmt: skip
+        try:
+            synced = heard.for_song(query.cache, song, lambda: None).synced
+        except YouTubeBlockedError as exc:  # the song itself is here: it's kept without
+            log.info("lyrics: %s wasn't listened to: %s", c.video_id, exc)
+        plain = plain or lyrics.plain_from(synced)
+    return Extras(lyrics=plain, synced_lyrics=synced, lyrics_checked=checked)
 
 
 def cover_extras(query: ExtrasQuery) -> Extras | None:
     if not query.album.browse_id:
-        # A SoundCloud track has no album: its own picture is its cover (2026-10-12).
+        # A SoundCloud track has no album: its own picture is its cover (2026-10-12). Nor
+        # has a fan's mashup, put up as a video and never released (2026-12-21).
         found = query.candidate
-        if youtube.is_soundcloud(found.video_id) and found.thumbnail:
+        upload = query.its_own and found.video_type == youtube.UPLOAD
+        if (youtube.is_soundcloud(found.video_id) or upload) and found.thumbnail:
             own = artwork.art_from_url(found.thumbnail)
             return Extras(cover=own.data, cover_mime=own.mime) if own is not None else None
         return None
@@ -1054,7 +1070,7 @@ def replace_job(ctx: JobContext) -> Outcome:
         album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
         extras = _extras(ExtrasQuery(candidate, album, probe.duration_s,
-                                     _versions(passed[0]), index))  # fmt: skip
+                                     _versions(passed[0]), index, its_own=True))  # fmt: skip
         new_tags = _download_tags(
             candidate, album, extras, info, probe, passed[0], float(passed[0].params["score"])
         )
@@ -2446,7 +2462,9 @@ def download_job(ctx: JobContext) -> Outcome:
         album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
         versions = _versions(op)  # what the official title names: a remix's lyrics are its own
-        extras = _extras(ExtrasQuery(candidate, album, probe.duration_s, versions, index))
+        extras = _extras(
+            ExtrasQuery(candidate, album, probe.duration_s, versions, index, its_own=True)
+        )
         new_tags = tags.TrackTags(
             title=candidate.title,
             artist=", ".join(candidate.artists) or None,
@@ -3100,6 +3118,7 @@ def share_job(ctx: JobContext) -> Outcome:
 # ---- lyrics and covers for the library (step 10) ------------------------------------
 
 WORK_S_PER_LYRICS = 3  # LRCLIB's pace (one request a second), sometimes YouTube Music too
+WORK_S_PER_LISTEN = 15  # a search for its upload, the captions, and sometimes its sound
 WORK_S_PER_COVER = 1  # most songs share their album's cover, fetched once
 
 
@@ -3156,11 +3175,18 @@ def plan_lyrics(
     missing: bool = False,
     recheck: bool = False,
     line_up: bool = False,
+    untimed: bool = False,
 ) -> fileops.Plan:
-    """`musicorg lyrics [--missing | --recheck] [--line-up]`: a plan fetching lyrics for
-    library files (with `missing`, only files with neither embedded lyrics nor a `.lrc`;
-    with `recheck`, only files that have lyrics, to look them up again under the checks
-    of 2026-12-07).
+    """`musicorg lyrics [--missing | --untimed | --recheck] [--line-up]`: a plan fetching
+    lyrics for library files (with `missing`, only files with neither embedded lyrics nor
+    a `.lrc`; with `recheck`, only files that have lyrics, to look them up again under the
+    checks of 2026-12-07; with `untimed`, only files with no `.lrc`, whether or not they
+    have words: 2026-12-21, the app's Find Missing Lyrics).
+
+    An `untimed` song nobody has published timing for is timed by what's heard in it
+    (`heard`), where that's sure. That fetches one sound for a song that can be timed so,
+    counted as a download; how many can isn't known before each is looked at, so the
+    summary's `downloads` is 0 and `listens` says it's asked for.
 
     With `line_up`, a song that's another cut than its official track (a rip of the
     music video, by their lengths: `lyrics.another_cut`) is timed by lining its sound up
@@ -3172,9 +3198,9 @@ def plan_lyrics(
     Songs whose lyrics the owner set by hand in Edit Details are left out either way
     (`browse.owner_lyrics`). Each job writes only what differs, and sets aside a `.lrc`
     whose timing the lookup no longer trusts (`lyrics_job`)."""
-    if missing and recheck:
-        raise UserError("A lyrics plan is either for the songs missing lyrics or for those "
-                        "that have them, not both.")  # fmt: skip
+    if missing + recheck + untimed > 1:
+        raise UserError("A lyrics plan is for the songs missing lyrics, for those whose lyrics "
+                        "aren't timed, or for those that have them: one of the three.")  # fmt: skip
     officials = _officials(lib, index)
     owned = browse.owner_lyrics(lib)
     ops, skipped = [], {}
@@ -3191,6 +3217,9 @@ def plan_lyrics(
         has = bool(current.lyrics) or path.with_suffix(".lrc").exists()
         if missing and has:
             skipped["has_lyrics"] = skipped.get("has_lyrics", 0) + 1
+            continue
+        if untimed and path.with_suffix(".lrc").exists():
+            skipped["timed"] = skipped.get("timed", 0) + 1
             continue
         if recheck and not has:
             skipped["no_lyrics"] = skipped.get("no_lyrics", 0) + 1
@@ -3212,13 +3241,16 @@ def plan_lyrics(
                     "video_id": video_id,
                     "official_s": official_s,
                     "line_up": line_up,
+                    "listen": untimed,
                 },
             )  # fmt: skip
         )
     downloads = another if line_up else 0
     summary = {"operations": len(ops), "downloads": downloads, "another_cut": another,
-               "line_up": line_up, "missing": missing, "recheck": recheck, "skipped": skipped,
-               "est_minutes": math.ceil(len(ops) * WORK_S_PER_LYRICS / 60)
+               "line_up": line_up, "missing": missing, "recheck": recheck, "listens": untimed,
+               "skipped": skipped,
+               "est_minutes": math.ceil(
+                   len(ops) * (WORK_S_PER_LISTEN if untimed else WORK_S_PER_LYRICS) / 60)
                + estimate_minutes(downloads, 0),
                "days": download_days(downloads), "disk_mb": 0,
                "low_confidence_adopts": 0}  # fmt: skip
@@ -3286,6 +3318,11 @@ def lyrics_job(ctx: JobContext) -> Outcome:
     if path is None:
         return Outcome.needs_review(FILE_CHANGED, "The file has moved or changed since the plan.")
     current = tags.read_tags(path)
+    # The plan left these out, but it may have waited days for its turn.
+    if current.musicorg_id in browse.owner_lyrics(ctx.lib):
+        return Outcome.done("left as they are: its lyrics were set by hand since")
+    if op.params.get("listen") and path.with_suffix(".lrc").exists():
+        return Outcome.done("left as they are: it has timed lyrics now")
     duration = tags.probe(path).duration_s
     query = lyrics.Query(
         title=str(current.title or path.stem), artist=str(current.artist or ""),
@@ -3317,8 +3354,23 @@ def lyrics_job(ctx: JobContext) -> Outcome:
             # Whether the timed lyrics it has fit can't be told without hearing it.
             note = f"{note}; not lined up: the plan wasn't asked to line lyrics up"
             complete = False
-    if found.plain and found.plain != current.lyrics:
-        fileops.write_tags(ctx.batch, path, tags.TrackTags(lyrics=found.plain))
+        plain = found.plain
+        if synced is None and op.params.get("listen"):
+            # Its own words, when it has some: they're timed, never swapped for others.
+            words = current.lyrics if isinstance(current.lyrics, str) else None
+            plain = words or plain
+            listened = heard.for_song(
+                index,
+                heard.Song(query.title, query.artist, duration, plain, path,
+                           query.video_id if current.source == "youtube_music" else None,
+                           heard.called(current.origin_path), found.other_cuts),
+                ctx.spend_download,
+            )  # fmt: skip
+            if listened.synced:
+                synced, source, note = listened.synced, listened.source, listened.note
+                plain = plain or lyrics.plain_from(synced)
+    if plain and plain != current.lyrics:
+        fileops.write_tags(ctx.batch, path, tags.TrackTags(lyrics=plain))
     lrc = path.with_suffix(".lrc")
     was = lrc.read_bytes() if lrc.is_file() else None
     aside = ""
@@ -3331,7 +3383,7 @@ def lyrics_job(ctx: JobContext) -> Outcome:
         # version's): no timing is better than lines at the wrong moment. Undoable.
         fileops.supersede(ctx.batch, lrc)
         aside = "; its timed lyrics were set aside"
-    status = "synced" if synced else found.status
+    status = "synced" if synced else "plain" if plain else found.status
     detail = f" from {source}" if source else ""
     said = f" ({note})" if note else ""
     return Outcome.done(f"{status}{detail}{said}{aside}")

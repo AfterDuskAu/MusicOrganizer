@@ -23,7 +23,10 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -44,6 +47,47 @@ UNCONFIRMED = "unconfirmed"  # MUSICORG_MATCH of a rip copied in before it was i
 OWNER_NAMED_MATCHES = frozenset({UNCONFIRMED, "manual"})
 
 
+# Songs seen on the disk, and when. A look-up of new songs asks whether each of the owner's
+# is still there; asked of the disk every time, that's two thousand small reads, which on a
+# busy spinning disk took three and a half minutes (the owner, 2026-12-21: "been over 30
+# seconds +, 1 minute ... no others loading"). A song seen within the hour is taken as there:
+# one deleted in the app has left the index already, and one deleted by hand is only not
+# suggested again until then.
+_SEEN: dict[Path, float] = {}
+SEEN_FOR_S = 3600.0
+
+
+def there(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The songs of the index whose file is there: the index is a cache, and a song whose
+    file has gone isn't the owner's any more."""
+    now, kept = time.monotonic(), []
+    for row in rows:
+        path = lib.root.joinpath(*row["rel_path"].split("/"))
+        if now - _SEEN.get(path, -SEEN_FOR_S) >= SEEN_FOR_S:
+            if not path.is_file():
+                _SEEN.pop(path, None)
+                continue
+            _SEEN[path] = now
+        kept.append(row)
+    return kept
+
+
+# What was read from the journal, with the state of it that it was read from: reading all
+# of it again for each look-up, and each lyrics job, took seconds.
+_READ: dict[tuple[str, Path], tuple[object, Any]] = {}
+_READING = threading.Lock()
+
+
+def _from_journal[T](what: str, lib: Library, read: Callable[[], T]) -> T:
+    key = (what, lib.paths.journal)
+    with _READING:
+        stamp = fileops.journal_stamp(lib)
+        kept = _READ.get(key)
+        if kept is None or kept[0] != stamp or not stamp:
+            kept = _READ[key] = (stamp, read())
+        return kept[1]
+
+
 def tracks(lib: Library, index: Index) -> list[dict[str, Any]]:
     """Every track in the index whose file is there, as the `Track` shape in
     docs/ENGINE_API.md. `index` must be writable: details read from a file are stored."""
@@ -55,7 +99,9 @@ def tracks(lib: Library, index: Index) -> list[dict[str, Any]]:
         try:
             info = path.stat()
         except OSError:
+            _SEEN.pop(path, None)
             continue  # the index is a cache: a file that has gone just isn't shown
+        _SEEN[path] = time.monotonic()
         video = naming.is_video_path(rel)
         details = _stored(row, info.st_size, info.st_mtime_ns)
         if details is None:
@@ -140,6 +186,11 @@ def typed_titles(lib: Library) -> dict[str, set[str]]:
     version back. An owner who takes the R off by hand ends up with the very same title
     and tags. Only the journal can tell the two apart, and a title the owner typed
     stays as they typed it."""
+    found = _from_journal("titles", lib, lambda: _typed_titles(lib))
+    return {track_id: set(titles) for track_id, titles in found.items()}
+
+
+def _typed_titles(lib: Library) -> dict[str, set[str]]:
     typed: dict[str, set[str]] = {}
     journal = fileops.read_journal(lib)
     for record in journal.values():
@@ -171,6 +222,10 @@ def owner_lyrics(lib: Library) -> set[str]:
     batch that changed a song's lyrics tag, or wrote or set aside its `.lrc`, and wasn't
     undone. A lyrics plan leaves these songs alone (2026-12-07): what the owner put
     right by hand is never looked up again over them."""
+    return set(_from_journal("lyrics", lib, lambda: _owner_lyrics(lib)))
+
+
+def _owner_lyrics(lib: Library) -> set[str]:
     owned: set[str] = set()
     journal = fileops.read_journal(lib)
     for record in journal.values():

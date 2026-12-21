@@ -482,6 +482,23 @@ class BatchRecord:
         return "interrupted" if self.end.get("interrupted") else "closed"
 
 
+def journal_stamp(lib: LibraryPaths | _HasPaths) -> tuple[tuple[str, int, int], ...]:
+    """What tells one state of the journal from another without reading it: its files with
+    their sizes and times. It's only ever added to, so anything new in it changes this."""
+    try:
+        with os.scandir(_paths_of(lib).journal) as found:
+            files = [(entry.name, entry.stat()) for entry in found]
+    except OSError:
+        return ()
+    return tuple(
+        sorted(
+            (name, info.st_size, info.st_mtime_ns)
+            for name, info in files
+            if _JOURNAL_FILE.fullmatch(name)
+        )
+    )
+
+
 def read_journal(lib: LibraryPaths | _HasPaths) -> dict[str, BatchRecord]:
     """Every batch in the journal, oldest first. Needs no lock."""
     paths = _paths_of(lib)

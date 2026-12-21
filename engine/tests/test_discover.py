@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import discover, lastfm, listening, pipeline, rpc, state, youtube
+from musicorg import browse, discover, lastfm, listening, pipeline, rpc, state, youtube
 from musicorg.discover import Seed
 from musicorg.errors import NotFoundError, UserError, YouTubeError
 from musicorg.index import open_index
@@ -118,11 +118,28 @@ def test_what_is_never_suggested(lib: Library) -> None:
     assert left_out <= {pick["video_id"] for pick in before}
 
 
+def test_the_owners_songs_arent_looked_for_on_the_disk_at_every_look_up(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner, 2026-12-21: What's New took minutes on a busy disk, which was asked
+    about every song each time."""
+    own(lib, *FOUR)
+    asked: list[Path] = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: (asked.append(self), real(self))[1])
+    suggest(lib, Seed("library"), count=5)
+    assert len([p for p in asked if p.suffix == ".m4a"]) == len(FOUR)
+    asked.clear()
+    suggest(lib, Seed("library"), count=5)
+    assert not [p for p in asked if p.suffix == ".m4a"]
+
+
 def test_a_song_whose_file_has_gone_is_not_the_owners(lib: Library) -> None:
     own(lib, *FOUR)
     before = suggest(lib, Seed("library"), count=40)
     assert "Numb" not in [pick["title"] for pick in before["picks"]]
     (lib.root / "Music" / "Linkin Park" / "Numb.m4a").unlink()
+    browse._SEEN.clear()  # an hour later (`browse.there`), or the app's list read again
     after = suggest(lib, Seed("library"), count=40)
     assert after["radios"] == 3  # nothing starts from it any more
     assert "Numb" in [pick["title"] for pick in after["picks"]]  # it's on the other radios

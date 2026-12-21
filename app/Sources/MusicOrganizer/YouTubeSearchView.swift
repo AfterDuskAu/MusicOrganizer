@@ -97,11 +97,11 @@ struct MusicSearchResults: View {
                     .padding(.vertical, 8)
                 Divider()
             }
-            if let problem = model.youtubeProblem {
+            if let problem = model.youtubeProblem, model.youtubeUploads.isEmpty {
                 Text(problem)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.youtubeResults.isEmpty {
+            } else if model.youtubeResults.isEmpty, model.youtubeUploads.isEmpty {
                 Text("Searching…")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -109,7 +109,20 @@ struct MusicSearchResults: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let results = model.youtubeResults
+                let uploads = model.youtubeUploads
                 List {
+                    // First, because they're only looked for when no release is what was
+                    // typed (`UploadSearch`).
+                    if !uploads.isEmpty {
+                        Section("Fan Mashups and Remixes") {
+                            ForEach(Array(uploads.enumerated()), id: \.element.id) { index, upload in
+                                ResultRow(result: upload) {
+                                    model.player.play(uploads.map(\.track), startAt: index)
+                                }
+                            }
+                        }
+                        if !results.isEmpty { Section("Songs") {} }
+                    }
                     ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
                         ResultRow(result: result) {
                             model.player.play(results.map(\.track), startAt: index)
@@ -131,6 +144,9 @@ struct MusicSearchResults: View {
                     }
                 }
                 .scrollContentBackground(Theme.current.listBackground)
+                // The uploads come a moment after the songs, above them. As a list of its own
+                // it starts at its top: added to the one showing, they went half under the bar.
+                .id(uploads.first?.videoId)
             }
         }
     }

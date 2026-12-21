@@ -111,6 +111,8 @@ private struct RowsKey: Hashable {
     let members: [String]  // the favourites, or a playlist's songs, in order
     let search: String
     let sort: [String]
+    /// How many songs Most Played and Most Listened show, and 0 for every other list.
+    let most: Int
 }
 
 /// A page of songs: every list in the app (all songs, favourites, a playlist…) is one.
@@ -130,6 +132,8 @@ struct SongList: View {
     @State private var sortOrder: [KeyPathComparator<TrackRow>] = []
     /// Which columns show, and in what order: the owner's choice, kept for every list.
     @AppStorage("songColumns") private var columns = TableColumnCustomization<TrackRow>()
+    /// Settings → Player: how many songs Most Played and Most Listened show.
+    @AppStorage(MostCount.key) private var most = MostCount.standard
 
     private var playlist: Playlist? {
         if case .playlist(let id) = source { model.playlist(id) } else { nil }
@@ -146,7 +150,8 @@ struct SongList: View {
             source: source, active: isActive, library: model.libraryVersion,
             plays: model.playsVersion, listened: showsListened ? model.listenedVersion : -1,
             members: members, search: model.searchText,
-            sort: sortOrder.map { "\($0.keyPath) \($0.order)" })
+            sort: sortOrder.map { "\($0.keyPath) \($0.order)" },
+            most: [.mostPlayed, .mostListened].contains(source) ? MostCount.count(most) : 0)
     }
 
     /// Most Listened is ordered by the time, so it always shows it; every other list
@@ -158,6 +163,7 @@ struct SongList: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if source == .all { SongsSearchBar() }
             Divider()
             if !ready {
                 Color.clear
@@ -196,15 +202,15 @@ struct SongList: View {
         // Only read while its column shows: hidden, every row says nothing, so a time
         // that changes makes no row different and nothing is drawn again.
         let listened = showsListened ? model.listening.listened ?? [:] : [:]
-        let members = key.members
+        let (members, most) = (key.members, key.most)
         let worked = await Task.detached(priority: .userInitiated) {
             () -> (rows: [TrackRow], total: Int) in
             let tracks: [Track] =
                 switch source {
                 case .all: library.tracks
                 case .recentlyAdded: library.recentlyAdded()
-                case .mostPlayed: library.mostPlayed(plays)
-                case .mostListened: library.mostListened(listened)
+                case .mostPlayed: library.mostPlayed(plays, limit: most)
+                case .mostListened: library.mostListened(listened, limit: most)
                 case .unconfirmed: library.unconfirmed
                 case .downloads: downloaded
                 case .videos: videos

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from contextlib import closing
@@ -200,6 +201,25 @@ def test_a_title_typed_in_edit_details_isnt_read_past_to_the_rips_name(
     fileops.undo(lib, undone.batch_id)
     assert tags.read_tags(song).title == "Song"
     assert browse.typed_titles(lib) == {"t_1": {"Song"}}
+
+
+def test_the_journal_is_read_again_only_when_theres_more_in_it(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[int] = []
+    real = fileops.read_journal
+    monkeypatch.setattr(fileops, "read_journal", lambda of: (reads.append(1), real(of))[1])
+    journal = lib.paths.journal
+    journal.mkdir(parents=True, exist_ok=True)
+    month = journal / "2026-01-01.jsonl"
+    month.write_text("", "utf-8")
+    first = browse.owner_lyrics(lib)
+    first.add("changing the answer changes nothing kept")
+    assert browse.owner_lyrics(lib) == set() and len(reads) == 1
+    month.write_text(
+        json.dumps({"type": "batch_start", "batch_id": "b", "kind": "edit"}) + "\n", "utf-8"
+    )
+    assert browse.owner_lyrics(lib) == set() and len(reads) == 2
 
 
 def test_the_video_lookup_reads_a_library_songs_version_from_its_file(

@@ -104,3 +104,45 @@ def test_the_original_language_of_a_dubbed_video_is_format_140() -> None:
     assert youtube._audio_of("abcdefghijk", info).duration_s == 60
     with pytest.raises(youtube.FormatUnavailableError):
         youtube._audio_of("abcdefghijk", {**info, "format_id": "251-20"})
+
+
+def a_result(video_id: str, title: str, seconds: int | None, channel: str = "A Fan"):
+    return youtube.VideoResult(video_id, title, channel, None, seconds, None, None,
+                               f"https://example.invalid/{video_id}.jpg")  # fmt: skip
+
+
+def test_mashups_of_one_length_are_all_listed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three mashups of a band's that happen to be as long as each other are three."""
+    listed = [
+        a_result("onemashup01", "Band A x Singer - Damaged (Mashup)", 209),
+        a_result("twomashup02", "Band A x Rapper - Numbers Game (Mashup)", 210),
+        a_result("twoagain003", "Rapper x Band A - Numbers Game Mashup lyrics", 211),
+    ]
+    monkeypatch.setattr(youtube, "search_videos", lambda query, limit: listed)
+    found = youtube.search_uploads("band a mashup")
+    assert [c.video_id for c in found] == ["onemashup01", "twomashup02"]
+
+
+def test_fans_mashups_are_found_among_the_videos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner, 2026-12-21, of a mashup that was only ever put up as a video: "why
+    couldnt this song be found"."""
+    listed = [
+        a_result("reaction001", "Band A / Band B - Pulse REACTION", 320),
+        a_result("wanted00001", "Band A / Band B - Pulse [OFFICIAL MUSIC VIDEO] [MASHUP]", 324),
+        a_result("again000001", "band a band b pulse (mashup) lyrics", 325),
+        a_result("another0001", "Band A - Something Else", 200),
+        a_result("long0000001", "Band A Band B Pulse 1 hour", 3600),
+        a_result("live0000001", "Band A Band B Pulse", None),
+        a_result("wanted00002", "The Bánd A x Band B: Pulse (Rock Version)", 290),
+    ]
+    monkeypatch.setattr(youtube, "search_videos", lambda query, limit: listed)
+    found = youtube.search_uploads("band a, band b pulse")
+    assert [c.video_id for c in found] == ["wanted00001", "wanted00002"]
+    first = found[0]
+    assert (first.artists, first.title) == (("Band A", "Band B"), "Pulse (Mashup)")
+    assert first.video_type == youtube.UPLOAD and first.duration_s == 324
+    assert first.thumbnail == "https://example.invalid/wanted00001.jpg"
+    # A reaction is a reaction, unless that's what was typed.
+    assert "reaction001" in {c.video_id for c in youtube.search_uploads("band a pulse reaction")}
+    with pytest.raises(youtube.YouTubeError):
+        youtube.search_uploads("  the ")

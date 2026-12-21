@@ -726,6 +726,25 @@ final class SongVideoTests: XCTestCase {
         XCTAssertFalse(video.keepsTime(with: nil))
     }
 
+    func testAVideoNeverStartsASongAllOverAgainByItself() throws {
+        let video = try XCTUnwrap(SongVideo(answer()))
+        // The song second for second: it takes over where the song is.
+        XCTAssertEqual(video.takesOver(at: 37, keepsTime: true, asked: false), 37)
+        // Another cut can only start from its own beginning: at once, or when it's asked for.
+        XCTAssertEqual(video.takesOver(at: 2, keepsTime: false, asked: false), 0)
+        XCTAssertNil(video.takesOver(at: 15, keepsTime: false, asked: false))
+        XCTAssertNil(video.takesOver(at: 150, keepsTime: false, asked: false))
+        XCTAssertEqual(video.takesOver(at: 150, keepsTime: false, asked: true), 0)
+    }
+
+    func testTheSongGoesOnFromWhereItsVideoWas() throws {
+        let video = try XCTUnwrap(SongVideo(answer()))
+        XCTAssertEqual(video.placeInSong(at: 80, keepsTime: true, songLength: 245), 80)
+        XCTAssertEqual(video.placeInSong(at: 80, keepsTime: false, songLength: 200), 80)
+        XCTAssertEqual(video.placeInSong(at: 230, keepsTime: false, songLength: 200), 0)
+        XCTAssertEqual(video.placeInSong(at: 230, keepsTime: false, songLength: nil), 230)
+    }
+
     // MARK: Discover
 
     func testAPickIsPlayableAndGoesBackAsTheEngineGaveIt() throws {
@@ -1945,6 +1964,38 @@ final class RowSelectionTests: XCTestCase {
             ColumnOrder.arranged(
                 kept: ["favourite", "gone", "year", "year", "title"], all: all, first: "favourite"),
             ["favourite", "year", "title", "artist", "album", "time"])
+    }
+}
+
+final class ColumnWidthsTests: XCTestCase {
+    /// The heart, the title, the artist, the year and the time.
+    private let columns = [
+        ColumnWidths.fixed(20), .init(width: 500, least: 200), .init(width: 190, least: 60),
+        .init(width: 46, least: 46), .init(width: 80, least: 46),
+    ]
+
+    func testWhatOneColumnTakesTheNextGives() {
+        // The line between the title and the artist, to the left: the title gives it up.
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 1, by: -100), [20, 400, 290, 46, 80])
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 1, by: 100), [20, 600, 90, 46, 80])
+        // The year is as narrow as it goes: the time gives instead, and then there's no more.
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 2, by: 30), [20, 500, 220, 46, 50])
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 2, by: 900), [20, 500, 224, 46, 46])
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 1, by: -900), [20, 200, 490, 46, 80])
+        // The list is always filled exactly.
+        for line in 0..<4 {
+            for by in stride(from: -700.0, through: 700, by: 35) {
+                let widths = ColumnWidths.dragged(columns, line: line, by: by)
+                XCTAssertEqual(widths.reduce(0, +), 836)
+                XCTAssertEqual(widths[0], 20)  // the heart's never changes
+            }
+        }
+        XCTAssertEqual(ColumnWidths.dragged(columns, line: 4, by: 50), [20, 500, 190, 46, 80])
+    }
+
+    func testHowManyOfTheMostPlayed() {
+        XCTAssertEqual(MostCount.choices, [25, 50, 100, 200])
+        XCTAssertEqual([25, 200, 0, 33].map(MostCount.count), [25, 200, 200, 200])
     }
 }
 

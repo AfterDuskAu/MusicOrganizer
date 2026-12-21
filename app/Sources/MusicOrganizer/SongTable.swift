@@ -81,8 +81,10 @@ struct SongTable: NSViewRepresentable {
         // ever copied: nothing but the engine moves a file of the library's.
         table.setDraggingSourceOperationMask(.copy, forLocal: false)
         table.registerForDraggedTypes([Self.place])
+        if let plain = table.headerView { table.headerView = SongHeadings(frame: plain.frame) }
         let headings = NSMenu()
         headings.delegate = keeper
+        headings.autoenablesItems = false  // Standard Widths is greyed out with nothing to put back
         table.headerView?.menu = headings
         // A list that was sorted before this table was made (an empty list has no table,
         // and one is made when its first song arrives).
@@ -140,10 +142,13 @@ struct SongTable: NSViewRepresentable {
                     changed = true
                 }
             }
-            // A column come or gone: the title gives up, or takes, its room.
+            if SongColumns.keepWidths(of: table) { changed = true }
+            // A column come or gone, or dragged wider in another list: the title gives up,
+            // or takes, its room.
             if changed {
                 table.sizeToFit()
                 fitted = true
+                table.window?.invalidateCursorRects(for: table.headerView ?? table)
             }
             follow(SongColumns.order(), in: table)
             if rows != new.rows {
@@ -382,6 +387,20 @@ struct SongTable: NSViewRepresentable {
                 item.state = list.shown.contains(column.id) ? .on : .off
                 menu.addItem(item)
             }
+            menu.addItem(.separator())
+            let standard = NSMenuItem(
+                title: "Standard Widths", action: #selector(standardWidths), keyEquivalent: "")
+            standard.target = self
+            standard.isEnabled = SongColumns.hasOwnWidths
+            menu.addItem(standard)
+        }
+
+        /// The columns as wide as they were before the owner dragged them.
+        @objc func standardWidths() {
+            guard let table else { return }
+            SongColumns.forgetWidths()
+            _ = SongColumns.keepWidths(of: table)
+            table.sizeToFit()
         }
 
         @objc func switchColumn(_ item: NSMenuItem) {
@@ -398,6 +417,7 @@ extension SongColumns {
     static let title = "title"
     static let rowHeight: CGFloat = 34
     private static let orderKey = "songColumnOrder"
+    private static let widthsKey = ColumnWidths.key
 
     static func canHide(_ id: String) -> Bool { optional.contains { $0.id == id } }
 
@@ -413,6 +433,54 @@ extension SongColumns {
         UserDefaults.standard.set(order.filter { $0 != favourite }, forKey: orderKey)
     }
 
+    /// How wide a column is: as the owner dragged it, or as it came.
+    static func width(_ id: String) -> CGFloat {
+        if id == favourite { return favouriteWidth }
+        let dragged = (UserDefaults.standard.dictionary(forKey: widthsKey)?[id] as? Double) ?? 0
+        return dragged >= Double(least(id)) ? dragged : widths[id] ?? 80
+    }
+
+    /// The narrowest a column can be dragged: a few letters, or its figures.
+    static func least(_ id: String) -> CGFloat {
+        id == title ? titleLeast : min(widths[id] ?? 60, 60)
+    }
+
+    static var hasOwnWidths: Bool { UserDefaults.standard.dictionary(forKey: widthsKey) != nil }
+    static func forgetWidths() { UserDefaults.standard.removeObject(forKey: widthsKey) }
+
+    /// The widths of these columns kept for every list. The title's isn't: it's whatever the
+    /// others leave of the window.
+    @MainActor
+    static func keep(widthsOf columns: [NSTableColumn]) {
+        var kept = UserDefaults.standard.dictionary(forKey: widthsKey) ?? [:]
+        for column in columns where canHide(column.identifier.rawValue) {
+            kept[column.identifier.rawValue] = Double(column.width)
+        }
+        UserDefaults.standard.set(kept, forKey: widthsKey)
+    }
+
+    /// The table's columns as wide as the ones kept: whether any had to change.
+    @MainActor
+    static func keepWidths(of table: NSTableView) -> Bool {
+        var changed = false
+        for column in table.tableColumns where canHide(column.identifier.rawValue) {
+            let wanted = width(column.identifier.rawValue)
+            guard column.width != wanted else { continue }
+            set(wanted, column)
+            changed = true
+        }
+        return changed
+    }
+
+    /// A column's width, which nothing but this changes; the title's stretches with the window.
+    @MainActor
+    static func set(_ width: CGFloat, _ column: NSTableColumn) {
+        guard column.identifier.rawValue != title else { return column.width = width }
+        (column.minWidth, column.maxWidth) = (min(column.minWidth, width), max(column.maxWidth, width))
+        column.width = width
+        (column.minWidth, column.maxWidth) = (width, width)
+    }
+
     /// One column of the AppKit table. Every width is set but the title's, which takes
     /// what the others leave (see `widths`).
     @MainActor
@@ -424,7 +492,7 @@ extension SongColumns {
             column.width = 320
             column.resizingMask = .autoresizingMask
         } else {
-            let width = id == favourite ? favouriteWidth : widths[id] ?? 80
+            let width = width(id)
             (column.minWidth, column.width, column.maxWidth) = (width, width, width)
             column.resizingMask = []
         }
@@ -464,6 +532,89 @@ extension SongColumns {
             Self.comparator(for: $0, ascending: true)?.keyPath == comparator.keyPath
         }
         return id.map { ($0, comparator.order == .forward) }
+    }
+}
+
+// MARK: the headings
+
+/// The headings, with the line between two of them to drag (the owner, 2026-12-21: "id like
+/// for these titles to be able to click and separate, to close space or separate it"). What
+/// one column takes the next ones give (`ColumnWidths`), so the list always fills the window
+/// and the title has whatever the others leave. AppKit's own dragging would push every column
+/// after it off the edge of the window.
+private final class SongHeadings: NSTableHeaderView {
+    /// How near the line the mouse has to be.
+    private static let reach: CGFloat = 5
+
+    /// The columns showing, from the left.
+    private var columns: [NSTableColumn] { tableView?.tableColumns.filter { !$0.isHidden } ?? [] }
+
+    /// Where the line after each column is, but for the heart's (it keeps its width) and the
+    /// last, which is the list's own edge.
+    private var lines: [(after: Int, x: CGFloat)] {
+        guard let tableView else { return [] }
+        return columns.dropLast().enumerated().compactMap { place, column in
+            guard column.identifier.rawValue != SongColumns.favourite else { return nil }
+            let at = tableView.column(withIdentifier: column.identifier)
+            return (place, headerRect(ofColumn: at).maxX)
+        }
+    }
+
+    /// Where on the window the line after a column is, for `Bench` to drag it by.
+    func grip(after id: String) -> NSPoint? {
+        guard let place = columns.firstIndex(where: { $0.identifier.rawValue == id }),
+            let line = lines.first(where: { $0.after == place })
+        else { return nil }
+        return convert(NSPoint(x: line.x, y: bounds.midY), to: nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let x = convert(event.locationInWindow, from: nil).x
+        guard let line = lines.min(by: { abs($0.x - x) < abs($1.x - x) }), abs(line.x - x) <= Self.reach,
+            let window
+        else { return super.mouseDown(with: event) }  // a click to sort, or a heading dragged
+        let columns = columns
+        let from = columns.map { column in
+            column.identifier.rawValue == SongColumns.favourite
+                ? ColumnWidths.fixed(column.width)
+                : ColumnWidths.Column(
+                    width: column.width, least: SongColumns.least(column.identifier.rawValue))
+        }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let by = (next.locationInWindow.x - event.locationInWindow.x).rounded()
+            let widths = ColumnWidths.dragged(from, line: line.after, by: by)
+            let changed = zip(columns, widths).filter { $0.width != $1 }
+            // The ones that give go first, so the table is never wider than its room.
+            for (column, width) in changed.sorted(by: { $0.1 - $0.0.width < $1.1 - $1.0.width }) {
+                SongColumns.set(width, column)
+            }
+            if next.type == .leftMouseUp { break }
+        }
+        SongColumns.keep(widthsOf: columns)
+        tableView?.sizeToFit()
+        window.invalidateCursorRects(for: self)
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for line in lines {
+            addCursorRect(
+                NSRect(x: line.x - Self.reach, y: 0, width: Self.reach * 2, height: bounds.height),
+                cursor: .resizeLeftRight)
+        }
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        window?.invalidateCursorRects(for: self)
+    }
+}
+
+extension SongTable {
+    /// Where on the window the line after a column's heading is (`Bench`).
+    @MainActor
+    static func grip(after id: String, in table: NSTableView) -> NSPoint? {
+        (table.headerView as? SongHeadings)?.grip(after: id)
     }
 }
 

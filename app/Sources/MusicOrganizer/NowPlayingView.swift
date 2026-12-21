@@ -270,10 +270,14 @@ private struct PlayerControls: View {
         let player = model.player
         if let note = player.videoNote {
             caption(note)
+        } else if player.videoWaits {
+            HeldVideoNote(player: player)
         } else if let note = model.lyricsNote {
             caption(note)
         } else if model.lyrics.videoTiming == .failed {
             caption("The lyrics couldn't be lined up with this video.")
+        } else if model.lyrics.videoTiming == .working, model.lyrics.hasLyrics {
+            caption("Timing the lyrics to this \(player.video == nil ? "song" : "video")…")
         } else if let video = player.video, !video.keepsTime, model.lyrics.hasLyrics,
             model.lyrics.forVideo != video.source.videoId, model.lyrics.videoTiming == .none
         {
@@ -440,6 +444,26 @@ struct QualityMenu: View {
             }
             .fixedSize()
             .help("The size of the video's picture")
+        }
+    }
+}
+
+/// Said while a song's video is ready but is another cut of it, so it hasn't taken over by
+/// itself: on the player's page, and with the whole screen.
+struct HeldVideoNote: View {
+    let player: Player
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(
+                "The video is a different cut of this song, so it hasn't cut in: it can only "
+                    + "start from its own beginning."
+            )
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            Button("Play the Video", systemImage: "film") { player.playHeldVideo() }
+                .controlSize(.small)
         }
     }
 }

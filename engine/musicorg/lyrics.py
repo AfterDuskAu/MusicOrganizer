@@ -157,6 +157,8 @@ class Found:
     complete: bool = True
     line_up: str | None = None
     line_up_source: str | None = None
+    # The song's timed lyrics as made for other cuts of it, for `heard` to try.
+    other_cuts: tuple[str, ...] = ()
 
 
 def find(query: Query, *, cache: Any | None = None) -> Found:
@@ -214,9 +216,29 @@ def find(query: Query, *, cache: Any | None = None) -> Found:
         return Found("plain" if words[0] else "not_found", plain=words[0] or None,
                      source=words[1] if words[0] else None, note=note, complete=complete,
                      line_up=timed.synced, line_up_source=source)  # fmt: skip
+    others = _other_cuts(query, known)
     if plain is not None:
-        return Found("plain", plain=plain[0], source=plain[1], note=note, complete=complete)
-    return Found("not_found", note=note, complete=complete)
+        return Found("plain", plain=plain[0], source=plain[1], note=note, complete=complete,
+                     other_cuts=others)  # fmt: skip
+    return Found("not_found", note=note, complete=complete, other_cuts=others)
+
+
+OTHER_CUTS = 2  # timings of one song that are tried against what's heard in the file
+
+
+def _other_cuts(query: Query, known: list[_Timed]) -> tuple[str, ...]:
+    """The song's own timed lyrics as they were made for other cuts of it, the nearest in
+    length first (2026-12-21, "Shoulda Known": the owner's copy is 3:47, the published one
+    4:28). They don't fit the file as they are, and nothing says its words are the same:
+    `heard` uses them only where they're heard in it."""
+    chosen: list[_Timed] = []
+    length = query.duration_s or 0.0
+    for timed in sorted(known, key=lambda t: abs((t.length_s or 0.0) - length)):
+        name = str((timed.record or {}).get("trackName") or "")
+        if len(chosen) < OTHER_CUTS and _same_name(query.title, name) and _words_fit(query, name):
+            if not any(timed.same_as(other) for other in chosen):
+                chosen.append(timed)
+    return tuple(timed.synced for timed in chosen)
 
 
 def another_cut(query: Query) -> bool:

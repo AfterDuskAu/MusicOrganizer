@@ -85,6 +85,60 @@ public enum ColumnOrder {
     }
 }
 
+/// The song lists' columns made wider or narrower by the line between two headings (the
+/// owner, 2026-12-21: "click and separate, to close space or separate it"). The columns
+/// always fill the list exactly, so what one takes the others give: the one on the other
+/// side of the line first, then the next along once that one is as narrow as it goes.
+public enum ColumnWidths {
+    /// Where the widths are kept, by column.
+    public static let key = "songColumnWidths"
+
+    /// A column: how wide it is, and the narrowest it can be made.
+    public struct Column: Equatable, Sendable {
+        public var width: Double
+        public let least: Double
+
+        public init(width: Double, least: Double) {
+            (self.width, self.least) = (width, least)
+        }
+    }
+
+    /// The columns' widths with the line after column `line` moved `by` points along
+    /// (to the left when it's less than nothing), as far as there's room for.
+    public static func dragged(_ columns: [Column], line: Int, by: Double) -> [Double] {
+        var widths = columns.map(\.width)
+        guard columns.indices.contains(line), columns.indices.contains(line + 1) else { return widths }
+        let left = Array((0...line).reversed()), right = Array((line + 1)..<columns.count)
+        let (growing, giving) = by > 0 ? (left, right) : (right, left)
+        guard let takes = growing.first(where: { stretches(columns[$0]) }) else { return widths }
+        var wanted = abs(by), taken = 0.0
+        for column in giving where wanted > 0 && stretches(columns[column]) {
+            let gives = min(wanted, max(0, widths[column] - columns[column].least))
+            widths[column] -= gives
+            wanted -= gives
+            taken += gives
+        }
+        widths[takes] += taken
+        return widths
+    }
+
+    private static func stretches(_ column: Column) -> Bool { column.least < .infinity }
+
+    /// One that keeps its width whatever is dragged (the heart).
+    public static func fixed(_ width: Double) -> Column { Column(width: width, least: .infinity) }
+}
+
+/// How many songs Most Played and Most Listened show (the owner, 2026-12-21, of the phone
+/// player's choice of 25, 50, 100 or 200: "should be on the mac version too").
+public enum MostCount {
+    public static let key = "mostCount"
+    public static let choices = [25, 50, 100, 200]
+    /// What they always showed before there was a choice.
+    public static let standard = 200
+
+    public static func count(_ chosen: Int) -> Int { choices.contains(chosen) ? chosen : standard }
+}
+
 /// Several songs' ids carried by one drag. A drag carries one piece of text, so the ids
 /// travel as its lines.
 public enum DraggedSongs {

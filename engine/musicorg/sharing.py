@@ -893,6 +893,10 @@ _watching_lock = threading.Lock()
 # Told whenever a profile's watching is given afresh, or sharing is switched off: a
 # request waiting for a change (`wait_for_watching`) looks again.
 _watching_changed = threading.Condition(_watching_lock)
+# How often a watching was given. A waiting request goes by this, not by being woken: a save
+# holds the lock while it's written, and one whose second of waiting ran out meanwhile wasn't
+# woken by it, so the device heard of the change up to `WATCHING_WAIT_S` late (2026-12-22).
+_watching_news = [0]
 
 
 class WatchingError(UserError):
@@ -1175,6 +1179,7 @@ def set_watching(profile: str, sent: object) -> str:
         kept = config.load_watching()
         kept["given"][profile] = {"revision": revision, **checked}
         config.save_watching(kept)
+        _watching_news[0] += 1
         _watching_changed.notify_all()
     return revision
 
@@ -1187,13 +1192,14 @@ def wait_for_watching(profile: str, after: str, *, most: float, gone: Callable[[
     when the app gives a new one."""
     until = time.monotonic() + most
     with _watching_changed:
-        current = _given_revision(profile)
+        current, news = _given_revision(profile), _watching_news[0]
         while current == after:
             left = until - time.monotonic()
             if left <= 0 or gone():
                 return False
-            if _watching_changed.wait(min(left, WAIT_CHECK_S)):
-                current = _given_revision(profile)
+            _watching_changed.wait(min(left, WAIT_CHECK_S))
+            if _watching_news[0] != news:
+                current, news = _given_revision(profile), _watching_news[0]
         return True
 
 

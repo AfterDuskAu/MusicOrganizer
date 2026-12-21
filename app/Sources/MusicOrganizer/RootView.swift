@@ -334,6 +334,7 @@ struct MainView: View {
     @State private var showNowPlaying = false
     @State private var deleting: Playlist?
     @AppStorage("showLyrics") private var showLyrics = false
+    @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
     /// Lyrics beside the cover or video on the player page (Settings → Play Options).
     @AppStorage(Player.visualizerLyricsKey) private var visualizerLyrics = true
     /// The Library entries the owner keeps in the sidebar, in order.
@@ -467,7 +468,12 @@ struct MainView: View {
         .background { CoverWash().environment(model).ignoresSafeArea() }
         // The page under a film, or a picture with the whole screen, is hidden from macOS
         // too while it's covered: covered, it still showed its tooltips over the film.
-        .background { PageUnderPicture(hidden: model.film.isOpen || model.pictureFullScreen) }
+        // The timer is here and not with the pages: an album opened over a page takes that
+        // page apart.
+        .background {
+            PageUnderPicture(hidden: model.film.isOpen || model.pictureFullScreen)
+            LyricsTimer(wanted: wantsLyrics)
+        }
         // Over everything, the player bar included: the whole screen's own controls take
         // over.
         .overlay {
@@ -782,6 +788,15 @@ struct MainView: View {
             && current != .visualizer && !showNowPlaying
     }
 
+    /// Whether the lyrics of what's playing would be on the screen, if it has any.
+    private var wantsLyrics: Bool {
+        if model.pictureFullScreen {
+            return model.shows(Player.fullScreenLyricsKey, setting: fullScreenLyrics)
+        }
+        return onPlayerPage
+            ? model.shows(Player.visualizerLyricsKey, setting: visualizerLyrics) : showLyrics
+    }
+
     /// The pages, with the lyrics beside them when there are lyrics to show. The panel
     /// is put there in one step: sliding it in made the song table lay itself out again
     /// for every frame of the slide, which looked like a glitch.
@@ -840,13 +855,18 @@ struct MainView: View {
     /// Search lives behind this button, so no page carries a search field it isn't using.
     private var searchButton: some View {
         Button {
-            model.searching.toggle()
+            if current == .songs {
+                model.searchAsked += 1
+            } else {
+                model.searching.toggle()
+                if model.searching { model.searchAsked += 1 }
+            }
         } label: {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(model.searching ? Color.accentColor : .primary)
         }
         .keyboardShortcut("f")
-        .help(model.searching ? "Close search" : "Search your library (⌘F)")
+        .help(model.searching && current != .songs ? "Close search" : "Search your library (⌘F)")
     }
 
     /// The library's songs `Bench`'s `picks` makes cards of, in the cards' order.
@@ -1379,7 +1399,8 @@ struct MainView: View {
     /// page opened so far is kept exactly as it was left, out of the window (`PageHost`).
     private var pages: some View {
         VStack(spacing: 0) {
-            if model.searching, current != .youtube, current != .visualizer, current != .settings {
+            // Songs has its own, always there.
+            if model.searching, ![.songs, .youtube, .visualizer, .settings].contains(current) {
                 SearchBar()
                 Divider()
             }
@@ -1540,10 +1561,63 @@ struct PageView: View {
     }
 }
 
-/// The library search field, shown under the toolbar when the magnifying glass is on.
+/// The library search field, shown under the toolbar when the magnifying glass is on. The
+/// Songs page has a bar of its own that's always there (`SongsSearchBar`), so it isn't
+/// shown over that one.
 private struct SearchBar: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LibrarySearchField(
+                prompt: "Search your songs, artists and albums", stays: false, focused: $focused)
+            Button("Done") { model.searching = false }
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        // Opened by ⌘F or the magnifying glass it's typed in at once. Brought from Songs with
+        // its words in, it leaves the space bar and the arrows to the player.
+        .onAppear {
+            if model.searchText.isEmpty { focused = true }
+        }
+    }
+}
+
+/// The search bar at the top of Songs (the owner, 2026-12-21: "a solid search bar which
+/// sticks with the scroll. Easy to search for any song at any time"): always there, solid,
+/// as wide as the page, and above the list, so the songs scroll under it and it never
+/// moves. ⌘F and the magnifying glass put the typing cursor in it. It never takes the
+/// cursor by itself: the space bar and the arrows stay the player's until it's clicked.
+struct SongsSearchBar: View {
+    @Environment(AppModel.self) private var model
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        LibrarySearchField(prompt: "Search your songs", stays: true, focused: $focused)
+            .font(.title3)
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(shape.fill(Theme.current.field))
+            .overlay(shape.strokeBorder(focused ? AnyShapeStyle(.tint) : Theme.current.fieldEdge, lineWidth: 1))
+            // Anywhere on the bar is the bar, not only the words in it.
+            .contentShape(shape)
+            .onTapGesture { focused = true }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+            .onChange(of: model.searchAsked) { focused = true }
+    }
+}
+
+/// The box both search bars share: a magnifying glass, the words, and a ✕ to clear them.
+private struct LibrarySearchField: View {
+    let prompt: String
+    /// Songs' own bar, which is there whether anything is searched for or not.
+    let stays: Bool
+    @FocusState.Binding var focused: Bool
+    @Environment(AppModel.self) private var model
     /// What's in the box. The lists are searched once the typing has paused for a
     /// moment, not at every letter: working a long list out again takes the app about
     /// half a second, and with that done for each letter the letters themselves were
@@ -1553,23 +1627,27 @@ private struct SearchBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search your songs, artists and albums", text: $typed)
+            TextField(prompt, text: $typed)
                 .textFieldStyle(.plain)
                 .focused($focused)
-                .onSubmit { model.searchText = typed }
+                .onSubmit { search(typed) }
                 .task(id: typed) {
                     guard typed != model.searchText else { return }
                     try? await Task.sleep(for: .milliseconds(250))
-                    if !Task.isCancelled { model.searchText = typed }
+                    if !Task.isCancelled { search(typed) }
                 }
                 .onChange(of: model.searchText, initial: true) {
                     if model.searchText != typed { typed = model.searchText }
                 }
-                .onExitCommand { model.searching = false }
+                .onExitCommand {
+                    typed = ""
+                    model.searching = false
+                    focused = false
+                }
             if !typed.isEmpty {
                 Button {
                     typed = ""
-                    model.searchText = ""
+                    search("")
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                 }
@@ -1577,12 +1655,14 @@ private struct SearchBar: View {
                 .foregroundStyle(.secondary)
                 .help("Clear")
             }
-            Button("Done") { model.searching = false }
-                .controlSize(.small)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .onAppear { focused = true }
+    }
+
+    /// Searched for from Songs' own bar, the library is being searched on every page (as
+    /// it is from the magnifying glass), so another page shows its bar with the words in.
+    private func search(_ words: String) {
+        if stays, model.searching == words.isEmpty { model.searching = !words.isEmpty }
+        model.searchText = words
     }
 }
 

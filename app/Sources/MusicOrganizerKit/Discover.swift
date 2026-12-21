@@ -20,6 +20,49 @@ public enum MusicSearchSource: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// Fans' mashups and remixes in Music Finder (2026-12-21, the owner, of a mashup that was
+/// only ever put up as a video: "why couldnt this song be found"). A search is of the
+/// music service's releases, which a fan's mashup isn't; so when none of those is what was
+/// typed, or a mashup is what was asked for, the uploads are searched too.
+public enum UploadSearch {
+    /// Words that ask for something a fan may have made.
+    static let kinds: Set<String> = [
+        "mashup", "mashups", "mash", "remix", "remixes", "bootleg", "edit", "flip", "vs", "blend",
+    ]
+    private static let little: Set<String> = ["the", "a", "an", "and", "of"]
+
+    static func words(_ text: String) -> Set<String> {
+        let plain = text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            .replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "’", with: "")
+        return Set(
+            plain.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !little.contains($0) })
+    }
+
+    /// Whether the uploads are worth asking for: none of the releases found has every word
+    /// that was typed in its title, artists and album, or the words ask for a mashup.
+    public static func isWanted(for query: String, among releases: [SearchResult]) -> Bool {
+        let typed = words(query)
+        guard !typed.isEmpty else { return false }
+        if !typed.isDisjoint(with: kinds) { return true }
+        return !releases.contains { found in
+            typed.isSubset(
+                of: words(([found.title, found.album ?? ""] + found.artists).joined(separator: " ")))
+        }
+    }
+
+    /// An upload as `plan.create` is given it: with the names it was shown by, so the song
+    /// is kept under those and not under its video's own title.
+    public static func candidate(_ upload: SearchResult) -> [String: Any] {
+        var given: [String: Any] = [
+            "video_id": upload.videoId, "title": upload.title, "artists": upload.artists,
+            "video_type": "MUSIC_VIDEO_TYPE_UGC",
+        ]
+        if let length = upload.durationS { given["duration_s"] = Int(length) }
+        if let picture = upload.thumbnail { given["thumbnail"] = picture }
+        return given
+    }
+}
+
 /// Where Discover's picks start from (the engine's "Discover seed").
 public enum DiscoverSeed: Hashable, Sendable {
     case library

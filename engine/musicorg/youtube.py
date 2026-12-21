@@ -80,6 +80,7 @@ from musicorg.normalize import (
     compare_key,
     parse_title,
     render_versions,
+    upload_name,
 )
 
 log = logging.getLogger(__name__)
@@ -354,13 +355,53 @@ def _same_song(
     wanted: Parsed, artist: str, found: Candidate, versions: set[str] | None = None
 ) -> bool:
     """`versions`: the song's hard version tokens, when more is known than its title says."""
-    theirs = parse_title(found.title)
-    if compare_key(wanted.title) != compare_key(theirs.title) or not compare_key(wanted.title):
-        return False
-    if (_hard_versions(wanted) if versions is None else versions) != _hard_versions(theirs):
-        return False
+    versions = _hard_versions(wanted) if versions is None else versions
+    # "5 A.M." is "5AM": the spaces aren't part of a name.
+    mine = compare_key(wanted.title).replace(" ", "")
+
+    def is_it(name: str) -> bool:
+        theirs = parse_title(name)
+        same = mine == compare_key(theirs.title).replace(" ", "")
+        return bool(mine) and same and versions == _hard_versions(theirs)
+
     credit = f" {artist_key(artist)} "
-    return any(f" {artist_key(name)} " in credit for name in found.artists if artist_key(name))
+    keys = (_OWN_CHANNEL.sub("", artist_key(name)) for name in found.artists)
+    if any(f" {key} " in credit for key in keys if key):
+        bare = _without_artist(found.title, (artist, *found.artists))
+        return is_it(found.title) or is_it(bare)
+    # A remixer's own video of the remix, named for the artist. Without the remix it could
+    # be anybody's cover: "Hello - Adele".
+    bare = _without_artist(found.title, (artist,))
+    return bool(versions) and bare != found.title and is_it(bare)
+
+
+_OWN_CHANNEL = re.compile(r"(?: (?:official|vevo|music|channel|tv))+$")  # "Mr.Kitty Official"
+_NAME_BREAK = re.compile(r"\s+[-–—|]+\s+|\s*:\s+")
+_CREDITED = re.compile(r"(?i)\s+(?:feat|ft|featuring|with|x|and)\b\.?|\s*[&,]")
+
+
+def _without_artist(title: str, artists: tuple[str, ...]) -> str:
+    """A video's name without whose it is: "Lil Dicky - Molly feat. Brendon Urie (Official
+    Video)" is "Molly feat. …". Many official videos are named so, and the whole of it was
+    compared with the song's title, so the app said the song had no official video (found by
+    the owner, 2026-12-21). Only the artist's own name is taken off, before the title or
+    after it; anything else there stays, and keeps it another song."""
+    theirs = {artist_key(name) for name in artists} - {""}
+
+    def is_artist(part: str) -> bool:
+        return artist_key(part) in theirs or artist_key(_CREDITED.split(part)[0]) in theirs
+
+    found = _NAME_BREAK.search(title)
+    if found is None:
+        return title
+    before, after = title[: found.start()], title[found.end() :]
+    if is_artist(before) and after.strip():
+        return after.strip()
+    *_, last = _NAME_BREAK.finditer(title)
+    bare = title[last.end() :]
+    if artist_key(bare) in theirs and title[: last.start()].strip():
+        return title[: last.start()].strip()
+    return title
 
 
 def artist_key(name: str) -> str:
@@ -1483,6 +1524,66 @@ def search_videos(query: str, limit: int = 25) -> list[VideoResult]:
         {"youtubetab": {"approximate_date": [""]}},
     )  # fmt: skip
     return [v for v in (_video_result(e) for e in _entries(raw)) if v is not None]
+
+
+UPLOAD = "MUSIC_VIDEO_TYPE_UGC"  # YouTube Music's own word for a video anyone put up
+UPLOAD_LENGTH_S = (60, 900)  # shorter is a clip of a song, longer a set, an album or a loop
+SAME_LENGTH_S = 2  # the same words at the same length: the same song, put up again
+_NOT_THE_SONG = re.compile(
+    r"\b(?:reaction|reacts?|reacting|review|tutorial|lesson|how to|full album|trailer|teaser|"
+    r"\d+ ?hours?|slowed|reverb|sped up|nightcore|8d|karaoke|instrumental|behind the scenes)\b",
+    re.IGNORECASE,
+)
+
+
+def _searched(text: str) -> list[str]:
+    """The words of a search or a name, as they're compared: small letters, no accents,
+    no marks, and none of the little words a name may or may not have."""
+    return [w for w in compare_key(text).split() if w not in {"the", "a", "an", "and", "of"}]
+
+
+def search_uploads(query: str, limit: int = 8) -> list[Candidate]:
+    """Fans' mashups, remixes and bootlegs, and anything else that was only ever put up as
+    a video (2026-12-21, the owner, of "Linkin Park / Slipknot / Eminem - Pulse of a
+    Soldier": "why couldnt this song be found"). `search_songs` is the music service's
+    list of releases, and a mashup made by a fan isn't one, however well known it is.
+
+    Only videos whose name (or channel) has every word searched for, of a song's length,
+    and that aren't about the song (a reaction, a lesson) unless that's what was typed.
+    The same song put up again by others comes once: the first, best-named one. Each is
+    named as the library would name it (`normalize.upload_name`)."""
+    wanted = set(_searched(query))
+    if not wanted:
+        raise YouTubeError("Type something to search for first.")
+    asked_for = {found.lower() for found in _NOT_THE_SONG.findall(query)}
+    kept: list[tuple[VideoResult, Candidate]] = []
+    for video in search_videos(query, 25):
+        length = video.duration_s
+        if length is None or not UPLOAD_LENGTH_S[0] <= length <= UPLOAD_LENGTH_S[1]:
+            continue
+        if not wanted <= set(_searched(f"{video.title} {video.channel or ''}")):
+            continue
+        if {w.lower() for w in _NOT_THE_SONG.findall(video.title)} - asked_for:
+            continue
+        if any(
+            abs((other.duration_s or 0) - length) <= SAME_LENGTH_S
+            and _same_upload(other.title, video.title, wanted)
+            for other, _ in kept
+        ):
+            continue
+        artists, title = upload_name(video.title, video.channel)
+        kept.append((video, Candidate(
+            video_id=video.video_id, title=title, artists=artists, duration_s=length,
+            video_type=UPLOAD, thumbnail=video.thumbnail,
+        )))  # fmt: skip
+    return [candidate for _, candidate in kept[: max(1, limit)]]
+
+
+def _same_upload(one: str, other: str, wanted: set[str]) -> bool:
+    """Whether two uploads of one length are the same song put up twice: apart from what was
+    searched for, their names agree too, or one says no more than that."""
+    mine, theirs = set(_searched(one)) - wanted, set(_searched(other)) - wanted
+    return 2 * len(mine & theirs) >= min(len(mine), len(theirs))
 
 
 def channel_videos(channel_id: str, limit: int = 50) -> Channel:
@@ -2691,6 +2792,10 @@ class VideoSources:
     video_id: str
     audio: Stream | None
     captions: tuple[CaptionTrack, ...]
+    description: str = ""  # its maker's own words: of a mashup, the songs it's made of
+
+
+DESCRIPTION_CHARS = 5000
 
 
 def sources(video_id: str) -> VideoSources:
@@ -2730,7 +2835,13 @@ def sources(video_id: str) -> VideoSources:
     automatic = tracks(
         info.get("automatic_captions"), "automatic", lambda language: language.endswith("-orig")
     )
-    return VideoSources(video_id, audio, tuple(manual[:MAX_MANUAL_TRACKS] + automatic[:1]))
+    words = info.get("description")
+    return VideoSources(
+        video_id,
+        audio,
+        tuple(manual[:MAX_MANUAL_TRACKS] + automatic[:1]),
+        words[:DESCRIPTION_CHARS] if isinstance(words, str) else "",
+    )
 
 
 AUDIO_MAX_BYTES = 40_000_000  # about 40 minutes: longer isn't a song's video

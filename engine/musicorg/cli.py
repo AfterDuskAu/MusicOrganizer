@@ -292,6 +292,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = add(commands, "lyrics", "Plan adding lyrics to the library's songs.", _cmd_lyrics)
     p.add_argument("--missing", action="store_true", help="Only songs with no lyrics yet.")
     p.add_argument(
+        "--untimed",
+        action="store_true",
+        help="Only songs with no timed lyrics. One nobody has published timing for is timed "
+        "by what's heard in its video's captions, where that can be done surely; each song "
+        "timed that way may count as a download.",
+    )
+    p.add_argument(
         "--recheck",
         action="store_true",
         help="Only songs that have lyrics: look them up again, and set aside timed lyrics "
@@ -888,8 +895,9 @@ def _cmd_lyrics(args: argparse.Namespace) -> int:
     with library.open(_library_root(args), write=True, command="lyrics") as lib:
         with open_index(lib.paths, write=False) as index:
             plan = pipeline.plan_lyrics(
-                lib, index, missing=args.missing, recheck=args.recheck, line_up=args.line_up
-            )
+                lib, index, missing=args.missing, recheck=args.recheck, line_up=args.line_up,
+                untimed=args.untimed,
+            )  # fmt: skip
     return _print_new_plan(plan, args.json)
 
 

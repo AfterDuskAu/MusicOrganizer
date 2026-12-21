@@ -1,0 +1,38 @@
+import Foundation
+
+/// Lyrics that time themselves (2026-12-21, the owner: "is there anyway to include the
+/// changes that youd make on your own, so the song ... would be able to sync if
+/// downloaded, or when played?"). On 2 October they chose that a video's lyrics are lined
+/// up only by the Karaoke button, since "timing every video that's played would spend
+/// requests on videos nobody is reading the lyrics of": so it's done by itself only once
+/// the lyrics have been wanted on the screen for `waitS`, and once for each song.
+public struct LyricsTiming: Sendable {
+    public static let key = "timesLyricsByItself"
+    /// Long enough that songs skipped through ask nothing.
+    public static let waitS = 10.0
+    /// When a song or video that couldn't be timed may be tried again while the app stays open.
+    static let againAfterS = 6 * 3600.0
+
+    private var tried: [String: Date] = [:]
+
+    public init() {}
+
+    /// What's playing with no lyrics in time with it, or nil when there's nothing to do.
+    /// `video` is the id of the video showing; `videoFits` that it's the song second for
+    /// second, so the song's own timed lyrics do.
+    public static func untimed(
+        path: String, synced: Bool, video: String?, videoFits: Bool, timedToVideo: Bool
+    ) -> String? {
+        if let video {
+            return timedToVideo || (synced && videoFits) ? nil : "\(path)|\(video)"
+        }
+        return synced ? nil : path
+    }
+
+    public func isDue(_ what: String, now: Date = Date()) -> Bool {
+        guard let last = tried[what] else { return true }
+        return now.timeIntervalSince(last) >= Self.againAfterS
+    }
+
+    public mutating func noteTried(_ what: String, now: Date = Date()) { tried[what] = now }
+}

@@ -563,6 +563,22 @@ def test_a_soundcloud_search(opened: rpc.Server) -> None:
     assert "search.soundcloud" in rpc.SLOW_METHODS
 
 
+def test_a_search_for_fans_uploads(opened: rpc.Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = youtube.Candidate(video_id="fanfanfan01", title="Pulse (Mashup)", artists=("A", "B"),
+                             duration_s=324, video_type=youtube.UPLOAD)  # fmt: skip
+    monkeypatch.setattr(youtube, "search_uploads", lambda query, limit: [made][:limit])
+    (found,) = result(opened, "search.uploads", query="pulse")["results"]
+    assert (found["video_id"], found["title"], found["artists"]) == (
+        "fanfanfan01", "Pulse (Mashup)", ["A", "B"])  # fmt: skip
+    assert found["candidate_id"] and found["score"] is None
+    assert code(opened, "search.uploads", query=" ") == rpc.INVALID_PARAMS
+    assert code(opened, "search.uploads", query="x", limit=99) == rpc.INVALID_PARAMS
+    assert "search.uploads" in rpc.SLOW_METHODS
+    # Nobody marks an upload as clean, so a child's profile is given none.
+    result(opened, "kids.set", on=True)
+    assert result(opened, "search.uploads", query="pulse") == {"results": []}
+
+
 def test_a_search_typed_goes_ahead_of_a_batch_of_look_ups(
     opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:

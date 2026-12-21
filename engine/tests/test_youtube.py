@@ -141,6 +141,38 @@ def test_find_video_takes_only_the_artists_official_video() -> None:
     assert remix is not None and remix.title.startswith("Crave You (Adventure Club Remix)")
 
 
+def test_an_official_video_named_with_its_artist_is_the_songs() -> None:
+    """ "Lil Dicky - Molly feat. Brendon Urie (Official Video)" is the video of "Molly": the
+    app said the song had none (the owner, 2026-12-21)."""
+    from musicorg.normalize import parse_title
+
+    def same(title: str, artist: str, video: str, *by: str) -> bool:
+        found = youtube.Candidate(video_id="videoVVVVVV", title=video, artists=by, duration_s=338,
+                                  video_type=youtube.OFFICIAL_VIDEO)  # fmt: skip
+        return youtube._same_song(parse_title(title), artist, found)
+
+    named = "Band - Tune feat. Guest (Official Video)"
+    assert same("Tune (feat. Guest)", "The Band", named, "Band")
+    assert same("Tune", "Band", "Band ft. Guest - Tune [Official Music Video]", "Band")
+    assert same("Tune", "Band", "Tune | Band", "Band")
+    assert same("5 A.M.", "Band", "Band: 5AM (Official Audio)", "Band")
+    # The channel's own name, and a remixer's video of their remix, named for the artist.
+    assert same("Tune", "Band", "Band - Tune", "Band Official Channel")
+    assert same("Tune (Maker Edit)", "Band", "Band - Tune (Maker Edit)", "Maker")
+    assert same("Dark Tune", "Mr.Band", "Mr.Band - Dark Tune", "Mr.Band Official")
+    # A song whose own name has a dash in it.
+    assert same("Band - Tune", "Band", "Band - Tune", "Band")
+    # Still another song, another version, or somebody else's (a cover, named for whose it is).
+    assert not same("Tune", "Band", "Tune - Band", "Somebody")
+    assert not same("Tune", "Band", "Band - Tune", "Somebody")
+    assert not same("Tune", "Band", "Band - Other Tune (Official Video)", "Band")
+    assert not same("Tune", "Band", "Band - Tune (Live)", "Band")
+    assert not same("Tune", "Band", "Somebody - Tune", "Somebody")
+    assert not same("Tune", "Band", "Somebody - Tune - Band Cover", "Somebody")
+    assert not same("Tune", "Band", "Tune", "Somebody")
+    assert not same("Band", "Band", "Band - Tune", "Band")
+
+
 def test_a_video_of_another_version_or_artist_isnt_the_songs() -> None:
     from musicorg.normalize import parse_title
 

@@ -111,6 +111,28 @@ public struct SongVideo: Equatable, Sendable {
             ?? qualities[qualities.count - 1]
     }
 
+    /// How far into a song its video may still take over from the video's own beginning.
+    static let cutInWithinS = 5.0
+
+    /// Where the video takes over from its song, which is at `place`, or nil when it had
+    /// better not by itself. A video that's the song second for second carries on where the
+    /// song is. Any other can only start from its own beginning: at 37 seconds into a song,
+    /// when a slow video was ready at last, that was the song starting again, each time it
+    /// was played (the owner, 2026-12-21: "it keeps restarting without any prompt"). So past
+    /// the first few seconds it waits to be asked for (`asked`: a click for the video).
+    public func takesOver(at place: Double, keepsTime: Bool, asked: Bool) -> Double? {
+        if keepsTime { return place }
+        return asked || place < Self.cutInWithinS ? 0 : nil
+    }
+
+    /// Where the song goes on from when its video, at `place`, is left for it (the big player
+    /// was closed, Song was pressed, or the video stopped working). In another cut that's
+    /// only about the same place, but never the song all over again, unless the video had
+    /// gone past the song's end.
+    public func placeInSong(at place: Double, keepsTime: Bool, songLength: Double?) -> Double {
+        keepsTime || place < (songLength ?? .infinity) - 5 ? place : 0
+    }
+
     /// A video as long as the song (within two seconds) is taken to be the same
     /// recording, so the song's timed lyrics and its place in the song still fit. A
     /// music video with an intro or a scene in the middle doesn't.

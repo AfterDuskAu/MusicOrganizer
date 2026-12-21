@@ -37,7 +37,7 @@ SONGS_MOST = 300  # of an artist's songs read at once (three requests)
 
 
 def _owned(lib: Library, index: Index) -> discover.Owned:
-    rows = [row for row in index.library_tracks() if discover.is_there(lib, row)]
+    rows = browse.there(lib, index.library_tracks())
     return discover.Owned(rows, lambda: browse.typed_titles(lib))
 
 

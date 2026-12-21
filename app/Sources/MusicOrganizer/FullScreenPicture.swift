@@ -93,6 +93,8 @@ struct FullScreenPicture: View {
             }
             if let note = player.videoNote {
                 Text(note).font(.callout).foregroundStyle(.secondary)
+            } else if player.videoWaits {
+                HeldVideoNote(player: player)
             }
         }
     }
@@ -123,6 +125,10 @@ struct FullScreenPicture: View {
                     .padding(.top, 66)
             }
             Spacer()
+            if player.videoWaits, showing == .visualizer {
+                // The visualizer has the song's video's place: said with the controls.
+                HeldVideoNote(player: player).frame(maxWidth: 320)
+            }
         }
     }
 

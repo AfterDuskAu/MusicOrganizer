@@ -56,6 +56,7 @@ from musicorg import (
     discover,
     fetch,
     fileops,
+    heard,
     imports,
     kids,
     lastfm,
@@ -135,8 +136,8 @@ PREMIUM_CHECK_SONGS = 3  # songs looked at for Premium before it's taken as not 
 SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
 REVIEW_STATES = ("review", "not_found", "matched_auto")
 SLOW_METHODS = frozenset(
-    {"youtube.stream", "youtube.video", "search.ytmusic", "search.soundcloud", "lyrics.find",
-     "lyrics.for_video",
+    {"youtube.stream", "youtube.video", "search.ytmusic", "search.soundcloud",
+     "search.uploads", "lyrics.find", "lyrics.for_video", "lyrics.time",
      "discover.suggest", "discover.remixes", "discover.playlists",
      "import.playlist", "import.playlists", "import.find",
      "account.connect", "artist.info", "artist.songs", "artist.album", "artist.search",
@@ -477,9 +478,11 @@ class Server:
             "search.ytmusic": self.search_ytmusic,
             "youtube.stream": self.youtube_stream,
             "search.soundcloud": self.search_soundcloud,
+            "search.uploads": self.search_uploads,
             "youtube.video": self.youtube_video,
             "lyrics.find": self.lyrics_find,
             "lyrics.for_video": self.lyrics_for_video,
+            "lyrics.time": self.lyrics_time,
             "discover.suggest": self.discover_suggest,
             "discover.remixes": self.discover_remixes,
             "discover.playlists": self.discover_playlists,
@@ -1103,7 +1106,8 @@ class Server:
             elif kind == "lyrics":
                 plan = pipeline.plan_lyrics(lib, index, missing=bool(options.get("missing")),
                                             recheck=bool(options.get("recheck")),
-                                            line_up=bool(options.get("line_up")))  # fmt: skip
+                                            line_up=bool(options.get("line_up")),
+                                            untimed=bool(options.get("untimed")))  # fmt: skip
             elif kind == "artwork":
                 plan = pipeline.plan_artwork(lib, index, missing=bool(options.get("missing")))
             elif kind == "tidy":
@@ -2156,24 +2160,84 @@ class Server:
         """A song's lyrics timed to its video, for the app to show while the video
         plays. Without `full` YouTube is asked nothing: only what's already known is
         given. With it (the app's Karaoke button) the video's sound is lined up with
-        the song's and checked against the video's captions. Never saved in the
-        library."""
+        the song's and checked against the video's captions, and, when neither can do it,
+        its words are timed by what's heard in it (`heard`, 2026-12-21), which is also how
+        a mashup gets any. Never saved in the library."""
+        lib = self._library()
+        title, artist = need(params, "title", str), want(params, "artist", str, "") or ""
+        video_id = need(params, "video_id", str)
+        song_path = want(params, "song_path", str)
+        full = bool(want(params, "full", bool, False))
+        by_itself = bool(want(params, "by_itself", bool, False))
         video_length = want(params, "video_duration_s", (int, float))
         song_length = want(params, "song_duration_s", (int, float))
         with self._index(write=True) as index:  # the index keeps what's worked out
             found = videolyrics.for_video(
-                self._library(), index,
-                title=need(params, "title", str),
-                artist=want(params, "artist", str, "") or "",
-                video_id=need(params, "video_id", str),
+                lib, index, title=title, artist=artist, video_id=video_id,
                 video_duration_s=float(video_length) if video_length is not None else None,
-                song_path=want(params, "song_path", str),
+                song_path=song_path,
                 song_video_id=want(params, "song_video_id", str),
                 song_duration_s=float(song_length) if song_length is not None else None,
-                video_path=want(params, "video_path", str),
-                full=bool(want(params, "full", bool, False)),
+                video_path=want(params, "video_path", str), full=full, by_itself=by_itself,
             )  # fmt: skip
+            if found.synced is None:
+                words, others = None, ()
+                if song_path:
+                    words = browse.lyrics(lib, song_path)["plain"]
+                if words is None and full:
+                    length = float(song_length) if song_length is not None else None
+                    known = self._published(lyrics.Query(title, artist, None, length), index)
+                    words, others = known.plain, known.other_cuts
+                listened = heard.for_song(
+                    index,
+                    heard.Song(title, artist, None, words, video_id=video_id, other_cuts=others),
+                    lambda: None, ask=full,  # the video's own captions: no sound is fetched
+                )  # fmt: skip
+                if listened.synced:
+                    found = listened
         return found.to_dict()
+
+    @staticmethod
+    def _published(query: lyrics.Query, index: Any) -> lyrics.Found:
+        """What's published of a song, or nothing: with no answer just now, what's heard
+        may still tell a mashup's words."""
+        try:
+            return lyrics.find(query, cache=index)
+        except YouTubeBlockedError:
+            raise
+        except MusicOrgError as exc:
+            log.info("lyrics: the words weren't looked up: %s", exc)
+            return lyrics.Found("not_found")
+
+    def lyrics_time(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Timed lyrics for the song that's playing, which has none (2026-12-21, the owner:
+        "so the song ... would be able to sync if downloaded, or when played?"): what's
+        been published for it by now, or its words timed by what's heard in it. `path` is
+        a song in the library; without it, `video_id` is what's played from the service.
+        The app asks by itself, once the lyrics have been on the screen for ten seconds.
+        Never saved in the library. Lining two sounds up counts as a download."""
+        lib = self._library()
+        path = want(params, "path", str)
+
+        def spend() -> None:
+            queue.spend_download(lib.paths, "timing a song's lyrics", by_itself=True)
+
+        with self._index(write=True) as index:
+            if path is not None:
+                return heard.for_library_song(lib, index, path, spend).to_dict()
+            title, artist = need(params, "title", str), want(params, "artist", str, "") or ""
+            video_id = need(params, "video_id", str)
+            if not youtube.VIDEO_ID.fullmatch(video_id):
+                return videolyrics.Timed(None).to_dict()  # SoundCloud writes no captions
+            given = want(params, "duration_s", (int, float))
+            length = float(given) if given is not None else None
+            known = self._published(
+                lyrics.Query(title, artist, None, length, video_id=video_id, official_s=length),
+                index,
+            )
+            song = heard.Song(title, artist, length, known.plain, video_id=video_id,
+                              other_cuts=known.other_cuts)  # fmt: skip
+            return heard.for_song(index, song, spend).to_dict()
 
     def discover_suggest(self, params: dict[str, Any]) -> dict[str, Any]:
         """Songs the owner doesn't have, found from ones they do (Discover, v0.4).
@@ -2431,6 +2495,26 @@ class Server:
                         score=None, reasons=[])  # fmt: skip
             results.append(data)
         return self._clean({"results": results}, "results")
+
+    def search_uploads(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Fans' mashups and remixes, put up as a video and never released (2026-12-21),
+        in the shape `search.ytmusic` gives, named as the library would name them. In a
+        child's profile none is given: nobody marks an upload as clean."""
+        query = need(params, "query", str).strip()
+        limit = want(params, "limit", int, 8)
+        if not query:
+            raise RpcError(INVALID_PARAMS, "query is empty.")
+        if not 1 <= limit <= 25:
+            raise RpcError(INVALID_PARAMS, "limit must be 1 to 25.")
+        if self._kids["on"]:
+            return {"results": []}
+        results = []
+        for c in youtube.search_uploads(query, limit):
+            data = c.to_dict()
+            data.update(candidate_id=match.candidate_id("search", c.video_id), version_tokens=[],
+                        score=None, reasons=[])  # fmt: skip
+            results.append(data)
+        return {"results": results}
 
     def search_soundcloud(self, params: dict[str, Any]) -> dict[str, Any]:
         """Tracks on SoundCloud for these words (2026-10-12), in the shape

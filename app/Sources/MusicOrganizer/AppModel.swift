@@ -99,7 +99,9 @@ final class AppModel {
         let text: String
     }
     /// The video, or the custom visualizer, has the whole screen (`setPictureFullScreen`).
-    private(set) var pictureFullScreen = false
+    private(set) var pictureFullScreen = false {
+        didSet { videoOnlyInBigPlayer() }
+    }
     /// The window whose title bar was made plain for its way into full screen
     /// (`plainTitleBar`), until it's the look's again.
     @ObservationIgnored private weak var plainTitled: NSWindow?
@@ -120,6 +122,12 @@ final class AppModel {
     // The YouTube Music search page.
     var youtubeQuery = ""
     private(set) var youtubeResults: [SearchResult] = []
+    /// Fans' mashups and remixes for the search on the page, and the search they answer.
+    private(set) var youtubeUploads: [SearchResult] = []
+    @ObservationIgnored private var youtubeUploadsFor = ""
+    /// Every one found since the app opened, by its id: from Up Next or the player it's
+    /// downloaded under the names it was shown by here.
+    @ObservationIgnored private var uploadsFound: [String: SearchResult] = [:]
     private(set) var youtubeSearching = false
     /// How many results the last search asked for, and whether asking for more may find more.
     private(set) var youtubeLimit = AppModel.youtubeStep
@@ -160,6 +168,9 @@ final class AppModel {
     var searching = false {
         didSet { if !searching { searchText = "" } }
     }
+    /// Goes up when ⌘F or the magnifying glass is used on Songs, whose search bar is
+    /// always there: it takes the typing cursor.
+    var searchAsked = 0
 
     let player = Player()
     /// What the custom visualizer hears (`hearForVisualizer`).
@@ -1780,7 +1791,15 @@ final class AppModel {
     @ObservationIgnored weak var cardKeys: CardKeys?
     /// The player's own page is showing (the Visualizer's, or the big cover over the
     /// window): the arrows are the player's there.
-    @ObservationIgnored var playerPageShowing = false
+    @ObservationIgnored var playerPageShowing = false {
+        didSet { videoOnlyInBigPlayer() }
+    }
+    /// A song's video plays only while the big player is open (the owner, 2026-12-21:
+    /// "video should only play when selected when the BIG player is open"): closed, the song
+    /// goes on from its own file.
+    private func videoOnlyInBigPlayer() {
+        if !playerPageShowing, !pictureFullScreen { player.leaveVideo() }
+    }
     /// The big cover is over the window (the player page opened from the player bar).
     var nowPlayingOpen = false
     /// The window's top bar (the sidebar's button, Customise, the Visualizer and search)
@@ -1878,6 +1897,9 @@ final class AppModel {
         }
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.readAgain() }
+        }
+        player.playerPageOpen = { [weak self] in
+            self?.playerPageShowing == true || self?.pictureFullScreen == true
         }
         player.onTrackChange = { [weak self] track in
             guard let self else { return }
@@ -4172,6 +4194,7 @@ final class AppModel {
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (removedLog, puttingBack, removedAsked) = ([], [], false)
         (youtubeQuery, youtubeResults, youtubeProblem, searchText) = ("", [], nil, "")
+        (youtubeUploads, youtubeUploadsFor) = ([], "")
         libraryVersion += 1
         for page in [whatsNew, find, remixes] { page.reset() }
         (foundPlaylists, playlistsProblem, playlistsNote, playlistsAsked) = ([], nil, nil, false)
@@ -4800,12 +4823,14 @@ final class AppModel {
         let onSoundCloud = MusicSearchSource.saved() == .soundCloud
         let most = onSoundCloud ? Self.soundCloudMost : Self.youtubeMost
         let limit = min(limit, most)
+        if youtubeUploadsFor != query || onSoundCloud { (youtubeUploads, youtubeUploadsFor) = ([], "") }
         Task {
             do {
                 let found = try await connection.call(
                     onSoundCloud ? "search.soundcloud" : "search.ytmusic",
                     ["query": query, "limit": limit], as: SearchAnswer.self)
                 youtubeResults = found.results
+                if !onSoundCloud { findUploads(for: query, among: found.results) }
                 youtubeKidsNote = found.kidsNote
                 youtubeLimit = limit
                 // A full page means there may be more; YouTube Music is asked for at most 100.
@@ -4821,6 +4846,26 @@ final class AppModel {
         }
     }
 
+    /// Fans' mashups and remixes for a search the releases don't answer (`UploadSearch`):
+    /// asked for once the releases are on the page, which never wait for it. A search that
+    /// fails here says nothing: the page has the releases.
+    private func findUploads(for query: String, among releases: [SearchResult]) {
+        guard youtubeUploadsFor != query, UploadSearch.isWanted(for: query, among: releases),
+            !profiles.current.isChild, let connection = engine?.connection
+        else { return }
+        youtubeUploadsFor = query
+        Task {
+            guard let found = try? await connection.call(
+                "search.uploads", ["query": query], as: SearchAnswer.self),
+                youtubeUploadsFor == query
+            else { return }
+            let released = Set(youtubeResults.map(\.videoId))
+            youtubeUploads = found.results.filter { !released.contains($0.videoId) }
+            for upload in youtubeUploads { uploadsFound[upload.videoId] = upload }
+        }
+    }
+
+    /// Save an upload as a song, under the names it was shown by.
     /// The search on the page run again from its start: where it looks has been changed.
     func searchAgain() {
         guard !youtubeResults.isEmpty || youtubeProblem != nil else { return }
@@ -4831,6 +4876,7 @@ final class AppModel {
     /// Music Finder's search is put away: the page shows its tabs again.
     func clearYouTubeSearch() {
         (youtubeQuery, youtubeResults, youtubeProblem, youtubeKidsNote) = ("", [], nil, nil)
+        (youtubeUploads, youtubeUploadsFor) = ([], "")
         youtubeHasMore = false
     }
 
@@ -5552,8 +5598,11 @@ final class AppModel {
     }
 
     /// Download a YouTube Music song (by its id) into the library.
+    /// A fan's mashup goes with the names it was found by, wherever Download was pressed.
     func downloadSong(_ videoId: String) {
-        startDownload(videoId, ["video_ids": [videoId]])
+        var options: [String: Any] = ["video_ids": [videoId]]
+        if let upload = uploadsFound[videoId] { options["candidates"] = [UploadSearch.candidate(upload)] }
+        startDownload(videoId, options)
     }
 
     /// What a Download or Save Video button should say about this video id.
@@ -5959,14 +6008,14 @@ final class AppModel {
         lyricsSearch = .working(done: 0, total: 0)
         Task {
             do {
-                let jobs = try await run(plan: "lyrics", ["missing": true]) { done, total in
+                let jobs = try await run(plan: "lyrics", ["untimed": true]) { done, total in
                     self.lyricsSearch = .working(done: done, total: total)
                 }
                 let tally = lyricsTally(jobs)
                 lyricsSearch = .finished(
-                    "Looked up \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
-                        + "lyrics, \(tally.plain.formatted()) got plain lyrics, and "
-                        + "\(tally.none.formatted()) weren't found.")
+                    "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
+                        + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
+                        + "\(tally.none.formatted()) have none to be found.")
             } catch {
                 lyricsSearch = .finished(error.localizedDescription)
             }
@@ -6142,7 +6191,7 @@ final class AppModel {
     // MARK: lyrics
 
     private func showLyrics(for track: Track?) {
-        lyrics.videoTiming = .none
+        (lyrics.videoTiming, timingOf) = (.none, nil)
         if lyrics.trackPath != track?.path { lyricsNote = nil }
         guard let track else {
             lyrics.show(.nothingPlaying, for: nil)
@@ -6179,6 +6228,9 @@ final class AppModel {
             let lines = found?.synced.map(LRC.parse) ?? []
             if !lines.isEmpty {
                 lyrics.show(.synced(lines), for: track.path, how: found?.how)
+                lyrics.follow(player.clock.time)
+            } else if let timed = timedByItself[track.path], timed.words == found?.plain {
+                lyrics.show(.synced(timed.lines), for: track.path, how: timed.how)
                 lyrics.follow(player.clock.time)
             } else if let plain = found?.plain, !plain.isEmpty {
                 lyrics.show(.plain(plain), for: track.path)
@@ -6218,8 +6270,9 @@ final class AppModel {
     /// long as the song. Lining them up properly is the Karaoke button (`karaoke`).
     private func showLyrics(forVideo showing: ShowingVideo?) {
         guard let track = player.current else { return }
+        // What was being timed was the song, or another video: this one is a question of its own.
+        if timingOf != showing?.source.videoId { (lyrics.videoTiming, timingOf) = (.none, nil) }
         guard let showing else {
-            lyrics.videoTiming = .none
             if lyrics.forVideo != nil { showLyrics(for: track) }  // the song's own again
             return
         }
@@ -6239,16 +6292,65 @@ final class AppModel {
         }
     }
 
+    /// What's playing with no lyrics in time with it, once it's known that there are none
+    /// (`LyricsTiming`): nil when there's nothing to time, or it was tried already. A
+    /// channel's video or a trailer isn't a song.
+    var untimedLyrics: String? {
+        guard let track = player.current, player.isPlaying, lyrics.trackPath == track.path,
+            lyrics.state != .loading, lyrics.videoTiming == .none, !isOwnVideo(track.videoId)
+        else { return nil }
+        let video = player.video
+        let what = LyricsTiming.untimed(
+            path: track.path, synced: lyrics.isSynced, video: video?.source.videoId,
+            videoFits: video?.keepsTime ?? true,
+            timedToVideo: video != nil && lyrics.forVideo == video?.source.videoId)
+        return what.flatMap { lyricsTiming.isDue($0) ? $0 : nil }
+    }
+
+    /// Time the lyrics of what's playing with no click (`LyricsTimer`): a video's as
+    /// Karaoke does, a song's from what's published by now or what's heard in it. The
+    /// engine leaves a fifth of the day's downloads for songs the owner wants.
+    func timeLyricsByItself() {
+        guard let what = untimedLyrics, let track = player.current else { return }
+        lyricsTiming.noteTried(what)
+        if player.video != nil || track.isVideo { return karaoke(byItself: true) }
+        guard let connection = engine?.connection else { return }
+        var asked: [String: Any] = ["title": track.title]
+        if let videoId = track.videoId {
+            asked["video_id"] = videoId
+            if let artist = track.artist { asked["artist"] = artist }
+            if let length = track.durationS { asked["duration_s"] = length }
+        } else {
+            asked["path"] = track.path
+        }
+        let words: String? = if case .plain(let shown) = lyrics.state { shown } else { nil }
+        (lyrics.videoTiming, timingOf) = (.working, nil)
+        Task {
+            let found = try? await connection.call("lyrics.time", asked, as: TrackLyrics.self)
+            await refreshQueueStatus()  // lining two sounds up counts as a download
+            let lines = found?.synced.map(LRC.parse) ?? []
+            // Kept for the next time it's played: they're not saved in the library.
+            if !lines.isEmpty { timedByItself[track.path] = (lines, words, found?.how) }
+            // Another song is on, or its video took over: that has its own timing.
+            guard player.current == track, player.video == nil else { return }
+            lyrics.videoTiming = .none
+            guard !lines.isEmpty, !lyrics.isSynced else { return }  // the words stay as they were
+            lyrics.show(.synced(lines), for: track.path, how: found?.how)
+            lyrics.follow(player.clock.time)
+        }
+    }
+
     /// The Karaoke button: line the lyrics up with the video that's playing, whatever it
     /// takes. The engine reads the video's sound and its captions from YouTube (once:
     /// the answer is kept, so the same video is in time by itself from then on).
-    func karaoke() {
+    func karaoke(byItself: Bool = false) {
         guard let track = player.current, let connection = engine?.connection,
             lyrics.videoTiming != .working,
-            let asked = videoLyricsRequest(for: track, showing: player.video, full: true)
+            var asked = videoLyricsRequest(for: track, showing: player.video, full: true)
         else { return }
+        if byItself { asked.params["by_itself"] = true }
         let saved = track.isVideo
-        lyrics.videoTiming = .working
+        (lyrics.videoTiming, timingOf) = (.working, saved ? nil : asked.videoId)
         lyricsNote = nil
         Task {
             let found = try? await connection.call(
@@ -6260,8 +6362,9 @@ final class AppModel {
             else { return }
             let lines = found?.synced.map(LRC.parse) ?? []
             guard !lines.isEmpty else {
-                lyrics.videoTiming = .failed
-                lyricsNote = found?.note  // why, when the engine says (the daily limit)
+                // With nobody having asked, and no words on the screen, there's nothing to say.
+                lyrics.videoTiming = byItself && !lyrics.hasLyrics ? .none : .failed
+                if !byItself { lyricsNote = found?.note }  // why, when the engine says
                 return
             }
             lyrics.show(
@@ -6317,6 +6420,15 @@ final class AppModel {
             }
         }
     }
+
+    /// What's been tried by itself while the app has been open.
+    private var lyricsTiming = LyricsTiming()
+    /// The video whose lyrics are being timed now, or nil for the song's own.
+    @ObservationIgnored private var timingOf: String?
+    /// The songs timed since the app opened, by path, with the words they had: shown at once
+    /// when one is played again.
+    @ObservationIgnored private var timedByItself:
+        [String: (lines: [LyricLine], words: String?, how: String?)] = [:]
 
     /// What Karaoke with the song showing came to, said under the song's name.
     private(set) var lyricsNote: String?

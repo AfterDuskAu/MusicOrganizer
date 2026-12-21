@@ -28,6 +28,7 @@ from musicorg import (
     discover,
     fileops,
     fingerprint,
+    heard,
     library,
     listening,
     lyrics,
@@ -954,11 +955,94 @@ def test_lyrics_the_owner_set_by_hand_are_never_looked_up_again(
     assert pipeline.plan_lyrics(lib, index, missing=True).summary["operations"] == 1
 
 
+def test_lyrics_set_by_hand_while_a_plan_waited_stay(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan for every song may wait days for its turn at the day's limit: what the owner
+    set by hand meanwhile is theirs."""
+    asked = lyrics_answer(monkeypatch, lyrics.Found("synced", plain="theirs", synced=SYNCED))
+    plan = pipeline.plan_lyrics(lib, index, untimed=True)
+    pipeline.apply(lib, index, plan.plan_id)
+    mine = tags.read_tags(adopted).musicorg_id
+    monkeypatch.setattr(browse, "owner_lyrics", lambda lib: {mine})
+    run_queue(lib)
+    assert asked == [] and not adopted.with_suffix(".lrc").exists()
+    assert tags.read_tags(adopted).lyrics is None
+
+
 def test_a_recheck_is_only_for_songs_with_lyrics(lib: Library, index: Index, adopted: Path) -> None:
     plan = pipeline.plan_lyrics(lib, index, recheck=True)
     assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"no_lyrics": 1})
     with pytest.raises(UserError):
         pipeline.plan_lyrics(lib, index, missing=True, recheck=True)
+
+
+def test_songs_nobody_has_timed_are_timed_by_what_is_heard(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's Find Missing Lyrics (2026-12-21): a song with words and no timing keeps its
+    own words, and they're timed; one with a `.lrc` isn't in the plan at all."""
+    heard_of: list[heard.Song] = []
+    answer = [videolyrics.Timed(SYNCED, heard.HOW, "what's heard in it")]
+
+    def for_song(index: Index, song: heard.Song, spend: Any, **kw: Any) -> videolyrics.Timed:
+        heard_of.append(song)
+        spend()
+        return answer[0]
+
+    monkeypatch.setattr(heard, "for_song", for_song)
+    lyrics_answer(monkeypatch, lyrics.Found("plain", plain="other words", source="LRCLIB"))
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+    assert heard_of == [] and tags.read_tags(adopted).lyrics == "other words"
+
+    lyrics_answer(monkeypatch, lyrics.Found("plain", plain=PLAIN, source="LRCLIB"))
+    plan = pipeline.plan_lyrics(lib, index, untimed=True)
+    assert plan.summary["listens"] is True and plan.summary["operations"] == 1
+    batch_id = apply_and_run(lib, index, plan)
+    (song,) = heard_of
+    assert (song.title, song.artist, song.words) == ("Melody", "Band", "other words")
+    # It's a rip of the owner's: its upload is looked for by the name it had.
+    assert song.path == adopted and song.video_id is None and song.called == "Band - Melody"
+    assert tags.read_tags(adopted).lyrics == "other words"
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+    with open_queue(lib.paths, write=False) as store:
+        assert len(queue.recent_downloads(store, datetime.now(UTC))) == 1
+    assert pipeline.plan_lyrics(lib, index, untimed=True).summary["skipped"] == {"timed": 1}
+
+    pipeline.undo(lib, batch_id)
+    assert not adopted.with_suffix(".lrc").exists()
+    answer[0] = videolyrics.Timed(None)  # couldn't be: the song is left as it was
+    apply_and_run(lib, index, pipeline.plan_lyrics(lib, index, untimed=True))
+    assert not adopted.with_suffix(".lrc").exists()
+    with pytest.raises(UserError):
+        pipeline.plan_lyrics(lib, index, missing=True, untimed=True)
+
+
+@pytest.mark.parametrize("kind", [youtube.UPLOAD, youtube.OFFICIAL_AUDIO])
+def test_a_downloaded_mashup_comes_with_its_words_timed(
+    lib: Library, index: Index, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    lyrics_answer(monkeypatch, lyrics.Found("not_found"))
+    monkeypatch.setattr(
+        heard, "for_song",
+        lambda index, song, spend, **kw: videolyrics.Timed(SYNCED, heard.HOW),
+    )  # fmt: skip
+    made = youtube.Candidate(video_id=VIDEO_A, title="Both (Mashup)", artists=("A", "B"),
+                             duration_s=200, video_type=kind)  # fmt: skip
+    found = pipeline.lyrics_extras(
+        pipeline.ExtrasQuery(made, pipeline.AlbumInfo(), 200.0, (), index, its_own=True)
+    )
+    assert found is not None
+    # A rip of the owner's matched to the video isn't its sound: it gets no times of it,
+    # and not its picture for a cover.
+    rip = pipeline.ExtrasQuery(replace(made, thumbnail="https://example.invalid/a.jpg"),
+                               pipeline.AlbumInfo(), 200.0, (), index)  # fmt: skip
+    theirs = pipeline.lyrics_extras(rip)
+    assert theirs is not None and theirs.synced_lyrics is None
+    assert pipeline.cover_extras(rip) is None
+    # A song's own official sound has no captions worth asking for.
+    assert found.synced_lyrics == (SYNCED if kind == youtube.UPLOAD else None)
+    assert bool(found.lyrics) is (kind == youtube.UPLOAD)
 
 
 # A rip that's another cut of its official track (2026-12-07). The two sounds are made up

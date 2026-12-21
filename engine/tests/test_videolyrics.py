@@ -766,3 +766,15 @@ def test_a_rip_with_a_scene_in_the_middle_is_lined_up_in_two_pieces(
     for at, text in LINES:  # a line the scene cuts into is shown again after it, too
         shift = (250 if at < 700 * ITEM_S else 350) * ITEM_S
         assert any(same == text and abs(there - at - shift) <= 0.15 for there, same in moved)
+
+
+def test_lyrics_once_timed_to_a_video_stay(
+    lib: Library, fake: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They were kept for 30 days, and then every video Karaoke had been pressed for lost
+    its lyrics with nothing said (the owner, 2026-12-21)."""
+    found = timed(lib)
+    fake.asked.clear()
+    with open_index(lib.paths, write=True) as index, index.transaction() as conn:
+        conn.execute("UPDATE search_cache SET fetched_at = '2024-01-01T00:00:00Z'")
+    assert timed(lib, full=False) == found and fake.asked == []

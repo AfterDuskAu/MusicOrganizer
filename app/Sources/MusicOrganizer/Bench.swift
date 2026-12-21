@@ -19,6 +19,8 @@ import os
 /// - `sort=<column>`: the song table showing, sorted by this column (`sort=-year`: backwards)
 /// - `select=<row>+<row>`: these rows of it selected
 /// - `column=<name>`: this column of it shown, or hidden if it's showing
+/// - `stretch=<column>@<points>`: the line after this column's heading dragged this far, as a
+///   hand drags it (`stretch=title@-120`: the title narrower), and every width written out
 /// - `menu=<row>`: this row right-clicked; the menu's items are written out, and it isn't opened
 /// - `scroll=<row>`: the table scrolled to this row
 /// - `heart=<row>`: this row's heart clicked
@@ -254,7 +256,7 @@ enum Bench {
     /// The steps that work the song table as a click would.
     private static func tookTable(_ name: String) -> Bool {
         let parts = name.split(separator: "=", maxSplits: 1).map(String.init)
-        let steps = ["sort", "select", "column", "menu", "scroll", "heart", "drag", "move"]
+        let steps = ["sort", "select", "column", "stretch", "menu", "scroll", "heart", "drag", "move"]
         guard parts.count == 2, steps.contains(parts[0]) else {
             return false
         }
@@ -284,6 +286,31 @@ enum Bench {
             if let place = menu.items.firstIndex(where: { $0.representedObject as? String == value }) {
                 menu.performActionForItem(at: place)
             }
+        case "stretch":
+            let halves = value.split(separator: "@")
+            guard halves.count == 2, let by = Double(halves[1]), let window = table.window,
+                let grip = SongTable.grip(after: String(halves[0]), in: table)
+            else {
+                say("BENCH stretch: no such line")
+                break
+            }
+            let end = NSPoint(x: grip.x + by, y: grip.y)
+            for event in [
+                mouse(.leftMouseDragged, at: NSPoint(x: grip.x + by / 2, y: grip.y), in: window),
+                mouse(.leftMouseDragged, at: end, in: window), mouse(.leftMouseUp, at: end, in: window),
+            ] {
+                event.map { window.postEvent($0, atStart: false) }
+            }
+            // Handed to what's under the mouse there: the window itself drops the first click on
+            // an app that isn't in front, as this copy never is.
+            let under = window.contentView?.superview?.hitTest(grip)
+            say("BENCH stretch: under the mouse there is \(under.map { "\(type(of: $0))" } ?? "nothing")")
+            if let down = mouse(.leftMouseDown, at: grip, in: window) { under?.mouseDown(with: down) }
+            let shown = table.tableColumns.filter { !$0.isHidden }
+            say(
+                "BENCH stretch: "
+                    + shown.map { "\($0.identifier.rawValue) \(Int($0.width))" }.joined(separator: ", ")
+                    + "; the table \(Int(table.frame.width)) in \(Int(table.enclosingScrollView?.contentSize.width ?? 0))")
         case "menu":
             guard let row = Int(value), row < table.numberOfRows, let window = table.window else { break }
             let spot = table.convert(table.rect(ofRow: row).insetBy(dx: 60, dy: 4).origin, to: nil)

@@ -4418,3 +4418,121 @@ never applied it. It's read as a decimal now, with the engine's own answer for o
 the test (the swap's tests had whole numbers only), and the reason a download couldn't be started
 is written in the app's log (category `download`; never which song). The other numbers the app reads
 as whole ones were gone through against what the engine sends: this was the only one that wasn't.
+
+2026-12-21, night. **Songs no longer start again by themselves, and Video belongs to the big player.**
+The owner: "it keeps restarting without any prompt" (She Knows, at about 15, 35 and 150 seconds),
+then "video should only play when selected when the BIG player is open".
+
+- **Why it restarted.** Video, once pressed, stayed on for every song after it. The song's own file
+  started at once, its official video was looked for meanwhile, and took over when it was ready: at
+  the song's place when it's the song second for second, and from its own beginning when it isn't. She
+  Knows is 4:57 and its video 5:47, so the video taking over was the song starting again; and a video
+  that then failed put the song back to its beginning once more. The lyrics went grey for the same
+  reason: they're timed to the song, and another cut of it was playing.
+- **Now a song's video plays only while the big player is open** (the player's page, the Visualizer
+  page, or the picture on the whole screen). A song started from anywhere else plays the owner's own
+  copy, or the song itself when it isn't in the library, and the switch is back at Song. Closing the
+  big player while a video plays carries the song on from its own file, at the same place.
+- **A video of another cut never cuts in by itself** once the song is five seconds in
+  (`SongVideo.takesOver`): the page says so, with Play the Video. A click on Video still starts it
+  at once, from its beginning, whatever its length. A video that stops working leaves the song
+  where it was, not at 0 (`placeInSong`).
+
+**Official videos named with the artist were missed.** The app said Molly (Lil Dicky) has no official
+video. The service marks it official, but it's called "Lil Dicky - Molly feat. … (Official Video)",
+and the whole name was compared with "Molly". The artist's own name, before the title or after it, is
+set aside now, and spaces don't count ("5 A.M." is "5AM"). Tried on the 196 songs whose answers were
+kept: 144 had a video, 150 do now, each of the six gained looked at and right, none lost. A video by
+somebody the song doesn't credit is still nobody's but a remixer's: "Hello - Adele" may be a cover.
+
+**Lyrics timed to a video stay.** Karaoke's answer was kept for 30 days, a figure of mine the owner
+was never told of, so a month after it was pressed each video lost its lyrics ("the lyric sync to
+unmatched videos disappeared did we agree to this?" They hadn't). Kept for good now, and the ones
+that had run out are back.
+
+**Lyrics time themselves.** The owner, of Damage (Mashup): "so the song … would be able to sync if
+downloaded, or when played?"
+
+- **`heard`** (new module): words timed by what's heard in a song. The service's automatic captions
+  give each word it heard and its moment; they're used as a clock and never shown. A song's known
+  words are lined up with them, and each line starts where its first words are heard. At least half
+  the lines have to be heard, with no more than eight in a row that weren't (four at either end,
+  where nothing holds them), or nothing is given.
+  Captions belong to an upload, so for a file of the owner's the two sounds are lined up first
+  (Karaoke's time map), which counts as one download; an upload of the same name and length whose
+  sound is another version is refused.
+- **A mashup** is pieced together: the songs its maker names under the video, then songs found by
+  phrases heard in it, each song's own published timed lyrics placed where it's sung, at one steady
+  speed for each stretch. Six in ten of the words heard have to be accounted for. Damage: Faint, Nero
+  Forte and No Love, 11 stretches, 94% accounted for, 109 lines. Checked against the voice in the
+  file: of the 77 lines heard clearly, 73 were within half a second.
+- **A song published only for another cut** ("shoulda known, childish gambino doesnt have lyrics": the
+  owner's copy is 3:47, the published words are for 4:28) is tried the same way: its timed lines are
+  placed where they're heard in the owner's cut (`lyrics.Found.other_cuts`). The words alone are never
+  shown on the strength of the name.
+- **When:** a song or video that's playing with its lyrics wanted on the screen for ten seconds, and
+  none in time with it (`lyrics.time`, `lyrics.for_video` with `by_itself`; `LyricsTiming`), once
+  every six hours at most, never with less than a fifth of the day's downloads left; a video or a
+  mashup as it's downloaded, from its own captions, which costs nothing more; and Find Missing Lyrics
+  (`--untimed`), which now also takes songs with words that aren't timed. Settings → Sync → Lyrics
+  has a switch, on as standard. This changes the owner's choice of 2 October, that only the Karaoke
+  button lines a video's lyrics up: what's left of it is that nothing is asked for lyrics nobody is
+  looking at.
+- **Tried on 41 of the owner's songs with no timed lyrics** (read only, nothing saved): 26 were timed.
+  The others say so honestly: mostly the captions didn't hear the words, or there's no upload the
+  same as the file. The files' own voices agree with the times where they can be told.
+
+**Fans' mashups in Music Finder** (`search.uploads`): "why couldnt this song be found", of a mashup
+only ever put up as a video. The song search has releases only. When none of them has every word
+typed, or a mashup, remix or bootleg is asked for, Music Finder shows a Fan Mashups and Remixes
+section above the songs, each to play or download like a song. It's named the library's way, and has
+the video's picture for its cover, having no album.
+
+**Songs has its own search bar**, solid, over the top of the list, always there (the owner: "a solid
+search bar which sticks with the scroll"); ⌘F goes to it.
+
+**The song lists' columns can be dragged** wider or narrower by the line between two headings (the
+owner: "id like for these titles to be able to click and separate, to close space or separate it").
+What one takes the next gives (`ColumnWidths`), so the list always fills the window and the title has
+what's left. Kept for every list, as their order is; Standard Widths, in the headings' right-click
+menu, puts them back.
+
+**Most Played and Most Listened show 25, 50, 100 or 200 songs** (the owner, as the phone player has it:
+"should be on the mac version too"): Settings → Player → Songs. 200 as standard, as it always was.
+
+**Found by two reviews before any of this was used**, and put right: a song's timing begun before its
+video took over left the page saying "Timing the lyrics" for good; closing the big player while a broken
+video was being fetched again put the song back to 0; nothing timed itself over an open album; a timed
+song played again within six hours had lost its lines; the words typed in Songs' bar opened a bar on the
+next page that took the space bar; a waiting video said nothing in full screen; a channel's videos were
+"timed" too; a mashup downloaded from Up Next lost its names. In the engine: a rip matched to a video
+got the video's times and picture; a lyrics job that waited days for its turn could write over words the
+owner had set meanwhile; a look-up that failed was remembered as "can't be timed" for two weeks; words
+put right never reached a video timed before; sung lines in round brackets were taken for headings;
+different mashups of one length were shown as one.
+
+**A song from the music service starts in under a second once it's found, not 13 to 30** (the owner:
+"songs... are taking about ... 33 seconds to play after pressing play on a music finder song"). Finding
+one takes 2.3 seconds, and its sound arrives at some 5 MB a second; the rest was macOS's player, which
+given the web address asks for each of the fifty pieces inside the file in a request of its own before
+it plays a note. The app fetches the file into memory now, a million bytes at a time (the service
+refuses some addresses to anyone asking for the whole at once), and hands it over as it comes
+(`FetchedMedia`), what the player wants next first, so a jump doesn't wait for all before it. Measured on
+this Mac: songs 0.5 to 0.9 s; a video 0.5 s at 360p and 1.5 to 2.7 s at 1080p (once 11 s with the Mac
+busy), where they took 20 to 23; a jump to 3:20 0.4 s. Nothing is written to the disk. While the sound
+goes to an AirPlay device a song keeps its own address, as before (not tried on one). Files over 160 MB, long videos' playlists and
+SoundCloud's sound are the player's own to fetch, as before. The next song's sound, when it comes from
+the service, is fetched in the last half minute of the one before it, so there's no silence between.
+
+**What's New doesn't look at every file of the library first** (the owner: "been over 30 seconds +, 1
+minute at the time this is sent, no others loading"): that Looking further took 3 min 41 s, of which the
+four questions to the service were six seconds. The rest was asking a busy disk whether each of 2,016
+songs was still there, and reading the whole journal. A song seen within the hour is taken as there
+(`browse.there`; the app's own list of songs counts as seeing it), and the journal is read again only
+when there's more in it (`browse._from_journal`), which a lyrics job asks too. Looking further says how
+far it is. A card's time is on one line again in the black look.
+
+**A paired device waiting for a change could hear of it up to 50 seconds late**: when the computer's
+save took long, and the request's own second of waiting ran out while it was being written, it wasn't
+woken. It goes by whether anything was given now (`sharing.wait_for_watching`). Found by a test that
+failed while the disk was busy, which was right.

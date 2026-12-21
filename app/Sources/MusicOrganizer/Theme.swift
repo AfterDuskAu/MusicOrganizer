@@ -52,6 +52,19 @@ struct Theme {
         return isWarm ? AnyShapeStyle(Color(WarmPalette.panel)) : AnyShapeStyle(.background.secondary)
     }
 
+    /// A solid box to type in, on a page (Songs' search bar): never see-through.
+    var field: AnyShapeStyle {
+        if let mono { return AnyShapeStyle(Color(mono.card)) }
+        return isWarm
+            ? AnyShapeStyle(Color(WarmPalette.bar)) : AnyShapeStyle(Color(nsColor: .controlBackgroundColor))
+    }
+
+    /// The line round it.
+    var fieldEdge: AnyShapeStyle {
+        if let mono { return AnyShapeStyle(Color(mono.text).opacity(mono.lineStrength)) }
+        return AnyShapeStyle(.separator)
+    }
+
     /// Whether a list or table draws macOS's own background behind its rows. Every look
     /// but the native one takes it away, so the page's colour shows through.
     var listBackground: Visibility { look == .native ? .automatic : .hidden }

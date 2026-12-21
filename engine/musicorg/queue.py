@@ -857,16 +857,29 @@ def _save_times(store: QueueStore, times: list[str]) -> None:
         log.warning("%s The daily limit is counted for this library alone.", exc.message)
 
 
+KEPT_BACK = 5  # what the app does by itself leaves one download in this many
+
+
 def spend_download(
-    paths: LibraryPaths, what: str, *, now: datetime | None = None, config: Config | None = None
+    paths: LibraryPaths,
+    what: str,
+    *,
+    by_itself: bool = False,
+    now: datetime | None = None,
+    config: Config | None = None,
 ) -> None:
     """Count one download against the daily limit for something that isn't a queued
     download but takes as much from YouTube as one: Karaoke fetching a video's whole
     sound (owner, 2026-10-03: "anything that uses the daily limit will register"). With
     the limit reached, nothing is counted and it's a DailyLimitError saying when there's
-    room again: the caller doesn't fetch. `what` names the thing in that message."""
+    room again: the caller doesn't fetch. `what` names the thing in that message.
+
+    `by_itself` is for what the app does with no click (lyrics timing themselves,
+    2026-12-21): it stops with a fifth of the day's limit left (`KEPT_BACK`), so it never
+    takes the last of them from a song the owner wants to download."""
     now = now or datetime.now(UTC)
-    cap = (config if config is not None else Config.load()).throttle()["daily_cap"]
+    whole = (config if config is not None else Config.load()).throttle()["daily_cap"]
+    cap = max(1, whole - whole // KEPT_BACK) if by_itself and whole > 0 else whole
     with _COUNTING, open_queue(paths, write=True) as store:
         recent = recent_downloads(store, now)
         if cap > 0 and len(recent) >= cap:

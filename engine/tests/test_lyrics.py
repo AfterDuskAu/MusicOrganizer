@@ -178,6 +178,23 @@ def test_synced_lyrics_timed_for_another_length_are_left_out(replay: Path) -> No
     assert found.note and found.note.startswith("timing")
 
 
+def test_the_timings_of_other_cuts_are_named_for_heard(replay: Path) -> None:
+    """The owner, 2026-12-21, of a song whose published lyrics are for a longer cut: "doesnt
+    have lyrics". They're handed on to be tried against what's sung; another version's, or
+    the same timing again under another length, isn't."""
+    query = video_rip()
+    longer = timed(3.0)
+    record(replay, "lrclib", get_key(query), None)
+    searched(replay, [
+        take(260.0, timed(9.0), query, id=2), take(200.0, longer, query, id=3),
+        take(290.0, longer, query, id=4),
+        {**take(231.0, timed(40.0), query, id=5), "trackName": "Test Song (Live)"},
+    ], query)  # fmt: skip
+    found = lyrics.find(query)
+    assert (found.status, found.synced, found.plain) == ("not_found", None, None)
+    assert found.other_cuts == (timed(9.0), longer) or found.other_cuts == (longer, timed(9.0))
+
+
 def test_a_malformed_synced_text_is_rejected(replay: Path) -> None:
     record(replay, "lrclib", get_key(), lrclib_record(syncedLyrics="[00:05.00]b\n[00:01.00]a"))
     found = lyrics.find(QUERY)

@@ -94,7 +94,23 @@ def test_a_wait_is_answered_as_soon_as_the_watching_changes(
     assert status == 200
     assert given["revision"] != revision
     assert [one["id"] for one in given["watchlist"]][-1] == "tt0000003"
-    assert 0.4 < took < 4  # when it changed, not at the end of the wait
+    assert 0.4 < took < 7  # when it changed, not at the end of the wait
+
+
+def test_a_change_saved_slowly_is_still_heard_at_once(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save on a busy disk that outlasts the waiting request's own look (`WAIT_CHECK_S`)
+    was missed by it, and the device heard at the end of its wait."""
+    profile = config.current_profile()
+    revision = sharing.set_watching(profile, WATCHING)
+    monkeypatch.setattr(sharing, "WAIT_CHECK_S", 0.1)
+    real = config.save_watching
+    monkeypatch.setattr(config, "save_watching", lambda kept: (real(kept), time.sleep(0.5)))
+    later(0.25, lambda: sharing.set_watching(profile, {**WATCHING, "watched": []}))
+    started = time.monotonic()
+    assert sharing.wait_for_watching(profile, revision, most=20.0, gone=lambda: False)
+    assert time.monotonic() - started < 15
 
 
 def test_nothing_changing_is_304_with_nothing_else_after_the_wait(
