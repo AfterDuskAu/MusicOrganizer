@@ -4536,3 +4536,13 @@ far it is. A card's time is on one line again in the black look.
 save took long, and the request's own second of waiting ran out while it was being written, it wasn't
 woken. It goes by whether anything was given now (`sharing.wait_for_watching`). Found by a test that
 failed while the disk was busy, which was right.
+
+**A piece of a film that comes back wrong from the disk is never played** (2026-12-22, `torrents`;
+found by the iPad's and Android's side of "should we look for more ways as to why a torrent wouldn't
+play correctly?"). libtorrent has a piece as soon as it adds up, before it's written; when it then can't
+be (no room, a file that can't be opened), a read in that moment is answered with zeros and no error.
+Tried here with 300 made-up files, half of them not writable: 4 of 506 pieces handed over were blank.
+Each is checked by the torrent's own SHA-1 now, and one that's wrong is waited for again; one wrong six
+times running is what's on the disk, and is played as it is, as before. A download is looked at again
+before it's kept, too. With Sintel at film pace and a jump: 240 parts, none wrong. Through the player
+itself the blank piece was never caught happening with one film, so it's rare.

@@ -188,6 +188,11 @@ READ_WAIT_S = 30  # how long libtorrent is given to hand over a piece it has, th
 # the player's answer is cut short (2026-12-17). Under the player's own 180 s (`network-timeout`
 # in the app): a player whose answer is cut short five times takes the film for ended there.
 HANDOVER_MOST_S = 150
+# A piece libtorrent hands over that isn't the torrent's own (`_Joined.handed_over`) is asked for
+# again after `WRONG_AGAIN_S`. After `WRONG_TRIES` of them it's what's on the disk, and it's played
+# as it is: a moment of broken picture, as it was before this was looked at, not a film that stops.
+WRONG_AGAIN_S = 0.5
+WRONG_TRIES = 6
 PIECES_KEPT = 48 * 1024 * 1024  # of pieces just read, this much is kept in memory a torrent
 # Whether all of a film has arrived is asked of libtorrent this often at most, until it has
 # (from then on its pieces are read from its file: `_Joined.read_file`, 2026-11-17).
@@ -964,6 +969,8 @@ class _Joined:
     # those that have all arrived; and when libtorrent was last asked (`_arrived_all`).
     _file_at: dict[int, int] = field(default_factory=dict, repr=False)
     _arrived: set[int] = field(default_factory=set, repr=False)
+    # Pieces that came back wrong (`handed_over`): how many times in a row, and when last.
+    _wrong: dict[int, tuple[int, float]] = field(default_factory=dict, repr=False)
     _looked: dict[int, float] = field(default_factory=dict, repr=False)
     # What libtorrent said is here, when the film was being left (`Player._resume_data`):
     # its resume data, ready to be saved; and that it has said (or couldn't).
@@ -1383,9 +1390,39 @@ class _Joined:
         and a film stood still for minutes (the owner: "all the film is there. but its
         stuck ... even now its been stuck on the same spot for over 2 minutes"). Measured
         that day with an open film all here and not in memory: two megabytes after a jump
-        took 0.8 s through libtorrent, 0.07 s from its file."""
+        took 0.8 s through libtorrent, 0.07 s from its file.
+
+        **A piece handed over that isn't the torrent's own isn't given** (2026-12-22,
+        `handed_over`): it's waited for again, from the start, because libtorrent may have
+        found out meanwhile that it hasn't got it."""
         self.asked_now()
         began = time.monotonic()  # what's waited for in all is counted from here (`_piece`)
+        while True:
+            looked = time.monotonic()
+            data = self._read_once(path, file_offset, size, offset, length, reader, began)
+            if data is not None or self.piece_length <= 0:
+                return data
+            wrong = self._wrong.get((file_offset + offset) // self.piece_length)
+            if wrong is None or wrong[1] < looked:
+                return None
+            if self.closed or time.monotonic() > began + HANDOVER_MOST_S:
+                return None
+            if reader is not None and self._newer_reader(file_offset, reader):
+                return None  # the player has jumped elsewhere
+            self._arrived.discard(file_offset)  # it hasn't, if this one is fetched again
+            time.sleep(WRONG_AGAIN_S)
+
+    def _read_once(
+        self,
+        path: Path,
+        file_offset: int,
+        size: int,
+        offset: int,
+        length: int,
+        reader: int | None,
+        began: float,
+    ) -> bytes | None:
+        """`read_file`, but for a piece handed over wrong: None, and `_wrong` says so."""
         if self.closed or self.piece_length <= 0 or not 0 <= offset < size:
             return None
         place = file_offset + offset
@@ -1404,7 +1441,7 @@ class _Joined:
             # from).
             if newest and self._wants(file_offset):
                 self._ahead(file_offset, piece, last_piece)
-            until = time.monotonic() + PIECE_WAIT_S
+            until = min(time.monotonic() + PIECE_WAIT_S, began + HANDOVER_MOST_S)
             nudge = time.monotonic() + NUDGE_S
             stuck = time.monotonic() + STUCK_S
             while not self.handle.have_piece(piece):
@@ -1595,6 +1632,37 @@ class _Joined:
                 self.handle.read_piece(piece)
         with self._pieces_lock:
             return self._pieces.get(piece)
+
+    def handed_over(self, piece: int, data: bytes | None) -> None:
+        """What libtorrent said of a piece asked for (`read_piece`; None: it couldn't). It's
+        given only if it's the torrent's own, by its SHA-1 (2026-12-22, as the iPad and Android
+        apps have it). libtorrent has a piece as soon as its blocks add up, before they're
+        written; when they then can't be (no room, a file that can't be opened), a read in the
+        moment before it hears of that finds nothing on the disk, and is answered with zeros
+        and no error. Seen here with made-up files, half of them not writable: 4 pieces of 506
+        came so, mostly blank. The player was given them as the film."""
+        if data and not self._its_own(piece, data):
+            tries = self._wrong.get(piece, (0, 0.0))[0] + 1
+            if tries < WRONG_TRIES:
+                if tries == 1:
+                    log.warning("torrents: a piece of a film came back wrong from the disk; it's "
+                                "waited for again")  # fmt: skip
+                data = None
+            self._wrong[piece] = (tries, time.monotonic())
+        elif data:
+            self._wrong.pop(piece, None)
+        self.piece_arrived(piece, data)
+
+    def _its_own(self, piece: int, data: bytes) -> bool:
+        """Whether these are a piece's own bytes. True for one there's nothing to tell by (a
+        torrent made only the newer way, v2)."""
+        try:
+            if self._info is None or not self._info.info_hashes().has_v1():
+                return True
+            wanted = bytes(self._info.hash_for_piece(piece))
+        except (RuntimeError, AttributeError, IndexError, TypeError, ValueError):
+            return True
+        return hashlib.sha1(data, usedforsecurity=False).digest() == wanted
 
     def piece_arrived(self, piece: int, data: bytes | None) -> None:
         """libtorrent has handed over a piece that was asked for (None: it couldn't)."""
@@ -2470,7 +2538,7 @@ class Player:
                     continue
                 error = getattr(alert, "error", None) or getattr(alert, "ec", None)
                 failed = error is not None and error.value() != 0
-                joined.piece_arrived(int(alert.piece), None if failed else bytes(alert.buffer))
+                joined.handed_over(int(alert.piece), None if failed else bytes(alert.buffer))
 
     def _answer(self, handler: BaseHTTPRequestHandler, *, head: bool) -> None:
         # /<key>/<torrent>, or /<key>/<torrent>/<file's number> for one file of several.
@@ -2512,6 +2580,11 @@ class Player:
             joined.ask_flush()
             if not joined.all_written(time.monotonic() + FLUSH_WAIT_S):
                 log.warning("A kept film's last parts weren't confirmed written; kept anyway.")
+            if not joined.all_here():
+                # Some of it couldn't be written after all, and is being fetched again
+                # (2026-12-22): it's kept once it's all here (`_close_idle`).
+                joined.saving = False
+                return
         source, made = joined.path, None
         if joined.convert:
             try:

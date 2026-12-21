@@ -456,6 +456,72 @@ def test_waiting_for_a_piece_to_arrive_counts_towards_the_wait(
     assert 1.0 <= time.monotonic() - began < 1.75  # not 0.8 and then 1.0 more
 
 
+# ---- a piece that comes back wrong is never given as the film (2026-12-22) ----------------
+#
+# libtorrent has a piece before it's written; one that then can't be is read back as zeros,
+# with no error. (Its answers come through `handed_over`, as from its alerts.)
+
+
+class StandInUnwritten(StandInHandle):
+    """The first `blank` times a piece is asked for, it comes back as zeros; with `drops`,
+    libtorrent then finds it hasn't got it, and has it again a moment later."""
+
+    def __init__(self, blank: int, *, drops: bool = False) -> None:
+        super().__init__()
+        self.blank, self.drops = blank, drops
+
+    def torrent_file(self) -> StandInInfo:
+        return StandInWhole()
+
+    def read_piece(self, piece: int) -> None:
+        self.asked.append(piece)
+        data = WHOLE[piece * PIECE : (piece + 1) * PIECE]
+        if self.blank > 0:
+            self.blank -= 1
+            data = bytes(len(data))
+            if self.drops:
+                self.missing.add(piece)
+                threading.Timer(0.3, self.missing.discard, (piece,)).start()
+        assert self.joined is not None
+        threading.Thread(target=self.joined.handed_over, args=(piece, data)).start()
+
+
+def unwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: int, *, drops: bool = False
+) -> tuple[torrents._Joined, StandInUnwritten]:
+    monkeypatch.setattr(torrents, "WRONG_AGAIN_S", 0.05)
+    handle = StandInUnwritten(blank, drops=drops)
+    joined = torrents._Joined(handle, HASH, 0, tmp_path)
+    joined.through_libtorrent = True
+    handle.joined = joined
+    assert joined.ready(1)
+    return joined, handle
+
+
+@pytest.mark.parametrize("drops", [False, True])
+def test_a_piece_that_comes_back_blank_is_waited_for_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drops: bool
+) -> None:
+    joined, handle = unwritten(tmp_path, monkeypatch, 2, drops=drops)
+    assert joined.read(0, 1000) == WHOLE[0:128]  # never the zeros, and never cut short
+    assert handle.asked == [0, 0, 0]
+    assert not joined._wrong
+
+
+def test_a_piece_thats_wrong_on_the_disk_doesnt_stop_the_film(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    joined, handle = unwritten(tmp_path, monkeypatch, 999)
+    assert joined.read(0, 1000) == bytes(128)  # what's there, as it always was
+    assert len(handle.asked) == torrents.WRONG_TRIES
+
+
+def test_nothing_to_tell_a_piece_by_is_no_reason_to_refuse_it(tmp_path: Path) -> None:
+    joined, _ = joined_for(tmp_path, 0)  # (its details have no fingerprints)
+    joined.handed_over(0, b"anything")
+    assert joined._pieces[0] == b"anything" and not joined._wrong
+
+
 def test_only_the_question_that_asked_asks_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -528,6 +594,16 @@ class StandInHashes(StandInInfo):
         if not 0 <= piece * PIECE < len(WHOLE):
             raise IndexError("piece index out of range")
         return hashlib.sha1(WHOLE[piece * PIECE : (piece + 1) * PIECE]).digest()
+
+
+class StandInWhole(StandInHashes):
+    """And it says it has the older kind of fingerprint, as `handed_over` asks."""
+
+    def info_hashes(self) -> StandInWhole:
+        return self
+
+    def has_v1(self) -> bool:
+        return True
 
 
 class StandInArrived(StandInHandle):
