@@ -446,24 +446,32 @@ def test_waiting_for_a_piece_to_arrive_counts_towards_the_wait(
 ) -> None:
     # Both waits together stay under the player's own 180 s, or its own giving up counts too.
     monkeypatch.setattr(torrents, "READ_WAIT_S", 10.0)
-    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 0.8)
+    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 1.0)
     joined, handle = joined_for(tmp_path, 0)
     slow(handle, 99)
     handle.missing = {0}
-    threading.Timer(0.4, handle.missing.clear).start()  # it arrives, and isn't handed over
+    threading.Timer(0.8, handle.missing.clear).start()  # it arrives, and isn't handed over
     began = time.monotonic()
     assert joined.read(0, 1000) is None
-    assert 0.8 <= time.monotonic() - began < 1.15
+    assert 1.0 <= time.monotonic() - began < 1.75  # not 0.8 and then 1.0 more
 
 
 def test_only_the_question_that_asked_asks_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Two questions waiting on one piece: the disk, at its limit, isn't asked twice as often.
+    # (Who asked is looked at, not how often in a set time: a busy computer asks less often.)
     monkeypatch.setattr(torrents, "READ_WAIT_S", 0.2)
-    monkeypatch.setattr(torrents, "HANDOVER_MOST_S", 0.7)
     joined, handle = joined_for(tmp_path, 0)
-    slow(handle, 99)
+    slow(handle, 4)
+    askers: list[int] = []
+    ask = handle.read_piece
+
+    def read_piece(piece: int) -> None:
+        askers.append(threading.get_ident())
+        ask(piece)
+
+    handle.read_piece = read_piece  # type: ignore[method-assign]
     got: list[bytes | None] = []
     readers = [
         threading.Thread(target=lambda at=at: got.append(joined.read(at, 10))) for at in (0, 50)
@@ -471,9 +479,10 @@ def test_only_the_question_that_asked_asks_again(
     for reader in readers:
         reader.start()
     for reader in readers:
-        reader.join(3)
-    assert got == [None, None]
-    assert handle.asked == [0, 0, 0]  # asked, then twice again (looked at every 0.25 s): by one
+        reader.join(30)
+    assert sorted(got) == sorted([WHOLE[0:10], WHOLE[50:60]])
+    assert handle.asked == [0] * 5  # unanswered four times
+    assert len(set(askers)) == 1  # and asked by one of the two, every time
 
 
 def test_a_question_the_player_has_left_isnt_waited_on(
