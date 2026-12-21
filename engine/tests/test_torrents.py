@@ -1301,3 +1301,203 @@ def test_another_file_of_a_kept_torrent_that_isnt_a_video_isnt_fetched(
     assert joined.film(2) is None
     assert handle.raised == [] and joined.beside is None
     assert joined.film(1) is not None  # E2.mkv, beside it
+
+
+# ---- a film libtorrent stops over its files, and what the log says (2026-12-21) ------------
+
+
+class StoppedHandle(StandInHandle):
+    """A torrent libtorrent has stopped over its files: with its error, or only sending on
+    what it has. Started again, it stops again unless `heals`."""
+
+    def __init__(self, *, upload_mode: bool = False, heals: bool = False) -> None:
+        super().__init__()
+        self.upload_mode, self.heals, self.stopped = upload_mode, heals, True
+        self.here, self.again, self.resumed, self.queued = 0, 0, 0, False
+
+    def status(self) -> SimpleNamespace:
+        import libtorrent as lt
+
+        error = SimpleNamespace(value=lambda: 24 if self.stopped and not self.upload_mode else 0)
+        only_sending = self.stopped and self.upload_mode
+        return SimpleNamespace(
+            state="downloading", progress_ppm=50_000, is_seeding=False, num_peers=0, num_seeds=0,
+            download_rate=0, errc=error, total_wanted_done=self.here,
+            flags=lt.torrent_flags.upload_mode if only_sending else lt.torrent_flags.auto_managed,
+        )  # fmt: skip
+
+    def trackers(self) -> list[dict[str, object]]:
+        return [{"url": "udp://t.example:80/a", "verified": True}, {"url": "udp://u.example:80"}]
+
+    def unset_flags(self, flags: object) -> None:
+        self.again += 1
+
+    def clear_error(self) -> None:
+        self.stopped = not self.heals
+
+    def set_flags(self, flags: object) -> None:
+        self.queued = True
+
+    def resume(self) -> None:
+        self.resumed += 1
+
+
+def _stopped(
+    tmp_path: Path, **how: bool
+) -> tuple[torrents.Player, torrents._Joined, StoppedHandle]:
+    handle = StoppedHandle(**how)
+    player = torrents.Player(tmp_path)
+    joined = torrents._Joined(handle, HASH, 0, tmp_path / "torrents")
+    return player, joined, handle
+
+
+@pytest.mark.parametrize("upload_mode", [False, True])
+def test_a_film_stopped_over_its_files_is_started_again(tmp_path: Path, upload_mode: bool) -> None:
+    """libtorrent stops a torrent for good at one file it couldn't open, however soon that had
+    passed: the film stood still, and "nobody is sharing" it was said."""
+    player, joined, handle = _stopped(tmp_path, upload_mode=upload_mode, heals=True)
+    player._mend(joined, 100.0)
+    assert handle.again == 1 and not handle.stopped
+    # Stopped while what's here was looked through, it's paused and out of the queue too.
+    assert handle.resumed == 1 and handle.queued
+    player._mend(joined, 102.0)  # going again: nothing more is done
+    assert handle.again == 1 and joined.status()["state"] != "failed"
+
+
+def test_one_that_stops_each_time_is_said_to_have_failed_and_tried_more_slowly(
+    tmp_path: Path,
+) -> None:
+    player, joined, handle = _stopped(tmp_path)
+    states = []
+    for now in range(100, 141, 2):  # looked at every two seconds
+        player._mend(joined, float(now))
+        states.append(joined.status()["state"])
+    # Tried at once, and every ten seconds; after three with nothing more of it, it's said.
+    assert states[:10] == ["finding"] * 10 and states[-1] == "failed"
+    assert handle.again == 4  # at 100, 110, 120 and 130: the next is a minute on
+    player._mend(joined, 189.0)
+    assert handle.again == 4
+    player._mend(joined, 190.0)
+    assert handle.again == 5
+    # More of it came: it isn't failing any more, and is tried as at first.
+    handle.here = 5_000
+    player._mend(joined, 251.0)
+    assert handle.again == 6 and joined.status()["state"] != "failed"
+
+
+def test_a_full_disk_is_said_and_the_film_carries_on_once_theres_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    room = {"free": torrents.ROOM_BYTES - 1}
+    monkeypatch.setattr(torrents, "_free_space", lambda folder: room["free"])
+    player, joined, handle = _stopped(tmp_path, upload_mode=True, heals=True)
+    with caplog.at_level("INFO", logger="musicorg.torrents"):
+        for now in range(100, 200, 2):
+            player._mend(joined, float(now))
+    assert joined.status()["state"] == "full" and handle.again == 0
+    assert caplog.text.count("the disk is full") == 1  # said once, not every two seconds
+    room["free"] = torrents.ROOM_BYTES
+    player._mend(joined, 200.0)
+    assert handle.again == 1
+    player._mend(joined, 202.0)
+    assert joined.status()["state"] == "finding"
+
+
+def test_a_disk_that_cant_be_asked_isnt_called_full(tmp_path: Path) -> None:
+    assert torrents._free_space(tmp_path / "torrents") > 0  # not made yet: its parent's disk
+    assert torrents._free_space(tmp_path / "no" / "such") == torrents.ROOM_BYTES
+
+
+def test_a_films_start_is_logged_and_so_is_one_that_never_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A film that didn't start left nothing in the log. Never its name, id or anyone's
+    address."""
+    session = StandInSession()
+    session.handle = StoppedHandle()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    player = torrents.Player(tmp_path)
+    try:
+        with caplog.at_level("INFO", logger="musicorg.torrents"):
+            player.play(HASH, 0, ["udp://t.example:80/a"])
+            session.handle.joined = player._joined[HASH]
+            player.close(HASH)
+            left = [r.getMessage() for r in caplog.records if "without starting" in r.getMessage()]
+            caplog.clear()
+            session.handle = StandInHandle()
+            url = player.play(HASH, 0, [])["url"]
+            session.handle.joined = player._joined[HASH]
+            connection = http.client.HTTPConnection(url.split("/")[2], timeout=10)
+            connection.request("GET", "/" + url.split("/", 3)[3])
+            assert connection.getresponse().read() == WHOLE[0:300]
+            player.close(HASH)
+    finally:
+        player.stop()
+    assert len(left) == 1 and "finding" in left[0] and "1 of 2 trackers answered" in left[0]
+    said = [r.getMessage() for r in caplog.records]
+    assert sum("a film started: its details in" in one for one in said) == 1
+    assert not any("without starting" in one for one in said)
+    for private in (HASH, "E1", "example", "127.0.0.1"):
+        assert not any(private in one for one in [*left, *said])
+
+
+def test_whether_any_tracker_answered_is_told(tmp_path: Path) -> None:
+    _, joined, _ = _stopped(tmp_path)
+    assert joined.status()["trackers_answered"] == 1
+    assert torrents.refused_status(HASH, "Not a film.", kept=False)["trackers_answered"] == 0
+
+
+def test_a_film_being_left_isnt_started_again(tmp_path: Path) -> None:
+    """It's paused while it's written out, and what's here mustn't change meanwhile."""
+    player, joined, handle = _stopped(tmp_path, heals=True)
+    joined.closed = True
+    player._mend(joined, 100.0)
+    assert handle.again == handle.resumed == 0
+
+
+def test_one_stopped_while_whats_here_is_looked_through_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Said to be checking, it would be waited for for ever."""
+    player, joined, _ = _stopped(tmp_path)
+    monkeypatch.setattr(torrents, "checking", lambda told: True)
+    assert joined.status()["state"] == "checking"
+    monkeypatch.setattr(torrents, "_free_space", lambda folder: 0)
+    player._mend(joined, 100.0)
+    assert joined.status()["state"] == "full"
+
+
+def test_a_trackers_unreadable_words_never_fail_a_film(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Why a tracker refused comes in its own words, and libtorrent can't give ones that
+    aren't UTF-8: how the film is doing is still told, and it can still be left."""
+    session = StandInSession()
+    session.handle = StoppedHandle(heals=True)
+
+    def unreadable() -> list[dict[str, object]]:
+        return [{"message": "Торрент не найден".encode("cp1251").decode("utf-8")}]
+
+    session.handle.trackers = unreadable  # type: ignore[attr-defined]
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    player = torrents.Player(tmp_path)
+    try:
+        player.play(HASH, 0, [])
+        assert player.status(HASH)["trackers_answered"] is None  # not "none answered"
+        player.close(HASH)
+        assert HASH not in player._joined
+    finally:
+        player.stop()
+
+
+def test_nothing_is_joined_once_the_player_has_stopped_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = StandInSession()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    player = torrents.Player(tmp_path)
+    player.play(HASH, 0, [])
+    player.stop()
+    with pytest.raises(torrents.TorrentError, match="closing"):
+        player.play(HASH, 0, [])
+    assert len(session.added) == 1

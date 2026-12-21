@@ -145,9 +145,9 @@ SLOW_METHODS = frozenset(
      # meanwhile, a favourite or a list of songs included (found 2026-10-07).
      "addon.list", "addon.add", "addon.restore", "addon.catalog", "addon.details", "addon.streams",
      "addon.search",
-     "video.search", "channel.videos", "channel.search", "torrent.stop",
+     "video.search", "channel.videos", "channel.search",
      "torrent.scrape",  # asks trackers, for up to three seconds (2026-11-12)
-     "media.convert", "torrent.stop_keeping",  # reads the film with ffprobe first
+     "media.convert",  # reads the film with ffprobe first
      "page.videos",  # reads a web page (2026-10-17)
      "media.move",  # to another drive, a film is copied
      "profile.contents", "profile.import",  # walk the library; a dry run reads every tag
@@ -165,7 +165,24 @@ SLOW_CALL_LOG_S = 1.0  # a request that takes this long is logged (`_note_if_slo
 # the busy disk each took from ten seconds to over a minute, and the film's own requests
 # waited behind them: a black screen, the film showing two minutes and more later.
 WATCHING_LANE = frozenset({"watching.set", "watching.sent", "watching.done"})
-_DRAINED = "musicorg.drained"  # (not a request: put in the lane by `_drain_watching`)
+# The film player's and its downloads' own requests, in the order they came, on a lane of their
+# own too (2026-12-21): Play, and how the film is doing, waited behind whatever the main line
+# was at. In the four days before, `queue.status` had held it for 1 to 20 s sixty-six times,
+# and that day `queue.downloads` had for 28 s and `library.tracks` for 43: with the busy disk,
+# a film's start stood behind the list of songs, and the app's clock for giving it up ran on.
+FILM_LANE = frozenset(
+    {"torrent.play", "torrent.status", "torrent.keep", "torrent.keeping", "torrent.stop",
+     "torrent.stop_keeping"}
+)  # fmt: skip
+LANE_OF = {
+    **dict.fromkeys(WATCHING_LANE, "watching"),
+    **dict.fromkeys(FILM_LANE, "film"),
+}
+FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
+# How many files, connections included, the engine may have open at once (`_allow_more_files`).
+# Under 1,024, what still asks macOS by `select` works with every one of them.
+FILES_OPEN = 1024
+_DRAINED = "musicorg.drained"  # (not a request: put in a lane by `_drain`)
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
 
@@ -418,10 +435,10 @@ class Server:
         self._converter: convert.Converter | None = None  # a kept film being converted
         self._transfer = transfer.Runner()  # a profile's export or import under way
         self._relay: relay.Relay | None = None  # long videos' playlists, if any were asked for
-        # The watching's own lane (`WATCHING_LANE`): its requests, answered in the order they
-        # came by one thread, made when the first arrives.
-        self._watching_lane: SimpleQueue[dict[str, Any]] | None = None
-        self._watching_lane_lock = threading.Lock()
+        # The watching's and the films' own lanes (`LANE_OF`), by name: each one's requests,
+        # answered in the order they came by one thread, made when the first arrives.
+        self._lanes: dict[str, SimpleQueue[dict[str, Any]]] = {}
+        self._lanes_lock = threading.Lock()
         self.methods: dict[str, Callable[[dict[str, Any]], Any]] = {
             "engine.hello": self.engine_hello,
             "library.init": self.library_init,
@@ -581,9 +598,12 @@ class Server:
         if isinstance(message, list):
             self._error(None, RpcError(INVALID_REQUEST, "Batch requests (arrays) aren't accepted."))
             return
-        if isinstance(message, dict) and message.get("method") in WATCHING_LANE and self.greeted:
-            self._in_watching_lane(message)
-            return
+        if isinstance(message, dict) and self.greeted:
+            method = message.get("method")
+            lane = LANE_OF.get(method) if isinstance(method, str) else None
+            if lane is not None:
+                self._in_lane(lane, message)
+                return
         if isinstance(message, dict) and _answered_aside(message) and self.greeted:
             # A YouTube lookup takes seconds: answer it from its own thread, so the app's
             # other requests (lyrics, a favourite) aren't kept waiting behind it.
@@ -596,39 +616,40 @@ class Server:
         if reply is not None:
             self.writer.send(reply)
 
-    def _in_watching_lane(self, message: dict[str, Any]) -> None:
-        """A watching request, answered after the ones before it on the watching's own
-        thread (`WATCHING_LANE`), so the app's other requests never wait behind it."""
-        with self._watching_lane_lock:
-            if self._watching_lane is None:
-                self._watching_lane = SimpleQueue()
-                lane = threading.Thread(
-                    target=self._answer_watching, args=(self._watching_lane,), name="watching"
-                )
-                lane.daemon = True
-                lane.start()
-            self._watching_lane.put(message)
+    def _in_lane(self, name: str, message: dict[str, Any]) -> None:
+        """A request of the watching's or the films', answered after the ones before it on
+        that lane's own thread (`LANE_OF`): the app's other requests never wait behind it,
+        nor it behind them."""
+        with self._lanes_lock:
+            lane = self._lanes.get(name)
+            if lane is None:
+                lane = self._lanes[name] = SimpleQueue()
+                threading.Thread(
+                    target=self._answer_lane, args=(lane,), name=name, daemon=True
+                ).start()
+            lane.put(message)
 
-    def _answer_watching(self, lane: SimpleQueue[dict[str, Any]]) -> None:
+    def _answer_lane(self, lane: SimpleQueue[dict[str, Any]]) -> None:
         while not self.stopping.is_set():
             message = lane.get()
             drained = message.get(_DRAINED)
             if isinstance(drained, threading.Event):
-                drained.set()  # everything before it has been answered (`_drain_watching`)
+                drained.set()  # everything before it has been answered (`_drain`)
                 continue
             self._answer(message)
 
-    def _drain_watching(self, wait_s: float) -> None:
-        """The watching the app sent before it closed the engine is answered (written) before
-        the engine stops, as the main line's requests are: for up to `wait_s`."""
-        with self._watching_lane_lock:
-            lane = self._watching_lane
+    def _drain(self, name: str, wait_s: float) -> None:
+        """What the app sent on a lane before it closed the engine is answered (the watching:
+        written) before the engine stops, as the main line's requests are: for up to
+        `wait_s`."""
+        with self._lanes_lock:
+            lane = self._lanes.get(name)
         if lane is None:
             return
         drained = threading.Event()
         lane.put({_DRAINED: drained})
         if not drained.wait(wait_s):
-            log.warning("serve: the watching sent last wasn't all written in %.0f s", wait_s)
+            log.warning("serve: the %s requests sent last weren't all done in %.0f s", name, wait_s)
 
     def handle(self, message: Any) -> dict[str, Any] | None:
         """One request → its response (None for a notification from the app)."""
@@ -682,7 +703,9 @@ class Server:
         if self.stopping.is_set() and self.lib is None:
             return
         if not self.stopping.is_set():
-            self._drain_watching(SHUTDOWN_GRACE_S)  # (once stopping, a request is refused)
+            # (Once stopping, a request is refused.)
+            self._drain("film", FILM_DRAIN_S)
+            self._drain("watching", SHUTDOWN_GRACE_S)
         self.stopping.set()
         if self.on_stopping is not None:
             self.on_stopping()
@@ -2460,9 +2483,31 @@ def _version(package: str) -> str | None:
         return None
 
 
+def _allow_more_files() -> None:
+    """Let the engine have `FILES_OPEN` files open at once (2026-12-21). macOS gives an app
+    opened from the Dock or at login 256, connections counted among them, and the engine has
+    some forty of its own; libtorrent takes up to 188 for the people sharing films. Three
+    open films arriving slowly had 245 open, and 257 when let. Past it, libtorrent couldn't
+    open a film's file and stopped the film for good, as though nobody shared it (and
+    nothing else in the engine can open a file either). Windows has no such limit."""
+    try:
+        import resource
+    except ImportError:
+        return
+    now, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = FILES_OPEN if most == resource.RLIM_INFINITY else min(FILES_OPEN, most)
+    if now == resource.RLIM_INFINITY or now >= wanted:
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, most))
+    except (OSError, ValueError) as exc:
+        log.warning("serve: the engine may only have %d files open: %s", now, exc)
+
+
 def serve() -> int:
     """`musicorg serve`: speak JSON-RPC on stdin and stdout until stdin closes."""
     proto = protect_stdout()
+    _allow_more_files()
     reader = sys.stdin.buffer
     server = Server(reader, Writer(proto))
     if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():

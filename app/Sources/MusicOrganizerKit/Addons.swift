@@ -457,6 +457,8 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
     /// film: it's a program (.exe), so it wasn't downloaded."); state `refused`. Nil otherwise,
     /// and from an older engine.
     public let refused: String?
+    /// How many of its trackers have ever answered (2026-12-21; an older engine doesn't say).
+    public let trackersAnswered: Int?
 
     /// Settings → Downloads: a kept film is converted for phones and tablets (on as standard).
     public static let convertKey = "convertKeptFilms"
@@ -465,9 +467,11 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
         state: String, peers: Int, bytesPerSecond: Int, progress: Double, keeping: Bool? = nil,
         keptPath: String? = nil, keepError: String? = nil, keepNote: String? = nil,
         converting: Double? = nil, seeds: Int? = nil, swarmSeeds: Int? = nil,
-        swarmPeers: Int? = nil, answered: Int? = nil, refused: String? = nil
+        swarmPeers: Int? = nil, answered: Int? = nil, refused: String? = nil,
+        trackersAnswered: Int? = nil
     ) {
         self.refused = refused
+        self.trackersAnswered = trackersAnswered
         self.answered = answered
         self.seeds = seeds
         self.swarmSeeds = swarmSeeds
@@ -501,6 +505,7 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
         }
         if state == "finding" { return "Downloading: finding the film…" }
         if state == "checking" { return "Downloading: checking what's here…" }
+        if let stopped { return "Downloading: \(Int(progress * 100))% here. \(stopped)" }
         let megabytes = String(format: "%.1f", Double(bytesPerSecond) / 1_000_000)
         return "Downloading: \(Int(progress * 100))% here · \(megabytes) MB/s. It carries on while the app is open, and picks up again when it's reopened."
     }
@@ -520,6 +525,17 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
 
     /// Still on its way: worth asking about again.
     public var isKeeping: Bool { keeping == true && keptPath == nil && keepError == nil }
+
+    /// Why it stands still, when it has stopped over its files (2026-12-21, as the iPad and
+    /// Android apps say it): the disk is full, or the film's file couldn't be read or written.
+    /// Until then the owner was told nobody was sharing it. It carries on by itself.
+    public var stopped: String? {
+        switch state {
+        case "full": "This Mac's disk is full: it carries on once there's room."
+        case "failed": "This Mac couldn't read or write its file: it's being tried again."
+        default: nil
+        }
+    }
 
     /// How far along a keep is, 0 to 1, for a bar: the converting if that's begun (the
     /// last stretch), else how much has arrived. Nil while the film is still being found,
@@ -562,6 +578,7 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
         case "finding": return "Finding the film…"
         case "checking": return "Checking what's here… \(Int(min(max(progress, 0), 1) * 100))% looked through"
         case "complete": return "All of the film is here"
+        case "full", "failed": return stopped ?? ""
         default:
             let megabytes = String(format: "%.1f", Double(bytesPerSecond) / 1_000_000)
             return "\(sources) · \(megabytes) MB/s · \(Int(progress * 100))% here"

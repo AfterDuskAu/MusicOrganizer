@@ -115,12 +115,50 @@ final class FilmStartTests: XCTestCase {
         XCTAssertEqual(FilmStart.verdict(torrent: nil, waited: 90), .stuck(FilmStart.noDetails))
     }
 
+    /// 2026-12-21: a full disk, and a file that couldn't be opened, were said as nobody
+    /// sharing the film.
+    func testAFilmStoppedOverItsFilesSaysSo() {
+        let full = status("full", progress: 0.4)
+        XCTAssertEqual(FilmStart.verdict(torrent: full, waited: 600), .waiting)
+        XCTAssertEqual(
+            FilmStart.line(full, waited: 600), "This Mac's disk is full: it carries on once there's room.")
+        XCTAssertEqual(FilmStart.verdict(torrent: status("failed"), waited: 31), .stuck(FilmStart.unreadable))
+        XCTAssertNil(status("fetching").stopped)
+        let kept = TorrentStatus(state: "full", peers: 0, bytesPerSecond: 0, progress: 0.34, keeping: true)
+        XCTAssertEqual(
+            kept.keepLine, "Downloading: 34% here. This Mac's disk is full: it carries on once there's room.")
+        XCTAssertEqual(kept.keepProgress, 0.34)
+    }
+
+    /// 2026-12-21: with the internet out, "nobody is sharing" was said of a film many share.
+    func testNoTrackerAnsweringIsTheInternetNotNobodySharing() {
+        func asked(_ answered: Int?, peers: Int = 0, swarm: Int = 0) -> TorrentStatus {
+            TorrentStatus(
+                state: "finding", peers: peers, bytesPerSecond: 0, progress: 0, seeds: 0, swarmSeeds: swarm,
+                swarmPeers: swarm, answered: 0, trackersAnswered: answered)
+        }
+        XCTAssertEqual(FilmStart.verdict(torrent: asked(0), waited: 44), .waiting)
+        XCTAssertEqual(FilmStart.verdict(torrent: asked(0), waited: 45), .stuck(FilmStart.noInternet))
+        // A tracker answered, or someone was reached: the internet is there.
+        XCTAssertEqual(FilmStart.verdict(torrent: asked(4), waited: 45), .stuck(FilmStart.nobody))
+        XCTAssertEqual(FilmStart.verdict(torrent: asked(0, peers: 2), waited: 45), .stuck(FilmStart.nobody))
+        // An engine that doesn't say: as before.
+        XCTAssertEqual(FilmStart.verdict(torrent: asked(nil), waited: 45), .stuck(FilmStart.nobody))
+        // Played before, so its details are here already: the same, once nothing of it has come.
+        let again = TorrentStatus(
+            state: "fetching", peers: 0, bytesPerSecond: 0, progress: 0.3, seeds: 0, swarmSeeds: 0, swarmPeers: 0,
+            answered: 0, trackersAnswered: 0)
+        XCTAssertEqual(FilmStart.verdict(torrent: again, waited: 89), .waiting)
+        XCTAssertEqual(FilmStart.verdict(torrent: again, waited: 90), .stuck(FilmStart.noInternet))
+    }
+
     func testDetailsWithNothingOfTheFilmComingIsLetGo() {
         // Its details came (from what the engine kept of it, say), but nobody's there to send it.
         XCTAssertEqual(FilmStart.verdict(torrent: status("fetching"), waited: 60), .waiting)
         XCTAssertEqual(FilmStart.verdict(torrent: status("fetching"), waited: 90), .stuck(FilmStart.nobody))
-        // Someone's there, but not one piece has come in all that time.
-        XCTAssertEqual(FilmStart.verdict(torrent: status("fetching", peers: 4), waited: 90), .stuck(FilmStart.nobody))
+        // Someone's there, but not one piece has come in all that time: said so, not as nobody
+        // sharing it (2026-12-21).
+        XCTAssertEqual(FilmStart.verdict(torrent: status("fetching", peers: 4), waited: 90), .stuck(FilmStart.noDetails))
     }
 
     func testAFilmThatIsArrivingIsNeverLetGo() {

@@ -181,7 +181,12 @@ def test_the_watching_has_a_lane_of_its_own(
     for number, (method, params) in enumerate(asked, start=1):
         line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
         server.handle_line(json.dumps(line).encode() + b"\n")
-    # The film's request is answered while the first watching.set is still at work.
+    # The film's request is answered (on its own lane) while the first watching.set is still at
+    # work.
+    until = time.monotonic() + 5
+    while not [m for m in out.lines() if m.get("id") in (1, 2, 3, 4)]:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
     assert [m["id"] for m in out.lines() if "id" in m and m["id"] in (1, 2, 3, 4)] == [4]
     assert order == []
     let_go.set()
@@ -191,6 +196,65 @@ def test_the_watching_has_a_lane_of_its_own(
         time.sleep(0.01)
     assert order == ["p_one", "p_two", "sent"]
     assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3, 4)] == [4, 1, 2, 3]
+
+
+def test_a_film_never_waits_behind_the_main_line(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-21: Play, and how the film is doing, waited behind the list of songs or the
+    queue's count, up to 43 s that day. They're answered meanwhile, in the order they came."""
+    result(server, "engine.hello", client="pytest")
+    let_go, order = threading.Event(), []
+    monkeypatch.setitem(
+        server.methods, "queue.status", lambda _: let_go.wait(10) and {"state": "idle"}
+    )
+    for method in rpc.FILM_LANE:
+        said = lambda _, method=method: order.append(method) or {}  # noqa: E731
+        monkeypatch.setitem(server.methods, method, said)
+
+    def send(number: int, method: str) -> None:
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": {}}
+        server.handle_line(json.dumps(line).encode() + b"\n")
+
+    def answered() -> list[int]:
+        return [m["id"] for m in out.lines() if m.get("id") in range(50, 60)]
+
+    # The main line is held by the queue's request; the films' come after it.
+    films = ["torrent.play", "torrent.status", "torrent.keep", "torrent.stop_keeping",
+             "torrent.stop"]  # fmt: skip
+    held = threading.Thread(target=send, args=(50, "queue.status"), daemon=True)
+    held.start()
+    for number, method in enumerate(films, start=51):
+        send(number, method)
+    until = time.monotonic() + 5
+    while len(answered()) < 5:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert answered() == [51, 52, 53, 54, 55] and order == films
+    let_go.set()
+    held.join(5)
+    assert answered()[-1] == 50
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such limit")
+@pytest.mark.parametrize(
+    ("now", "most", "becomes"),
+    [(256, -1, 1024), (256, 512, 512), (4096, -1, None), (-1, -1, None), (1024, 4096, None)],
+)
+def test_the_engine_may_have_enough_files_open(
+    monkeypatch: pytest.MonkeyPatch, now: int, most: int, becomes: int | None
+) -> None:
+    """macOS gives an app opened from the Dock 256, and films from torrents passed it: one
+    whose file couldn't be opened stopped for good (2026-12-21). Never fewer than it had."""
+    import resource
+
+    told: list[tuple[int, int]] = []
+    real = {-1: resource.RLIM_INFINITY}
+    now, most = real.get(now, now), real.get(most, most)
+    monkeypatch.setattr(resource, "getrlimit", lambda _: (now, most))
+    monkeypatch.setattr(resource, "setrlimit", lambda _, limits: told.append(limits))
+    rpc._allow_more_files()
+    assert told == ([] if becomes is None else [(becomes, most)])
 
 
 def test_the_watching_sent_before_the_engine_stops_is_written_first(

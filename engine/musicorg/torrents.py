@@ -50,6 +50,9 @@ What the owner should know, and what this module holds to:
   (From 2026-10-11 it was the owner's click on Count, which joined the torrent for a few
   seconds; a count heard from one tracker at most, the first the way listed, and a way
   whose first tracker didn't answer read 6/7 for a film its trackers said 251/67 of.)
+- **A film libtorrent stops over its files is started again** (`Player._mend`, 2026-12-21),
+  and one with no room left on the disk says so and carries on once there is. The log says
+  how each film's start went, and what was found of one that never came: never which film.
 - Nothing is joined by itself: only `torrent.play` and `torrent.keep`, each from the
   owner's click (and the next episode, by the owner's switch: the app's).
 - **A torrent whose film isn't a video is refused the moment its details arrive**
@@ -72,6 +75,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
 import struct
 import sys
@@ -212,6 +216,13 @@ STOP_TRACKER_S = 1  # how long a tracker is given to hear that this computer has
 # 1.5 to 3 seconds to write out on this computer, measured when it was left.
 DISK_QUEUE_BYTES = 16 * 1024 * 1024
 CHECKING = frozenset({"checking_files", "checking_resume_data", "queued_for_checking"})
+# A film libtorrent has stopped over its files (`Player._mend`): it carries on once the disk has
+# this much room, tried again this often, and is said to have failed after this many tries with
+# nothing more of it arriving (then tried again more slowly).
+ROOM_BYTES = 256 * 1024 * 1024
+MEND_AGAIN_S = 10.0
+MEND_TRIES = 3
+MEND_SLOWLY_S = 60.0
 
 
 class TorrentError(UserError):
@@ -824,6 +835,43 @@ def _carry_on(handle: Any) -> None:
     handle.resume()
 
 
+def _start_again(handle: Any) -> None:
+    """Have libtorrent fetch a torrent it had stopped over its files (`Player._mend`). One it
+    stopped while looking through what's here, it paused and took out of its queue too:
+    clearing the error alone leaves that one standing."""
+    import libtorrent as lt
+
+    handle.unset_flags(lt.torrent_flags.upload_mode)
+    handle.clear_error()
+    _carry_on(handle)
+
+
+def _trackers(handle: Any) -> list[dict[str, Any]] | None:
+    """A torrent's trackers, as libtorrent tells of them. (A test's stand-in has none.) None
+    when they can't be told: a tracker's own words for why it refused come with them, and
+    ones that aren't UTF-8 can't be read (a ValueError). A film's status, and leaving it, never
+    fail for that."""
+    ask = getattr(handle, "trackers", None)
+    try:
+        return list(ask()) if ask is not None else []
+    except (RuntimeError, ValueError):
+        return None
+
+
+def _trackers_answered(handle: Any) -> int | None:
+    """How many of a torrent's trackers have ever answered; None when that can't be told."""
+    told = _trackers(handle)
+    return None if told is None else sum(bool(one.get("verified")) for one in told)
+
+
+def _free_space(folder: Path) -> int:
+    """Bytes free on the disk `folder` is on. A disk that can't be asked isn't called full."""
+    try:
+        return shutil.disk_usage(folder if folder.exists() else folder.parent).free
+    except OSError:
+        return ROOM_BYTES
+
+
 def _pieces_here(handle: Any) -> list[bool]:
     """Which pieces of a torrent libtorrent has now (each checked; not each written yet)."""
     import libtorrent as lt
@@ -929,6 +977,20 @@ class _Joined:
     leaves: int = 0
     removing: bool = False
     since: float = field(default_factory=time.monotonic)  # when it was joined (`TCP_HEAD_START_S`)
+    # When the player last asked for the film, and when its details had come after that; and
+    # whether it has been given any of it yet. For the log alone (`first_given`,
+    # `why_not_started`): None once it's only being kept.
+    asked_at: float | None = None
+    details_at: float | None = None
+    given: bool = False
+    # libtorrent has stopped fetching it over its files (`Player._mend`): `full` or `failed`
+    # (the torrent's state then), its own words for why, how many times it's been started
+    # again since anything more of it arrived, how much was here then, and when it may be next.
+    trouble: str | None = None
+    file_error: str = ""
+    mends: int = 0
+    mended_with: int = -1
+    mend_at: float = 0.0
     # Lets go of sharers (by address) holding up a piece the player waits for
     # (`_free_stuck`); the player's, which turns them away from every torrent for a while.
     let_go: Callable[[list[str]], None] | None = field(default=None, repr=False)
@@ -1011,7 +1073,56 @@ class _Joined:
             with self._choosing:  # the player's first two questions may come together
                 if self.path is None and self.refused is None:
                     self._choose(info)
+        if self.details_at is None:
+            self.details_at = time.monotonic()
         return True
+
+    # -- what the log says of a film's start (2026-12-21) --
+    #
+    # A film that didn't start left nothing in the log, so the only word of it was the
+    # owner's: "163? seeds, but it came back as no one is sharing". Now each start says how
+    # long it took, and each that never came says what was found. Never its name or its id,
+    # nor a tracker's or a sharer's address.
+
+    def first_given(self) -> None:
+        """The player has been given some of the film: its first part, if none was before."""
+        if self.given or self.asked_at is None:
+            return
+        self.given = True
+        details = "here already"
+        if self.details_at is not None:
+            details = f"in {max(self.details_at - self.asked_at, 0):.1f} s"
+        log.info("torrents: a film started: its details %s, its first part in %.1f s", details,
+                 time.monotonic() - self.asked_at)  # fmt: skip
+
+    def why_not_started(self) -> None:
+        """The player is letting go of a film it was never given any of: said, with what was
+        found of it, for whoever looks into it."""
+        if self.given or self.asked_at is None or self.refused is not None:
+            return
+        waited, self.asked_at = time.monotonic() - self.asked_at, None
+        try:
+            told = self.status()
+            trackers = len(_trackers(self.handle) or [])
+        except RuntimeError:
+            return  # libtorrent has let go of it
+        log.info(
+            "torrents: a film was left after %.0f s without starting: %s; %d listed, %d "
+            "connected, %d answered; %d of %d trackers answered%s", waited, told["state"],
+            told["swarm_peers"], told["peers"], told["answered"], told["trackers_answered"] or 0,
+            trackers, f"; its files: {self.file_error}" if self.file_error else "",
+        )  # fmt: skip
+
+    def stopped(self, told: Any) -> bool:
+        """libtorrent has stopped fetching this torrent over its files: one couldn't be opened,
+        read or written. It says so once (`file_error_alert`), and either stops the torrent
+        with the error or only sends on what it has (its upload mode, never set here)."""
+        import libtorrent as lt
+
+        error = getattr(told, "errc", None)
+        if error is not None and error.value() != 0:
+            return True
+        return bool(getattr(told, "flags", 0) & lt.torrent_flags.upload_mode)
 
     def _choose(self, info: Any) -> None:
         """Choose the film in a torrent whose details have arrived, and ask for it: its
@@ -1577,7 +1688,9 @@ class _Joined:
     def status(self) -> dict[str, Any]:
         self.asked_now()
         told = self.handle.status()
-        if checking(told):
+        if self.trouble is not None and self.stopped(told):
+            state = self.trouble  # stopped over its files (2026-12-21): `full` or `failed`
+        elif checking(told):
             state = "checking"  # what's already here isn't known yet (2026-10-17)
         elif self.path is None:
             state = "finding"
@@ -1607,6 +1720,9 @@ class _Joined:
             # Of those connected, the ones that have really answered (`answered_by`): with
             # the film or some of it (2026-11-12).
             "answered": len(answered_by(self.handle)),
+            # How many of its trackers have ever answered (2026-12-21): none, with nobody
+            # found, is more likely this computer's internet than nobody sharing it.
+            "trackers_answered": _trackers_answered(self.handle),
             "bytes_per_second": int(told.download_rate),
             "progress": round(told.progress_ppm / 1_000_000, 4),
         }
@@ -1620,8 +1736,8 @@ def refused_status(info_hash: str, why: str, *, kept: bool) -> dict[str, Any]:
         "info_hash": info_hash, "refused": why, "keeping": False, "kept_path": None,
         "keep_error": why if kept else None, "keep_note": None, "converting": None,
         "state": "refused", "name": None, "bytes": None, "peers": 0, "seeds": 0,
-        "swarm_seeds": 0, "swarm_peers": 0, "answered": 0, "bytes_per_second": 0,
-        "progress": 0.0,
+        "swarm_seeds": 0, "swarm_peers": 0, "answered": 0, "trackers_answered": 0,
+        "bytes_per_second": 0, "progress": 0.0,
     }  # fmt: skip
 
 
@@ -1639,9 +1755,12 @@ class _View:
     reader: int | None = None  # which of the player's questions it is (`_Joined.film`)
 
     def read(self, offset: int, length: int) -> bytes | None:
-        return self.joined.read_file(
+        data = self.joined.read_file(
             self.path, self.file_offset, self.size, offset, length, self.reader
         )
+        if data:
+            self.joined.first_given()
+        return data
 
 
 class Player:
@@ -1672,6 +1791,7 @@ class Player:
         self._hearing: threading.Thread | None = None  # what libtorrent says back, heard
         self._lock = threading.Lock()
         self._stopping = threading.Event()
+        self._over = False  # stopped for good (`stop`): nothing is joined after that
         # Sharers let go for holding up a film (`_let_go_of`): by address, until when they're
         # turned away.
         self._turned_away: dict[str, float] = {}
@@ -1697,6 +1817,8 @@ class Player:
             # Joined again after, from what was noted of it.
             parting.left.wait(LEAVE_WAIT_S)
         with self._lock:
+            if self._over:  # the engine stopped while a film being left was waited for
+                raise TorrentError("The app is closing, so the film can't be played.")
             self._start()
             joined = self._joined.get(info_hash)
             if joined is None:
@@ -1712,6 +1834,8 @@ class Player:
                 joined.turn_to(file_index)
             if first:
                 _to_the_top(joined.handle)
+                joined.asked_at, joined.details_at = time.monotonic(), None
+                joined.given = False
             joined.asked_now()
             port = self._server.server_address[1] if self._server else 0
         self._apply_upload()  # a film that's arriving is sent on freely, from the start
@@ -1873,6 +1997,8 @@ class Player:
         left when it has been saved."""
         with self._lock:
             joined = self._joined.get(info_hash.lower())
+            if joined is not None:
+                joined.why_not_started()
             if joined is not None and joined.wanted:
                 joined.playing = False
                 return
@@ -1904,6 +2030,7 @@ class Player:
         began = time.monotonic()
         self._stopping.set()
         with self._lock:
+            self._over = True
             leaving = list(self._joined.values())
             going = []
             for parting in list(self._parting.values()):
@@ -2296,7 +2423,7 @@ class Player:
 
         heard = ("read_piece_alert", "cache_flushed_alert", "save_resume_data_alert",
                  "save_resume_data_failed_alert", "torrent_finished_alert",
-                 "fastresume_rejected_alert")  # fmt: skip
+                 "fastresume_rejected_alert", "file_error_alert")  # fmt: skip
         while self._session is session:
             try:
                 session.wait_for_alert(200)  # (and it looks for being let go this often)
@@ -2323,6 +2450,13 @@ class Player:
                 if kind == "fastresume_rejected_alert":
                     log.info("torrents: what was noted of a film wasn't taken, so what's here "
                              "is checked: %s", alert.message())  # fmt: skip
+                    continue
+                if kind == "file_error_alert":
+                    # (Its words for the error alone: the alert's own name the file.)
+                    why = str(alert.error.message())
+                    if why != joined.file_error:
+                        joined.file_error = why
+                        log.warning("torrents: libtorrent stopped a film over its files: %s", why)
                     continue
                 if kind.startswith("save_resume_data"):
                     said = None
@@ -2424,6 +2558,48 @@ class Player:
         if not joined.playing:
             self.close(joined.info_hash)  # nobody is watching it: its cache goes
 
+    def _mend(self, joined: _Joined, now: float) -> None:
+        """A film libtorrent has stopped over its files is started again (2026-12-21, as the
+        iPad and Android apps have it). libtorrent stops a torrent for good at one file it
+        couldn't open, read or write, whatever the reason and however soon it had passed, and
+        nothing here heard it: the film stood still with everyone let go, and the owner was
+        told nobody was sharing it. Proved that day with open films in an engine that ran out
+        of files it may have open for a moment (`rpc.FILES_OPEN`): two of the three stopped,
+        and stayed stopped once there were files to spare; and with a full disk.
+
+        With no room on the disk (`ROOM_BYTES`) it's `full`, and carries on by itself once
+        there is. With room, it's tried again at once and then every `MEND_AGAIN_S`; after
+        `MEND_TRIES` with nothing more of it arriving it's said to have `failed`, and is tried
+        more slowly."""
+        try:
+            if joined.closed or not joined.handle.is_valid():
+                return
+            told = joined.handle.status()
+            if not joined.stopped(told):
+                joined.trouble = None
+                return
+            if _free_space(self.folder) < ROOM_BYTES:
+                if joined.trouble != "full":
+                    log.warning("torrents: a film has stopped: the disk is full")
+                joined.trouble, joined.mends, joined.mend_at = "full", 0, 0.0
+                return
+            here = int(getattr(told, "total_wanted_done", 0))
+            if here > joined.mended_with:
+                joined.mends = 0  # more of it had come since
+            failed = joined.mends >= MEND_TRIES
+            joined.trouble = "failed" if failed else None
+            if now < joined.mend_at:
+                return
+            joined.mends, joined.mended_with = joined.mends + 1, here
+            joined.mend_at = now + (MEND_SLOWLY_S if failed else MEND_AGAIN_S)
+            with self._lock:
+                if joined.closed:
+                    return  # being left meanwhile: it's paused for that (`_hold`), and stays so
+                _start_again(joined.handle)
+            log.info("torrents: a film stopped over its files was started again")
+        except RuntimeError as exc:  # libtorrent's own trouble: looked at again in 2 s
+            log.info("torrents: a stopped film couldn't be started again: %s", exc)
+
     def _close_idle(self) -> None:
         swept = time.monotonic()
         while not self._stopping.wait(2):
@@ -2435,6 +2611,7 @@ class Player:
                 swept = now
                 self.sweep()
             for joined in list(self._joined.values()):
+                self._mend(joined, now)
                 # Being kept: its details are waited for here if nothing is playing it,
                 # and it's saved once it has all arrived.
                 save_now = (

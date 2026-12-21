@@ -493,6 +493,9 @@ struct FilmPlayerView: View {
         if model.startingSince != nil, model.filmTorrent != nil {
             Text(FilmStart.line(model.filmStatus, waited: model.startingWaited))
                 .font(.callout).monospacedDigit().foregroundStyle(.white.opacity(0.8))
+        } else if model.filmTorrent != nil, let stopped = model.filmStatus?.stopped {
+            // Part way through, its next part isn't coming, and why (2026-12-21).
+            Text(stopped).font(.callout).foregroundStyle(.white.opacity(0.8))
         }
     }
 

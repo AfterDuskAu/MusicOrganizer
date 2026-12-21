@@ -4370,3 +4370,42 @@ its details came in 5.6 s once and not within 45 s twice, when the app gives up;
 trackers in 1.2 to 1.5 s, four times of four. The privacy policy says that playing one tells
 the trackers too. Tests: `test_a_film_is_given_the_public_trackers_after_its_own`,
 `test_playing_asks_the_trackers_the_figure_came_from`.
+
+2026-12-21, night. **Four more ways a film from a torrent didn't start or stopped, found by going
+through each step of one** (the owner: "should we look for more ways as to why a torrent wouldnt
+ply correctly?"). Each was made to happen with open films first, then again with the change.
+
+- **It stopped for good when the engine ran out of files.** macOS gives an app opened from the
+  Dock 256 open files, connections counted; libtorrent takes up to 188 for sharers and the engine
+  has some forty of its own. Three open films arriving slowly had 245 open, and 257 when let.
+  Past it libtorrent couldn't open a film's file, stopped the torrent with that error and never
+  tried again, nothing heard it, and the app said nobody was sharing it. `serve` now allows itself
+  1,024 (`rpc.FILES_OPEN`), and a film stopped over its files is started again (`Player._mend`).
+  With files run out for ten seconds: before, two films of two never sent their first part; now
+  both carried on.
+- **A full disk was said as nobody sharing it.** It's a state of its own now, `full`, said on the
+  picture and in Downloads, and the film carries on by itself once there's 256 MB. One whose file
+  can't be read or written, tried three times, is `failed`, and Try Another Way is offered. The
+  iPad and Android apps had both states already.
+- **Play waited behind the engine's other work.** `torrent.play` and `torrent.status` were
+  answered on the main line, behind `queue.status` (1 to 20 s sixty-six times since 18 December),
+  `queue.downloads` (28 s that day) and `library.tracks` (43 s). A film's requests have a lane of
+  their own (`FILM_LANE`), as the watching's have, answered in the order they came.
+- **With the internet out, "nobody is sharing" was said.** When not one tracker answered and
+  nobody was reached, the app says to check the Mac's connection (`trackers_answered`).
+  A film played before, whose details are here already, says so too; and one whose sharers were
+  there but sent nothing says that, where it said nobody was sharing it.
+- **The log says how each film's start went**, and of one that never came, what was found of it
+  (listed, connected, answered, trackers): until now a failed start left nothing to look into.
+  Never the film's name or id, nor an address.
+
+A second reading of the change found, before it was committed: a tracker's refusal in words that
+aren't UTF-8 would have failed a film's status and its leaving (`_trackers`); a film stopped while
+what's here was looked through is paused by libtorrent as well, so it's resumed too (from
+libtorrent's code and a test with a stand-in: it couldn't be made to happen with a real film); and
+a Play still waiting as the engine stops joins nothing.
+
+Ruled out, by trying them: a film played while another downloads (its details in 1.5 s all the
+same), torrents with fewer sharers (five open ones joined at once: someone answered in 1.1 s,
+details within 2.1 s), and ways that don't say which file to play (none of the 60 remembered).
+A paced play of Sintel matched in all 494 parts.

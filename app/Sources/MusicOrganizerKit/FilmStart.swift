@@ -35,13 +35,21 @@ public enum FilmStart {
     public static let nobody = "Nobody is sharing this one right now, so it can't start."
     public static let noDetails = "This one didn't start: those sharing it didn't send it."
     public static let noAnswer = "This one didn't start: its address didn't answer."
+    /// Its file couldn't be opened, read or written, tried again and again (2026-12-21).
+    public static let unreadable = "This one couldn't be read or written on this Mac, so it can't start."
+    /// Nobody found, and none of its trackers answered either (2026-12-21): that's more likely
+    /// this Mac's internet than nobody sharing it, and another way wouldn't start either.
+    public static let noInternet = "None of the servers that list who's sharing it answered, so it can't "
+        + "start. Check this Mac's internet connection, then try again."
 
     /// Nobody answered: who's listed, if anyone is, so it squares with the page's figures (the
     /// owner, 2026-11-12, on a video app: Count said 12/7, and Play found nobody). `Sharers`.
     public static func nobody(_ status: TorrentStatus) -> String {
         let seeds = status.swarmSeeds ?? 0
         let everyone = status.swarmPeers ?? 0
-        guard let listed = Sharers.listed(seeds: seeds, others: everyone - seeds) else { return nobody }
+        guard let listed = Sharers.listed(seeds: seeds, others: everyone - seeds) else {
+            return status.trackersAnswered == 0 && status.peers == 0 ? noInternet : nobody
+        }
         let are = everyone == 1 ? "is" : "are"
         return "\(listed) \(are) listed for this one, but none of them answered, so it can't start."
     }
@@ -58,14 +66,20 @@ public enum FilmStart {
             // Only those that really answered count (`Sharers`): some answer for any torrent.
             if status.heard == 0, waited >= nobodyFor { return .stuck(nobody(status)) }
             return waited >= detailsFor ? .stuck(status.heard == 0 ? nobody(status) : noDetails) : .waiting
-        case "checking", "complete":
+        case "checking", "complete", "full":
             // Looking through what's here of a film played before: it says how far, and opens
-            // when it's done. All here: it opens.
+            // when it's done. All here: it opens. The disk full: it says so, and carries on by
+            // itself once there's room.
             return .waiting
+        case "failed":
+            return .stuck(unreadable)
         default:
             // Nothing coming now, and nobody to send it or nothing of it come at all.
             let stalled = status.bytesPerSecond == 0 && (status.heard == 0 || status.progress == 0)
-            return stalled && waited >= nothingFor ? .stuck(nobody) : .waiting
+            guard stalled, waited >= nothingFor else { return .waiting }
+            // (One played before has its details already, so this is where it comes with the
+            // internet out: said as such, `nobody(_:)`.)
+            return .stuck(status.heard == 0 ? nobody(status) : noDetails)
         }
     }
 
