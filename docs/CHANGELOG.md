@@ -4358,3 +4358,15 @@ ffmpeg and ffprobe 9.0.2 (signed, with no published checksum: pinned from the zi
 programs are byte for byte the iMac's own), Chromaprint's fpcalc 1.6.1 and deno 2.9.7 (as
 their releases publish them), the same four as on the iMac. The Apple Silicon job keeps
 Homebrew, which still has bottles there.
+
+2026-12-21, evening. **Playing a film asks the trackers its seeder figure came from** (the
+owner: an episode "with 163? seeds, but it came back as no one is sharing right now"). The
+figure beside a way to play is asked of the way's own trackers and six public ones; Play and
+Download joined with only the way's own, and most ways name none,
+which left finding anyone to the DHT, started from nothing at the first film. Now
+both are joined with the way's own trackers, then the six (`torrents.every_tracker`), as the
+video apps have always done. Measured with Sintel, a new session each time: over the DHT alone
+its details came in 5.6 s once and not within 45 s twice, when the app gives up; with the
+trackers in 1.2 to 1.5 s, four times of four. The privacy policy says that playing one tells
+the trackers too. Tests: `test_a_film_is_given_the_public_trackers_after_its_own`,
+`test_playing_asks_the_trackers_the_figure_came_from`.

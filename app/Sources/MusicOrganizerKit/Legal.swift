@@ -70,6 +70,8 @@ public enum Legal {
                 + "sent to public trackers (servers that keep lists of who has a torrent), "
                 + "which see them and your internet address, to ask how many people have each "
                 + "one; nobody connects to this computer for it, and nothing is downloaded. "
+                + "Playing or downloading one tells the same trackers too, to find the people "
+                + "who have it, and while it's open they list this computer among them. "
                 + "A web page whose address you paste on the URL page is read to find "
                 + "the videos on it, and a video you download from it is fetched from that "
                 + "site, which sees your internet address, as it would in a web browser. "

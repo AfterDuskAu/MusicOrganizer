@@ -45,6 +45,8 @@ What the owner should know, and what this module holds to:
   trackers (the way's own and a few public ones) are asked, by a scrape: one small
   question each, every torrent of the page in it. They see the torrents' ids and this
   computer's address; nobody connects to this computer for it, and nothing is fetched.
+  **A film that's played or downloaded asks the same trackers for its sharers**
+  (`every_tracker`, 2026-12-21).
   (From 2026-10-11 it was the owner's click on Count, which joined the torrent for a few
   seconds; a count heard from one tracker at most, the first the way listed, and a way
   whose first tracker didn't answer read 6/7 for a film its trackers said 251/67 of.)
@@ -401,8 +403,9 @@ def _note_tops(note: Path) -> list[str]:
 
 # ---- who has a torrent, asked of its trackers (no torrent is joined) ---------------------
 
-# Public trackers every way is asked of too, besides its own (the same six the video apps
-# give every torrent). Most of a film's sharers are known to the first of them.
+# Public trackers every way is asked of too, besides its own, and every film that's played or
+# downloaded is given (`every_tracker`): the same six the video apps give every torrent. Most
+# of a film's sharers are known to the first of them.
 PUBLIC_TRACKERS = (
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
@@ -411,6 +414,20 @@ PUBLIC_TRACKERS = (
     "udp://exodus.desync.com:6969/announce",
     "udp://open.demonii.com:1337/announce",
 )
+
+
+def every_tracker(own: list[str] | tuple[str, ...]) -> list[str]:
+    """The trackers a film is joined with: the way's own first, then `PUBLIC_TRACKERS`, each
+    once (2026-12-21, the owner: "with 163? seeds, but it came back as no one is sharing").
+    The figure beside a way came from the public trackers, but Play asked only those the way
+    named, and most name none: that left the DHT, asked from nothing when the first film since
+    the engine started is played. Measured that day with an open film shared by hundreds: over
+    the DHT alone its details came in 5.6 s once and not in 45 s twice (when the app gives up);
+    with these, in 1.2 to 1.5 s, four times of four."""
+    named = [tracker.strip() for tracker in own if tracker.strip()]
+    return list(dict.fromkeys([*named, *PUBLIC_TRACKERS]))
+
+
 SCRAPE_S = 3.0  # a tracker is given this long in all, and the asking is over by then
 # ...or this long after the first tracker answered, whichever is sooner (2026-11-12: one that
 # never answers held the figure for the whole 3 s; measured, those that answer do within
@@ -612,12 +629,12 @@ def _new_session() -> Any:
             "smooth_connects": False,
             "peer_connect_timeout": 7,
             "torrent_connect_boost": 100,
-            # Every tracker a way names is asked who's sharing, all at once (2026-12-20). A
+            # Every tracker a film has (`every_tracker`) is asked, all at once (2026-12-20). A
             # magnet's trackers are each a tier of their own, and libtorrent's own way asked
             # only the first until it failed, which takes seconds for one nobody answers at.
             # Measured with an open film whose first tracker never answers: its details came in
             # 1.8 s against 5.3 s (5 runs each; with the DHT off, 1.7 s against 12 s), its first
-            # part in 3.3 s against 6.4 s. The trackers are only those the way named.
+            # part in 3.3 s against 6.4 s.
             "announce_to_all_trackers": True,
             "announce_to_all_tiers": True,
             **QUEUE_SETTINGS,
@@ -1668,7 +1685,7 @@ class Player:
         its film plays at. Returns at once: the address waits for the film. A film that's
         played goes `first` in libtorrent's queue; one that's only being kept doesn't."""
         info_hash = info_hash.lower()
-        link = magnet(info_hash, trackers)
+        link = magnet(info_hash, every_tracker(trackers))
         refused = self._refused.get(info_hash)
         if refused is not None and refused[0] == file_index:
             raise TorrentError(refused[1]["refused"])  # known already: not joined again

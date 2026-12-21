@@ -37,6 +37,33 @@ def test_a_magnet_link_is_built_from_the_id_and_trackers() -> None:
             torrents.magnet(wrong)
 
 
+def test_a_film_is_given_the_public_trackers_after_its_own() -> None:
+    own = "udp://t.example:80/a"
+    assert torrents.every_tracker([]) == list(torrents.PUBLIC_TRACKERS)
+    assert torrents.every_tracker([own, " ", own]) == [own, *torrents.PUBLIC_TRACKERS]
+    # One of the public ones, named by the way itself, is asked once, in the way's place.
+    third = torrents.PUBLIC_TRACKERS[2]
+    given = torrents.every_tracker([third, own])
+    assert given[:2] == [third, own] and len(given) == len(torrents.PUBLIC_TRACKERS) + 1
+
+
+@pytest.mark.parametrize("named", [[], ["udp://t.example:80/a"]])
+def test_playing_asks_the_trackers_the_figure_came_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: list[str]
+) -> None:
+    """The figure beside a way came from the public trackers, but Play joined with only those
+    the way named, usually none, and found nobody (the owner, 2026-12-21: "163? seeds")."""
+    session = StandInSession()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    player = torrents.Player(tmp_path)
+    try:
+        player.play(HASH, 0, named)
+        (params,) = session.added
+        assert list(params.trackers) == [*named, *torrents.PUBLIC_TRACKERS]  # type: ignore[attr-defined]
+    finally:
+        player.stop()
+
+
 def test_the_film_is_the_file_named_or_else_the_biggest_video() -> None:
     files = [("Film/sample.mkv", 10), ("Film/film.mkv", 900), ("Film/extras.zip", 5000),
              ("Film/poster.jpg", 1)]  # fmt: skip
