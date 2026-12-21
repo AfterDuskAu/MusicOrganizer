@@ -66,6 +66,21 @@ final class SongQualityTests: XCTestCase {
         XCTAssertTrue(SongQuality.note(quality: "256", signIn: signedIn).hasPrefix("New songs come at 256"))
     }
 
+    /// 2026-12-21: every download of a song failed from the build of 7 December on. The size
+    /// was read as a whole number, which only the swap's is, so the app couldn't read the
+    /// plan and never started it. This is the engine's own answer for one of them.
+    func testAPlanOfOneSongIsReadAsTheEngineSendsIt() throws {
+        let plan = try decode(
+            PlanAnswer.self,
+            """
+            {"plan_id": "p_20261221-122342-a6234b", "summary": {"operations": 1, "downloads": 1,
+             "videos": 0, "kept": 0, "est_minutes": 2, "days": 1, "disk_mb": 3.1,
+             "low_confidence_adopts": 0, "skipped": {}}}
+            """)
+        XCTAssertEqual(plan.summary.operations, 1)
+        XCTAssertEqual(plan.summary.diskMb, 3.1)
+    }
+
     func testWhatTheSwapWillDoIsSaidFirst() throws {
         let plan = try decode(
             PlanAnswer.self,

@@ -4409,3 +4409,12 @@ Ruled out, by trying them: a film played while another downloads (its details in
 same), torrents with fewer sharers (five open ones joined at once: someone answered in 1.1 s,
 details within 2.1 s), and ways that don't say which file to play (none of the 60 remembered).
 A paced play of Sintel matched in all 494 parts.
+
+2026-12-21, later still. **Songs download again.** From the build of 7 December (the 256 swap) no
+song could be downloaded from the app: its button turned to Try Again at once, with nothing in the
+log. The swap brought the app a new number from a plan's summary, `disk_mb`, read as a whole one,
+as the swap's always is; a download's is a decimal ("3.1"), so the app couldn't read the plan and
+never applied it. It's read as a decimal now, with the engine's own answer for one of the songs as
+the test (the swap's tests had whole numbers only), and the reason a download couldn't be started
+is written in the app's log (category `download`; never which song). The other numbers the app reads
+as whole ones were gone through against what the engine sends: this was the only one that wasn't.

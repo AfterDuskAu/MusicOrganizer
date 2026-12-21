@@ -416,7 +416,10 @@ public struct PlanAnswer: Decodable, Sendable {
         public let inQueue: Int?
         public let unconfirmed: Int?
         public let noTrack: Int?
-        public let diskMb: Int?
+        /// About how much room it takes. **A decimal** ("3.1" for one song): read as a whole
+        /// number from 7 to 21 December 2026, no plan of a download could be read, and none
+        /// was started.
+        public let diskMb: Double?
     }
     public let planId: String
     public let summary: Summary

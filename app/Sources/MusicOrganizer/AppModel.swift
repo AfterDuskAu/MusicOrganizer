@@ -2140,6 +2140,7 @@ final class AppModel {
     /// said). With the window showing, the owner has Try Again on the page.
     @ObservationIgnored private var awayRetry: Task<Void, Never>?
     private static let menuBarLog = Logger(subsystem: "org.musicorganizer.app", category: "menubar")
+    private static let downloadLog = Logger(subsystem: "org.musicorganizer.app", category: "download")
     @ObservationIgnored private var awayRetries = 0
 
     private func phaseChanged() {
@@ -5597,6 +5598,9 @@ final class AppModel {
                     "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
             } catch {
                 startProblems[videoId] = error.localizedDescription
+                // What went wrong in full, never which song: Try Again's own words are short,
+                // and only its tooltip has them (2026-12-21: six tries left nothing to go by).
+                Self.downloadLog.error("a download wasn't started: \(String(describing: error), privacy: .public)")
             }
             await refreshDownloads()
             starting.remove(videoId)

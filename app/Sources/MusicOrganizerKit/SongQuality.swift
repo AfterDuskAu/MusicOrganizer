@@ -146,8 +146,8 @@ public enum SongQuality {
         "\(n.formatted()) \(thing)\(n == 1 ? "" : "s")"
     }
 
-    private static func gb(_ mb: Int) -> String {
-        (Double(mb) / 1000).formatted(.number.precision(.fractionLength(0...1)))
+    private static func gb(_ mb: Double) -> String {
+        (mb / 1000).formatted(.number.precision(.fractionLength(0...1)))
     }
 
     private static func list(_ parts: [String]) -> String {
