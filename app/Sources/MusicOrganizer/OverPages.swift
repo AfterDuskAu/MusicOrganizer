@@ -104,7 +104,9 @@ private struct OverPageView: View {
         case .title(let item, let apart, let fromShelf):
             MovieView(
                 film: item, apart: apart, startsAtDownloaded: fromShelf, active: active,
-                backHelp: "Back to \(backTo)", back: back)
+                backHelp: "Back to \(backTo)", back: back
+            )
+            .environment(\.picturesOnDisk, !apart)
         case .channel(let channel):
             ChannelView(channel: channel, backHelp: "Back to \(backTo)", back: back)
         case .keptFolder(let key):

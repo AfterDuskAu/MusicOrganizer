@@ -1,6 +1,7 @@
 import AppKit
 import ImageIO
 import MusicOrganizerKit
+import SwiftUI
 
 /// Pictures from the web (films' and series' posters, channels' pictures, videos' frames, people's
 /// photos), decoded once and kept ready to show (`WebPicture`). The owner, 2026-11-07, as on the
@@ -37,10 +38,11 @@ enum Pictures {
 
     /// The picture, fetched and decoded off the main thread, then kept. Nil when it can't be had
     /// (or the card asking has gone).
-    static func load(_ url: URL, address: String, size: CGSize?) async -> NSImage? {
+    /// `onDisk` false: its file is never written (`passing`).
+    static func load(_ url: URL, address: String, size: CGSize?, onDisk: Bool = true) async -> NSImage? {
         let name = key(address, size: size) as NSString
         if let found = kept.object(forKey: name) { return found }
-        guard let data = await fetched(url), !Task.isCancelled else { return nil }
+        guard let data = await fetched(url, by: onDisk ? session : passing), !Task.isCancelled else { return nil }
         await gate.enter()
         defer { Task { await gate.leave() } }
         // A card that has scrolled away gives up its turn.
@@ -76,9 +78,18 @@ enum Pictures {
         return URLSession(configuration: config)
     }()
 
+    /// For the pages that remember nothing: the Finder for adults, a page opened from it, and the
+    /// URL page. Their pictures are kept in memory only, and gone when the app quits.
+    private static let passing: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
     /// The picture's bytes, or nil when they can't be had: gone (the address has gone), or no
     /// answer after a few tries (`PictureFetch`).
-    private static func fetched(_ url: URL) async -> Data? {
+    private static func fetched(_ url: URL, by session: URLSession) async -> Data? {
         await PictureFetch.data { try await session.data(from: url) }
     }
 
@@ -124,4 +135,10 @@ enum Pictures {
             ? CGSize(width: height, height: width)
             : CGSize(width: width, height: height)
     }
+}
+
+extension EnvironmentValues {
+    /// Whether the pictures here may be kept on the disk (`Pictures.session`): not on a page that
+    /// remembers nothing.
+    @Entry var picturesOnDisk = true
 }

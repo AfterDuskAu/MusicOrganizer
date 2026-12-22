@@ -119,6 +119,7 @@ struct PageVideosView: View {
                 .overlay {
                     if video.thumbnail != nil {
                         WebPicture(address: video.thumbnail, size: CGSize(width: 128, height: 72))
+                            .environment(\.picturesOnDisk, false)  // nothing found here is kept
                     } else {
                         Image(systemName: "film").font(.title2).foregroundStyle(.secondary)
                     }

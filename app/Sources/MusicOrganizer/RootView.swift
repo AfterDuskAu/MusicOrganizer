@@ -1516,7 +1516,7 @@ struct PageView: View {
             if model.profiles.current.isChild {
                 Text("This page isn't part of this profile.").foregroundStyle(.secondary)
             } else {
-                MovieFinderView(kind: "adult")
+                MovieFinderView(kind: "adult").environment(\.picturesOnDisk, false)
             }
         case .adultVideos:
             if model.profiles.current.isChild {

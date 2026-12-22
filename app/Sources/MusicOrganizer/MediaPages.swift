@@ -21,6 +21,7 @@ struct WebPicture: View {
     /// What was loaded, and for which address and size (a page's picture can change address: a
     /// film's background arrives after its poster).
     @State private var loaded: (key: String, image: NSImage)?
+    @Environment(\.picturesOnDisk) private var onDisk
 
     var body: some View {
         if let address, let url = URL(string: address) {
@@ -36,7 +37,7 @@ struct WebPicture: View {
             .task(id: key) {
                 // Held by the card too (a picture that was ready at once included), so one the
                 // store lets go of while it's in sight stays.
-                if let image = await Pictures.load(url, address: address, size: size) {
+                if let image = await Pictures.load(url, address: address, size: size, onDisk: onDisk) {
                     if loaded?.key != key || loaded?.image !== image { loaded = (key, image) }
                 } else if !Task.isCancelled {
                     failed?()
