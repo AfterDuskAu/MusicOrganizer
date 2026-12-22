@@ -45,7 +45,13 @@ struct SongQualitySection: View {
             .task {
                 // A swap takes days: how far it's got, often while it's going, else now
                 // and then (a swap started elsewhere, or by an older plan).
+                // Only while Settings is the page showing (2026-12-23): a page out of sight keeps
+                // its work going, and this asked every two minutes for as long as the app ran.
                 while !Task.isCancelled {
+                    guard model.pageShowing == .settings, !model.inMenuBar else {
+                        try? await Task.sleep(for: .seconds(10), tolerance: .seconds(5))
+                        continue
+                    }
                     await countSwapped()
                     try? await Task.sleep(for: .seconds(SongQuality.isSwapping(tally) ? 20 : 120))
                 }

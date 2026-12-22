@@ -11,6 +11,7 @@ final class HomeLists {
     private(set) var newVideos: [VideoHit] = []
     private(set) var newVideosWorking = false
     @ObservationIgnored private var newVideosFor: [String] = []
+    @ObservationIgnored private var newVideosAt = Date.distantPast
 
     func list(_ id: String) -> MediaList {
         if let found = lists[id] { return found }
@@ -23,7 +24,10 @@ final class HomeLists {
     /// One paced request for each channel, made once for the channels as they stand.
     func loadNewVideos(_ model: AppModel, channels: [ChannelRef]) async {
         let wanted = channels.prefix(Self.channelsAsked).map(\.channelId)
-        guard wanted != newVideosFor, !newVideosWorking else { return }
+        // The same channels again once what's here is old, as the lists are: the videos on show stay
+        // until the new ones have all come.
+        let again = wanted == newVideosFor
+        guard !again || Date().timeIntervalSince(newVideosAt) > MediaList.oldAfter, !newVideosWorking else { return }
         newVideosWorking = true
         var found: [VideoHit] = []
         for channel in wanted {
@@ -31,10 +35,12 @@ final class HomeLists {
                 "channel.videos", ["channel_id": channel, "limit": Self.videosEach], as: ChannelPage.self)
             {
                 found += page.videos
-                newVideos = VideoSort.newest.arranged(found)
+                if !again { newVideos = VideoSort.newest.arranged(found) }
             }
         }
+        if again, !found.isEmpty { newVideos = VideoSort.newest.arranged(found) }
         (newVideosFor, newVideosWorking) = (wanted, false)
+        if !found.isEmpty { newVideosAt = Date() }  // none could be had: looked for again next time
     }
 
     static let channelsAsked = 6
@@ -140,6 +146,8 @@ private struct HomeRow: View {
         .environment(\.cardRow, section.id)
         .onAppear { keys?.saw(section.id) }
         .task(id: taskKey) { await load(adding: false) }
+        // What's old by now is read again, in its place (`MediaList.oldAfter`).
+        .onChange(of: model.readAgainRound) { Task { await load(adding: false) } }
     }
 
     @ViewBuilder
@@ -525,7 +533,7 @@ private struct HomeRow: View {
                     list.problem
                         ?? (rated && !list.items.isEmpty && !model.titles.isWaiting(list.items, rules, languageToo: false)
                             ? "Nothing here is rated for this profile." : "Loading…"))
-                    .task(id: "\(list.items.count)|\(rated)") {
+                    .task(id: rated ? list.items.map(\.id) : []) {
                         if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                     }
             } else {
@@ -538,7 +546,7 @@ private struct HomeRow: View {
                     loadingMore: list.working, loadMore: { Task { await load(adding: true) } },
                     open: { model.open(isAnime ? $0.asAnime : $0) }
                 ) { filmCard($0, marks: marks[$0.id] ?? CardMarks()) }
-                .task(id: "\(list.items.count)|\(rated)") {
+                .task(id: rated ? list.items.map(\.id) : []) {
                     if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                 }
             }
@@ -594,7 +602,7 @@ private struct HomeRow: View {
         case (.channels, "recommended"):
             if let source = media.catalogs(of: "channel").first {
                 await lists.list(section.id).load(
-                    model, addon: source.addon, catalog: source.catalog, adding: adding)
+                    model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
             }
         case (.moviesAndSeries, "liked"):
             let asks = likedAsks
@@ -613,7 +621,8 @@ private struct HomeRow: View {
                 anime: isAnime)
         case (.anime, _):
             guard let source = listSource(for: "popular") else { return }
-            await lists.list(section.id).load(model, addon: source.addon, catalog: source.catalog, adding: adding)
+            await lists.list(section.id).load(
+                model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
         case (.series, "newEpisodes"):
             // Which episodes are out goes by the series' episodes: read again when they're
             // six hours old.
@@ -626,7 +635,7 @@ private struct HomeRow: View {
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog,
                 genre: source.catalog.genre(chosen: section.genre ?? ""), also: section.also ?? "",
-                adding: adding)
+                adding: adding, whenOld: true)
         default:
             break
         }

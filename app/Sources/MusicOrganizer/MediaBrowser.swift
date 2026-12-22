@@ -25,20 +25,28 @@ final class MediaList {
     /// The newest asking, and what it's for: an answer that comes after a later asking
     /// began is left unshown (`Askings`).
     @ObservationIgnored private var askings = Askings()
+    /// When the first page of what's on show came: not when more was added, nor when it couldn't be had.
+    @ObservationIgnored private var shownAt = Date.distantPast
+    /// A row of Home's reads its list again once it's this old (2026-12-23: the app runs for days
+    /// now, closed to the menu bar, and until then a row stayed as it was when the app was opened).
+    static let oldAfter: TimeInterval = 6 * 3600
 
     /// Back to nothing: another profile is in use now.
     func reset() {
         (items, more, working, problem, shownFor, cursor) = ([], false, false, nil, nil, 0)
-        (further, reading) = (false, nil)
+        (further, reading, shownAt) = (false, nil, .distantPast)
         askings = Askings()
     }
 
     /// A new asking for `wanted`, or nil when there's no need: the same is on its way,
-    /// or on show already. Show More (`adding`) waits for whatever is being asked.
-    private func begin(_ wanted: String, adding: Bool = false) -> Int? {
+    /// or on show already. Show More (`adding`) waits for whatever is being asked. With
+    /// `whenOld` (Home's rows), what's on show is asked for again once it's `oldAfter` old.
+    private func begin(_ wanted: String, adding: Bool = false, whenOld: Bool = false) -> Int? {
         if adding {
             guard !working else { return nil }
-        } else if askings.asking == wanted || (!askings.isAsking && wanted == shownFor && problem == nil) {
+        } else if askings.asking == wanted
+            || (!askings.isAsking && wanted == shownFor && problem == nil && !(whenOld && isOld))
+        {
             return nil
         }
         working = true
@@ -46,6 +54,12 @@ final class MediaList {
         further = false
         return askings.begin(wanted)
     }
+
+    private var isOld: Bool { Date().timeIntervalSince(shownAt) > Self.oldAfter }
+
+    /// What's on show stays while it's read again (`begin`'s `whenOld`), and stays as it is when
+    /// the list couldn't be had this time.
+    private func readsAgain(_ wanted: String) -> Bool { wanted == shownFor && !items.isEmpty }
 
     /// The asking with this ticket has its answer: true if it's still the one wanted
     /// (the page is then marked as showing it), false if a later one has taken over.
@@ -62,14 +76,16 @@ final class MediaList {
     /// asked in (2026-11-11); a plugin's are sifted by it as they show.
     func load(
         _ model: AppModel, addon: Addon, catalog: Addon.Catalog, genre: String? = nil,
-        search: String = "", also: String = "", language: String = "", adding: Bool = false
+        search: String = "", also: String = "", language: String = "", adding: Bool = false,
+        whenOld: Bool = false
     ) async {
         let tmdb = TMDB.isTMDB(addon)
         let wanted =
             "\(addon.id)|\(catalog.type)|\(catalog.id)|\(genre ?? "")|\(search)|\(also)|\(tmdb ? language : "")"
-        guard let ticket = begin(wanted, adding: adding) else { return }
-        if !adding { (items, cursor, more, reading) = ([], 0, false, nil) }
-        let skip = cursor
+        let again = whenOld && !adding && readsAgain(wanted)
+        guard let ticket = begin(wanted, adding: adding, whenOld: whenOld) else { return }
+        if !adding, !again { (items, cursor, more, reading) = ([], 0, false, nil) }
+        let skip = again ? 0 : cursor
         var asked: [String: Any] = ["addon_id": addon.id, "type": catalog.type, "id": catalog.id]
         if let genre { asked["genre"] = genre }
         if !search.isEmpty { asked["search"] = search }
@@ -100,10 +116,16 @@ final class MediaList {
             answer = .failure(error)
         }
         guard end(ticket, showing: wanted) else { return }
+        if again {
+            // Read again: the new list takes its place whole, or the old one stays.
+            guard case .success(let found) = answer, !found.items.isEmpty else { return }
+            (items, cursor, more, reading) = ([], 0, false, nil)
+        }
         switch answer {
         case .success(let found):
             let known = Set(items.map(\.id))
             let fresh = found.items.filter { !known.contains($0.id) }
+            if !adding { shownAt = Date() }
             items += fresh
             cursor = found.nextSkip ?? items.count
             reading = found.reading
@@ -152,7 +174,8 @@ final class MediaList {
     func recommend(_ model: AppModel, asking: [RecommendAsk], taste: [MediaItem], anime: Bool = false) async {
         let wanted = "recommend|" + asking.map { "\($0.addon.id)|\($0.catalog.type)|\($0.catalog.id)|\($0.genre)" }
             .joined(separator: ";")
-        guard let ticket = begin(wanted) else { return }
+        let again = readsAgain(wanted)
+        guard let ticket = begin(wanted, whenOld: true) else { return }
         var found: [[MediaItem]] = []
         for ask in asking {
             let asked: [String: Any] = [
@@ -163,6 +186,8 @@ final class MediaList {
             }
         }
         guard end(ticket, showing: wanted) else { return }
+        if again, found.isEmpty { return }  // the plugins couldn't be reached: what's here stays
+        if !found.isEmpty { shownAt = Date() }
         let ranked = Recommending.rank(found, taste: taste, leavingOut: model.isLeftOutOfRecommended)
         items = anime ? ranked.map(\.asAnime) : ranked
         (more, cursor, reading) = (false, items.count, nil)

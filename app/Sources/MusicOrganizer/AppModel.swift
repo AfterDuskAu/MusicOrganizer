@@ -1075,7 +1075,7 @@ final class AppModel {
         // The take-offs that travel, and when the newest of each was (2026-12-20): one more, or
         // one taken off again later.
         func newest(_ times: [String: Date]) -> Int { Int(times.values.max()?.timeIntervalSince1970 ?? 0) }
-        return [watchlist.items.count, watchlist.takenOff.count, finished.days.count, finished.unmarked.count,
+        return [watchingMerges, watchlist.items.count, watchlist.takenOff.count, finished.days.count, finished.unmarked.count,
          watchlist.takenOffAt.count, newest(watchlist.takenOffAt), finished.unmarkedAt.count,
          newest(finished.unmarkedAt), thumbsDown.takenOffAt.count, newest(thumbsDown.takenOffAt),
          newest(watchlist.added), newest(thumbsDown.added),
@@ -1093,6 +1093,14 @@ final class AppModel {
     /// one of them asked for every profile's.
     @ObservationIgnored private var watchingRound: Task<Void, Never>?
     @ObservationIgnored private var watchingRoundAll = false
+    /// When the open profile's was last given: while a film plays, no more than once a minute.
+    @ObservationIgnored private var watchingGivenAt = Date.distantPast
+    /// How many times something a device sent changed the open profile's records: part of
+    /// `recordsLook`, whose counts and newest times can all stay the same when a device got
+    /// further in a film before the last thing played here (2026-12-23, found by a review).
+    @ObservationIgnored private var watchingMerges = 0
+    /// Goes up each time what's on Home may be old (every hour, and as the window comes back).
+    private(set) var readAgainRound = 0
 
     /// Give the engine a profile's watching, for a paired video app to have (docs/ENGINE_API.md,
     /// section 3): the open profile's whenever it has changed; with `all`, every profile's
@@ -1127,6 +1135,7 @@ final class AppModel {
         guard phase == .ready, sharing?.on == true, engine?.connection != nil else { return }
         let look = recordsLook
         if !all, look == watchingLook { return }
+        watchingGivenAt = Date()
         // What's waiting to be written is this profile's own (`Records`): it goes into its
         // settings before the engine, and a paired device, hears of it.
         saver.flush()
@@ -1142,8 +1151,14 @@ final class AppModel {
         }
         let given = records
         let encoded = await Task.detached(priority: .utility) {
-            given.compactMapValues { record -> Data? in
-                try? JSONEncoder().encode(
+            // Its keys in order, always the same (2026-12-23): without that JSONEncoder writes them
+            // in another order each time, so what's given below was never the same as last time,
+            // and every device's sync gave every profile's watching again, a megabyte each written
+            // out several times.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return given.compactMapValues { record -> Data? in
+                try? encoder.encode(
                     WatchSync.state(
                         watchlist: record.0, finished: record.1, history: record.2, thumbsDown: record.3,
                         removals: record.4))
@@ -1177,6 +1192,7 @@ final class AppModel {
         guard engine?.connection != nil,
             let answer = try? await ask("watching.sent", [:], as: Sent.self), !answer.sent.isEmpty
         else { return }
+        var awayChanged = false  // a profile that isn't open: its watching is given again too
         for one in answer.sent {
             if one.profile == profiles.currentId {
                 // Added up off the main thread (2026-11-14: about 30 ms of work with the
@@ -1209,6 +1225,7 @@ final class AppModel {
                         // taken off here.
                         let moved = Set(watchlist.items.map(\.id)).symmetricDifference(list.items.map(\.id))
                         (watchlist, finished, history) = (list, done, places)
+                        watchingMerges += 1
                         keepWatchlist()
                         keepFinished()
                         keepHistory()
@@ -1232,6 +1249,7 @@ final class AppModel {
                     let downs = WatchSync.mergeThumbsDown(one.watching, into: &down, hearted: mediaFavourites)
                     if downs {
                         thumbsDown = down
+                        watchingMerges += 1
                         keepThumbsDown()
                     }
                     if merged != nil || downs { recountWatched() }
@@ -1241,6 +1259,7 @@ final class AppModel {
                     var removals = rowRemovals
                     if WatchSync.mergeHidden(one.watching, into: &removals) {
                         rowRemovals = removals
+                        watchingMerges += 1
                         keepRowRemovals()
                     }
                 }
@@ -1256,11 +1275,14 @@ final class AppModel {
                     records.progress.notice(records.finished)
                     records.progress.onlyFollowing(records.watchlist)
                     putAway(records, of: one.profile)
+                    awayChanged = true
                 }
             }
         }
         _ = try? await ask("watching.done", ["ids": answer.sent.map(\.id)], as: Empty.self)
-        await giveWatching(all: true)
+        // The open profile's goes only if it has changed (`recordsLook`); the rest only when one of
+        // them has (2026-12-23: until then every one was read and written out at every sync).
+        await giveWatching(all: awayChanged)
     }
 
     /// A profile's watching where it's put away while another profile is open.
@@ -1888,16 +1910,27 @@ final class AppModel {
             self.keepHistory()
         }
         film.onEnded = { [weak self] in self?.filmEnded() }
-        Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+        let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.notePlace()
+                guard let self else { return }
+                self.notePlace()
+                // While a film plays only its place changes, every ten seconds: once a minute is
+                // enough for the other devices, and within ten seconds of a pause or its end
+                // (2026-12-23: each time is a megabyte written, on the disk the film may be on).
+                if self.film.isOpen, !self.film.paused, self.film.time > 0,
+                    Date().timeIntervalSince(self.watchingGivenAt) < 55
+                {
+                    return
+                }
                 // The open profile's watching, given again if it has changed.
-                Task { await self?.giveWatching(all: false) }
+                Task { await self.giveWatching(all: false) }
             }
         }
-        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+        tick.tolerance = 2  // macOS may put it together with other work, which wakes the Mac less
+        let hourly = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.readAgain() }
         }
+        hourly.tolerance = 60
         player.playerPageOpen = { [weak self] in
             self?.playerPageShowing == true || self?.pictureFullScreen == true
         }
@@ -2073,6 +2106,9 @@ final class AppModel {
             let engine = try EngineProcess(
                 executable: executable, environment: ["MUSICORG_PROFILE": profiles.current.id])
             self.engine = engine
+            // This engine is given all that's watched afresh, whatever the last one was given: after
+            // one that stopped by itself, what it hadn't written yet (2026-12-23).
+            (watchingGiven, watchingLook) = ([:], nil)
             stopping = false
             engine.connection.start(
                 onNotification: { [weak self] method, params in
@@ -2196,6 +2232,8 @@ final class AppModel {
     /// bar, New Episodes, "+N" and the calendar went days behind the devices.
     func readAgain() {
         guard phase == .ready else { return }
+        // Home's rows look whether what they show is old, while there's a window to see them in.
+        if !inMenuBar { readAgainRound += 1 }
         if Bench.isOn { Bench.say("BENCH menubar: reading again, \(ownSeries.count) series, videos \(!inMenuBar)") }
         Task {
             await readSeries(ownSeries)
@@ -2851,6 +2889,10 @@ final class AppModel {
                 reason: "Syncing with paired devices from the menu bar")
         }
         retryWhileAway()  // put away with syncing stopped
+        // Pictures kept ready to show, up to 450 MB of them, with nothing to show them in: read
+        // again as they're needed (2026-12-23). What's on the pages stays, as they were left.
+        Pictures.forgetAll()
+        Covers.shared.forgetAll()
     }
 
     /// The window back from the menu bar (the bear's menu, the app opened again), as it was
@@ -2887,6 +2929,7 @@ final class AppModel {
         awayRetry?.cancel()
         awayRetry = nil
         readAgain()
+        Task { await refreshQueueStatus() }
         if Bench.isOn { Bench.say("BENCH menubar: the window is back") }
     }
 
@@ -5565,8 +5608,10 @@ final class AppModel {
         watchingDailyLimit = true
         Task {
             while engine != nil, !stopping {
-                await refreshQueueStatus()
-                try? await Task.sleep(for: .seconds(60))
+                // Not while only the bear shows: nobody sees it, and it's asked for again as the
+                // window comes back (`backFromMenuBar`, 2026-12-23).
+                if !inMenuBar { await refreshQueueStatus() }
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
             }
             watchingDailyLimit = false
         }

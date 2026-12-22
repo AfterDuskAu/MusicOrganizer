@@ -225,10 +225,28 @@ struct MediaGrid: View {
     @Environment(AppModel.self) private var model
 
     /// The cards in sight (a lazy grid makes a card as it comes near the window, and lets it go
-    /// once it's well away), to know when the end is.
-    @State private var inSight: Set<String> = []
+    /// once it's well away), to know when the end is. Not what the view is drawn from
+    /// (2026-12-23): it was, so every card scrolled past had the whole list filtered and the
+    /// marks of every card in it worked out again. Only `nearEnd` is.
+    @MainActor
+    private final class Sight {
+        var cards: Set<String> = []
+    }
+    @State private var sight = Sight()
+    /// The end is in sight, or nearly: the next set is asked for.
+    @State private var nearEnd = false
     /// How far ahead of the end the next set is asked for, in cards.
     private static let ahead = 12
+
+    private func endIsNear(_ items: [MediaItem]) -> Bool {
+        items.suffix(Self.ahead).contains { sight.cards.contains($0.id) }
+    }
+
+    /// Whether the end of `items` is in sight now, noted only when that has changed.
+    private func look(_ items: [MediaItem]) {
+        let near = endIsNear(items)
+        if near != nearEnd { nearEnd = near }
+    }
 
     /// A list's problem, with the button under it while there's more to ask: Look Further after
     /// nothing with both genres for a while (`MediaList.further`), Try Again after a set that
@@ -273,7 +291,6 @@ struct MediaGrid: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            let nearEnd = items.suffix(Self.ahead).contains { inSight.contains($0.id) }
             // What the cards show over their pictures, worked out here once for all of them
             // (2026-11-14): a card that asked for its own was drawn again whenever anything
             // the model holds changed.
@@ -286,8 +303,14 @@ struct MediaGrid: View {
                         }
                             .buttonStyle(.plain)
                             .titleMenu(item, model: model, shown: menu)
-                            .onAppear { inSight.insert(item.id) }
-                            .onDisappear { inSight.remove(item.id) }
+                            .onAppear {
+                                sight.cards.insert(item.id)
+                                look(items)
+                            }
+                            .onDisappear {
+                                sight.cards.remove(item.id)
+                                look(items)
+                            }
                     }
                 }
                 .padding(20)
@@ -304,8 +327,9 @@ struct MediaGrid: View {
             .keepsItsPlace()
             // Asked again whenever a set arrives (even one whose titles are all left out) while
             // the end is still in sight.
-            .task(id: "\(nearEnd)|\(list.items.count)|\(list.working)|\(mayAskMore)|\(list.problem ?? "")") {
-                if nearEnd, list.more, !list.working, mayAskMore, list.problem == nil { showMore() }
+            .task(id: "\(nearEnd)|\(items.count)|\(list.items.count)|\(list.working)|\(mayAskMore)|\(list.problem ?? "")") {
+                look(items)
+                if endIsNear(items), list.more, !list.working, mayAskMore, list.problem == nil { showMore() }
             }
         }
     }

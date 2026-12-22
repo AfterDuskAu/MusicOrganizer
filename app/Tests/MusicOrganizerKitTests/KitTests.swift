@@ -381,6 +381,78 @@ final class RPCConnectionTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
     }
 
+    /// How much memory this process holds, in bytes, as Activity Monitor counts it.
+    private func footprint() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let size = Int(count)
+        let said = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: size) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return said == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+    }
+
+    /// 2026-12-23: an answer with nothing to reword is handed over as the engine wrote it.
+    func testAnAnswerIsCutOutOfItsLine() async throws {
+        func cut(_ line: String) -> (Int, String)? {
+            RPCConnection.cut(Data(line.utf8)).map { ($0.id, String(decoding: $0.result, as: UTF8.self)) }
+        }
+        let whole = try XCTUnwrap(cut(#"{"jsonrpc": "2.0", "id": 27, "result": {"a": [1, {"b": "}"}]}}"#))
+        XCTAssertEqual(whole.0, 27)
+        XCTAssertEqual(whole.1, #"{"a": [1, {"b": "}"}]}"#)
+        XCTAssertEqual(cut(#"{"jsonrpc": "2.0", "id": 3, "result": null}"#)?.1, "null")
+        // Anything else is read whole, as before.
+        XCTAssertNil(cut(#"{"jsonrpc": "2.0", "id": 3, "error": {"code": 1, "message": "No"}}"#))
+        XCTAssertNil(cut(#"{"jsonrpc": "2.0", "method": "library.changed", "params": {}}"#))
+        XCTAssertNil(cut(#"{"id": 3, "jsonrpc": "2.0", "result": {}}"#))
+        XCTAssertNil(cut(#"{"jsonrpc": "2.0", "id": , "result": {}}"#))
+        XCTAssertNil(cut(#"{"jsonrpc": "2.0", "id": 3, "result": }"#))
+        XCTAssertNil(cut(""))
+
+        // Through the connection: a piece of a longer line's bytes too, and a sentence that names
+        // an add-on still put in the app's words.
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        struct Said: Decodable { let note: String; let countS: Int }
+        let plain = Task { try await connection.call("one", as: Said.self) }
+        let one = try XCTUnwrap(try readRequest(toEngine)["id"] as? Int)
+        let reworded = Task { try await connection.call("two", as: Said.self) }
+        let two = try XCTUnwrap(try readRequest(toEngine)["id"] as? Int)
+        try fromEngine.write(contentsOf: Data(
+            (#"{"jsonrpc": "2.0", "id": \#(one), "result": {"note": "Café \u00e9", "count_s": 4}}"# + "\n"
+                + #"{"jsonrpc": "2.0", "id": \#(two), "result": {"note": "That add-on is off.", "count_s": 5}}"# + "\n").utf8))
+        let first = try await plain.value, second = try await reworded.value
+        XCTAssertEqual(first.note, "Café é")
+        XCTAssertEqual(first.countS, 4)
+        XCTAssertEqual(second.note, "That plugin is off.")
+        try fromEngine.close()
+    }
+
+    /// 2026-12-23: what's read from the engine is let go once it's been handled. The reading
+    /// thread's own pool is only emptied when it ends, with the app: after a day and a half
+    /// the owner's app held 4.4 GB, nearly all of it answers read long before.
+    func testWhatIsReadFromTheEngineIsLetGo() throws {
+        let (connection, _, fromEngine) = makePair()
+        let all = 5_000
+        let heard = expectation(description: "every message was heard")
+        heard.expectedFulfillmentCount = all
+        connection.start(onNotification: { _, _ in heard.fulfill() })
+        let songs = (0..<200).map { ["title": "A song with a name \($0)", "artist": "Someone \($0)"] }
+        var line = try JSONSerialization.data(
+            withJSONObject: ["jsonrpc": "2.0", "method": "told", "params": ["songs": songs]] as [String: Any])
+        line.append(0x0A)
+        let before = footprint()
+        XCTAssertGreaterThan(before, 0)
+        for _ in 0..<all { try fromEngine.write(contentsOf: line) }
+        wait(for: [heard], timeout: 60)
+        // Measured without the pool: 66 MB kept of 1,500 such messages, and more of more.
+        XCTAssertLessThan((footprint() - before) / 1_000_000, 60, "MB kept of \(all) messages")
+        try fromEngine.close()
+    }
+
     /// 2026-11-10: a long request written while the engine writes long answers, as when the
     /// app gives a profile's watching while the list of songs comes in. The request was
     /// written under the lock the reader needs to hand an answer over: the engine waited for

@@ -132,11 +132,16 @@ public final class RPCConnection: @unchecked Sendable {
 
     private func readLoop() {
         var lines = LineBuffer()
-        while true {
+        // Each piece in a pool of its own (2026-12-23): a thread's own pool is emptied only when
+        // the thread ends, and this one ends with the app, so everything Foundation made of every
+        // answer ever read (its bytes, its dictionaries, its words) stayed in memory. After a day
+        // and a half the app held 4.4 GB, 3.8 of it that.
+        while autoreleasepool(invoking: { () -> Bool in
             let chunk = output.availableData
-            if chunk.isEmpty { break }  // end of file: the engine has gone
+            if chunk.isEmpty { return false }  // end of file: the engine has gone
             for line in lines.add(chunk) { handle(line) }
-        }
+            return true
+        }) {}
         lock.lock()
         closed = true
         let left = waiting
@@ -147,12 +152,40 @@ public final class RPCConnection: @unchecked Sendable {
     }
 
     private static let theName = Data("YouTube".utf8)
+    /// "Add-on", however it's written: the app's word is plugin.
+    private static let addOn = Data("dd-on".utf8)
+
+    /// An answer cut out of its line as the engine writes it, `{"jsonrpc": "2.0", "id": 7,
+    /// "result": …}`, with nothing read of it (2026-12-23): it was read whole, written out again
+    /// and read a third time by whoever asked, which for the list of every song is a megabyte
+    /// each time. Nil for anything else (a problem, something said unasked), read as before.
+    static func cut(_ line: Data) -> (id: Int, result: Data)? {
+        guard line.starts(with: answerStart), line.last == UInt8(ascii: "}") else { return nil }
+        var at = line.startIndex + answerStart.count
+        var id = 0
+        let firstDigit = at
+        while at < line.endIndex, (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(line[at]), at - firstDigit < 15 {
+            id = id * 10 + Int(line[at] - UInt8(ascii: "0"))
+            at += 1
+        }
+        guard at > firstDigit, line[at...].starts(with: answerMiddle) else { return nil }
+        at += answerMiddle.count
+        guard at < line.endIndex - 1 else { return nil }
+        return (id, Data(line[at..<(line.endIndex - 1)]))
+    }
+
+    private static let answerStart = Data(#"{"jsonrpc": "2.0", "id": "#.utf8)
+    private static let answerMiddle = Data(#", "result": "#.utf8)
 
     private func handle(_ line: Data) {
+        // Nearly every answer has nothing to reword: those aren't walked through at all.
+        let named = line.range(of: Self.theName) != nil || line.range(of: Self.addOn) != nil
+        if !named, let (id, result) = Self.cut(line) {
+            take(id)?.resume(returning: result)
+            return
+        }
         guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
         else { return }
-        // Nearly every answer has nothing to reword: those aren't walked through at all.
-        let named = line.range(of: Self.theName) != nil
         guard let id = message["id"] as? Int else {
             if let method = message["method"] as? String {
                 let given = message["params"] ?? [:]

@@ -21,9 +21,15 @@ final class FilmPlayer {
     /// Waiting for more of the film to arrive.
     private(set) var buffering = false
     private(set) var problem: String?
-    var volume = 100.0 {
-        didSet { set("volume", volume) }
+    /// How loud films play, as it was left the last time the app was open (2026-12-23, as the
+    /// music's is; every film began at full until then), but never silent.
+    var volume = (UserDefaults.standard.object(forKey: FilmPlayer.volumeKey) as? Double).map { min(max($0, 10), 100) } ?? 100 {
+        didSet {
+            set("volume", volume)
+            if !Snapshot.isOn { UserDefaults.standard.set(volume, forKey: Self.volumeKey) }
+        }
     }
+    private static let volumeKey = "filmVolume"
 
     /// Where the film is drawn. One view for the player's whole life.
     @ObservationIgnored let surface = FilmGLView()
@@ -381,7 +387,6 @@ struct FilmPlayerView: View {
     @Environment(AppModel.self) private var model
     @State private var controlsShown = true
     @State private var lastMove = Date()
-    @State private var dragging: Double?
     /// How wide the menus and the sound are, on the right of the controls.
     @State private var rightWidth: CGFloat = 0
     /// The film's window is in macOS's full screen.
@@ -434,11 +439,7 @@ struct FilmPlayerView: View {
         .overlay(alignment: .topTrailing) {
             // From 95% of an episode, on its own whether the controls show or not (the owner,
             // 2026-11-09: "At 95% of runtime, it offers the play next episode").
-            if let next = model.nextEpisode, NextEpisode.isOffered(time: film.time, duration: film.duration),
-                !model.askingStillWatching
-            {
-                NextEpisodeButton(next: next, finding: model.findingNextEpisode) { model.playNextEpisode() }
-            }
+            NextEpisodeCorner()
         }
         .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
@@ -574,19 +575,7 @@ struct FilmPlayerView: View {
                 Text(status.line).font(.callout).foregroundStyle(.secondary)
             }
             HStack(spacing: 12) {
-                Text(Self.clock(dragging ?? film.time)).monospacedDigit()
-                Slider(
-                    value: Binding(get: { dragging ?? film.time }, set: { dragging = $0 }),
-                    in: 0...max(film.duration, 1)
-                ) { editing in
-                    if !editing, let dragging {
-                        film.seek(to: dragging)
-                        self.dragging = nil
-                    }
-                }
-                .levelTint()
-                .disabled(film.duration == 0)
-                Text(Self.clock(film.duration)).monospacedDigit()
+                FilmTimeBar()
             }
             // Play and pause in the very middle, whatever is on the right: as much room
             // is left empty on the left as the menus and the sound take on the right.
@@ -691,6 +680,44 @@ struct FilmPlayerView: View {
     /// number: `Int()` of one, as this did by itself until 2026-11-16, stops the app.
     static func clock(_ seconds: Double) -> String {
         clockTime(max(seconds, 0))
+    }
+}
+
+/// Where the film is, its bar and how long it is. A view of its own (2026-12-23), as Next
+/// Episode's corner is: the place changes four times a second, and until then the whole player,
+/// its menus and buttons too, was worked out again each time.
+private struct FilmTimeBar: View {
+    @Environment(AppModel.self) private var model
+    @State private var dragging: Double?
+
+    var body: some View {
+        let film = model.film
+        Text(FilmPlayerView.clock(dragging ?? film.time)).monospacedDigit()
+        Slider(
+            value: Binding(get: { dragging ?? film.time }, set: { dragging = $0 }),
+            in: 0...max(film.duration, 1)
+        ) { editing in
+            if !editing, let dragging {
+                film.seek(to: dragging)
+                self.dragging = nil
+            }
+        }
+        .levelTint()
+        .disabled(film.duration == 0)
+        Text(FilmPlayerView.clock(film.duration)).monospacedDigit()
+    }
+}
+
+/// An episode's Next Episode, once the film has got to where it's offered.
+private struct NextEpisodeCorner: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let next = model.nextEpisode, !model.askingStillWatching,
+            NextEpisode.isOffered(time: model.film.time, duration: model.film.duration)
+        {
+            NextEpisodeButton(next: next, finding: model.findingNextEpisode) { model.playNextEpisode() }
+        }
     }
 }
 

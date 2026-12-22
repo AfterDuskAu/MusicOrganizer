@@ -56,7 +56,7 @@ final class Covers {
         let decoded = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             if let remote {  // a YouTube Music song's picture
                 guard remote.scheme == "https",
-                    let (data, _) = try? await URLSession.shared.data(from: remote),
+                    let (data, _) = try? await Pictures.session.data(from: remote),
                     let source = CGImageSourceCreateWithData(data as CFData, nil)
                 else { return nil }
                 return Self.thumbnail(source, pixels)

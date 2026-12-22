@@ -8,7 +8,7 @@ import MusicOrganizerKit
 /// the frame it's drawn in, and kept in memory while there's room, so a card scrolled back into a
 /// list shows its picture at once. Until then it was AsyncImage, which fetched and decoded a
 /// picture again, at its full size, every time its card came back into view. The files are kept
-/// by URLSession's own cache, as before; nothing is written.
+/// by URLSession's cache, in the app's cache folder (`session`).
 @MainActor
 enum Pictures {
     private static let kept: NSCache<NSString, NSImage> = {
@@ -20,6 +20,9 @@ enum Pictures {
     /// A few decoded at once, as `Covers` does: a fast scroll asks for dozens, and decoding them
     /// all together is what makes scrolling stutter.
     private static let gate = Gate(4)
+
+    /// Let go of every picture kept ready (the window put away to the menu bar).
+    static func forgetAll() { kept.removeAllObjects() }
 
     /// What a picture is kept by: its address, and the frame it's drawn in.
     static func key(_ address: String, size: CGSize?) -> String {
@@ -59,10 +62,17 @@ enum Pictures {
 
     /// Pictures are asked for with a shorter wait than URLSession's minute: a server that stalls
     /// a request is given up on after 20 seconds of silence and asked again (`PictureFetch`).
-    /// The same cache as before (`URLCache.shared`).
-    private static let session: URLSession = {
+    /// Their files are kept in the app's own cache folder, up to 300 MB of them (2026-12-23):
+    /// macOS's own cache, used until then, had 6 MB in all, so nearly every poster was fetched
+    /// again each time the app was opened. The covers of the service's songs are here too.
+    static let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
+        if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            config.urlCache = URLCache(
+                memoryCapacity: 8 << 20, diskCapacity: 300 << 20,
+                directory: caches.appendingPathComponent("org.musicorganizer.app/pictures", isDirectory: true))
+        }
         return URLSession(configuration: config)
     }()
 
