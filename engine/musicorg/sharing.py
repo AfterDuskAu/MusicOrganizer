@@ -126,7 +126,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from musicorg import browse, config, fileops, listening, naming, tags, tmdb, tools
 from musicorg import state as state_file
-from musicorg.errors import MusicOrgError, NotFoundError, UserError
+from musicorg.errors import ConfigError, MusicOrgError, NotFoundError, UserError
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.normalize import compare_key
@@ -327,14 +327,33 @@ def own_address() -> str | None:
 _devices_lock = threading.Lock()
 
 
+# When each device last synced (profile, device id), as it's shown: written into devices.json
+# at most every `SYNCED_SAVE_S` for each device, and as the engine stops (2026-12-23: it
+# was written at every sync, every two minutes all night).
+SYNCED_SAVE_S = 600.0
+_synced_at: dict[tuple[str, str], str] = {}
+_synced_saved: dict[tuple[str, str], float] = {}
+
+
 def devices() -> list[dict[str, Any]]:
     """The devices paired with this profile's library, as the app lists them. Nothing
     of a device's key is in it."""
+    profile = config.current_profile()
     return [
         {"id": d["id"], "device": d["device"], "paired_at": d.get("paired_at"),
-         "last_synced": d.get("last_synced")}
+         "last_synced": _last_synced(profile, d)}
         for d in _saved()
     ]  # fmt: skip
+
+
+def _last_synced(profile: str, device: dict[str, Any]) -> str | None:
+    """When a device last synced: what devices.json says, or later, what's not written
+    there yet."""
+    saved = device.get("last_synced")
+    now = _synced_at.get((profile, str(device.get("id"))))
+    if now is not None and (not isinstance(saved, str) or now > saved):
+        return now
+    return saved if isinstance(saved, str) else None
 
 
 def forget(device_id: str, *, profile: str | None = None) -> None:
@@ -428,7 +447,7 @@ def _add_device(
             "id": before[0]["id"] if before else "d_" + secrets.token_hex(4),
             "device": kind,
             "paired_at": _now(),
-            "last_synced": before[0].get("last_synced") if before else None,
+            "last_synced": _last_synced(profile, before[0]) if before else None,
             KEY_FIELD: _digest(key),
         }
         its = mark or (before[0].get(ITS_ID_FIELD) if before else None)
@@ -445,12 +464,60 @@ def _add_device(
 
 
 def _mark_synced(device_id: str, profile: str | None = None) -> None:
+    whose = profile or config.current_profile()
     with _devices_lock:
-        saved = _saved(profile)
-        for device in saved:
-            if device["id"] == device_id:
-                device["last_synced"] = _now()
+        _synced_at[(whose, device_id)] = _now()
+        written = _synced_saved.get((whose, device_id))
+        if written is not None and time.monotonic() - written < SYNCED_SAVE_S:
+            return
+        _write_synced(whose, {device_id})
+
+
+def _write_synced(profile: str, device_ids: set[str]) -> None:
+    """Write into devices.json when these of a profile's devices last synced. Called with
+    `_devices_lock` held."""
+    saved = _saved(profile)
+    changed = False
+    for device in saved:
+        if device["id"] in device_ids:
+            when = _last_synced(profile, device)
+            if when != device.get("last_synced"):
+                device["last_synced"], changed = when, True
+            _synced_saved[(profile, device["id"])] = time.monotonic()
+    if changed:
         config.save_devices(saved, profile=profile)
+
+
+def _save_synced() -> None:
+    """Write every device's last sync that isn't in devices.json yet (as the engine
+    stops)."""
+    with _devices_lock:
+        profiles: dict[str, set[str]] = {}
+        for profile, device_id in _synced_at:
+            profiles.setdefault(profile, set()).add(device_id)
+        for profile, ids in profiles.items():
+            try:
+                _write_synced(profile, ids)
+            except (MusicOrgError, OSError) as exc:
+                log.warning("sharing: when a device last synced couldn't be saved: %s", exc)
+
+
+# What each device was last told of the routine parts of a sync (2026-12-23: five lines
+# a sync, every two minutes, were nine tenths of the log, and pushed out a month of it).
+_routine_said: dict[tuple[str, str, str], object] = {}
+_routine_lock = threading.Lock()
+
+
+def _routine_line(owner: tuple[str, dict[str, Any]], what: str, value: object,
+                  message: str, *args: object) -> None:  # fmt: skip
+    """Log a routine part of a device's sync: at info when it's new for that device (the
+    first since the engine started, or not what it said or was told last time), else at
+    debug."""
+    its = (owner[0], str(owner[1].get("id")), what)
+    with _routine_lock:
+        same = its in _routine_said and _routine_said[its] == value
+        _routine_said[its] = value
+    log.log(logging.DEBUG if same else logging.INFO, message, *args)
 
 
 def _device_kind(given: object) -> str:
@@ -898,6 +965,24 @@ _watching_changed = threading.Condition(_watching_lock)
 # woken by it, so the device heard of the change up to `WATCHING_WAIT_S` late (2026-12-22).
 _watching_news = [0]
 
+# watching.json as it is now, kept in memory (2026-12-23: every sync of a paired device read
+# and wrote the whole file several times, about a megabyte each with full flushes to the
+# disk, though nearly every sync changed nothing). Read once, from where it was read
+# (`_watching_kept`); what the app gives is written within `WATCHING_SAVE_S` and as the
+# engine stops (`flush`): lost in a crash, it's given again by the app at its next start.
+# What a device sends is written at once, before it's told it was kept: that the app hasn't
+# taken yet survives anything.
+WATCHING_SAVE_S = 60.0
+_watching_file: dict[str, Any] = {
+    "path": None, "kept": None, "dirty": False, "saved_at": None, "made": 0
+}  # fmt: skip
+_watching_timer: list[threading.Timer | None] = [None]
+# Of each device (profile, device id): the revision of its sending the app last took, and
+# the revision of the profile's watching as the app had given it then. The same sending
+# again, with nothing given since, is one the app has had: it isn't kept again.
+_watching_taken: dict[tuple[str, str], tuple[str, str]] = {}
+_sent_revisions: dict[str, str] = {}
+
 
 class WatchingError(UserError):
     """What a device (or the app) sent isn't a watching the computer takes: `status` is
@@ -1172,16 +1257,117 @@ def _revision(watching: dict[str, Any]) -> str:
 
 def set_watching(profile: str, sent: object) -> str:
     """The app gives the engine a profile's watching (`watching.set`), for that profile's
-    paired devices to have. It's checked as a device's is. Returns its revision."""
+    paired devices to have. It's checked as a device's is. Returns its revision. The same
+    watching given again changes nothing (2026-12-23): nothing is written and no waiting
+    device is told."""
     checked = check_watching(sent)
     revision = _revision(checked)
     with _watching_lock:
-        kept = config.load_watching()
+        kept = _watching_kept()
+        was = kept["given"].get(profile)
+        if isinstance(was, dict) and was.get("revision") == revision:
+            return revision
         kept["given"][profile] = {"revision": revision, **checked}
-        config.save_watching(kept)
+        _save_watching_soon()
         _watching_news[0] += 1
         _watching_changed.notify_all()
     return revision
+
+
+def _watching_kept() -> dict[str, Any]:
+    """watching.json as it is now: read from the file once (and again if the app's settings
+    folder is another, as in the tests), then kept here. Called with `_watching_lock`
+    held."""
+    path = config.watching_path()
+    if _watching_file["kept"] is None or _watching_file["path"] != path:
+        # (Another settings folder is only ever the tests': what wasn't written of the one
+        # before is let go, as it would be in a crash.)
+        _watching_file.update(path=path, kept=config.load_watching(), dirty=False, saved_at=None)
+    return _watching_file["kept"]
+
+
+def _watching_snapshot() -> tuple[Path, str, int] | None:
+    """What watching.json is to say now, as text, to be written by `_watching_writer`, and
+    it's no longer waiting to be written. Called with `_watching_lock` held: the text is
+    made here, and written outside the lock (2026-12-23: a write with its full flush to a
+    busy disk took up to a minute, and every device's sync waited behind the lock)."""
+    path, kept = _watching_file["path"], _watching_file["kept"]
+    if path is None or kept is None:
+        return None
+    _watching_file.update(dirty=False, saved_at=time.monotonic())
+    _watching_file["made"] = made = _watching_file["made"] + 1
+    return path, config.watching_text(kept), made
+
+
+class _WatchingWriter:
+    """Writes what `_watching_snapshot` made, one at a time, never an older one over a
+    newer one: a snapshot made later has all of an earlier one in it."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.written: dict[Path, int] = {}
+
+    def submit(self, snapshot: tuple[Path, str, int]) -> None:
+        """Write it now, unless a newer one has been already. ConfigError when it can't
+        be written: it's waiting to be written again."""
+        path, text, made = snapshot
+        with self.lock:
+            if self.written.get(path, 0) >= made or path != config.watching_path():
+                return  # (a settings folder that's no longer this engine's: only the tests')
+            try:
+                config.save_watching_text(text, path=path)
+            except ConfigError:
+                with _watching_lock:  # tried again within the minute
+                    if _watching_file["path"] == path:
+                        _save_watching_soon()
+                raise
+            self.written[path] = made
+
+
+_watching_writer = _WatchingWriter()
+
+
+def _save_watching_soon() -> None:
+    """Have watching.json written within `WATCHING_SAVE_S` of when it last was (at once if
+    it hasn't been for that long), however often it changes meanwhile. Called with
+    `_watching_lock` held."""
+    _watching_file["dirty"] = True
+    if _watching_timer[0] is not None:
+        return
+    saved_at = _watching_file["saved_at"]
+    wait = 0.0 if saved_at is None else max(0.0, saved_at + WATCHING_SAVE_S - time.monotonic())
+    timer = threading.Timer(wait, _save_watching_later)
+    timer.daemon = True
+    _watching_timer[0] = timer
+    timer.start()
+
+
+def _save_watching_later() -> None:
+    with _watching_lock:
+        _watching_timer[0] = None
+        snapshot = _watching_snapshot() if _watching_file["dirty"] else None
+    if snapshot is None:
+        return
+    try:
+        _watching_writer.submit(snapshot)
+    except ConfigError as exc:
+        log.warning("sharing: %s It's tried again in a minute.", exc.message)
+
+
+def flush() -> None:
+    """Write what's kept in memory for the sync (2026-12-23): watching.json if it has
+    changed, and when each device last synced. Called as the engine stops."""
+    with _watching_lock:
+        timer, _watching_timer[0] = _watching_timer[0], None
+        if timer is not None:
+            timer.cancel()
+        snapshot = _watching_snapshot() if _watching_file["dirty"] else None
+    if snapshot is not None:
+        try:
+            _watching_writer.submit(snapshot)
+        except ConfigError as exc:
+            log.warning("sharing: %s", exc.message)
+    _save_synced()
 
 
 def wait_for_watching(profile: str, after: str, *, most: float, gone: Callable[[], bool]) -> bool:
@@ -1207,7 +1393,7 @@ def _given_revision(profile: str) -> str | None:
     """The revision of a profile's watching as the app last gave it; None if it never has
     or it can't be read. Called with `_watching_lock` held."""
     try:
-        found = config.load_watching()["given"].get(profile)
+        found = _watching_kept()["given"].get(profile)
     except (MusicOrgError, OSError):
         return None
     return str(found.get("revision") or "") if isinstance(found, dict) else None
@@ -1217,27 +1403,45 @@ def given_watching(profile: str) -> dict[str, Any] | None:
     """A profile's watching as the app last gave it, as a device is given it; None if the
     app never has."""
     with _watching_lock:
-        found = config.load_watching()["given"].get(profile)
+        found = _watching_kept()["given"].get(profile)
     if found is None:
         return None
     return {"format": FORMAT, "revision": str(found.get("revision") or ""), **_lists(found)}
 
 
-def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> str:
+def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> str | None:
     """Keep what a device sent of its watching (checked already) until the app takes it.
     A newer sending from the device replaces its one that the app hasn't taken: each is
     all of the device's watching, so nothing is lost. Returns the sending's id, which is
-    new each time (so the app letting go of the older one can't let go of this)."""
-    entry = {"id": "w_" + secrets.token_hex(8), "profile": profile, "device": device["id"],
-             "kind": device["device"], "at": _now(), "watching": checked}  # fmt: skip
+    new each time (so the app letting go of the older one can't let go of this). It's
+    written to the disk before this returns.
+
+    None, and nothing kept (2026-12-23), when it's the very sending the app took last
+    from this device, and the app hasn't given this profile anything new since: the app
+    has had it. (A device sends all it has at every sync, the same every two minutes.)"""
+    revision = _revision(checked)
     with _watching_lock:
-        kept = config.load_watching()
-        kept["sent"] = [
+        kept = _watching_kept()
+        waiting = [
             one for one in kept["sent"]
-            if not (one.get("profile") == profile and one.get("device") == device["id"])
+            if one.get("profile") == profile and one.get("device") == device["id"]
         ]  # fmt: skip
+        given = kept["given"].get(profile)
+        given_revision = str(given.get("revision") or "") if isinstance(given, dict) else ""
+        if not waiting and _watching_taken.get((profile, device["id"])) == (
+            revision, given_revision
+        ):  # fmt: skip
+            return None
+        entry = {"id": "w_" + secrets.token_hex(8), "profile": profile, "device": device["id"],
+                 "kind": device["device"], "at": _now(), "watching": checked}  # fmt: skip
+        kept["sent"] = [one for one in kept["sent"] if not any(one is w for w in waiting)]
         kept["sent"].append(entry)
-        config.save_watching(kept)
+        _sent_revisions[entry["id"]] = revision
+        for one in waiting:
+            _sent_revisions.pop(str(one.get("id")), None)
+        snapshot = _watching_snapshot()
+    if snapshot is not None:
+        _watching_writer.submit(snapshot)  # on the disk before the device is told it's kept
     return entry["id"]
 
 
@@ -1246,7 +1450,7 @@ def sent_watching() -> list[dict[str, Any]]:
     first (`watching.sent`). A device is named by its id in the app's list of paired
     devices and the kind it says it is: nothing of its key."""
     with _watching_lock:
-        sent = config.load_watching()["sent"]
+        sent = list(_watching_kept()["sent"])
     return [
         {
             "id": one["id"],
@@ -1263,14 +1467,26 @@ def sent_watching() -> list[dict[str, Any]]:
 
 def done_watching(ids: Iterable[str]) -> int:
     """The app has taken these sendings (`watching.done`): they're let go. Returns how
-    many are still waiting."""
+    many are still waiting. Written within `WATCHING_SAVE_S`: were the engine to stop
+    before, the app is handed them again, and adding them again changes nothing."""
     gone = set(ids)
     with _watching_lock:
-        kept = config.load_watching()
+        kept = _watching_kept()
         left = [one for one in kept["sent"] if one.get("id") not in gone]
         if len(left) != len(kept["sent"]):
+            for one in kept["sent"]:
+                if one.get("id") not in gone:
+                    continue
+                its = (str(one.get("profile")), str(one.get("device")))
+                revision = _sent_revisions.pop(str(one.get("id")), None)
+                if revision is None:  # kept before the engine last started: as it was checked
+                    found = one.get("watching")
+                    revision = _revision(found if isinstance(found, dict) else {})
+                given = kept["given"].get(its[0])
+                given_revision = str(given.get("revision") or "") if isinstance(given, dict) else ""
+                _watching_taken[its] = (revision, given_revision)
             kept["sent"] = left
-            config.save_watching(kept)
+            _save_watching_soon()
     return len(left)
 
 
@@ -2100,7 +2316,9 @@ class Share:
         it, and the app told. WatchingError when it can't be taken (nothing is kept)."""
         profile, device = owner
         checked = check_watching(sent)
-        keep_sent(profile, device, checked)
+        if keep_sent(profile, device, checked) is None:
+            log.debug("sharing: a device sent what was watched on it, the same as last time")
+            return
         log.info("sharing: a device sent what was watched on it (%d on its Watchlist, "
                  "%d watched, %d places got to)", len(checked["watchlist"]),
                  len(checked["watched"]), len(checked["progress"]))  # fmt: skip
@@ -2135,9 +2353,16 @@ class Share:
             wanted = [w for w in asked if w in by_id and not _film_here(by_id[w], movies)]
             entry = {"device": device["id"], "profile": profile, "kind": device["device"],
                      "at": _now(), "films": films, "wanted": wanted}  # fmt: skip
-            kept = [e for e in kept if not _same_device(e, profile, device["id"])]
-            config.save_device_films([*kept, entry])
-        log.info("sharing: a device said which films it has (%d)", len(films))
+            before = next((e for e in kept if _same_device(e, profile, device["id"])), None)
+            same = before is not None and all(
+                before.get(field) == entry[field] for field in ("kind", "films", "wanted")
+            )
+            if not same:  # (2026-12-23: the same list was written at every sync)
+                kept = [e for e in kept if not _same_device(e, profile, device["id"])]
+                config.save_device_films([*kept, entry])
+        said = (device["device"], films, wanted)
+        _routine_line(owner, "films said", said, "sharing: a device said which films it has (%d)",
+                      len(films))  # fmt: skip
         self._tell()
         return 200, {"format": FORMAT, "wanted": wanted}
 
@@ -2519,17 +2744,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._watching_given(owner)
             return
         if path == PREFIX + "films":
-            self._films()
+            self._films(owner)
             return
         if path == PREFIX + "plugins":
             given = plugins_now()
-            log.info("sharing: a device asked for the plugins (%d)", len(given["plugins"]))
+            _routine_line(owner, "plugins", given, "sharing: a device asked for the plugins (%d)",
+                          len(given["plugins"]))  # fmt: skip
             self._answer(200, given)
             return
         if path == PREFIX + "tmdb":
             key = tmdb.for_devices()
             said = "given" if key else "none saved"
-            log.info("sharing: a device asked for the TMDB key (%s)", said)
+            _routine_line(owner, "tmdb", said, "sharing: a device asked for the TMDB key (%s)",
+                          said)  # fmt: skip
             self._answer(200, {"key": key})
             return
         if path == PREFIX + "library" and device is not None:  # this profile's devices only
@@ -2768,7 +2995,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._answer(200, {"taken": True})
 
-    def _films(self) -> None:
+    def _films(self, owner: tuple[str, dict[str, Any]]) -> None:
         share = self.server.share
         if not share.films:
             self._answer(403, refusal("not_shared", NOT_SHARED))
@@ -2781,7 +3008,13 @@ class _Handler(BaseHTTPRequestHandler):
                 "unavailable", "The computer couldn't read its films just now. Try again."
             ))  # fmt: skip
             return
-        log.info("sharing: a device was given the list of films (%d)", len(found["movies"]))
+        _routine_line(
+            owner,
+            "films",
+            len(found["movies"]),
+            "sharing: a device was given the list of films (%d)",
+            len(found["movies"]),
+        )
         self._answer(200, found)
 
     def _device_films(self) -> None:

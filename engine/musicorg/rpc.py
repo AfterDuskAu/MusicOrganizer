@@ -723,6 +723,7 @@ class Server:
             self._relay.stop()  # nor any long video's playlist left to be read
             self._relay = None
         tmdb.flush()  # what TMDB said in the last moments, kept
+        sharing.flush()  # and the sync's watching and last syncs, kept only in memory till now
         deadline = time.monotonic() + SHUTDOWN_GRACE_S
         for thread in (self._queue_thread, self._job.thread if self._job else None):
             if thread is not None and thread.is_alive():

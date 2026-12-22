@@ -100,6 +100,33 @@ def put(
     })  # fmt: skip
 
 
+def written_watching() -> dict[str, Any]:
+    """watching.json as the engine has written it (it's kept in memory, and what the app
+    gives is written within a minute: `sharing.flush` writes it now)."""
+    sharing.flush()
+    return config.load_watching()
+
+
+def counted_watching_writes(monkeypatch: pytest.MonkeyPatch) -> list[Path | None]:
+    """Each write of watching.json from now on, by where it went."""
+    writes: list[Path | None] = []
+    real = config.save_watching_text
+
+    def counting(text: str, path: Path | None = None) -> None:
+        writes.append(path)
+        real(text, path=path)
+
+    monkeypatch.setattr(config, "save_watching_text", counting)
+    return writes
+
+
+def rewritten_watching(kept: dict[str, Any]) -> None:
+    """watching.json changed by hand, as an older engine left it, and read again as a newly
+    started engine would."""
+    config.save_watching(kept)
+    sharing._watching_file["kept"] = None
+
+
 def uploads() -> Path:
     return config.app_dirs().cache / fileops.UPLOADS_DIR
 
@@ -357,6 +384,8 @@ def test_what_was_sent_waits_across_a_restart(
     sharing.set_watching(KID, WATCHING)
     assert send_watching(share, theirs, {"watchlist": [title(5)]})[0] == 200
     share.stop()
+    sharing.flush()  # as the engine stops
+    sharing._watching_file["kept"] = None  # and a new one starts
     again = sharing.Share(filled)
     again.start()
     try:
@@ -372,6 +401,156 @@ def test_what_was_sent_waits_across_a_restart(
         assert kept_at.stat().st_mode & 0o077 == 0
     text = kept_at.read_text(encoding="utf-8")
     assert theirs not in text and hashlib.sha256(theirs.encode()).hexdigest() not in text
+
+
+def test_what_a_device_sent_is_on_the_disk_before_it_is_told_and_survives_a_crash(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: watching.json is kept in memory, but a device told its watching was kept
+    never loses it, whatever happens to the engine after."""
+    theirs = paired_with(share, monkeypatch, KID)
+    assert send_watching(share, theirs, {"watchlist": [title(5)]})[0] == 200
+    (on_disk,) = config.load_watching()["sent"]  # read from the file, with nothing flushed
+    assert on_disk["watching"]["watchlist"] == [title(5)]
+    sharing._watching_file["kept"] = None  # the engine stops with no time to write anything
+    (sent,) = sharing.sent_watching()
+    assert sent["watching"]["watchlist"] == [title(5)]
+
+
+def test_the_same_watching_given_again_writes_nothing_and_tells_nobody(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writes = counted_watching_writes(monkeypatch)
+    revision = sharing.set_watching(KID, WATCHING)
+    news = sharing._watching_news[0]
+    sharing.flush()
+    assert len(writes) == 1
+    for _ in range(5):
+        assert sharing.set_watching(KID, WATCHING) == revision
+    sharing.flush()
+    assert len(writes) == 1 and sharing._watching_news[0] == news
+
+
+def test_what_the_app_gives_is_written_within_a_minute_and_as_the_engine_stops(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    theirs = paired_with(share, monkeypatch, KID)
+    first = sharing.set_watching(KID, WATCHING)
+    # The first change after a quiet minute is written at once (on a thread of its own).
+    deadline = time.monotonic() + 10
+    while config.load_watching()["given"].get(KID, {}).get("revision") != first:
+        assert time.monotonic() < deadline, "the first watching given wasn't written"
+        time.sleep(0.05)
+    # The next, within the minute, waits for it: devices are given it from memory meanwhile.
+    second = sharing.set_watching(KID, {**WATCHING, "watched": []})
+    time.sleep(0.3)
+    assert config.load_watching()["given"][KID]["revision"] == first
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["revision"] == second
+    sharing.flush()  # the engine stops: it's written
+    assert config.load_watching()["given"][KID]["revision"] == second
+    # And within the minute, by itself.
+    monkeypatch.setattr(sharing, "WATCHING_SAVE_S", 0.2)
+    third = sharing.set_watching(KID, {**WATCHING, "watchlist": []})
+    deadline = time.monotonic() + 10
+    while config.load_watching()["given"][KID]["revision"] != third:
+        assert time.monotonic() < deadline, "a watching given wasn't written within its time"
+        time.sleep(0.05)
+
+
+def test_a_sending_the_app_has_had_is_not_kept_again(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: a device sends all it has every two minutes, nearly always the same. The
+    same again, with nothing new given to its profile since the app took it, is let go."""
+    told: list[str] = []
+    share._watched = told.append
+    theirs = paired_with(share, monkeypatch, KID)
+    sharing.set_watching(KID, WATCHING)
+    sent = {"watchlist": [title(5)]}
+    assert send_watching(share, theirs, sent) == (200, {"taken": True})
+    (one,) = sharing.sent_watching()
+    assert sharing.done_watching([one["id"]]) == 0
+    writes = counted_watching_writes(monkeypatch)
+    sharing.flush()
+    writes.clear()
+    # The same again: answered as taken, but not kept, not written, and the app isn't told.
+    assert send_watching(share, theirs, sent) == (200, {"taken": True})
+    assert sharing.sent_watching() == [] and writes == [] and told == [KID]
+    # Something else from it is kept, and so is the first again after it (it's the newest).
+    assert send_watching(share, theirs, {"watchlist": [title(6)]})[0] == 200
+    assert send_watching(share, theirs, sent)[0] == 200
+    (waiting,) = sharing.sent_watching()
+    assert waiting["watching"]["watchlist"] == [title(5)] and told == [KID, KID, KID]
+    assert sharing.done_watching([waiting["id"]]) == 0
+    # Once the app gives the profile something new, the same sending is the app's to see again.
+    sharing.set_watching(KID, {**WATCHING, "watched": []})
+    assert send_watching(share, theirs, sent)[0] == 200
+    assert len(sharing.sent_watching()) == 1 and told[-1] == KID and len(told) == 4
+    # A sending kept by an engine before this one, taken by the app now, counts the same.
+    (again,) = sharing.sent_watching()
+    sharing.flush()
+    sharing._watching_file["kept"] = None
+    sharing._sent_revisions.clear()
+    assert sharing.done_watching([again["id"]]) == 0
+    assert send_watching(share, theirs, sent)[0] == 200
+    assert sharing.sent_watching() == []
+
+
+def test_a_sync_that_changes_nothing_writes_nothing(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """2026-12-23: a device's sync every two minutes wrote watching.json, devicefilms.json
+    and devices.json each time, and five lines into the log."""
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+    sharing.set_watching(KID, WATCHING)
+    films = {"films": [device_film("dl-1")]}
+    clock = iter(f"2026-12-23T01:{minute:02d}:00Z" for minute in range(60))
+    monkeypatch.setattr(sharing, "_now", lambda: next(clock))
+    saved: dict[str, int] = {"devices": 0, "films": 0}
+    for name, kind in (("save_devices", "devices"), ("save_device_films", "films")):
+        real = getattr(config, name)
+
+        def counting(*args: Any, _real: Any = real, _kind: str = kind, **kwargs: Any) -> Any:
+            saved[_kind] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(config, name, counting)
+
+    def sync() -> None:
+        assert ask(share, "/sync/v1/watching", key=theirs)[0] == 200
+        assert send_watching(share, theirs, {"watchlist": [title(5)]})[0] == 200
+        assert ask(share, "/sync/v1/device-films", key=theirs, body=films)[0] == 200
+        assert ask(share, "/sync/v1/films", key=theirs)[0] == 200
+        assert ask(share, "/sync/v1/plugins", key=theirs)[0] == 200
+        assert ask(share, "/sync/v1/tmdb", key=theirs)[0] == 200
+        for one in sharing.sent_watching():
+            sharing.done_watching([one["id"]])
+
+    with caplog.at_level(logging.INFO, logger="musicorg.sharing"):
+        sync()
+    first = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    assert saved == {"devices": 1, "films": 1}
+    routine = ("sent what", "said which", "given the list", "asked for the")
+    assert sum(any(part in line for part in routine) for line in first) == 5
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="musicorg.sharing"):
+        sync()
+    assert saved == {"devices": 1, "films": 1}
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == []
+    # When it last synced is shown as it is, though devices.json has it at most every ten
+    # minutes, and as the engine stops.
+    (device,) = config.load_devices(KID)
+    monkeypatch.setattr(config, "current_profile", lambda: KID)
+    (listed,) = sharing.devices()
+    assert listed["last_synced"] > device["last_synced"]
+    sharing.flush()
+    assert config.load_devices(KID)[0]["last_synced"] == listed["last_synced"]
+    # A list of films that changes is written, and said.
+    with caplog.at_level(logging.INFO, logger="musicorg.sharing"):
+        assert ask(share, "/sync/v1/device-films", key=theirs, body={"films": []})[0] == 200
+    assert saved["films"] == 2
+    assert any("which films it has (0)" in r.getMessage() for r in caplog.records)
 
 
 def test_removals_from_homes_rows_travel_with_the_watching(
@@ -443,13 +622,13 @@ def test_removals_from_homes_rows_travel_with_the_watching(
     assert one["watching"]["hidden"] == [sent[1]]
 
     # A watching kept before the removals travelled (no list) is given with an empty one.
-    kept_now = config.load_watching()
+    kept_now = written_watching()
     for watching in [
         kept_now["given"][KID],
         *(sending["watching"] for sending in kept_now["sent"]),
     ]:
         watching.pop("hidden", None)
-    config.save_watching(kept_now)
+    rewritten_watching(kept_now)
     assert ask(share, "/sync/v1/watching", key=theirs)[1]["hidden"] == []
     assert sharing.sent_watching()[0]["watching"]["hidden"] == []
 
@@ -496,10 +675,10 @@ def test_thumbs_downs_travel_with_the_watching(
     assert sent["watching"]["thumbsDown"] == [title(8)]
 
     # A watching kept before thumbs downs travelled (no list) is given with an empty one.
-    kept = config.load_watching()
+    kept = written_watching()
     for one in [kept["given"][KID], *(sending["watching"] for sending in kept["sent"])]:
         one.pop("thumbsDown", None)
-    config.save_watching(kept)
+    rewritten_watching(kept)
     assert ask(share, "/sync/v1/watching", key=theirs)[1]["thumbsDown"] == []
     assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == []
 
@@ -568,13 +747,13 @@ def test_what_was_taken_off_travels_with_the_watching(
     assert one["watching"]["takenOff"] == [sent[1]]
 
     # A watching kept before take-offs travelled (no list) is given with an empty one.
-    kept_now = config.load_watching()
+    kept_now = written_watching()
     for watching in [
         kept_now["given"][KID],
         *(sending["watching"] for sending in kept_now["sent"]),
     ]:
         watching.pop("takenOff", None)
-    config.save_watching(kept_now)
+    rewritten_watching(kept_now)
     assert ask(share, "/sync/v1/watching", key=theirs)[1]["takenOff"] == []
     assert sharing.sent_watching()[0]["watching"]["takenOff"] == []
 
@@ -612,6 +791,18 @@ def test_a_watchlist_title_and_a_thumbs_down_may_say_when(
     down = {**title(6), "at": "2026-12-19T08:00:00Z"}
     assert send_watching(share, theirs, {"thumbsDown": [down]})[0] == 200
     assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == [down]
+
+
+def test_the_engine_stopping_writes_what_the_app_gave(opened: rpc.Server) -> None:  # noqa: F811
+    first = result(opened, "watching.set", profile=KID, watching=WATCHING)["revision"]
+    deadline = time.monotonic() + 10
+    while config.load_watching()["given"].get(KID, {}).get("revision") != first:
+        assert time.monotonic() < deadline, "the first watching given wasn't written"
+        time.sleep(0.05)
+    second = result(opened, "watching.set", profile=KID, watching={"watched": []})["revision"]
+    assert config.load_watching()["given"][KID]["revision"] == first  # within the minute
+    opened.shutdown()
+    assert config.load_watching()["given"][KID]["revision"] == second
 
 
 def test_the_app_gives_and_takes_watching(

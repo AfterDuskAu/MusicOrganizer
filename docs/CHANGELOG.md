@@ -4546,3 +4546,17 @@ Each is checked by the torrent's own SHA-1 now, and one that's wrong is waited f
 times running is what's on the disk, and is played as it is, as before. A download is looked at again
 before it's kept, too. With Sintel at film pace and a jump: 240 parts, none wrong. Through the player
 itself the blank piece was never caught happening with one film, so it's rare.
+
+2026-12-23. **A sync that changes nothing writes nothing** (the owner: "look for ways to improve, cut
+down memory, resources"). A paired device syncs every two minutes, all night, and each sync rewrote
+watching.json (about a megabyte, flushed right to the disk) several times, devicefilms.json and
+devices.json once each, and put five lines in the log; on 22 December `watching.set` was slow 1,201
+times (2.4 s on average, 68 s at worst) and the sync's thread used 12 of the engine's 26 minutes.
+Now watching.json is kept in memory (`sharing`): what the app gives is written at most once a minute
+and as the engine stops, outside the lock a device's sync waits on, and the same watching given again
+changes nothing; what a device sends is on the disk before it's told it was kept, so none of it is
+ever lost; the very sending the app took last from a device, with nothing new given since, isn't kept
+again. A device waiting for a change still hears of it at once. devicefilms.json is written only when
+a device's list changes, and when a device last synced at most every ten minutes (shown as it is all
+the same). A routine part of a sync is logged at debug when it's what that device said or was told
+last time: those lines were nine tenths of the log, which reached back only five weeks.

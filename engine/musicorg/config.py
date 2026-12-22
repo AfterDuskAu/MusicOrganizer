@@ -502,13 +502,22 @@ def load_watching() -> dict[str, Any]:
     }
 
 
-def save_watching(kept: dict[str, Any]) -> None:
-    """Replace watching.json. Written atomically, and readable by this user only (the
-    temp file it's written through is made that way). Compact: it can hold thousands of
-    titles."""
-    path = watching_path()
+def save_watching(kept: dict[str, Any], *, path: Path | None = None) -> None:
+    """Replace watching.json (or `path`, where it was read from: `sharing` keeps it in
+    memory). Written atomically, and readable by this user only (the temp file it's
+    written through is made that way). Compact: it can hold thousands of titles."""
+    save_watching_text(watching_text(kept), path=path)
+
+
+def watching_text(kept: dict[str, Any]) -> str:
+    """What watching.json says for `kept`."""
+    return json.dumps(kept, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+
+def save_watching_text(text: str, *, path: Path | None = None) -> None:
+    """Replace watching.json (or `path`) with `text`, made by `watching_text`."""
+    path = path or watching_path()
     ensure_app_dir(path.parent)
-    text = json.dumps(kept, ensure_ascii=False, separators=(",", ":")) + "\n"
     try:
         _write_atomic(path, text)
     except OSError as exc:

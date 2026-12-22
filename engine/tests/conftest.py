@@ -87,6 +87,20 @@ def share_on_this_computer_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def a_fresh_sync_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts as a newly started engine would: nothing of the sync kept in memory
+    (`sharing` keeps watching.json there, and what devices synced and were told)."""
+    monkeypatch.setattr(sharing, "_watching_file", {
+        "path": None, "kept": None, "dirty": False, "saved_at": None, "made": 0
+    })  # fmt: skip
+    monkeypatch.setattr(sharing, "_watching_timer", [None])
+    monkeypatch.setattr(sharing, "_watching_writer", sharing._WatchingWriter())
+    for memory in ("_watching_taken", "_sent_revisions", "_synced_at", "_synced_saved",
+                   "_routine_said"):  # fmt: skip
+        monkeypatch.setattr(sharing, memory, {})
+
+
+@pytest.fixture(autouse=True)
 def nobodys_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts as a grown-up's profile: one that marks the engine as a child's
     (`kids.set`) doesn't leave the next test without its adults-only add-ons."""
