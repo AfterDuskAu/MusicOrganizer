@@ -85,8 +85,11 @@ What the owner was promised, and where each promise is kept:
 - **The plugins at every sync** (the same day, later; the owner: "you can do all the worth
   fixing or adding"): a device paired with any profile may ask for the same plugins
   whenever it syncs (`GET /sync/v1/plugins`), with the hashes of the computer's profiles
-  (`set_profiles`, from the app; never a name, mark or rating), so it keeps its plugins in
-  step and can say when the computer has a profile it hasn't been set up with.
+  (`set_profiles`, from the app; never a name), so it keeps its plugins in step and can say
+  when the computer has a profile it hasn't been set up with; and (2026-12-23, the owner's
+  yes: "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs") the
+  child mark and ratings of **its own** profile, with when they were changed, never
+  another's.
 
 **Privacy.** No address, computer name, pairing code or key is ever logged or put in an
 error, and no key is given out over RPC (the TMDB key goes to a paired device only, as
@@ -1723,12 +1726,14 @@ def profile_name(profile_id: str) -> str:
 
 def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
     """The profiles the app gives with a set-up code (`sharing.setup`), checked: each
-    profile's id, and what a device is told of it (`profile`, `name`, `child`, and for a
-    child's kept to them, `ratings`). ValueError, saying what's wrong, for a list that
-    can't be read."""
+    profile's id, and what a device is told of it (`profile`, `name`, `child`, for a child's
+    kept to them, `ratings`, and `changed`, when those two were last changed on the computer,
+    if the app says and it's a time: 2026-12-23). ValueError, saying what's wrong, for a list
+    that can't be read."""
     if not isinstance(given, list) or not 0 < len(given) <= MOST_PROFILES:
         raise ValueError(f"profiles should be a list of 1 to {MOST_PROFILES} profiles.")
     checked: list[tuple[str, dict[str, Any]]] = []
+    moment = _now()
     for one in given:
         if not isinstance(one, dict):
             raise ValueError("Each profile should be an object with its id and name.")
@@ -1751,6 +1756,9 @@ def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
             kept = [rating for rating in RATINGS if rating in ratings]
             if kept:
                 told["ratings"] = kept
+        changed = _moment(one.get("changed"), moment)
+        if changed is not None:
+            told["changed"] = changed
         checked.append((profile_id, told))
     return checked
 
@@ -1776,26 +1784,39 @@ def setup_plugins() -> list[dict[str, str]]:
 # as the app last gave them (`sharing.profiles`); None until it has. In memory only.
 _profiles_lock = threading.Lock()
 _profile_names: list[str] | None = None
+# And of each, by its id, whether it's a child's, its ratings, and when they were changed
+# (2026-12-23): told to a device of that very profile and to no other.
+_profile_own: dict[str, dict[str, Any]] = {}
+OWN_FIELDS = ("child", "ratings", "changed")
 
 
 def set_profiles(profiles: list[tuple[str, dict[str, Any]]]) -> int:
     """Every profile on the computer (`setup_profiles`), from the app (2026-11-06, later).
-    Only what a device is called them by is kept: their hashes."""
-    global _profile_names
+    Only what a device is called them by is kept, their hashes, and of each its child mark and
+    ratings with when they were changed; never a name."""
+    global _profile_names, _profile_own
     with _profiles_lock:
         _profile_names = [told["profile"] for _, told in profiles]
+        _profile_own = {
+            profile: {field: told[field] for field in OWN_FIELDS if field in told}
+            for profile, told in profiles
+        }
         return len(_profile_names)
 
 
-def plugins_now() -> dict[str, Any]:
-    """`GET /sync/v1/plugins`' answer: the plugins a set-up gives, and the hashes of the
-    computer's profiles (left out until the app has given them), with a revision that
-    changes whenever either does."""
+def plugins_now(profile: str) -> dict[str, Any]:
+    """`GET /sync/v1/plugins`' answer to a device of `profile`: the plugins a set-up gives,
+    the hashes of the computer's profiles and that one profile's own child mark and ratings
+    (both left out until the app has given them), with a revision that changes whenever any
+    of them does."""
     with _profiles_lock:
         names = None if _profile_names is None else list(_profile_names)
+        own = _profile_own.get(profile)
     answer: dict[str, Any] = {"format": FORMAT, "plugins": setup_plugins()}
     if names is not None:
         answer["profiles"] = names
+        if own is not None:
+            answer["own"] = dict(own)
     body = json.dumps(answer, sort_keys=True, ensure_ascii=False)
     answer["revision"] = hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return answer
@@ -3083,7 +3104,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._films(owner)
             return
         if path == PREFIX + "plugins":
-            given = plugins_now()
+            given = plugins_now(owner[0])
             _routine_line(owner, "plugins", given, "sharing: a device asked for the plugins (%d)",
                           len(given["plugins"]))  # fmt: skip
             self._answer(200, given)
