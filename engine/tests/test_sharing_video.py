@@ -452,7 +452,8 @@ def test_what_the_app_gives_is_written_within_a_minute_and_as_the_engine_stops(
     monkeypatch.setattr(sharing, "WATCHING_SAVE_S", 0.2)
     third = sharing.set_watching(KID, {**WATCHING, "watchlist": []})
     deadline = time.monotonic() + 10
-    while config.load_watching()["given"][KID]["revision"] != third:
+    # (Read at the very moment it's replaced, Windows refuses it: that's nothing yet, not a fault.)
+    while config.load_watching()["given"].get(KID, {}).get("revision") != third:
         assert time.monotonic() < deadline, "a watching given wasn't written within its time"
         time.sleep(0.05)
 
