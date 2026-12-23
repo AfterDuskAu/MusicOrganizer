@@ -309,7 +309,7 @@ def test_a_device_sends_its_watching_and_the_app_takes_it(
     (sent,) = sharing.sent_watching()
     (device,) = config.load_devices(KID)
     assert (sent["profile"], sent["device"], sent["kind"]) == (KID, device["id"], "iPad")
-    assert sent["watching"] == sharing.check_watching(WATCHING)
+    assert sent["watching"] == {**sharing.check_watching(WATCHING), "hearts": []}
     assert sent["id"].startswith("w_") and sent["at"]
 
     # A newer sending replaces the one the app hasn't taken; another device's stays.
@@ -338,7 +338,8 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
     for too_many in ({"watchlist": [title(1)] * (sharing.MOST_TITLES + 1)},
                      {"progress": [{}] * (sharing.MOST_PROGRESS + 1)},
                      {"watched": [{}] * (sharing.MOST_WATCHED + 1)},
-                     {"thumbsDown": [title(1)] * (sharing.MOST_TITLES + 1)}):  # fmt: skip
+                     {"thumbsDown": [title(1)] * (sharing.MOST_TITLES + 1)},
+                     {"hearts": [title(1)] * (sharing.MOST_TITLES + 1)}):  # fmt: skip
         status, answer = send_watching(share, theirs, too_many)
         assert (status, answer["error"]) == (413, "bad_request")
         assert "at most" in answer["message"]
@@ -357,6 +358,7 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
         "watched": [],
         "progress": [],
         "thumbsDown": [],
+        "hearts": [],
         "hidden": [],
         "takenOff": [],
     }
@@ -371,7 +373,8 @@ def test_a_profiles_watching_is_given_as_the_app_last_gave_it(
     revision = sharing.set_watching(KID, WATCHING)
     status, given = ask(share, "/sync/v1/watching", key=theirs)
     assert status == 200
-    assert given == {"format": 1, "revision": revision, **sharing.check_watching(WATCHING)}
+    checked = {**sharing.check_watching(WATCHING), "hearts": []}
+    assert given == {"format": 1, "revision": revision, **checked}
     assert (config.load_devices(KID)[0]["last_synced"] or "") != ""
     # Its revision changes when it does, and only then.
     assert sharing.set_watching(KID, WATCHING) == revision
@@ -703,6 +706,76 @@ def test_thumbs_downs_travel_with_the_watching(
     assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == []
 
 
+def test_hearts_travel_with_the_watching(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The films and series given a heart (2026-12-23, the owner's yes) are a seventh list,
+    checked as the thumbs downs are, given and taken both ways; and a heart taken off is a
+    take-off like the others."""
+    theirs = paired_with(share, monkeypatch, KID)
+    given = [
+        {**title(7, poster="https://pictures.example/7.jpg"), "at": "2026-12-19T08:00:00Z"},
+        {"id": "kitsu:12", "type": "anime", "name": "A Made-up Anime"},
+        title(7),  # a title once: the one that says when
+        {"id": "UC123", "type": "channel", "name": "A Channel"},  # channels don't travel
+        {"type": "movie", "name": "No id"},
+    ]
+    checked = sharing.check_watching({**WATCHING, "hearts": given})
+    assert checked["hearts"] == [
+        given[0], {"id": "kitsu:12", "type": "series", "name": "A Made-up Anime", "anime": True},
+    ]  # fmt: skip
+    assert {k: v for k, v in checked.items() if k != "hearts"} == sharing.check_watching(WATCHING)
+    with pytest.raises(sharing.WatchingError):
+        sharing.check_watching({"hearts": {"id": "tt0000007"}})
+
+    # Before any: an empty list, for a device and for the app alike.
+    revision = sharing.set_watching(KID, WATCHING)
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["hearts"] == []
+    # Given by the app, a device has them; changed, the revision changes.
+    heart = {**title(7), "at": "2026-12-19T08:00:00Z"}
+    off = {"id": "tt0000009", "list": "hearts", "at": "2026-12-20T08:00:00Z"}
+    hearted = sharing.set_watching(KID, {**WATCHING, "hearts": [heart], "takenOff": [off]})
+    assert hearted != revision
+    status, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert status == 200 and answer["revision"] == hearted
+    assert answer["hearts"] == [heart] and answer["takenOff"] == [off]
+    # Sent by a device, the app is handed them.
+    assert send_watching(share, theirs, {"hearts": [title(8)], "takenOff": [off]})[0] == 200
+    (sent,) = sharing.sent_watching()
+    assert sent["watching"]["hearts"] == [title(8)] and sent["watching"]["takenOff"] == [off]
+
+
+def test_an_app_that_says_nothing_of_hearts_empties_none(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a take-off takes a heart away: a watching without the list is an app's from before
+    hearts travelled, and what's kept of them stays, the ones taken off as well."""
+    theirs = paired_with(share, monkeypatch, KID)
+    heart = {**title(7), "at": "2026-12-19T08:00:00Z"}
+    off = {"id": "tt0000009", "list": "hearts", "at": "2026-12-20T08:00:00Z"}
+    listed = {"id": "tt0000009", "list": "watchlist", "at": "2026-12-21T08:00:00Z"}
+    with_hearts = {**WATCHING, "hearts": [heart], "takenOff": [off]}
+    older = {**WATCHING, "takenOff": [listed]}
+    sharing.set_watching(KID, with_hearts)
+    revision = sharing.set_watching(KID, older)
+    _, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert answer["hearts"] == [heart] and answer["takenOff"] == [listed, off]
+    assert sharing.set_watching(KID, older) == revision == answer["revision"]  # the same again
+    # An app that knows of them and has none says so: an empty list is one.
+    sharing.set_watching(KID, {**older, "hearts": []})
+    _, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert answer["hearts"] == [] and answer["takenOff"] == [listed]
+    # A device's too, while the app hasn't taken what it sent before.
+    assert send_watching(share, theirs, with_hearts)[0] == 200
+    assert send_watching(share, theirs, older)[0] == 200
+    (sent,) = sharing.sent_watching()
+    assert sent["watching"]["hearts"] == [heart] and sent["watching"]["takenOff"] == [listed, off]
+    # Another profile's are never touched by it.
+    sharing.set_watching("pmusic", WATCHING)
+    given = sharing.given_watching("pmusic")
+    assert given is not None and given["hearts"] == []
+
+
 def test_what_was_taken_off_travels_with_the_watching(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -795,7 +868,7 @@ def test_a_watchlist_title_and_a_thumbs_down_may_say_when(
         {**title(5), "at": "2026-12-01T08:00:00Z"},  # earlier: no
         title(5),  # no time: older than any
     ]
-    for field in ("watchlist", "thumbsDown"):
+    for field in ("watchlist", "thumbsDown", "hearts"):
         checked = sharing.check_watching({field: listed}, now=now)[field]
         assert checked == [
             title(1),
@@ -859,6 +932,7 @@ def test_the_app_gives_and_takes_watching(
         "watched": [],
         "progress": [],
         "thumbsDown": [],
+        "hearts": [],
         "hidden": [],
         "takenOff": [],
     }

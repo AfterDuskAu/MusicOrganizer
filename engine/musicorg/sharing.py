@@ -49,8 +49,9 @@ What the owner was promised, and where each promise is kept:
 - **What's watched, and films, for a video app** (2026-10-16, the owner's words in
   docs/ENGINE_API.md section 3). A paired device of **any** profile on this computer
   may hand over its own watching (its Watchlist, what it watched, where it got to,
-  since 2026-11-17 the titles it gave a thumbs down, and since 2026-12-12 the titles it
-  took out of Continue Watching, New Episodes or Recently Watched) and ask for its profile's
+  since 2026-11-17 the titles it gave a thumbs down, since 2026-12-12 the titles it took out
+  of Continue Watching, New Episodes or Recently Watched, and since 2026-12-23 the films and
+  series it gave a heart) and ask for its profile's
   (`watching.json`, through `config`: never the library or `state.json`; the app adds
   what came to its own records, and nothing is ever taken away); list the films in the
   Movies folder and fetch one; and send a film of its own, which arrives a part at a
@@ -244,7 +245,7 @@ HIDDEN_ROWS = ("continueWatching", "newEpisodes", "recentlyWatched")
 # other devices", and of Not Watched and a thumbs down taken off, "Yes, all three"): one line a
 # title (or a film or episode watched) and a list, with when. Cut to the newest, never refused.
 MOST_TAKEN_OFF = 20_000
-TAKEN_OFF_LISTS = ("watchlist", "watched", "thumbsDown")
+TAKEN_OFF_LISTS = ("watchlist", "watched", "thumbsDown", "hearts")
 MOST_ID = 100  # characters of a plugin's id for a title or an episode
 MOST_NAME = 300  # characters of a title's name (and of an episode's `detail`)
 MOST_POSTER = 1000  # characters of a poster's address
@@ -954,7 +955,7 @@ def _mark(kind: str, key: str) -> str:
 
 # ---- what's watched, for a video app (2026-10-16) -------------------------------------------
 #
-# A profile's watching is five lists (docs/ENGINE_API.md section 3): the titles on its
+# A profile's watching is seven lists (docs/ENGINE_API.md section 3): the titles on its
 # Watchlist, what has been watched, where each title was got to, (2026-11-17, the owner's
 # yes: "Should thumbs downs travel with the sync ... ?" "yes") the titles given a thumbs
 # down, and (2026-12-12, the owner: "maybe we just add an option on holding down, to remove
@@ -962,15 +963,19 @@ def _mark(kind: str, key: str) -> str:
 # sync it") the titles taken out of Home's Continue Watching or New Episodes, each with when;
 # and (2026-12-20, the owner: "yes, taking things off watchlist affect other devices ... Yes,
 # all three") what was taken off the Watchlist, marked Not Watched or had its thumbs down
-# taken off, each with when (`takenOff`). A title on the Watchlist or given a thumbs down may
-# say when (`at`), so the newer word wins on every side; the app does that reckoning.
+# taken off, each with when (`takenOff`); and (2026-12-23, the owner's yes: "Hearts on films
+# and series sync, as the Watchlist does") the films and series given a heart. A title on the
+# Watchlist, or given a thumbs down or a heart, may say when (`at`), so the newer word wins on
+# every side; the app does that reckoning.
 # The app gives the engine each profile's (`watching.set`) for a paired
 # device to have; a device sends its own, which waits here until the app takes it
 # (`watching.sent`, `watching.done`) and adds it to the profile's records. Both are kept in
 # watching.json, by `config`. The engine never merges them itself, and never touches the
 # library or state.json for them.
 
-WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown", "hidden", "takenOff")
+WATCHING_LISTS = (
+    "watchlist", "watched", "progress", "thumbsDown", "hearts", "hidden", "takenOff",
+)  # fmt: skip
 _watching_lock = threading.Lock()
 # Told whenever a profile's watching is given afresh, or sharing is switched off: a
 # request waiting for a change (`wait_for_watching`) looks again.
@@ -1013,8 +1018,8 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
     checked and cut to its length. An entry that can't be read is left out (a title with
     no id or name, a time that isn't one); a field that can't be is left off its entry
     (a poster that isn't an `https` address, a Watchlist title's `at` that isn't a time). A
-    title is on the Watchlist (or has a thumbs down) once, the one that says the later `at`
-    (one that says none is older; of two alike, the first), and an id watched once (the
+    title is on the Watchlist (or has a thumbs down, or a heart) once, the one that says the
+    later `at` (one that says none is older; of two alike, the first), and an id watched once (the
     first); of two places for one title the later is kept, and so is the later of two
     removals of one title from one row (`hidden`), and of two take-offs of one id from one
     list (`takenOff`). A time later than `now` counts as now, so a device whose clock is
@@ -1023,13 +1028,17 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
     WatchingError when it isn't a watching at all (400), or has more in a list than is
     taken at once (413): then nothing of it is kept. The removals and the take-offs are the
     lists that are cut instead (to the newest MOST_HIDDEN and MOST_TAKEN_OFF), so a device
-    that has taken a great many titles off still syncs."""
+    that has taken a great many titles off still syncs.
+
+    `hearts` is in the answer only when it was sent: a watching without it is an older app's,
+    which says nothing of hearts at all (`_hearts_kept`)."""
     if not isinstance(sent, dict):
         raise WatchingError(400, "That isn't a list of what's been watched.")
     most = {"watchlist": (MOST_TITLES, "titles on a Watchlist"),
             "watched": (MOST_WATCHED, "films and episodes watched"),
             "progress": (MOST_PROGRESS, "places got to"),
-            "thumbsDown": (MOST_TITLES, "titles given a thumbs down")}  # fmt: skip
+            "thumbsDown": (MOST_TITLES, "titles given a thumbs down"),
+            "hearts": (MOST_TITLES, "titles given a heart")}  # fmt: skip
     lists: dict[str, list[Any]] = {}
     for field in WATCHING_LISTS:
         given = sent.get(field)
@@ -1050,6 +1059,7 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
 
     watchlist = _listed(lists["watchlist"], moment)
     thumbs_down = _listed(lists["thumbsDown"], moment)
+    hearts = _listed(lists["hearts"], moment)
     watched: dict[str, dict[str, Any]] = {}
     for one in lists["watched"]:
         if isinstance(one, dict):
@@ -1077,11 +1087,29 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             key = (line["id"], line["list"])
             if key not in taken_off or line["at"] > taken_off[key]["at"]:
                 taken_off[key] = line
-    return {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
-            "progress": list(progress.values()),
-            "thumbsDown": list(thumbs_down.values()),
-            "hidden": _newest(hidden.values(), MOST_HIDDEN),
-            "takenOff": _newest(taken_off.values(), MOST_TAKEN_OFF)}  # fmt: skip
+    checked = {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
+               "progress": list(progress.values()),
+               "thumbsDown": list(thumbs_down.values()),
+               "hidden": _newest(hidden.values(), MOST_HIDDEN),
+               "takenOff": _newest(taken_off.values(), MOST_TAKEN_OFF)}  # fmt: skip
+    if sent.get("hearts") is not None:
+        checked["hearts"] = list(hearts.values())
+    return checked
+
+
+def _hearts_kept(
+    checked: dict[str, list[dict[str, Any]]], before: object
+) -> dict[str, list[dict[str, Any]]]:
+    """`checked`, which takes the place of `before`: from an app that says nothing of hearts
+    (one from before they travelled), the hearts kept already stay, and so do the ones taken
+    off. Only a take-off ever takes a heart away."""
+    if "hearts" in checked or not isinstance(before, dict) or "hearts" not in before:
+        return checked
+    was, said = _lists(before), {(one["id"], one["list"]) for one in checked["takenOff"]}
+    off = [one for one in was["takenOff"]
+           if one.get("list") == "hearts" and (one["id"], one["list"]) not in said]  # fmt: skip
+    return {**checked, "hearts": was["hearts"],
+            "takenOff": _newest([*checked["takenOff"], *off], MOST_TAKEN_OFF)}  # fmt: skip
 
 
 def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
@@ -1094,9 +1122,9 @@ def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
 
 
 def _listed(given: list[Any], moment: str) -> dict[str, dict[str, Any]]:
-    """The titles of a Watchlist (or given a thumbs down), by id, each with when it was put
-    there (`at`) if it says and that's a time. One a title: the one that says the later
-    `at`, one that says none being older; of two alike, the first."""
+    """The titles of a Watchlist (or given a thumbs down, or a heart), by id, each with when
+    it was put there (`at`) if it says and that's a time. One a title: the one that says the
+    later `at`, one that says none being older; of two alike, the first."""
     titles: dict[str, dict[str, Any]] = {}
     for one in given:
         title = _title(one)
@@ -1276,10 +1304,11 @@ def set_watching(profile: str, sent: object) -> str:
     watching given again changes nothing (2026-12-23): nothing is written and no waiting
     device is told."""
     checked = check_watching(sent)
-    revision = _revision(checked)
     with _watching_lock:
         kept = _watching_kept()
         was = kept["given"].get(profile)
+        checked = _hearts_kept(checked, was)
+        revision = _revision(checked)
         if isinstance(was, dict) and was.get("revision") == revision:
             return revision
         kept["given"][profile] = {"revision": revision, **checked}
@@ -1456,9 +1485,11 @@ def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> 
             return None
         entry = {"id": "w_" + secrets.token_hex(8), "profile": profile, "device": device["id"],
                  "kind": device["device"], "at": _now(), "watching": checked}  # fmt: skip
+        for one in waiting:
+            entry["watching"] = _hearts_kept(entry["watching"], one.get("watching"))
         kept["sent"] = [one for one in kept["sent"] if not any(one is w for w in waiting)]
         kept["sent"].append(entry)
-        _sent_revisions[entry["id"]] = revision
+        _sent_revisions[entry["id"]] = _revision(entry["watching"]) if waiting else revision
         for one in waiting:
             _sent_revisions.pop(str(one.get("id")), None)
         snapshot = _watching_snapshot()
@@ -1513,9 +1544,9 @@ def done_watching(ids: Iterable[str]) -> int:
 
 
 def _lists(found: object) -> dict[str, list[dict[str, Any]]]:
-    """The six lists of a kept watching, each always a list (one kept before the thumbs
-    downs travelled, before the removals from Home's rows did, or before the take-offs did,
-    has none: an empty list)."""
+    """The seven lists of a kept watching, each always a list (one kept before the thumbs
+    downs travelled, or before the removals from Home's rows, the take-offs or the hearts
+    did, has none: an empty list)."""
     found = found if isinstance(found, dict) else {}
     return {
         field: [one for one in found.get(field) or [] if isinstance(one, dict)]
