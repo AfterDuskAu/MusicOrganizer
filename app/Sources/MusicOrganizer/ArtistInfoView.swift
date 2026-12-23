@@ -14,6 +14,8 @@ import SwiftUI
 ///
 /// Concerts aren't here yet: they need a ticket seller's key (docs/ROADMAP.md).
 struct ArtistsPage: View {
+    /// This is the page showing.
+    var isActive = true
     @Environment(AppModel.self) private var model
     @AppStorage("whatsNewCount") private var whatsNewCount = 50
 
@@ -59,6 +61,11 @@ struct ArtistsPage: View {
             if !model.whatsNew.hasAsked, model.phase == .ready {
                 model.whatsNew.find([.library], count: whatsNewCount)
             }
+        }
+        // Come to again on a later day, those artists are asked for again (2026-12-23), as What's
+        // New is; not while an artist is open, with the lists out of sight.
+        .onChange(of: isActive && !model.inMenuBar, initial: true) { _, shown in
+            if shown, page.opened == nil { model.whatsNew.renew([.library], count: whatsNewCount) }
         }
     }
 
@@ -245,8 +252,10 @@ private struct MineForArtist: View {
 
     var body: some View {
         // Everything the owner has, downloads kept under Discover included.
-        if let artist = ArtistNames.mine(name, in: model.everything.artists) {
-            have(artist)
+        // The songs on their own albums, then the others that credit them.
+        let own = model.everything.songs(of: name)
+        if own.words != nil {
+            have(own)
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "music.note.list").font(.largeTitle).foregroundStyle(.tertiary)
@@ -261,22 +270,20 @@ private struct MineForArtist: View {
         }
     }
 
-    private func have(_ artist: Artist) -> some View {
-        let tracks = artist.albums.flatMap(\.tracks)
+    private func have(_ own: ArtistsOwn) -> some View {
+        let tracks = own.tracks
         let plays = model.listening.plays
         let stats = ArtistStats(
-            artist: artist, plays: plays, listened: model.listening.listened ?? [:],
+            of: own, plays: plays, listened: model.listening.listened ?? [:],
             favourites: model.favourites)
-        let rank = ArtistStats.rank(of: artist, among: model.everything.artists, plays: plays)
+        let rank = own.artist.flatMap {
+            ArtistStats.rank(of: $0, among: model.everything.artists, plays: plays)
+        }
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("In Your Library").font(.title3.weight(.semibold)).heading()
-                    Text(
-                        "\(stats.songs) \(stats.songs == 1 ? "song" : "songs") · "
-                            + "\(stats.albums) \(stats.albums == 1 ? "album" : "albums")"
-                    )
-                    .foregroundStyle(.secondary)
+                    Text(stats.have).foregroundStyle(.secondary)
                 }
                 HStack(spacing: 8) {
                     Button("Play", systemImage: "play.fill") { model.player.play(tracks) }
@@ -500,7 +507,8 @@ private struct ArtistPageBody: View {
                 if !info.numbers.isEmpty {
                     Text(info.numbers).foregroundStyle(.secondary)
                 }
-                if let words = info.ownedWords {
+                // Counted as the left side counts them, so the two always agree.
+                if let words = model.everything.songs(of: info.name).words {
                     Label(words, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 }
                 HStack(spacing: 10) {

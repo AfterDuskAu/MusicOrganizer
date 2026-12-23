@@ -159,6 +159,8 @@ final class Player {
     private static let maxRetries = 2
     /// Whether a song that can't be played is passed over for the next (`goesOn`).
     @ObservationIgnored private var passing = PassingOver()
+    /// The service is turning us away: nothing is looked for ahead of time meanwhile.
+    @ObservationIgnored private var hold = ServiceHold()
     /// Why the song before was passed over: it stays up while the next one plays.
     @ObservationIgnored private var passedOver: String?
     @ObservationIgnored private var itemWatch: NSKeyValueObservation?
@@ -579,9 +581,10 @@ final class Player {
 
     /// `track` can't be played. One that came by itself is passed over for the next, three in a
     /// row at most, and why is said while the music goes on (`PassingOver`). False when it stops
-    /// here: it was clicked, or there's nothing after it to go on to.
-    private func goesOn(past track: Track, because why: String) -> Bool {
-        guard passing.goesOn(), let next = queue.advance(), next != track else { return false }
+    /// here: it was clicked, or there's nothing after it to go on to. `turnedAway`: the service
+    /// refused it, so the next one is the next in the library.
+    private func goesOn(past track: Track, because why: String, turnedAway: Bool = false) -> Bool {
+        guard passing.goesOn(), let next = queue.goOn(turnedAway: turnedAway), next != track else { return false }
         PlayerLog.note("passed over: \(why)")
         start(next, byItself: true, passedOver: why)
         return true
@@ -640,6 +643,7 @@ final class Player {
         Task {
             do {
                 let (url, headers, length, likes) = try await findStream(videoId, again)
+                if track.isTheServices { hold.answered() }
                 guard ticket == mine else { return }  // something else was chosen meanwhile
                 songLikes = likes
                 // To an Apple TV by its own address, as it always was: macOS may hand that on,
@@ -653,10 +657,12 @@ final class Player {
                     track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
                     playing: playsWhenFound, length: (track.durationS ?? 0) > 0 ? nil : length)
             } catch {
+                if track.isTheServices { hold.failed(error) }
                 guard ticket == mine else { return }
                 isFetching = false
-                let why = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
-                if playsWhenFound, goesOn(past: track, because: why) { return }
+                let why = ServiceHold.why(track.title, error)
+                let turnedAway = track.isTheServices && ServiceHold.isRefusal(error)
+                if playsWhenFound, goesOn(past: track, because: why, turnedAway: turnedAway) { return }
                 problem = why
             }
         }
@@ -726,7 +732,7 @@ final class Player {
             } catch {
                 guard videoTicket == mine, let track = stillOn(track) else { return }
                 videos[track.id] = nil  // its addresses may be the trouble: ask afresh
-                if retries < Self.maxRetries {
+                if retries < Self.maxRetries, !ServiceHold.isRefusal(error) {
                     retries += 1
                     startVideo(
                         track, at: position, interrupt: interrupt,
@@ -753,7 +759,13 @@ final class Player {
         let asking = Task { try await findVideo(track, again) }
         lookUps[track.id] = asking
         defer { lookUps[track.id] = nil }
-        let found = try await asking.value
+        let found: SongVideo?
+        do {
+            found = try await asking.value
+        } catch {
+            hold.failed(error)
+            throw error
+        }
         videos[track.id] = (found, Date())
         return found
     }
@@ -765,14 +777,21 @@ final class Player {
         let left = clock.duration - seconds
         guard isPlaying, left > 3, left < 30, let findStream, let next = queue.upNext.first,
             let videoId = next.videoId, !next.isVideo, askedAhead != videoId,
-            !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one
+            !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one,
+            !(next.isTheServices && hold.isOn())
         else { return }
         askedAhead = videoId
         ahead = nil
         Task {
-            guard let (url, headers, length, likes) = try? await findStream(videoId, false),
-                askedAhead == videoId
-            else { return }
+            let found: (URL, [String: String], Double?, Int?)
+            do {
+                found = try await findStream(videoId, false)
+            } catch {
+                if next.isTheServices { hold.failed(error) }
+                return
+            }
+            guard askedAhead == videoId else { return }
+            let (url, headers, length, likes) = found
             let asset = FetchedMedia.asset(url, headers: headers, headersKey: Self.headersKey)
             ahead = Ahead(videoId: videoId, asset: asset, length: length, likes: likes)
         }
@@ -781,7 +800,7 @@ final class Player {
     /// Finding a video takes YouTube five to ten seconds. The next song's is looked for
     /// while this one plays, so one video follows another without a silence.
     private func lookAhead() {
-        guard videoOn, playerPageOpen(), let next = queue.upNext.first, !next.isVideo
+        guard videoOn, playerPageOpen(), !hold.isOn(), let next = queue.upNext.first, !next.isVideo
         else { return }
         Task { _ = try? await lookUpVideo(of: next) }
     }

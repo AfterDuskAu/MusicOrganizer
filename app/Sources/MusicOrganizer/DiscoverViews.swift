@@ -17,6 +17,7 @@ struct WhatsNewView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if page.renewing { ProgressView().controlSize(.small) }
                 Picker("How many", selection: $count) {
                     ForEach([10, 50, 100], id: \.self) { Text("\($0) songs").tag($0) }
                 }
@@ -37,7 +38,8 @@ struct WhatsNewView: View {
                 empty: "Nothing new was found. Try Different Songs.")
         }
         .task(id: model.phase) {
-            // Asked once, when the page is first opened; after that only when told to.
+            // Asked once, when the page is first opened; after that when told to, or when the
+            // page is come to with old ones on it (`AppModel.cameTo`).
             if !page.hasAsked, model.phase == .ready { page.find([.library], count: count) }
         }
         .onChange(of: count) { page.find([.library], count: count) }
@@ -327,7 +329,7 @@ struct PicksView: View {
     @State private var showingQueue = false
 
     var body: some View {
-        if page.working {
+        if page.working, !page.arriving {
             VStack(spacing: 12) {
                 if page.of > 0 {
                     ProgressView(value: Double(page.done), total: Double(page.of)).levelTint()
@@ -383,7 +385,7 @@ struct PicksView: View {
     @ViewBuilder
     private var showMore: some View {
         VStack(spacing: 8) {
-            if page.loadingMore {
+            if page.loadingMore || page.working {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(
@@ -572,7 +574,7 @@ private struct PickCard: View {
         }
         .font(.callout)
         .onHover { hovering = $0 }
-        .contextMenu { ArtistInfoItems(artists: pick.artists) }
+        .contextMenu { PickMenuItems(pick: pick).environment(model) }
     }
 
     @ViewBuilder
@@ -600,6 +602,20 @@ private struct PickCard: View {
                     .controlSize(.small)
                     .help("Save this song in your library")
             }
+        }
+    }
+}
+
+/// A pick's right-click menu, here and on Home's Recommended Songs.
+struct PickMenuItems: View {
+    let pick: DiscoverPick
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ArtistInfoItems(artists: pick.artists)
+        if !model.everything.videoIDs.contains(pick.videoId) {
+            Divider()
+            Button("Don't Suggest This") { model.dontSuggest([pick.videoId]) }
         }
     }
 }

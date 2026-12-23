@@ -112,12 +112,17 @@ public struct TrackList: Decodable, Sendable {
 public struct TrackLyrics: Decodable, Sendable {
     public let synced: String?
     public let plain: String?
-    /// From `lyrics.for_video` only: how the lyrics were timed to the video ("audio",
-    /// "captions", "caption_text", "lrclib").
+    /// How the lyrics were timed, when it was worked out from the sound ("audio", "captions",
+    /// "caption_text", "lrclib"; "heard"): a timing the library's own files don't have.
     public let how: String?
     /// From `lyrics.for_video` only: one plain line about how it went, when there's
     /// something to say (the day's downloads are used up, say).
     public let note: String?
+
+    /// The lyrics as the song's files have them, for Edit Details: a timing worked out by ear is
+    /// kept apart from them (`library.lyrics` gives it since 2026-12-23), and saving the sheet
+    /// isn't to write it in with a word put right.
+    public var saved: String { (how == nil ? synced : nil) ?? plain ?? "" }
 }
 
 /// What Karaoke costs. Lining lyrics up with a video fetches the video's whole sound
@@ -835,6 +840,30 @@ public struct FavouritesAnswer: Decodable, Sendable {
     public let favourites: [String]
 }
 
+/// Hearts put on many songs, or taken off, in one question (2026-12-23). It was one a song, each
+/// of them a saving of all the library's records, and each answer said only what was saved so far:
+/// an album's hearts came on, went off, and came back one at a time.
+public enum HeartsTogether {
+    /// The favourites after it. An engine that takes one song at a time refuses the list, and is
+    /// asked for each; only the last answer has them all.
+    public static func set(
+        _ ids: [String], on: Bool, ask: (_ params: [String: Any]) async throws -> FavouritesAnswer
+    ) async throws -> FavouritesAnswer? {
+        var seen = Set<String>()
+        let ids = ids.filter { seen.insert($0).inserted }
+        if ids.count > 1 {
+            do {
+                return try await ask(["track_ids": ids, "on": on])
+            } catch let error as RPCError where error.code == RPCError.invalidParams {
+                // One song at a time, then.
+            }
+        }
+        var last: FavouritesAnswer?
+        for id in ids { last = try await ask(["track_id": id, "on": on]) }
+        return last
+    }
+}
+
 public struct PlaylistsAnswer: Decodable, Sendable {
     public let playlists: [Playlist]
     /// Only a delete and its Undo say this: the deleted playlists as they are after it.
@@ -906,6 +935,16 @@ public struct PlaylistExport: Decodable, Equatable, Sendable {
 public struct LibraryStatus: Decodable, Sendable {
     public let itemsByState: [String: Int]
     public let tracks: Int
+    /// What could lose or damage the library's files, in plain sentences: it's in a folder iCloud
+    /// syncs, no Time Machine disk is set up, there's little room left. Looked for only when it's
+    /// asked for (2026-12-23), and empty otherwise.
+    public let warnings: [String]?
+
+    /// The warnings in the app's words. One that ends in a command to type isn't the app's to say
+    /// (an index that can't be read, which the app has a page of its own for).
+    public var saysOfTheFolder: [String] {
+        (warnings ?? []).filter { !$0.contains("`musicorg") }.map(Wording.plain)
+    }
 
     public var waitingForReview: Int { itemsByState["review"] ?? 0 }
     public var notFound: Int { itemsByState["not_found"] ?? 0 }
@@ -926,6 +965,20 @@ public struct Album: Identifiable, Hashable, Sendable {
     public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+/// The owner's songs by one artist: those on the artist's own albums, then the others that credit
+/// them (2026-12-23: an artist who only features on songs had none, by the Artists page's left
+/// side, and seven by its right).
+public struct ArtistsOwn: Sendable {
+    /// Nil for one who has no album of their own here.
+    public let artist: Artist?
+    public let alsoOn: [Track]
+
+    public var tracks: [Track] { (artist?.albums.flatMap(\.tracks) ?? []) + alsoOn }
+
+    /// "You have 7 of their songs". Nil for none.
+    public var words: String? { ArtistInfo.words(owned: (artist?.trackCount ?? 0) + alsoOn.count) }
+}
+
 public struct Artist: Identifiable, Hashable, Sendable {
     public let id: String  // the name, folded: "JAY Z" and "Jay Z" are one artist
     public let name: String
@@ -941,6 +994,8 @@ public struct Library: Sendable {
     public let tracks: [Track]  // by title
     public let albums: [Album]  // by artist, then year, then title
     public let artists: [Artist]  // by name
+    private let artistsByKey: [String: Artist]  // `ArtistNames.key` of the name
+    private let creditsByKey: [String: [Track]]  // songs crediting an artist, their own albums' left out
     private let searchText: [String: String]  // track path → folded "title artist album genre year"
     private let byID: [String: Track]
     /// The YouTube videos the library's songs came from: "is this one mine already?"
@@ -979,6 +1034,9 @@ public struct Library: Sendable {
         }.sorted(keyed: { (sortKey($0.name), $0.id) }) { $0 < $1 }
         self.tracks = tracks.sorted(
             keyed: { (sortKey($0.title), sortKey($0.artistName), $0.path) }) { $0 < $1 }
+        let byKey = Dictionary(artists.map { (ArtistNames.key($0.name), $0) }, uniquingKeysWith: { one, _ in one })
+        artistsByKey = byKey
+        creditsByKey = Self.credits(self.tracks, artists: byKey)
         var text: [String: String] = [:]
         text.reserveCapacity(tracks.count)
         for track in tracks {
@@ -1017,6 +1075,44 @@ public struct Library: Sendable {
     public func now(_ album: Album) -> Album? {
         albums.first { $0.id == album.id }
             ?? album.tracks.lazy.compactMap { self.now($0) }.first.flatMap { self.album(of: $0) }
+    }
+
+    /// The songs each artist is credited on beside those on their own albums: a guest on somebody
+    /// else's, one of several, one song of a collection. Saved videos aren't among them.
+    private static func credits(_ tracks: [Track], artists: [String: Artist]) -> [String: [Track]] {
+        var owner: [String: String] = [:]  // an album's folder → its artist
+        for (key, artist) in artists {
+            for album in artist.albums { owner[album.id] = key }
+        }
+        var names: [String: [String]] = [:]  // a credit is on many songs: taken apart once
+        var found: [String: [Track]] = [:]
+        for track in tracks where !track.isVideo {
+            guard let line = track.artist ?? track.albumArtist else { continue }
+            let keys: [String]
+            if let known = names[line] {
+                keys = known
+            } else {
+                var seen = Set<String>()
+                keys = ArtistNames.credited(line) { artists[$0] != nil }.map(ArtistNames.key)
+                    .filter { !$0.isEmpty && seen.insert($0).inserted }
+                names[line] = keys
+            }
+            let own = owner[track.folder]
+            for key in keys where key != own { found[key, default: []].append(track) }
+        }
+        return found
+    }
+
+    /// Each name a song credits, for Artist Info.
+    public func names(on track: Track) -> [String] {
+        guard let line = track.artist ?? track.albumArtist else { return [] }
+        return ArtistNames.credited(line) { artistsByKey[$0] != nil }
+    }
+
+    /// What's here of an artist, however their name is spelled (the Artists page).
+    public func songs(of name: String) -> ArtistsOwn {
+        let key = ArtistNames.key(name)
+        return ArtistsOwn(artist: artistsByKey[key], alsoOn: key.isEmpty ? [] : creditsByKey[key] ?? [])
     }
 
     /// Newest first: what came into the library most recently.
@@ -1080,6 +1176,24 @@ public struct Library: Sendable {
     public func album(of track: Track) -> Album? {
         albums.first { $0.id == track.folder }
     }
+
+    /// The album a song's Go to Album opens (2026-12-23): in the main library, or for a song kept
+    /// only under Downloads, among everything. Nil for a song with no album to its name, a video
+    /// (its folder is its artist's), and a song that isn't a file here.
+    public static func album(for song: Track, main: Library, everything: Library) -> Album? {
+        guard song.videoId == nil, !song.isVideo,
+            !(song.album ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        else { return nil }
+        return [main, everything].lazy.compactMap { $0.album(of: song) }
+            .first { $0.tracks.contains { $0.isSameSong(as: song) } }
+    }
+
+    /// An album's page as it is now: the main library's, unless it was opened from a song that's
+    /// kept only under Downloads. That one's folder may hold songs of both.
+    public static func now(_ album: Album, main: Library, everything: Library) -> Album? {
+        let apart = album.tracks.contains { main.now($0) == nil && everything.now($0) != nil }
+        return (apart ? nil : main.now(album)) ?? everything.now(album)
+    }
 }
 
 /// The sidebar's Library entries the owner has chosen, saved as text ("songs,artists").
@@ -1133,6 +1247,61 @@ public func lyricsTally(_ jobs: [JobsAnswer.Job]) -> (timed: Int, plain: Int, no
         if message.hasPrefix("synced") { timed += 1 } else if message.hasPrefix("plain") { plain += 1 }
     }
     return (timed, plain, jobs.count - timed - plain)
+}
+
+/// What Find Missing Lyrics ended with (Settings → Lyrics), and taking the whole run back
+/// (2026-12-23: the page said it could be, and nothing in the app did it).
+public struct LyricsRun: Equatable, Sendable {
+    public let words: String
+    /// The run's batch, while there's something of it to undo.
+    public let batch: String?
+
+    public init(words: String, batch: String? = nil) {
+        (self.words, self.batch) = (words, batch)
+    }
+
+    /// How a run went. Undo is offered if it saved anything.
+    public init(jobs: [JobsAnswer.Job], batch: String?) {
+        let tally = lyricsTally(jobs)
+        words =
+            "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
+            + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
+            + "\(tally.none.formatted()) have none to be found."
+        self.batch = tally.timed + tally.plain > 0 ? batch : nil
+    }
+
+    /// A run that stopped part way. `batch` if it had begun: what it had saved can be undone.
+    public init(stopped why: String, batch: String?) {
+        self.init(
+            words: batch == nil ? why : "\(why)\n\nUndo takes back what it had saved before that.",
+            batch: batch)
+    }
+
+    /// How its undoing went, as the engine says it (`job.finished`). One that couldn't be done
+    /// can be tried again, unless trying again can't help.
+    public func undone(_ params: [String: Any]) -> LyricsRun {
+        guard params["ok"] as? Bool == true else {
+            let why = params["error"] as? String ?? "The engine didn't say why."
+            // The engine's own sentence is about batches and what to type for them.
+            if why.contains("renamed or moved by a later") {
+                return LyricsRun(
+                    words: "It can't be undone: some of its songs have been renamed or moved since. "
+                        + "Nothing was changed.")
+            }
+            return LyricsRun(words: "It couldn't be undone: \(why)", batch: batch)
+        }
+        let steps = (params["summary"] as? [String: Any])?["operations"] as? [[String: Any]] ?? []
+        // A song has two: its tags, and the lyrics file beside it.
+        let left = Set(
+            steps.filter { $0["status"] as? String == "skipped" }.map {
+                (($0["path"] as? String ?? "") as NSString).deletingPathExtension
+            }
+        ).count
+        if left == 0 { return LyricsRun(words: "Undone: your songs' lyrics are as they were before it.") }
+        return LyricsRun(
+            words: "Undone, but for \(left == 1 ? "one song" : "\(left.formatted()) songs") changed or "
+                + "deleted since: \(left == 1 ? "it was" : "they were") left as \(left == 1 ? "it is" : "they are").")
+    }
 }
 
 /// Lower case, no accents: for comparing and searching.

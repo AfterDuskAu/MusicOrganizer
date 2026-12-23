@@ -116,6 +116,12 @@ struct HomeView: View {
                 if model.cardKeys === keys { model.cardKeys = nil }
             }
         }
+        // Home come to again on a later day: Recommended Songs are asked for again.
+        .onChange(of: isActive && !model.inMenuBar, initial: true) { _, shown in
+            if shown, sections.contains(where: { $0.group == .songs && $0.kind == "recommended" }) {
+                model.whatsNew.renew([.library], count: HomeRow.recommendedSongs)
+            }
+        }
         .task(id: model.phase) { await model.media.load(model) }
         // The rows asked again: what couldn't be had, when the internet is back; all of them by ⌘R.
         .onChange(of: model.internetBack) { lists.internetIsBack() }
@@ -140,6 +146,8 @@ private struct HomeRow: View {
     let lists: HomeLists
     @Environment(AppModel.self) private var model
     @Environment(CardKeys.self) private var keys: CardKeys?
+    /// How many Recommended Songs asks for: What's New's own page, which asks for more itself.
+    static let recommendedSongs = 20
 
     var body: some View {
         let _ = Bench.body("row")
@@ -202,6 +210,7 @@ private struct HomeRow: View {
                                 .controlSize(.small)
                         }
                     }
+                    .contextMenu { PickMenuItems(pick: pick).environment(model) }
                 }
             }
         } else {
@@ -640,7 +649,9 @@ private struct HomeRow: View {
         switch (section.group, section.kind) {
         case (.songs, "recommended"):
             let page = model.whatsNew
-            if !page.hasAsked, model.phase == .ready { page.find([.library], count: 20) }
+            if !page.hasAsked, model.phase == .ready {
+                page.find([.library], count: Self.recommendedSongs)
+            }
         case (.channels, "new"), (.channels, "unwatched"):
             await lists.loadNewVideos(model, channels: model.followedChannels)
         case (.channels, "recommended"):

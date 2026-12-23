@@ -138,6 +138,7 @@ struct SettingsView: View {
             model.loadSharing()
             model.loadSettings()
             model.loadRemoved()
+            model.askWarnings()
         }
     }
 
@@ -813,6 +814,12 @@ private struct DownloadSettings: View {
                         Button("Select…") { model.chooseLibrary() }
                     }
                 }
+                // What could lose its files: iCloud, no backup disk, little room left.
+                ForEach(model.libraryWarnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
                 SideNote(
                     "This profile's library. Songs are kept in its Music folder by artist and "
                         + "album, and music videos in Music/Videos.")
@@ -903,7 +910,10 @@ private struct DownloadSettings: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
-        .onAppear { model.loadSettings() }
+        .onAppear {
+            model.loadSettings()
+            model.askWarnings()
+        }
     }
 }
 
@@ -1409,10 +1419,27 @@ private struct LyricsSettings: View {
                     }
                 default:
                     Button("Find Missing Lyrics") { model.findMissingLyrics() }
+                        .disabled(model.isUndoingLyrics)
                 }
             }
-            if case .finished(let summary) = model.lyricsSearch {
-                Text(summary).fixedSize(horizontal: false, vertical: true)
+            switch model.lyricsSearch {
+            case .finished(let run):
+                HStack(spacing: 12) {
+                    Text(run.words).fixedSize(horizontal: false, vertical: true)
+                    if run.batch != nil {
+                        Spacer(minLength: 0)
+                        Button("Undo") { model.undoLyrics(run) }
+                            .help("Put every song's lyrics back as they were before this run")
+                    }
+                }
+            case .undoing(let run):
+                HStack(spacing: 12) {
+                    Text(run.words).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    ProgressView().controlSize(.small)
+                }
+            case .working, nil:
+                EmptyView()
             }
             SideNote(
                 "Goes through every song that has no lyrics, or only plain ones, and saves what "
@@ -1420,7 +1447,8 @@ private struct LyricsSettings: View {
                     + "what's heard in the song where that can be done surely, and plain ones "
                     + "otherwise. A song timed by what's heard uses one of the day's downloads. "
                     + "It takes about fifteen seconds a song, you can keep using the app while "
-                    + "it runs, and the whole run can be undone.")
+                    + "it runs, and Undo, beside what it found, puts everything back as it was, "
+                    + "for as long as it's shown there.")
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
@@ -1451,9 +1479,10 @@ private struct DeletedItemsSettings: View {
                 SideNote(
                     "A download you delete from your library, but not from this Mac, is listed "
                         + "here, and stays listed. Its file is kept in the library folder's "
-                        + "“_Replaced” folder. Undo puts the song back in your library; it "
-                        + "doesn't go back into the playlists or favourites it was in. A song "
-                        + "deleted from the computer went to the Trash, and isn't listed.")
+                        + "“_Replaced” folder. Undo puts the song back in your library, with its "
+                        + "heart, its plays and listening time, and its places in your playlists. "
+                        + "(One deleted before Bear Media kept those comes back without them.) A "
+                        + "song deleted from the computer went to the Trash, and isn't listed.")
             }
             Section("Deleted Playlists") {
                 if playlists.isEmpty {

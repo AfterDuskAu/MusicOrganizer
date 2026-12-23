@@ -4,16 +4,23 @@ import Foundation
 public struct RPCError: Error, LocalizedError, Equatable {
     public let code: Int
     public let message: String
+    /// When it will be worth asking again, if the engine said (a refusal by the service).
+    public let resumeAt: Date?
 
+    /// A parameter the engine doesn't take (one from before it did).
+    public static let invalidParams = -32602
     public static let locked = -32001
+    /// The service is turning us away for now, and nothing is asked of it meanwhile.
+    public static let paused = -32004
     public static let notFound = -32006
     public static let busy = -32007
     /// Not from the engine: the connection closed before an answer came.
     public static let closed = -1
 
-    public init(code: Int, message: String) {
+    public init(code: Int, message: String, resumeAt: Date? = nil) {
         self.code = code
         self.message = message
+        self.resumeAt = resumeAt
     }
 
     public var errorDescription: String? { message }
@@ -201,7 +208,8 @@ public final class RPCConnection: @unchecked Sendable {
             waiter.resume(throwing: RPCError(
                 code: error["code"] as? Int ?? 0,
                 message: Wording.plain(
-                    error["message"] as? String ?? "The engine reported a problem.")))
+                    error["message"] as? String ?? "The engine reported a problem."),
+                resumeAt: engineDate((error["data"] as? [String: Any])?["resume_at"] as? String)))
             return
         }
         // The engine's sentences are put into the app's words on the way in.

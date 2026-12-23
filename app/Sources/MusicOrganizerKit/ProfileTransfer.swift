@@ -148,6 +148,7 @@ public enum SettingsCarrier {
         // When each was put on and taken off, and first seen here (2026-12-20: taking off travels).
         Watchlist.addedKey, Watchlist.takenOffAtKey, Watchlist.firstSeenKey, Finished.unmarkedAtKey,
         ThumbsDown.addedKey, ThumbsDown.takenOffAtKey,
+        NotSuggested.key,
     ]
 
     public static var carried: Set<String> { Set(settings + records) }

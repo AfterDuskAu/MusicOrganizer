@@ -107,6 +107,17 @@ public struct PlayQueue: Sendable {
         return current
     }
 
+    /// Move past the songs that aren't `wanted` to the next that is, and return it. Nil, with
+    /// nothing moved, when there's none: round again to the start only if the queue repeats.
+    public mutating func advance(toNext wanted: (Track) -> Bool) -> Track? {
+        guard let position else { return nil }
+        let places = Array(order.indices[(position + 1)...]) + (repeatMode == .off ? [] : Array(0..<position))
+        guard let place = places.first(where: { wanted(tracks[order[$0]]) }) else { return nil }
+        self.position = place
+        moved()
+        return current
+    }
+
     /// Move to the song before, staying on the first one.
     public mutating func back() -> Track? {
         guard let position else { return nil }

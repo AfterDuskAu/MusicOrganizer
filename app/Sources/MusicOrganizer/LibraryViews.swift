@@ -394,6 +394,8 @@ struct SongList: View {
 /// songs shares.
 struct SongActions: View {
     let songs: [Track]
+    /// The album whose page the list is on: there's no going to it from there.
+    var on: Album.ID?
     let play: () -> Void
     @Environment(AppModel.self) private var model
 
@@ -405,8 +407,12 @@ struct SongActions: View {
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
             // The Artists page on this artist: the owner's side, and their page on YouTube Music.
-            if let artist = only.artist ?? only.albumArtist {
-                ArtistInfoItems(artists: [artist])
+            ArtistInfoItems(artists: model.everything.names(on: only))
+            // Its album, opened over this page: Back returns to it.
+            if let album = Library.album(for: only, main: model.library, everything: model.everything),
+                album.id != on
+            {
+                Button("Go to Album") { model.openedAlbum = album }
             }
         }
         // Downloads kept under Discover can be moved into the main library, and back.
@@ -588,7 +594,7 @@ struct AlbumPage: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let now = model.library.now(album) ?? model.everything.now(album) {
+        if let now = Library.now(album, main: model.library, everything: model.everything) {
             AlbumSongs(album: now)
         } else {
             ContentUnavailableView(
@@ -630,7 +636,7 @@ private struct AlbumSongs: View {
         .contextMenu(forSelectionType: Track.ID.self) { ids in
             // The menu every list of songs has.
             if let index = index(of: ids) {
-                SongActions(songs: album.tracks.filter { ids.contains($0.id) }) {
+                SongActions(songs: album.tracks.filter { ids.contains($0.id) }, on: album.id) {
                     model.player.play(album.tracks, startAt: index)
                 }
                 .environment(model)

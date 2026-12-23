@@ -106,9 +106,11 @@ public struct ArtistInfo: Decodable, Equatable, Sendable {
     }
 
     /// "You have 31 of their songs", or nothing when the owner has none.
-    public var ownedWords: String? {
-        guard let ownedSongs, ownedSongs > 0 else { return nil }
-        return ownedSongs == 1 ? "You have 1 of their songs" : "You have \(ownedSongs) of their songs"
+    public var ownedWords: String? { Self.words(owned: ownedSongs ?? 0) }
+
+    static func words(owned: Int) -> String? {
+        guard owned > 0 else { return nil }
+        return owned == 1 ? "You have 1 of their songs" : "You have \(owned) of their songs"
     }
 }
 
@@ -143,9 +145,8 @@ public enum ArtistSongs {
     }
 
     /// Which artist "Artist Info" means for a song credited to several: the names as
-    /// credited, each once, the first three. A song from the library has one credit
-    /// line ("A, B" or "A feat. B"), which is looked up as it stands: the engine takes
-    /// the artist of exactly that name, or else YouTube Music's best guess.
+    /// credited, each once, the first three. A song from the library has one credit line
+    /// ("A, B" or "A feat. B"), taken apart first (`Library.names`).
     public static func names(_ artists: [String]) -> [String] {
         var seen = Set<String>()
         return artists.map { $0.trimmingCharacters(in: .whitespaces) }
@@ -219,11 +220,61 @@ public enum ArtistNames {
             }
     }
 
-    /// The owner's own artist of this name, however it's spelled, if they have one.
-    public static func mine(_ name: String, in artists: [Artist]) -> Artist? {
-        let wanted = key(name)
-        guard !wanted.isEmpty else { return nil }
-        return artists.first { key($0.name) == wanted }
+    /// The artists one line of credits may name: "A, B & C feat. D" is A, B, C and D. `isArtist`
+    /// says, by its `key`, whether a name is an artist here (the artist of an album), which tells
+    /// "Earth, Wind & Fire" from three people. A line that could be read either way gives both, as
+    /// it stands first: "Simon & Garfunkel" with no album here, and "Ann & Bo", who made an album
+    /// together when Ann has one of her own.
+    public static func credited(_ line: String, isArtist: (String) -> Bool = { _ in false }) -> [String] {
+        let line = line.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty { return [] }
+        // Every cut has one of these in it (feat., ft.): most credits are one name, and are quick.
+        guard line.contains(where: { ",&fF".contains($0) }) else { return [line] }
+        var names: [String] = []
+        for range in pieces(of: line, cutAt: guests) {
+            var part = String(line[range]).trimmingCharacters(in: .whitespaces)
+            // "A (feat. B)": the bracket was opened before the cut.
+            if let last = part.last, ")]".contains(last), !part.contains(where: { "([".contains($0) }) {
+                part = String(part.dropLast())
+            }
+            let cuts = pieces(of: part, cutAt: between)
+            let single = cuts.map { part[$0].trimmingCharacters(in: .whitespaces) }
+            var (found, anyKnown, from): ([String], Bool, Int) = ([], false, 0)
+            while from < cuts.count {
+                // The longest stretch from here that's an artist, or else one name.
+                var to = cuts.count - 1
+                while to > from, !isArtist(key(String(part[cuts[from].lowerBound..<cuts[to].upperBound]))) {
+                    to -= 1
+                }
+                if to > from {
+                    found.append(String(part[cuts[from].lowerBound..<cuts[to].upperBound]))
+                    if single[from...to].contains(where: { isArtist(key($0)) }) { found += single[from...to] }
+                    anyKnown = true
+                } else {
+                    found.append(single[from])
+                    anyKnown = anyKnown || isArtist(key(single[from]))
+                }
+                from = to + 1
+            }
+            if !anyKnown, single.count > 1 { found.insert(part, at: 0) }
+            names += found.filter { !$0.isEmpty }
+        }
+        return names
+    }
+
+    private static let guests = #"\s+[(\[]?(?:feat\.?|ft\.?|featuring)\s+"#
+    private static let between = #"\s*,\s*|\s+&\s+"#
+
+    /// Where the pieces of `text` are, between the matches of `pattern`.
+    private static func pieces(of text: String, cutAt pattern: String) -> [Range<String.Index>] {
+        var found: [Range<String.Index>] = []
+        var from = text.startIndex
+        while let cut = text.range(of: pattern, options: [.regularExpression, .caseInsensitive], range: from..<text.endIndex) {
+            found.append(from..<cut.lowerBound)
+            from = cut.upperBound
+        }
+        found.append(from..<text.endIndex)
+        return found
     }
 }
 
@@ -252,10 +303,10 @@ public struct ArtistStats: Equatable, Sendable {
 
     /// `listened` is seconds by track id (`Listening.listened`).
     public init(
-        artist: Artist, plays counted: [String: PlayCount], listened: [String: Double],
+        of own: ArtistsOwn, plays counted: [String: PlayCount], listened: [String: Double],
         favourites: Set<String>
     ) {
-        let tracks = artist.albums.flatMap(\.tracks)
+        let tracks = own.tracks
         var total = 0
         var seconds = 0.0
         var most: Song?
@@ -276,9 +327,15 @@ public struct ArtistStats: Equatable, Sendable {
                 last = when
             }
         }
-        (songs, albums) = (tracks.count, artist.albums.count)
+        (songs, albums) = (tracks.count, own.artist?.albums.count ?? 0)
         (self.plays, secondsListened, mostPlayed) = (total, seconds, most)
         (self.favourites, lastPlayed, firstAdded) = (loved, last, first)
+    }
+
+    /// "31 songs · 4 albums"; only the songs for an artist who is a guest on every one.
+    public var have: String {
+        let said = songs == 1 ? "1 song" : "\(songs) songs"
+        return albums == 0 ? said : "\(said) · \(albums) \(albums == 1 ? "album" : "albums")"
     }
 
     /// "2 hr 31 min", "45 min", "under a minute", or nil when no time has been kept.
