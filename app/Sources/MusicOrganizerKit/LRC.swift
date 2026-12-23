@@ -8,16 +8,22 @@ public struct LyricLine: Identifiable, Equatable, Sendable {
 }
 
 /// Timed lyrics in the `.lrc` format: `[01:23.45]A line`. A line may carry several
-/// times (a repeated chorus); tags like `[ar:…]` are skipped.
+/// times (a repeated chorus); tags like `[ar:…]` are skipped. One tag means something for the
+/// times: `[offset:500]` says every line comes half a second sooner than it's written
+/// (2026-12-23; until then those lyrics ran early or late).
 public enum LRC {
     public static func parse(_ text: String) -> [LyricLine] {
         var found: [(time: Double, text: String)] = []
+        var sooner = 0.0
         for raw in text.split(whereSeparator: \.isNewline) {
             var rest = Substring(raw.trimmingCharacters(in: .whitespaces))
             var times: [Double] = []
             while rest.hasPrefix("["), let close = rest.firstIndex(of: "]") {
-                guard let time = seconds(rest[rest.index(after: rest.startIndex)..<close])
-                else { break }
+                let stamp = rest[rest.index(after: rest.startIndex)..<close]
+                guard let time = seconds(stamp) else {
+                    if let offset = offsetTag(stamp) { sooner = offset }
+                    break
+                }
                 times.append(time)
                 rest = rest[rest.index(after: close)...]
             }
@@ -25,7 +31,9 @@ public enum LRC {
             for time in times { found.append((time, words)) }
         }
         found.sort { $0.time < $1.time }
-        return found.enumerated().map { LyricLine(id: $0, time: $1.time, text: $1.text) }
+        return found.enumerated().map {
+            LyricLine(id: $0, time: sooner == 0 ? $1.time : max(0, $1.time - sooner), text: $1.text)
+        }
     }
 
     /// The line being sung at `time`: the last one that has started. Nil before the first.
@@ -61,6 +69,15 @@ public enum LRC {
                 format: "[%02d:%02d.%02d]%@", hundredths / 6000, hundredths / 100 % 60,
                 hundredths % 100, line.text)
         }.joined(separator: "\n")
+    }
+
+    /// "offset:+500" → 0.5: thousandths of a second, as seconds. Nil for any other tag.
+    private static func offsetTag(_ tag: Substring) -> Double? {
+        let parts = tag.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "offset",
+            let thousandths = Double(parts[1].trimmingCharacters(in: .whitespaces)), thousandths.isFinite
+        else { return nil }
+        return thousandths / 1000
     }
 
     /// "01:23.45" or "1:23" → seconds. Nil for anything else, such as "ar:Name".

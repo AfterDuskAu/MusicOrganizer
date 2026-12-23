@@ -1,6 +1,5 @@
 import AVFoundation
 import AppKit
-import MediaPlayer
 import MusicOrganizerKit
 import Observation
 
@@ -29,7 +28,15 @@ struct ShowingVideo: Equatable {
 @MainActor
 @Observable
 final class Player {
-    private(set) var queue = PlayQueue()
+    private(set) var queue = PlayQueue() {
+        didSet { onQueueChange?() }
+    }
+    /// The queue changed, or the song was paused: what's kept of them for the next time the
+    /// app is opened is out of date.
+    @ObservationIgnored var onQueueChange: (() -> Void)?
+    /// The song is as it was left when the app was closed (`putBack`), and hasn't been played
+    /// since: nothing of it is open yet.
+    private(set) var isPutBack = false
     private(set) var current: Track? {
         // Another song (or none) has taken over: the time the one before was heard is told.
         didSet { if oldValue != current { tellListened(of: oldValue) } }
@@ -42,6 +49,11 @@ final class Player {
     private(set) var isFetching = false {
         didSet { if !isFetching { stillLooking = nil } }
     }
+    /// While a song is looked for: whether it plays once it's found. Pause, pressed meanwhile,
+    /// says it doesn't (2026-12-23; until then Pause did nothing until the song had begun).
+    private(set) var playsWhenFound = true
+    /// Playing, or about to: what Pause would stop.
+    var isGoing: Bool { isFetching ? playsWhenFound : isPlaying }
     /// Said under the player once a song has been looked for a while (`StillLooking`):
     /// on a busy Mac it can take half a minute, and is slow, not failed.
     private(set) var stillLooking: String?
@@ -126,8 +138,6 @@ final class Player {
     @ObservationIgnored private var videoTicket = 0
     /// Nothing is playing because a video that stopped working is being fetched again.
     @ObservationIgnored private var waitingForVideo = false
-    /// Whether it was playing, not paused, when it stopped working.
-    @ObservationIgnored private var playsWhenBack = true
     /// A tap on the picture being played: it says whether new frames are still coming.
     @ObservationIgnored private var frames: AVPlayerItemVideoOutput?
     @ObservationIgnored private var lastFrame = Date()
@@ -147,6 +157,10 @@ final class Player {
     @ObservationIgnored private var ahead: Ahead?
     @ObservationIgnored private var askedAhead: String?
     private static let maxRetries = 2
+    /// Whether a song that can't be played is passed over for the next (`goesOn`).
+    @ObservationIgnored private var passing = PassingOver()
+    /// Why the song before was passed over: it stays up while the next one plays.
+    @ObservationIgnored private var passedOver: String?
     @ObservationIgnored private var itemWatch: NSKeyValueObservation?
     @ObservationIgnored private var waitingWatch: NSKeyValueObservation?
     @ObservationIgnored private var airPlayWatch: NSKeyValueObservation?
@@ -191,7 +205,6 @@ final class Player {
             let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             Task { @MainActor in self?.waitingChanged(waiting) }
         }
-        setUpMediaKeys()
     }
 
     /// The player itself, for the view that shows a video's picture.
@@ -223,12 +236,15 @@ final class Player {
         start(queue.current)
     }
 
-    /// Up Next: play `track` after the song that's playing (and after others put there
-    /// the same way). With nothing playing, it plays now.
-    func queueNext(_ track: Track) {
-        if !queue.queueNext(track) {
-            play([track])
-        }
+    /// Play Next: play these after the song that's playing (and after others put there the
+    /// same way). With nothing playing, they play now.
+    func queueNext(_ tracks: [Track]) {
+        if !tracks.isEmpty, !queue.queueNext(tracks) { play(tracks) }
+    }
+
+    /// Add to Queue: play these after everything that's to come.
+    func queueLast(_ tracks: [Track]) {
+        if !tracks.isEmpty, !queue.queueLast(tracks) { play(tracks) }
     }
 
     /// The Queue button pressed again: the song doesn't come next after all.
@@ -243,8 +259,60 @@ final class Player {
         start(queue.current)
     }
 
+    /// Up Next's ✕ and Clear: these lines of it won't be played.
+    func remove(coming ids: Set<Int>) { queue.remove(coming: ids) }
+
+    /// Lines of Up Next dragged to another place in it.
+    func move(coming offsets: IndexSet, to place: Int) { queue.move(coming: offsets, to: place) }
+
+    /// The queue as it was left when the app was last closed, paused where it was. Nothing is
+    /// opened or looked up until Play is pressed, and the menu bar's Now Playing isn't told of
+    /// it either: it hasn't played here yet.
+    func putBack(_ kept: PlayQueue, at seconds: Double) {
+        guard current == nil, !isFetching else { return }
+        queue = kept
+        guard let track = kept.current else { return }
+        isPutBack = true
+        current = track
+        clock.time = seconds
+        clock.duration = track.durationS ?? 0
+        onTrackChange?(track)
+    }
+
+    /// How far into the song it is, for keeping: a place in the song, when it's its video
+    /// that's playing.
+    var placeToKeep: Double {
+        guard loaded == .video, let video else { return clock.time }
+        return video.placeInSong(at: clock.time, songLength: current?.durationS)
+    }
+
+    /// The library was read again (2026-12-23): the queue's songs as they are now, the deleted
+    /// ones gone from it, and the one playing under the names it has now. Its sound isn't
+    /// touched: the file is open, whatever it's called by now.
+    func refresh(with library: Library) {
+        var now = queue
+        if now.refresh(with: library) { queue = now }  // only then: Up Next is drawn from it
+        guard let before = current, let track = library.now(before), track != before else { return }
+        current = track
+        publishNowPlaying()
+        publishCover(of: track)
+    }
+
+    /// The song playing, as it is now, when it's still this one: asked after a wait, in which
+    /// the library may have been read again and the song given other names. Nil once another
+    /// song is on.
+    func stillOn(_ track: Track) -> Track? {
+        current.flatMap { $0.isSameSong(as: track) ? $0 : nil }
+    }
+
     func toggle() {
-        guard let current, !isFetching else { return }
+        guard let current else { return }
+        if isFetching {
+            // Nothing sounds yet: it plays when it's found, or waits there paused.
+            playsWhenFound.toggle()
+            if !playsWhenFound { stillLooking = nil }
+            return
+        }
         if isPlaying {
             audio.pause()
             isPlaying = false
@@ -252,8 +320,11 @@ final class Player {
             // A device the player sends to itself pauses when it's told. Only the Mac's
             // own output needs muting to stop at once.
             if !isSendingToAirPlay { pauseSilence.paused() }
+            onQueueChange?()
         } else if audio.currentItem == nil || audio.currentItem?.status == .failed {
-            start(current)  // it never got going (YouTube refused it): ask afresh
+            // Put back from last time, or it never got going (YouTube refused it): asked for
+            // afresh, from where it was.
+            start(current, at: clock.time)
             return
         } else {
             lastFrame = Date()
@@ -310,6 +381,7 @@ final class Player {
         audio.replaceCurrentItem(with: nil)
         queue.play([])
         current = nil
+        isPutBack = false
         isPlaying = false
         isFetching = false
         video = nil
@@ -348,7 +420,7 @@ final class Player {
         videoTicket += 1  // a video still being looked for isn't wanted any more
         videoNote = nil
         if waitingForVideo {  // nothing else is on its way: play the song
-            playSong(track, insteadAt: clock.time, inVideoTime: video != nil, playing: playsWhenBack)
+            playSong(track, insteadAt: clock.time, inVideoTime: video != nil, playing: playsWhenFound)
         } else if loaded == .video, audio.currentItem != nil {
             playSong(track, insteadAt: exactTime, inVideoTime: true, playing: isPlaying)
         } else {
@@ -388,7 +460,7 @@ final class Player {
             do {
                 // The size on screen plays on until the new one is ready to take over.
                 let item = try await Self.joined(showing.source, wanted, direct: isSendingToAirPlay)
-                guard ticket == mine else { return }
+                guard ticket == mine, let track = stillOn(track) else { return }
                 video = ShowingVideo(
                     source: showing.source, quality: wanted, keepsTime: showing.keepsTime)
                 videoNote = nil
@@ -445,8 +517,14 @@ final class Player {
         UserDefaults.standard.bool(forKey: Self.alwaysBestVideoKey) ? nil : videoPreference
     }
 
-    private func start(_ track: Track?) {
+    /// `byItself`: it follows on from the song before, with nobody having asked for it.
+    /// `why`: the song before it couldn't be played, and this is said while this one is.
+    private func start(
+        _ track: Track?, at position: Double = 0, byItself: Bool = false, passedOver why: String? = nil
+    ) {
         guard let track else { return }
+        passing.starting(byItself: byItself)
+        passedOver = why
         if videoOn, !playerPageOpen() { videoOn = false }
         retries = 0
         video = nil
@@ -462,12 +540,12 @@ final class Player {
         let playWhileLoading =
             UserDefaults.standard.object(forKey: Self.playWhileVideoLoadsKey) as? Bool ?? true
         if videoOn, !track.isVideo, !playWhileLoading {
-            startVideo(track, at: 0, interrupt: true, playing: true)
+            startVideo(track, at: position, interrupt: true, playing: true)
             return
         }
-        startSound(track, at: 0, playing: true)
+        startSound(track, at: position, playing: true)
         if videoOn, !track.isVideo {
-            startVideo(track, at: 0, interrupt: false, playing: true)
+            startVideo(track, at: position, interrupt: false, playing: true)
         }
     }
 
@@ -484,10 +562,27 @@ final class Player {
         guard let root else { return }
         let url = root.appendingPathComponent(track.path, isDirectory: false)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            problem = "“\(track.title)” isn't where the library says it is. Try File → Reload Library."
+            let why = "“\(track.title)” isn't where the library says it is. Try File → Reload Library."
+            if playing, goesOn(past: track, because: why) { return }
+            if passing.byItself {
+                // The song before has ended: this one is what's showing, and Play tries it again.
+                wait(for: track, at: position, playing: false)
+                isFetching = false
+            }
+            problem = why
             return
         }
         begin(track, AVPlayerItem(url: url), .file, at: position, playing: playing)
+    }
+
+    /// `track` can't be played. One that came by itself is passed over for the next, three in a
+    /// row at most, and why is said while the music goes on (`PassingOver`). False when it stops
+    /// here: it was clicked, or there's nothing after it to go on to.
+    private func goesOn(past track: Track, because why: String) -> Bool {
+        guard passing.goesOn(), let next = queue.advance(), next != track else { return false }
+        PlayerLog.note("passed over: \(why)")
+        start(next, byItself: true, passedOver: why)
+        return true
     }
 
     /// The next song's sound isn't wanted any more (or it's what plays now).
@@ -497,16 +592,19 @@ final class Player {
     }
 
     /// Nothing can play yet: YouTube is being asked where the song or its video is.
-    private func wait(for track: Track, at position: Double) {
+    /// `playing`: whether it plays once it's found.
+    private func wait(for track: Track, at position: Double, playing: Bool) {
         forgetAhead()
         audio.pause()
         audio.replaceCurrentItem(with: nil)
         itemWatch = nil
         let changed = current != track
         current = track
+        isPutBack = false
         isPlaying = false
         isFetching = true
-        problem = nil
+        playsWhenFound = playing
+        problem = passedOver
         clock.time = position
         if changed {
             clock.duration = track.durationS ?? 0
@@ -530,11 +628,11 @@ final class Player {
                 length: (track.durationS ?? 0) > 0 ? nil : ready.length)
             return
         }
-        wait(for: track, at: position)
+        wait(for: track, at: position, playing: playing)
         stillLooking = nil
         Task {
             try? await Task.sleep(for: StillLooking.after)
-            guard ticket == mine, isFetching else { return }  // found, failed or changed
+            guard ticket == mine, isGoing, isFetching else { return }  // found, failed or changed
             stillLooking = StillLooking.note(for: track.title)
         }
         Task {
@@ -551,11 +649,13 @@ final class Player {
                         Spoil.address(url), headers: headers, headersKey: Self.headersKey)
                 begin(
                     track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
-                    playing: playing, length: (track.durationS ?? 0) > 0 ? nil : length)
+                    playing: playsWhenFound, length: (track.durationS ?? 0) > 0 ? nil : length)
             } catch {
                 guard ticket == mine else { return }
                 isFetching = false
-                problem = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
+                let why = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
+                if playsWhenFound, goesOn(past: track, because: why) { return }
+                problem = why
             }
         }
     }
@@ -579,26 +679,26 @@ final class Player {
         let mine = videoTicket
         if interrupt {
             ticket += 1
-            wait(for: track, at: position)
+            wait(for: track, at: position, playing: playing)
             waitingForVideo = true
-            playsWhenBack = playing
         }
         videoNote = "Looking for this song's video…"
         let again = retries > 0
         Task {
             do {
                 guard let found = try await lookUpVideo(of: track, again: again) else {
-                    guard videoTicket == mine, current == track else { return }
+                    guard videoTicket == mine, let track = stillOn(track) else { return }
                     videoNote = "The music service has no official video for this song."
                     if interrupt {
-                        playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
+                        playSong(
+                            track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playsWhenFound)
                     }
                     return
                 }
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, stillOn(track) != nil else { return }
                 let quality = found.quality(for: wantedQuality)
                 let item = try await Self.joined(found, quality, direct: isSendingToAirPlay)
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, let track = stillOn(track) else { return }
                 let keepsTime = found.keepsTime(with: track.durationS)
                 // The song's sound may still be loading (a song from YouTube): then the
                 // video simply starts. Otherwise it takes over where the song is, if
@@ -606,7 +706,7 @@ final class Player {
                 // but by itself only while the song has barely begun (`takesOver`).
                 let soundOn = !isFetching && audio.currentItem != nil
                 let place = interrupt ? position : soundOn ? exactTime : 0
-                let goOn = interrupt ? playing : soundOn ? isPlaying : true
+                let goOn = isFetching ? playsWhenFound : soundOn ? isPlaying : true
                 let showing = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
                 videoNote = nil
                 guard
@@ -621,19 +721,21 @@ final class Player {
                 video = showing
                 begin(track, item, .video, at: start, playing: goOn, length: found.length)
             } catch {
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, let track = stillOn(track) else { return }
                 videos[track.id] = nil  // its addresses may be the trouble: ask afresh
                 if retries < Self.maxRetries {
                     retries += 1
                     startVideo(
-                        track, at: position, interrupt: interrupt, playing: playing,
+                        track, at: position, interrupt: interrupt,
+                        playing: interrupt ? playsWhenFound : playing,
                         inVideoTime: inVideoTime, asked: asked)
                     return
                 }
                 videoNote = "This song's video couldn't be loaded: \(error.localizedDescription)"
                 if interrupt {
                     retries = 0
-                    playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
+                    playSong(
+                        track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playsWhenFound)
                 }
             }
         }
@@ -739,7 +841,7 @@ final class Player {
         _ track: Track, _ item: AVPlayerItem, _ kind: Loaded, at position: Double = 0,
         playing: Bool = true, length: Double? = nil
     ) {
-        problem = nil
+        problem = passedOver
         isFetching = false
         waitingForVideo = false
         heldVideo = nil
@@ -764,12 +866,18 @@ final class Player {
         if playing { audio.play() }
         let changed = current != track
         current = track
+        isPutBack = false
         isPlaying = playing
         clock.time = position
         clock.duration = length ?? track.durationS ?? 0
         if changed { onTrackChange?(track) }
         publishNowPlaying()
         lookAhead()
+        publishCover(of: track)
+    }
+
+    /// The song's cover, for the menu bar's Now Playing, once it's been read.
+    private func publishCover(of track: Track) {
         Task {
             let image = await Covers.shared.load(track, root: root, size: .large)
             if current == track { publishNowPlaying(artwork: image) }
@@ -791,7 +899,7 @@ final class Player {
     }
 
     private func tick(_ seconds: Double) {
-        guard current != nil, !isFetching, seconds.isFinite else { return }
+        guard current != nil, !isFetching, !isPutBack, seconds.isFinite else { return }
         played.moved(to: seconds)
         if loaded == .youtubeSound {
             // YouTube's stream claims to be twice as long as the song (its second half is
@@ -807,6 +915,7 @@ final class Player {
             clock.duration = length
         }
         clock.time = seconds
+        if audio.timeControlStatus == .playing { passing.played(to: seconds) }
         onTick?(seconds)
         checkPicture()
         fetchNext(seconds)
@@ -864,7 +973,7 @@ final class Player {
         tellListened(of: current)
         if let current { onFinished?(current) }
         if let track = queue.advance(finished: true) {
-            start(track)
+            start(track, byItself: true)
         } else {  // the end of the queue
             isPlaying = false
             audio.seek(to: .zero)
@@ -913,13 +1022,15 @@ final class Player {
             playSong(track, insteadAt: position, inVideoTime: true, playing: playing)
             return
         }
-        audio.pause()
-        isPlaying = false
-        isBuffering = false
-        problem =
+        let why =
             loaded == .file
             ? "“\(track.title)” couldn't be played."
             : "“\(track.title)” can't be played from the service right now. Try it again in a minute."
+        if playing, goesOn(past: track, because: why) { return }
+        audio.pause()
+        isPlaying = false
+        isBuffering = false
+        problem = why
         publishNowPlaying()
     }
 
@@ -937,57 +1048,23 @@ final class Player {
         }
     }
 
-    // MARK: the keyboard's media keys and the menu bar's Now Playing
+    // MARK: the menu bar's Now Playing
 
-    private func setUpMediaKeys() {
-        let commands = MPRemoteCommandCenter.shared()
-        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (Player) -> Void) {
-            command.addTarget { [weak self] _ in
-                guard let self else { return .commandFailed }
-                MainActor.assumeIsolated { action(self) }
-                return .success
-            }
-        }
-        on(commands.playCommand) { if !$0.isPlaying { $0.toggle() } }
-        on(commands.pauseCommand) { if $0.isPlaying { $0.toggle() } }
-        on(commands.togglePlayPauseCommand) { $0.toggle() }
-        on(commands.nextTrackCommand) { $0.next() }
-        on(commands.previousTrackCommand) { $0.previous() }
-        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let self, let event = event as? MPChangePlaybackPositionCommandEvent else {
-                return .commandFailed
-            }
-            let position = event.positionTime
-            MainActor.assumeIsolated { self.seek(to: position) }
-            return .success
-        }
-    }
-
-    @ObservationIgnored private var artwork: (path: String, image: MPMediaItemArtwork)?
+    /// The song, for the menu bar's Now Playing, and its cover once that's been read. It's shown
+    /// there unless a film is open (`NowPlayingCentre`). Nil with nothing in the player.
+    @ObservationIgnored var onNowPlaying: ((NowPlaying?, NSImage?) -> Void)?
 
     private func publishNowPlaying(artwork image: NSImage? = nil) {
-        let center = MPNowPlayingInfoCenter.default()
-        guard let current else {
-            center.nowPlayingInfo = nil
-            center.playbackState = .stopped
+        guard let current, !isPutBack else {
+            onNowPlaying?(nil, nil)
             return
         }
-        if let image {
-            artwork = (current.path, MPMediaItemArtwork(boundsSize: image.size) { _ in image })
-        }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: current.title,
-            MPMediaItemPropertyArtist: current.artistName,
-            MPMediaItemPropertyAlbumTitle: current.albumName,
-            MPMediaItemPropertyPlaybackDuration: clock.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.time,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-        ]
-        if let artwork, artwork.path == current.path {
-            info[MPMediaItemPropertyArtwork] = artwork.image
-        }
-        center.nowPlayingInfo = info
-        center.playbackState = isPlaying ? .playing : .paused
+        onNowPlaying?(
+            NowPlaying(
+                id: current.path, title: current.title, artist: current.artistName,
+                album: current.albumName, length: clock.duration, place: clock.time,
+                playing: isPlaying),
+            image)
     }
 }
 

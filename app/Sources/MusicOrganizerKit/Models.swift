@@ -53,6 +53,11 @@ public struct Track: Decodable, Identifiable, Hashable, Sendable {
     public var folder: String {
         path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
     }
+    /// The same song, whatever has been changed about it since (its names, its file's place).
+    public func isSameSong(as other: Track) -> Bool {
+        if let trackId, let otherId = other.trackId { return trackId == otherId }
+        return path == other.path
+    }
     public var hasCover: Bool { cover != nil || embeddedCover || artUrl != nil }
     /// Copied in under its own name, still waiting to be identified.
     public var isUnconfirmed: Bool { match == "unconfirmed" }
@@ -587,6 +592,13 @@ public struct Playlist: Decodable, Identifiable, Hashable, Sendable {
         return (kept, at)
     }
 
+    /// Said under a playlist's name when some of its songs' files aren't in the library any
+    /// more. Nil when they all are.
+    public static func missingNote(_ missing: Int) -> String? {
+        guard missing > 0 else { return nil }
+        return missing == 1 ? "1 song's file is missing." : "\(missing.formatted()) songs' files are missing."
+    }
+
     /// Songs about to be added, sorted into the ones the playlist doesn't have and the
     /// ones it has already (each counted once, in the order given). A song given twice
     /// in one go is there once.
@@ -994,7 +1006,7 @@ public struct Library: Sendable {
     public let tracks: [Track]  // by title
     public let albums: [Album]  // by artist, then year, then title
     public let artists: [Artist]  // by name
-    private let searchText: [String: String]  // track path → folded "title artist album"
+    private let searchText: [String: String]  // track path → folded "title artist album genre year"
     private let byID: [String: Track]
     /// The YouTube videos the library's songs came from: "is this one mine already?"
     public let videoIDs: Set<String>
@@ -1035,7 +1047,9 @@ public struct Library: Sendable {
         var text: [String: String] = [:]
         text.reserveCapacity(tracks.count)
         for track in tracks {
-            text[track.path] = fold("\(track.title) \(track.artistName) \(track.albumName)")
+            text[track.path] = fold(
+                "\(track.title) \(track.artistName) \(track.albumName) \(track.genre ?? "") "
+                    + (track.year.map(String.init) ?? ""))
         }
         searchText = text
         var ids: [String: Track] = [:]
@@ -1049,6 +1063,25 @@ public struct Library: Sendable {
     /// The songs with these ids, in that order; ids no longer in the library are left out.
     public func tracks(withIDs ids: [String]) -> [Track] {
         ids.compactMap { byID[$0] }
+    }
+
+    /// The songs with these ids, each with its place among them: an id whose song has gone
+    /// leaves a gap, so a line of a playlist is still known by its place in the playlist.
+    public func lines(withIDs ids: [String]) -> [(place: Int, track: Track)] {
+        ids.enumerated().compactMap { place, id in byID[id].map { (place, $0) } }
+    }
+
+    /// A song as the library has it now: found by its id, which an edit, a move or a swap of
+    /// its file never changes. Nil once it's gone, and for a song that was never the library's.
+    public func now(_ track: Track) -> Track? {
+        track.trackId.flatMap { byID[$0] }
+    }
+
+    /// An album as the library has it now. Its id is its folder, so one given another name or
+    /// artist is another album: it's followed there by its songs. Nil once none of them is left.
+    public func now(_ album: Album) -> Album? {
+        albums.first { $0.id == album.id }
+            ?? album.tracks.lazy.compactMap { self.now($0) }.first.flatMap { self.album(of: $0) }
     }
 
     /// Newest first: what came into the library most recently.
@@ -1091,6 +1124,11 @@ public struct Library: Sendable {
     /// The songs matching every word of `query`, whatever the case or accents.
     public func search(_ query: String) -> [Track] {
         filter(tracks, query)
+    }
+
+    /// Said beside the songs a search found when songs kept under Downloads match it too.
+    public static func moreInDownloads(_ more: Int) -> String? {
+        more > 0 ? "\(more.formatted()) more in Downloads" : nil
     }
 
     public func albums(matching query: String) -> [Album] {

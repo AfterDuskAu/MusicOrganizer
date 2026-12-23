@@ -83,7 +83,8 @@ struct ColumnsMenu: View {
 }
 
 /// One line of a song table. Its id is its place in the list before any search or sort,
-/// because a playlist may hold the same song twice.
+/// because a playlist may hold the same song twice. In a playlist it's the place in the
+/// playlist itself, where a song whose file has gone leaves a gap.
 struct TrackRow: Identifiable, Equatable, Sendable {
     let id: Int
     let track: Track
@@ -127,6 +128,10 @@ struct SongList: View {
     @Environment(AppModel.self) private var model
     @State private var rows: [TrackRow] = []
     @State private var total = 0
+    /// How many of a playlist's songs aren't in the library any more: their files have gone.
+    @State private var missing = 0
+    /// What a search in Songs would find under Downloads as well, while they're kept apart.
+    @State private var inDownloads = 0
     @State private var ready = false
     @State private var selection = Set<Int>()
     @State private var sortOrder: [KeyPathComparator<TrackRow>] = []
@@ -203,8 +208,11 @@ struct SongList: View {
         // that changes makes no row different and nothing is drawn again.
         let listened = showsListened ? model.listening.listened ?? [:] : [:]
         let (members, most) = (key.members, key.most)
+        let elsewhere = source == .all && !search.isEmpty && model.keepDownloadsSeparate ? downloaded : []
         let worked = await Task.detached(priority: .userInitiated) {
-            () -> (rows: [TrackRow], total: Int) in
+            () -> (rows: [TrackRow], total: Int, missing: Int, inDownloads: Int) in
+            // A playlist's lines keep their places in it; every other list has no gaps.
+            var lines: [(place: Int, track: Track)] = []
             let tracks: [Track] =
                 switch source {
                 case .all: library.tracks
@@ -214,24 +222,37 @@ struct SongList: View {
                 case .unconfirmed: library.unconfirmed
                 case .downloads: downloaded
                 case .videos: videos
-                case .favourites, .playlist: everything.tracks(withIDs: members)
+                case .favourites: everything.tracks(withIDs: members)
+                case .playlist: []
                 }
-            let wanted = Set(everything.filter(tracks, search).map(\.path))
+            if case .playlist = source {
+                lines = everything.lines(withIDs: members)
+            } else {
+                lines = tracks.enumerated().map { ($0.offset, $0.element) }
+            }
+            let wanted = Set(everything.filter(lines.map(\.track), search).map(\.path))
             var rows: [TrackRow] = []
-            rows.reserveCapacity(tracks.count)
-            for (place, track) in tracks.enumerated() where wanted.contains(track.path) {
+            rows.reserveCapacity(lines.count)
+            for (place, track) in lines where wanted.contains(track.path) {
                 let count = track.trackId.flatMap { plays[$0]?.count } ?? 0
                 let time = track.trackId.flatMap { listened[$0] } ?? 0
                 rows.append(TrackRow(id: place, track: track, plays: count, listened: time))
             }
             // No column chosen: the list's own order (a playlist's, or newest first).
-            return (sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), tracks.count)
+            var missing = 0
+            if case .playlist = source { missing = members.count - lines.count }
+            return (
+                sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), lines.count, missing,
+                everything.filter(elsewhere, search).count
+            )
         }.value
         guard !Task.isCancelled else { return }
         // Only what's different is set: a list shown again with the same songs in it
         // would otherwise have its table go through every row again.
         if rows != worked.rows { rows = worked.rows }
         if total != worked.total { total = worked.total }
+        if missing != worked.missing { missing = worked.missing }
+        if inDownloads != worked.inDownloads { inDownloads = worked.inDownloads }
         if !ready { ready = true }
     }
 
@@ -247,21 +268,53 @@ struct SongList: View {
                     Text(title).font(.title2.weight(.semibold)).heading().lineLimit(1)
                     Text(counted(total))
                         .foregroundStyle(.secondary)
+                    if let more = Library.moreInDownloads(inDownloads) {
+                        Button(more) { model.goTo = .downloads }
+                            .buttonStyle(.link)
+                            .help("Songs kept under Downloads that match this search")
+                    }
                 }
                 if let note {
                     Text(note).font(.callout).foregroundStyle(.secondary)
                 }
+                missingLine
             }
             Spacer()
             Button("Play", systemImage: "play.fill") { model.player.play(rows.map(\.track)) }
                 .mainButton()
                 .help("Play these songs in order")
+                .disabled(rows.isEmpty)
             Button("Shuffle", systemImage: "shuffle") { model.player.playShuffled(rows.map(\.track)) }
                 .help("Play these songs in a random order")
+                .disabled(rows.isEmpty)
         }
-        .disabled(rows.isEmpty)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+    }
+
+    /// Said under a playlist's name when some of its songs' files have gone, with a button to
+    /// take them off the playlist. With none of its songs here there's no button: a drive that
+    /// isn't there yet looks just the same.
+    @ViewBuilder
+    private var missingLine: some View {
+        if let playlist, let words = Playlist.missingNote(missing) {
+            HStack(spacing: 6) {
+                Text(words)
+                if total > 0 {
+                    Button("Remove") {
+                        let here = Set(model.everything.lines(withIDs: playlist.trackIds).map(\.place))
+                        model.setTracks(
+                            playlist.trackIds.enumerated().filter { here.contains($0.offset) }.map(\.element),
+                            of: playlist)
+                        selection = []
+                    }
+                    .controlSize(.small)
+                    .help("Take what's missing off this playlist. The rest stays as it is.")
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
     }
 
     /// The list as a table of AppKit's own (`SongTable`): the rows on screen are all
@@ -279,11 +332,11 @@ struct SongList: View {
             reorder: ordered.map { playlist in { places, to in move(places, to: to, in: playlist) } })
     }
 
-    /// The playlist this list is, while it shows every line of it in the playlist's own
-    /// order: not sorted by a column and not searched. Only then is a line's place on
-    /// screen its place in the playlist, for Move Up, Move Down and a drag.
+    /// The playlist this list is, while it shows every line of it (that has a file) in the
+    /// playlist's own order: not sorted by a column and not searched. Only then does a place
+    /// on screen mean one in the playlist, for Move Up, Move Down and a drag.
     private var ordered: Playlist? {
-        guard let playlist, playlist.trackIds.count == total, sortOrder.isEmpty,
+        guard let playlist, playlist.trackIds.count == total + missing, sortOrder.isEmpty,
             model.searchText.isEmpty, rows.count == total
         else { return nil }
         return playlist
@@ -309,7 +362,7 @@ struct SongList: View {
                 model.player.play(rows.map(\.track), startAt: index)
             }
             .environment(model)
-            if let playlist, playlist.trackIds.count == total {
+            if let playlist, playlist.trackIds.count == total + missing {
                 Divider()
                 // Row ids are places in the playlist, so these act on exactly those lines.
                 Button("Remove from This Playlist") {
@@ -317,24 +370,17 @@ struct SongList: View {
                     model.setTracks(kept.map(\.element), of: playlist)
                     selection = []
                 }
-                if picked.count == 1, sortOrder.isEmpty, model.searchText.isEmpty {
-                    Button("Move Up") { move(first.id, by: -1, in: playlist) }
-                        .disabled(first.id == 0)
-                    Button("Move Down") { move(first.id, by: 1, in: playlist) }
-                        .disabled(first.id >= playlist.trackIds.count - 1)
+                if picked.count == 1, ordered != nil {
+                    // Above the line before it, and above the line after the next one.
+                    Button("Move Up") { move([index], to: index - 1, in: playlist) }
+                        .disabled(index == 0)
+                    Button("Move Down") { move([index], to: index + 2, in: playlist) }
+                        .disabled(index >= rows.count - 1)
                 }
             }
         }
     }
 
-    private func move(_ place: Int, by step: Int, in playlist: Playlist) {
-        var ids = playlist.trackIds
-        let target = place + step
-        guard ids.indices.contains(place), ids.indices.contains(target) else { return }
-        ids.swapAt(place, target)
-        model.setTracks(ids, of: playlist)
-        selection = [target]
-    }
 }
 
 /// What can be done with the songs picked in a list: the right-click menu every list of
@@ -346,13 +392,11 @@ struct SongActions: View {
 
     var body: some View {
         Button("Play", action: play)
+        Button("Play Next") { model.player.queueNext(songs) }
+        Button("Add to Queue") { model.player.queueLast(songs) }
+        Divider()
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
-            if !only.isVideo {
-                // The button is here; what it does is still to be decided (owner,
-                // 2026-10-01: the checks come first).
-                Button("Swap Audio…") { model.explainSwap(of: only) }
-            }
             // The Artists page on this artist: the owner's side, and their page on YouTube Music.
             if let artist = only.artist ?? only.albumArtist {
                 ArtistInfoItems(artists: [artist])
@@ -519,12 +563,34 @@ struct AlbumGrid: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // The menu every list of songs has, for all of the album's.
+                .contextMenu {
+                    SongActions(songs: album.tracks) { model.player.play(album.tracks) }
+                        .environment(model)
+                }
             }
         }
     }
 }
 
+/// An album's page, of the album as the library has it now (2026-12-23): it's looked up again
+/// whenever the library is read, so an edited song has its new name here and plays from where
+/// it is. Until then the page kept the album it was opened with.
 struct AlbumPage: View {
+    let album: Album
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let now = model.library.now(album) ?? model.everything.now(album) {
+            AlbumSongs(album: now)
+        } else {
+            ContentUnavailableView(
+                "This album isn't in your library any more", systemImage: "square.stack")
+        }
+    }
+}
+
+private struct AlbumSongs: View {
     let album: Album
     @Environment(AppModel.self) private var model
     @State private var selection = Set<Track.ID>()
@@ -555,9 +621,12 @@ struct AlbumPage: View {
             }
         }
         .contextMenu(forSelectionType: Track.ID.self) { ids in
+            // The menu every list of songs has.
             if let index = index(of: ids) {
-                Button("Play") { model.player.play(album.tracks, startAt: index) }
-                Button("Edit Details…") { model.editing = album.tracks[index] }
+                SongActions(songs: album.tracks.filter { ids.contains($0.id) }) {
+                    model.player.play(album.tracks, startAt: index)
+                }
+                .environment(model)
             }
         } primaryAction: { ids in
             if let index = index(of: ids) { model.player.play(album.tracks, startAt: index) }
@@ -567,7 +636,7 @@ struct AlbumPage: View {
     }
 
     private func index(of ids: Set<Track.ID>) -> Int? {
-        ids.first.flatMap { id in album.tracks.firstIndex { $0.id == id } }
+        album.tracks.firstIndex { ids.contains($0.id) }
     }
 
     private var header: some View {

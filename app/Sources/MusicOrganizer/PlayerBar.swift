@@ -87,7 +87,7 @@ struct PlayerBar: View {
             Button { player.previous() } label: { Image(systemName: "backward.fill") }
                 .help("Previous")
             Button { player.toggle() } label: {
-                if player.isFetching || player.isBuffering {
+                if player.isFetching && player.isGoing || player.isBuffering {
                     ProgressView().controlSize(.small).frame(width: 26)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -95,7 +95,7 @@ struct PlayerBar: View {
                         .frame(width: 26)
                 }
             }
-            .help(player.isPlaying ? "Pause (Space)" : "Play (Space)")
+            .help(player.isGoing ? "Pause (Space)" : "Play (Space)")
             Button { player.next() } label: { Image(systemName: "forward.fill") }
                 .help("Next")
             Button {
@@ -188,13 +188,24 @@ struct Scrubber: View {
     }
 }
 
+/// What's to come. A click plays a line now; the ✕ takes it out, the handle beside it moves
+/// it, and Clear takes out all of them (2026-12-23).
 private struct UpNext: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let upNext = Array(model.player.queue.upNext.prefix(100))
+        let upNext = model.player.queue.coming(100)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Up Next").font(.headline).padding(12)
+            HStack {
+                Text("Up Next").font(.headline)
+                Spacer()
+                if !upNext.isEmpty {
+                    Button("Clear") { model.takeOutOfUpNext(model.player.queue.coming(.max)) }
+                        .controlSize(.small)
+                        .help("Take everything out of Up Next. The song playing carries on.")
+                }
+            }
+            .padding(12)
             Divider()
             if upNext.isEmpty {
                 Text("Nothing after this song.")
@@ -202,29 +213,61 @@ private struct UpNext: View {
                     .padding(20)
                     .frame(maxWidth: .infinity)
             } else {
-                List(Array(upNext.enumerated()), id: \.offset) { offset, track in
-                    Button {
-                        model.player.jump(toUpNext: offset)
-                    } label: {
-                        HStack(spacing: 8) {
-                            CoverView(track: track, size: .small, corner: 4)
-                                .frame(width: 30, height: 30)
-                            VStack(alignment: .leading) {
-                                Text(track.title).lineLimit(1)
-                                Text(track.artistName)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
+                List {
+                    ForEach(Array(upNext.enumerated()), id: \.element.id) { offset, line in
+                        UpNextRow(
+                            track: line.track, play: { model.player.jump(toUpNext: offset) },
+                            remove: { model.takeOutOfUpNext([line]) })
                     }
-                    .buttonStyle(.plain)
+                    .onMove { from, to in model.player.move(coming: from, to: to) }
                 }
                 .listStyle(.plain)
             }
         }
         .frame(width: 320, height: 420)
+    }
+}
+
+/// One line of Up Next. The handle and the ✕ show while the pointer is on it.
+private struct UpNextRow: View {
+    let track: Track
+    let play: () -> Void
+    let remove: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: play) {
+                HStack(spacing: 8) {
+                    CoverView(track: track, size: .small, corner: 4)
+                        .frame(width: 30, height: 30)
+                    VStack(alignment: .leading) {
+                        Text(track.title).lineLimit(1)
+                        Text(track.artistName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // Not a button, so a drag that starts on it is the list's own.
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .frame(width: 18, height: 30)
+                .opacity(hovering ? 1 : 0)
+                .help("Drag to move this song")
+            Button(action: remove) {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            // Never by the click that only brought the app forward: it isn't asked about.
+            .takesFirstClick(false)
+            .opacity(hovering ? 1 : 0)
+            .help("Take it out of Up Next")
+        }
+        .onHover { hovering = $0 }
     }
 }

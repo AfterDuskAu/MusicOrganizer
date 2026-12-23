@@ -140,7 +140,7 @@ struct FullScreenPicture: View {
             Button { player.previous() } label: { Image(systemName: "backward.fill") }
                 .help("Previous")
             Button { player.toggle() } label: {
-                if player.isFetching || player.isBuffering {
+                if player.isFetching && player.isGoing || player.isBuffering {
                     ProgressView().controlSize(.small).frame(width: 26)
                 } else {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -148,7 +148,7 @@ struct FullScreenPicture: View {
                         .frame(width: 26)
                 }
             }
-            .help(player.isPlaying ? "Pause (Space)" : "Play (Space)")
+            .help(player.isGoing ? "Pause (Space)" : "Play (Space)")
             Button { player.next() } label: { Image(systemName: "forward.fill") }
                 .help("Next")
             Scrubber(player: player)
