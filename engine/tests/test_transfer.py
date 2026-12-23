@@ -269,16 +269,18 @@ def test_one_export_or_import_at_a_time_with_how_far_it_has_got() -> None:
 
     runner = transfer.Runner()
     assert runner.status() == {"working": None, "last": None}
-    go, ended = threading.Event(), []
+    told, go, ended = threading.Event(), threading.Event(), []
 
     def work(tick: transfer.Tick) -> dict[str, Any]:
         tick(1, 4, "a song.m4a")
-        go.wait(5)
+        told.set()
+        go.wait(60)
         return {"folder": "somewhere"}
 
     runner.start("export", work, finished=ended.append)
     with pytest.raises(UserError, match="under way already"):
         runner.start("import", work)
+    assert told.wait(60)  # its thread may not have begun yet, on a busy computer
     assert runner.status()["working"] == {
         "kind": "export",
         "done": 1,
