@@ -133,6 +133,13 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 # this often, and never sooner than the least wait after it stopped.
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
+
+
+def _wall_now() -> datetime:
+    """The computer's clock (a test puts it back)."""
+    return datetime.now(UTC)
+
+
 # A queue worker that stops on a problem (a full disk, a locked database: 2026-12-23) is
 # started again after a minute, five times in a row at most, and says so in `queue.state`.
 WORKER_RESTART_S = 60.0
@@ -926,11 +933,20 @@ class Server:
         with self._queue_lock:
             self._resume_wait += 1
             mine = self._resume_wait
+        # The time to wait is measured too (2026-12-23: a clock put back meanwhile held the
+        # queue that much longer), capped at the longest the queue ever stops for, and
+        # whichever comes first starts it. The clock still counts: a computer that was
+        # asleep (which the measure doesn't count) starts the queue when it wakes.
+        try:
+            longest = queue.longest_wait().total_seconds()
+        except Exception:  # the settings can't be read: a day, at most
+            longest = (queue.DAY + queue.CLOCK_SLACK).total_seconds()
+        until = time.monotonic() + min(max(0.0, (when - _wall_now()).total_seconds()), longest)
 
         def wait() -> None:
             self.stopping.wait(RESUME_LEAST_S)  # never straight round again
             while not self.stopping.is_set() and self._resume_wait == mine:
-                left = (when - datetime.now(UTC)).total_seconds()
+                left = min((when - _wall_now()).total_seconds(), until - time.monotonic())
                 if left <= 0:
                     self.start_queue()
                     return

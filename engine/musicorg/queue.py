@@ -119,6 +119,15 @@ ROOM_TO_DOWNLOAD = 1000**3  # bytes free on the library's drive before a downloa
 NO_ROOM_WAIT = timedelta(minutes=10)  # looked at again this often
 LONGEST_HOLD = max(SAME_FAILURE_HOLD, NO_ROOM_WAIT)
 
+
+def longest_wait(config: Config | None = None) -> timedelta:
+    """The longest the queue ever stops for before it can go on by itself: the day's limit,
+    a pause by YouTube or its rest, a retry, a hold (2026-12-23: `serve` caps its wait to
+    start the queue again by it, so a clock put back can't lengthen that)."""
+    hours = (config if config is not None else Config.load()).throttle()["youtube_pause_hours"]
+    return max(DAY, timedelta(hours=hours), REST, LONGEST_RETRY, LONGEST_HOLD) + CLOCK_SLACK
+
+
 # queue_meta keys
 PAUSED = "paused"  # "1" while the owner has paused the queue
 # Why the 256 swap's jobs are waiting (2026-12-07): the YouTube Music Premium sign-in
@@ -490,7 +499,8 @@ class _Runner:
                         resume_at=retry,
                     )
                 self.report(f"Waiting until {_clock(retry)} to retry a job.")
-                self._sleep_until(retry)  # stopped, paused or woken: the loop says which
+                # stopped, paused or woken: the loop says which
+                self._sleep_until(retry, longest=RETRY_WAIT_LIMIT)
                 continue
             kind = self.kinds.get(job["kind"])
             if kind is None:
@@ -809,12 +819,13 @@ class _Runner:
         wait = (self.next_download_at - self.clock.now()).total_seconds()
         if wait > 0:
             self.report(f"Waiting {wait:.0f} s before the next download.")
-        return self._sleep_until(self.next_download_at)
+        return self._sleep_until(self.next_download_at, longest=self._longest_pace())
 
     def wait_for_download_turn(self) -> None:
         """Inside a job (a second download in the same job): wait, and check the cap."""
         if self.next_download_at is not None:
-            self._sleep_until(self.next_download_at, interruptible=False)
+            self._sleep_until(self.next_download_at, interruptible=False,
+                              longest=self._longest_pace())  # fmt: skip
         cap = self._cap_reached()
         if cap is not None:
             raise _DailyCapReached(cap)
@@ -845,17 +856,36 @@ class _Runner:
             return None
         return times[len(times) - self.throttle["daily_cap"]] + DAY
 
-    def _sleep_until(self, when: datetime, *, interruptible: bool = True) -> bool:
+    def _sleep_until(
+        self, when: datetime, *, interruptible: bool = True, longest: timedelta | None = None
+    ) -> bool:
         """Sleep in steps of at most a second. With `interruptible`, returns False as soon
-        as Ctrl-C or `queue pause` asks the run to stop, or new work comes (`wake`)."""
+        as Ctrl-C or `queue pause` asks the run to stop, or new work comes (`wake`).
+
+        The time slept is counted as well as the clock looked at, and the wait ends at
+        whichever comes first: a clock put back meanwhile doesn't lengthen it (2026-12-23:
+        put right three hours while waiting for the next download, it waited three hours).
+        `longest` caps it too, for a date that was set before the clock was put back."""
+        budget = (when - self.clock.now()).total_seconds()
+        if longest is not None:
+            budget = min(budget, longest.total_seconds())
+        slept = 0.0
         while True:
-            left = (when - self.clock.now()).total_seconds()
+            left = min((when - self.clock.now()).total_seconds(), budget - slept)
             if left <= 0:
                 return True
             woken = self.wake is not None and self.wake.is_set()
             if interruptible and (woken or self.should_stop() or self.store.meta(PAUSED) == "1"):
                 return False
-            self.clock.sleep(min(1.0, left))
+            step = min(1.0, left)
+            self.clock.sleep(step)
+            slept += step
+
+    def _longest_pace(self) -> timedelta:
+        """The longest the queue ever waits between two downloads."""
+        t = self.throttle
+        gap = timedelta(seconds=max(t["pause_max_s"], t["quiet_start_max_s"]))
+        return max(gap, AFTER_REFUSAL, OFFLINE_WAIT) + CLOCK_SLACK
 
     # -- YouTube pauses --
 

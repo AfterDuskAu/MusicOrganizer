@@ -939,6 +939,27 @@ def test_a_retry_dated_by_a_clock_that_was_ahead_is_tried_now(
     assert yt.downloads[0][1] < START + timedelta(minutes=5)
 
 
+def test_a_clock_put_back_during_the_pace_doesnt_lengthen_it(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """2026-12-23 (a second reading): the wait between downloads was a date, looked at
+    against the clock: put back three hours while the engine waited, it waited three hours
+    and more. Now the time slept is counted too."""
+    enqueue(lib, 2)
+    real = clock.sleep
+    put_back = [False]
+
+    def sleep(seconds: float) -> None:
+        if yt.downloads and not put_back[0]:
+            put_back[0] = True
+            clock.t -= timedelta(hours=3)  # the computer's clock put right, mid-wait
+        real(seconds)
+
+    clock.sleep = sleep  # type: ignore[method-assign]
+    assert run(lib, clock).counts == {"done": 2}
+    assert clock.slept < 5 * 60  # the pace between two downloads, not three hours of it
+
+
 # ---- downloads held by the queue itself (2026-12-23, the audit) ---------------------------
 
 BROKEN = "ERROR: [youtube] {}: Unable to extract player response; please report this issue"

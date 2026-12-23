@@ -1246,6 +1246,23 @@ def test_a_queue_stopped_until_a_time_starts_again_then(
     assert not any(thread.is_alive() for thread in waits)
 
 
+def test_a_clock_put_back_doesnt_hold_the_queue_longer(
+    server: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (a second reading): the time to start the queue again was a date, looked
+    at against the clock: put back three hours meanwhile, the queue waited three hours more.
+    Now the time waited is measured too, and whichever comes first starts it."""
+    monkeypatch.setattr(rpc, "RESUME_LEAST_S", 0.0)
+    monkeypatch.setattr(rpc, "RESUME_CHECK_S", 0.01)
+    started = threading.Event()
+    monkeypatch.setattr(server, "start_queue", started.set)
+    behind = [timedelta(0)]
+    monkeypatch.setattr(rpc, "_wall_now", lambda: datetime.now(UTC) - behind[0])
+    server._resume_queue_at(datetime.now(UTC) + timedelta(seconds=0.2))
+    behind[0] = timedelta(hours=3)  # the computer's clock put right, mid-wait
+    assert started.wait(10)
+
+
 def test_a_stopping_engine_does_not_start_the_queue_again(
     server: rpc.Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
