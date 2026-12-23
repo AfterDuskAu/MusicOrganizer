@@ -254,6 +254,11 @@ def test_a_video_from_a_page_is_kept_in_the_videos_folder(
     # Asked again within its two days, it's kept already: nothing is fetched.
     again = fetching.keep_page(page, small["item"], quality, "A Small Clip", to_videos=True)
     assert again["kept_path"] == str(kept) and not again["keeping"]
+    # Asked for in another folder, it's downloaded for that one (2026-12-23).
+    elsewhere = fetching.keep_page(page, small["item"], quality, "A Small Clip")
+    assert elsewhere["keeping"]
+    assert waited(fetching, started["id"])["kept_path"] == str(movies() / "A Small Clip.mp4")
+    assert kept.is_file()
 
 
 def test_a_video_from_a_page_can_go_in_the_18_folder(

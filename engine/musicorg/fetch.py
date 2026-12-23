@@ -337,7 +337,8 @@ class Fetcher:
         ending is added), in `folder` inside it. Returns at once, with its status; it
         carries on by itself for as long as the engine runs. Asked again for the same
         address while it's under way, it's the same fetch. One kept within the last two
-        days, whose file is still there, is said to be kept and isn't fetched again."""
+        days in the same folder, whose file is still there, is said to be kept and isn't
+        fetched again."""
         url = check_address(url)
         if self.movies is None:
             raise FetchError("There's nowhere set to download films to on this computer.")
@@ -650,12 +651,15 @@ class Fetcher:
         fileops.write_fetched_note(self._files(job)[".json"], json.dumps(note), cache=self.cache)
 
     def _kept_before(self, job: _Fetch) -> str | None:
-        """Where this address's film was kept within its two days, if it's still there."""
+        """Where this address's film was kept within its two days, if it's still there, and
+        there is the folder it's asked for in now: asked for in another, it's downloaded
+        for that one (2026-12-23: it was said to be kept, and nothing was done)."""
         note = self._note(job)
         kept = note.get("kept") if note else None
-        if isinstance(kept, str) and Path(kept).is_file():
-            return kept
-        return None
+        root = self.videos if job.to_videos else self.movies
+        if not isinstance(kept, str) or root is None or not Path(kept).is_file():
+            return None
+        return kept if _same_folder(Path(kept).parent, root.joinpath(*job.folder)) else None
 
     def _run(self, job: _Fetch) -> None:
         host = urlsplit(job.url).hostname or "the plugin"
@@ -1042,6 +1046,11 @@ class Fetcher:
         if work.is_dir():
             fileops.forget_cached_folder(work, cache=self.cache)
         fileops.forget_cached(self._files(job)[".json"], cache=self.cache)
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    real = [os.path.normcase(os.path.realpath(folder)) for folder in (one, other)]
+    return real[0] == real[1]
 
 
 def _content_range(header: str | None) -> tuple[int, int | None] | None:
