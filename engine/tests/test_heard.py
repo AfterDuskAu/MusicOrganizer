@@ -29,7 +29,12 @@ from test_videolyrics import (
 )
 
 from musicorg import browse, fingerprint, heard, lyrics, queue, rpc, tags, videolyrics, youtube
-from musicorg.errors import DailyLimitError, YouTubeError, YouTubePausedError
+from musicorg.errors import (
+    DailyLimitError,
+    LibraryIndexError,
+    YouTubeError,
+    YouTubePausedError,
+)
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.videolyrics import ITEM_S, words_of
@@ -559,6 +564,15 @@ def test_rpc_a_timing_worked_out_before_is_there_from_the_first_line(
     assert result(opened, "library.lyrics", path=RIP) == given
     asked = len(fake.asked)
     assert result(opened, "lyrics.time", path=RIP) == timed and len(fake.asked) == asked
+
+    # An index that can't be read costs it the timing, never its words.
+    def damaged(*_: Any) -> Any:
+        raise LibraryIndexError("the index is damaged")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(heard, "kept", damaged)
+        plain = result(opened, "library.lyrics", path=RIP)
+        assert plain == {"synced": None, "plain": owned.lyrics}
 
     # Swapped for its 256 kbps copy, which may begin a moment sooner: its times aren't used.
     in_the_index(opened, path, details_json=json.dumps({"format": "141"}))

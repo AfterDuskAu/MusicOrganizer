@@ -105,6 +105,7 @@ from musicorg.config import (
     youtube_sign_in,
 )
 from musicorg.errors import (
+    LibraryIndexError,
     LibraryLockedError,
     MusicOrgError,
     NotFoundError,
@@ -1195,8 +1196,12 @@ class Server:
         lib, path = self._library(), need(params, "path", str)
         found: dict[str, Any] = browse.lyrics(lib, path)
         if found["synced"] is None:
-            with self._index() as index:
-                timed = heard.kept(lib, index, path, found["plain"])
+            timed = None
+            try:
+                with self._index() as index:
+                    timed = heard.kept(lib, index, path, found["plain"])
+            except (LibraryIndexError, sqlite3.Error) as exc:  # its own words are shown still
+                log.warning("lyrics: no kept timing could be looked for: %s", exc)
             if timed is not None:
                 found |= {"synced": timed.synced, "how": timed.how, "source": timed.source,
                           "note": timed.note}  # fmt: skip
