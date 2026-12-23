@@ -1,0 +1,67 @@
+{
+ "kind": "soundcloud-playlist",
+ "key": "https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep",
+ "recorded": "2026-12-23",
+ "trimmed": [
+  "everything but the fields read"
+ ],
+ "response": {
+  "_type": "playlist",
+  "id": "2284613",
+  "title": "The Royal Concept EP",
+  "album": "The Royal Concept EP",
+  "album_artist": "The Royal Concept",
+  "album_type": "ep",
+  "uploader": "The Royal Concept",
+  "entries": [
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "75206121",
+    "url": "https://soundcloud.com/the-concept-band/world-on-fire-1",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   },
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "47127625",
+    "url": "https://soundcloud.com/the-concept-band/gimme-twice-mastered",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   },
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "47127627",
+    "url": "https://soundcloud.com/the-concept-band/goldrushed-mastered",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   },
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "30510138",
+    "url": "https://soundcloud.com/the-concept-band/the-concept-d-d-dance",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   },
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "47127629",
+    "url": "https://soundcloud.com/the-concept-band/in-the-end-mastered",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   },
+   {
+    "_type": "url_transparent",
+    "ie_key": "Soundcloud",
+    "id": "47127631",
+    "url": "https://api-v2.soundcloud.com/tracks/47127631",
+    "album": "The Royal Concept EP",
+    "album_type": "ep"
+   }
+  ]
+ }
+}

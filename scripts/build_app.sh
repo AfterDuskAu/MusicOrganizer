@@ -63,6 +63,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+    <key>NSAppleEventsUsageDescription</key><string>Bear Media reads the names of the songs in your Music app playlists, so a playlist can be brought across. Nothing in the Music app is changed.</string>
     <key>MusicOrgEngine</key><string>$ENGINE</string>
 </dict>
 </plist>

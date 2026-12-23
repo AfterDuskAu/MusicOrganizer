@@ -5,15 +5,28 @@ YouTube Music's answers are recordings or stand-ins, so nothing here reaches the
 
 from __future__ import annotations
 
+import json
+import shutil
+from pathlib import Path
 from typing import Any
 
 import pytest
 from index_support import candidate
 from test_discover import own
-from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
+from test_pipeline import album_lookups, music_files, run_queue  # noqa: F401  (a fixture)
+from test_rpc import (  # noqa: F401  (fixtures)
+    Capture,
+    code,
+    opened,
+    out,
+    result,
+    root,
+    server,
+    wait_job,
+)
 
-from musicorg import imports, pipeline, queue, rpc, youtube
-from musicorg.errors import UserError, YouTubeError
+from musicorg import config, imports, listening, pipeline, queue, rpc, scan, tags, youtube
+from musicorg.errors import SignInError, UserError, YouTubeError
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.youtube import Candidate
@@ -228,3 +241,286 @@ def test_import_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F81
     assert code(opened, "import.playlist", source="spotify", link=JAZZ) == rpc.INVALID_PARAMS
     assert code(opened, "import.playlist", source="youtube", link="nonsense here") == rpc.USER_ERROR
     assert code(opened, "import.find") == rpc.INVALID_PARAMS
+
+
+# ---- the owner's own YouTube playlists, with their sign-in (2026-12-23) ------------------
+#
+# yt-dlp reads the browser's own sign-in; here its answers are made up, in the shape it
+# gives a flat listing (checked against yt-dlp 2026.09.27's YoutubeTab reader).
+
+MINE = "PLmine_0000000000000001"
+
+
+def recorded(folder: Path, kind: str, key: str, response: Any) -> None:
+    path = youtube.recording_path(folder, kind, key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"kind": kind, "key": key, "response": response}
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.fixture
+def signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    folder = tmp_path / "recordings"
+    monkeypatch.setenv("MUSICORG_REPLAY_DIR", str(folder))
+    monkeypatch.setattr(config, "youtube_sign_in", lambda: {"browser": "brave"})
+    recorded(folder, "account-playlists", "feed", {"entries": [
+        {"id": "LL", "title": "Liked videos"}, {"id": "WL", "title": "Watch later"},
+        {"id": MINE, "title": " Road  trip "}, {"id": "LM", "title": "Liked music"},
+        {"id": MINE, "title": "the same again"}, {"id": "not an id!", "title": "x"},
+    ]})  # fmt: skip
+    videos = [
+        {"id": "songAAAAAAA", "title": "Tune", "channel": "Band - Topic", "duration": 201.6},
+        {"id": "uploadBBBBB", "title": "Other Band - Hit (Official Video)",
+         "channel": "OtherBandVEVO", "duration": 240},
+        {"id": "goneCCCCCCC", "title": "[Private video]", "channel": None},
+        {"id": "short", "title": "not a video id"},
+    ]  # fmt: skip
+    recorded(folder, "account-playlist", "LM", {"title": "Liked music", "entries": videos})
+    recorded(folder, "account-playlist", MINE, {"title": "Road trip", "entries": videos[:1]})
+    return folder
+
+
+def test_the_owners_youtube_playlists_liked_music_first(signed_in: Path) -> None:
+    assert imports.youtube_playlists() == [
+        {"id": "LM", "name": "Liked Music", "owner": None, "total": None, "readable": True},
+        {"id": MINE, "name": "Road trip", "owner": None, "total": None, "readable": True},
+    ]
+
+
+def test_liked_music_is_read_with_the_sign_in(signed_in: Path) -> None:
+    for link in ("https://music.youtube.com/playlist?list=LM", "LM", "VLLM"):
+        found = imports.from_youtube(link)
+        assert (found["source"], found["name"], found["more"]) == ("youtube", "Liked Music", False)
+    tune, hit = found["tracks"]  # a private or deleted video, and what isn't one, left out
+    assert (tune["title"], tune["artists"], tune["duration_s"]) == ("Tune", ["Band"], 202)
+    assert tune["candidate"]["video_id"] == "songAAAAAAA"
+    assert hit["artists"] == ["Other Band"] and hit["title"].startswith("Hit")
+    road = imports.from_youtube_account(MINE)
+    assert (road["name"], len(road["tracks"])) == ("Road trip", 1)
+
+
+def test_a_private_playlist_is_read_with_the_sign_in(
+    signed_in: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def private(playlist_id: str) -> Any:
+        raise YouTubeError("Set it to Unlisted or Public")
+
+    monkeypatch.setattr(youtube, "playlist", private)
+    found = imports.from_youtube(f"https://www.youtube.com/playlist?list={MINE}")
+    assert found["name"] == "Road trip"
+
+
+def test_without_the_sign_in_the_owners_own_lists_say_how(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "youtube_sign_in", lambda: None)
+    with pytest.raises(UserError, match="Settings → Downloads"):
+        imports.from_youtube("https://music.youtube.com/playlist?list=LM")
+    with pytest.raises(SignInError, match="isn't set up"):
+        imports.youtube_playlists()
+    with pytest.raises(SignInError):
+        imports.from_youtube_account(MINE)
+
+
+def test_a_browser_that_isnt_one_is_never_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SignInError):
+        youtube.account_playlists("../../somewhere")
+
+
+def test_the_owners_youtube_playlists_over_rpc(
+    signed_in: Path,
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+) -> None:
+    listed = result(opened, "import.playlists", source="youtube")["playlists"]
+    assert [p["id"] for p in listed] == ["LM", MINE]
+    read = result(opened, "import.playlist", source="youtube", playlist_id=MINE)
+    assert read["name"] == "Road trip"
+
+
+# ---- a SoundCloud playlist (2026-12-23) --------------------------------------------------
+
+EP = "https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep"
+
+
+def test_a_soundcloud_playlist_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F811
+    read = result(opened, "import.playlist", source="soundcloud", link=EP, token="sc")
+    assert (read["source"], read["name"], len(read["tracks"])) == (
+        "soundcloud", "The Royal Concept EP", 6,
+    )  # fmt: skip
+    assert [n["done"] for n in out.notes("import.progress")] == [1, 2, 3, 4, 5, 6]
+    assert code(opened, "import.playlist", source="soundcloud", link="nope") == rpc.USER_ERROR
+
+
+def soundcloud_track(title: str, number: str, *, locked: bool = False) -> dict[str, Any]:
+    track = named(title, "The Royal Concept", seconds=205)
+    if not locked:
+        track["candidate"] = Candidate(
+            f"sc:{number}", f"The Royal Concept - {title}", ("The Royal Concept",),
+            duration_s=205,
+        ).to_dict()  # fmt: skip
+    return track
+
+
+def test_a_soundcloud_track_is_taken_unless_the_song_is_found_for_certain(
+    lib: Library, searches: dict[str, list[Candidate]]
+) -> None:
+    searches["the royal concept gimme twice"] = [
+        candidate("gimmeAAAAAA", "Gimme Twice", ("The Royal Concept",), 205)
+    ]
+    searches["the royal concept knocked up"] = [
+        candidate("knockBBBBBB", "Knocked Up (Live)", ("The Royal Concept",), 205)
+    ]
+    found = find(
+        lib,
+        soundcloud_track("Gimme Twice", "1"),  # the song on YouTube Music: that's taken
+        soundcloud_track("Knocked Up", "2"),  # only unsure there: SoundCloud's own
+        soundcloud_track("D-D-Dance", "3"),  # nothing there: SoundCloud's own
+        soundcloud_track("In The End", "4", locked=True),  # locked, and nothing there
+    )
+    assert [f["state"] for f in found] == ["found", "found", "found", "not_found"]
+    assert [f.get("candidate", {}).get("video_id") for f in found] == [
+        "gimmeAAAAAA", "sc:2", "sc:3", None,
+    ]  # fmt: skip
+
+
+def test_a_soundcloud_track_the_owner_has_by_its_own_name(lib: Library) -> None:
+    own(lib, ("Gimme Twice", "The Royal Concept", None))
+    (found,) = find(lib, soundcloud_track("Gimme Twice", "1"))
+    assert found == {"state": "owned", "track_id": "t_0"}
+
+
+# ---- songs already on their way join the playlist when they arrive (2026-12-23) ---------
+
+
+def test_songs_on_their_way_join_the_playlist_when_they_arrive(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = candidate("newBBBBBBBB", "New", ("Band",))
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: new)
+    (listed,) = listening.create_playlist(lib, "Imported")
+    with open_index(lib.paths, write=True) as index:
+        plan = pipeline.plan_download(lib, index, ["newBBBBBBBB"])  # asked for by Discover
+        pipeline.apply(lib, index, plan.plan_id)
+    assert listening.wait_for(lib, listed["id"], ["newBBBBBBBB", "newBBBBBBBB"]) == 1
+    assert listening.wait_for(lib, listed["id"], ["newBBBBBBBB"]) == 1  # counted once
+    # The download arrives (as its job does, once the song is tagged and in the library).
+    op = plan.operations[0]
+    pipeline._join_playlist(lib, op, "t_new")
+    (after,) = listening.get(lib)["playlists"]
+    assert after["track_ids"] == ["t_new"]
+    assert "playlist_waits" in lib.load_state().data and not listening._waits(lib.load_state().data)
+    pipeline._join_playlist(lib, op, "t_new")  # nothing waits now: nothing changes
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_new"]
+    with pytest.raises(UserError):
+        listening.wait_for(lib, listed["id"], ["not a video"])
+
+
+def test_a_wait_older_than_two_months_is_let_go(lib: Library) -> None:
+    (listed,) = listening.create_playlist(lib, "Imported")
+    listening.wait_for(lib, listed["id"], ["newBBBBBBBB"])
+    with listening.state.edit(lib.paths.state_file) as st:
+        st.data["playlist_waits"][0]["at"] = "2026-01-01T00:00:00Z"
+        st.data["playlist_waits"].append({"playlist_id": 5, "video_id": None})  # damaged
+    assert listening.arrived(lib, "newBBBBBBBB", "t_new") == 0
+    assert listening.get(lib)["playlists"][0]["track_ids"] == []
+
+
+def test_songs_on_their_way_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F811
+    lib = opened._library()
+    own(lib, ("Here", "Band", "hereAAAAAAA"))
+    (listed,) = listening.create_playlist(lib, "Imported")
+    answer = result(
+        opened, "playlist.add_arriving", playlist_id=listed["id"],
+        video_ids=["hereAAAAAAA", "comingBBBBB"],
+    )  # fmt: skip
+    assert (answer["added"], answer["waiting"]) == (1, 1)
+    assert answer["playlists"][0]["track_ids"] == ["t_0"]  # arrived already: in at once
+    gone = {"playlist_id": "nope", "video_ids": ["comingBBBBB"]}
+    assert code(opened, "playlist.add_arriving", **gone) == rpc.NOT_FOUND
+    bad = {"playlist_id": listed["id"], "video_ids": [5]}
+    assert code(opened, "playlist.add_arriving", **bad) == rpc.INVALID_PARAMS
+
+
+# ---- a folder of songs copied in (2026-12-23) --------------------------------------------
+
+
+def folders(tmp_path: Path, samples: dict[str, Path]) -> tuple[Path, Path]:
+    """The Music app's folder of songs, and a folder of old rips already read."""
+    mine = tmp_path / "Music app" / "Band" / "Tunes"
+    mine.mkdir(parents=True)
+    shutil.copyfile(samples["mp3"], mine / "Band - Melody.mp3")
+    shutil.copyfile(samples["m4a"], mine / "Nobody - Rare Song.m4a")
+    old = tmp_path / "Old rips"
+    old.mkdir()
+    shutil.copyfile(samples["mp3"], old / "Someone - Waiting.mp3")
+    return tmp_path / "Music app", old
+
+
+def test_a_folder_of_songs_is_copied_in_and_no_other(
+    lib: Library,
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+    album_lookups: list[tuple[str, str]],  # noqa: F811
+) -> None:
+    mine, old = folders(tmp_path, samples)
+    before = sorted(p.read_bytes() for p in mine.rglob("*.*"))
+    searches["band melody"] = [candidate("melodyAAAAA", "Melody", ("Band",), 3, album="Tunes")]
+    told: list[tuple[int, int, str]] = []
+    with open_index(lib.paths, write=True) as index:
+        scan.add_source(lib, index, old)  # read before: its rip waits in Review
+        scan.scan(lib, index)
+        (waiting,) = index.items_in_states(["new"])
+        waiting["state"] = "review"
+        index.put_items([waiting])
+        found = imports.copy_in_folder(lib, index, mine, progress=lambda *said: told.append(said))
+        assert (found["songs"], found["looked_for"]) == (2, 2)
+        summary = found["summary"]
+        assert (summary["with_details"], summary["unconfirmed"], summary["operations"]) == (
+            1, 1, 2,
+        )  # fmt: skip
+        assert any(m.startswith("Reading") for *_, m in told)
+        assert any(m.startswith("Finding each song") for *_, m in told)
+        pipeline.apply(lib, index, found["plan_id"])
+    run_queue(lib)
+    assert music_files(lib) == ["Band/Tunes (2020)/03 Melody.mp3", "Nobody/Unsorted/Rare Song.m4a"]
+    rare = tags.read_tags(lib.paths.music / "Nobody" / "Unsorted" / "Rare Song.m4a")
+    assert rare.match == "unconfirmed"  # it waits in Review, playable now
+    assert sorted(p.read_bytes() for p in mine.rglob("*.*")) == before  # only ever read
+    assert not list((lib.root / "Reports").glob("auto-sample*"))  # no listening sample
+
+    # Again: nothing new to look for, and nothing is copied twice.
+    with open_index(lib.paths, write=True) as index:
+        again = imports.copy_in_folder(lib, index, mine)
+    assert again["looked_for"] == 0 and again["summary"]["operations"] == 0
+
+
+def test_a_folder_inside_one_already_read_says_which(
+    lib: Library, tmp_path: Path, samples: dict[str, Path]
+) -> None:
+    mine, old = folders(tmp_path, samples)
+    with open_index(lib.paths, write=True) as index:
+        scan.add_source(lib, index, mine)
+        with pytest.raises(UserError, match="which holds this folder"):
+            imports.copy_in_folder(lib, index, mine / "Band")
+        with pytest.raises(UserError, match="This folder holds"):
+            imports.copy_in_folder(lib, index, tmp_path)
+        with pytest.raises(UserError, match="doesn't exist"):
+            imports.copy_in_folder(lib, index, tmp_path / "nowhere")
+        with pytest.raises(UserError, match="inside the library"):
+            imports.copy_in_folder(lib, index, lib.paths.music)
+
+
+def test_a_folder_copied_in_over_rpc(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    assert "job_id" in result(opened, "import.folder", path=str(mine))
+    wait_job(opened)
+    (finished,) = out.notes("job.finished")
+    assert finished["ok"] is True and finished["summary"]["songs"] == 2
+    assert finished["summary"]["plan_id"].startswith("p_")
+    assert code(opened, "import.folder") == rpc.INVALID_PARAMS

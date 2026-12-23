@@ -1,0 +1,25 @@
+{
+ "kind": "soundcloud-track",
+ "key": "47127629",
+ "recorded": "2026-12-23",
+ "trimmed": [
+  "everything but the fields read; the sound's addresses replaced"
+ ],
+ "response": {
+  "id": "47127629",
+  "title": "In The End",
+  "uploader": "The Royal Concept",
+  "duration": 324.286,
+  "timestamp": 1337635207,
+  "view_count": 58949,
+  "thumbnails": [
+   {
+    "id": "t500x500",
+    "url": "https://i1.sndcdn.com/artworks-nmfGl00Oy5bQ-0-t500x500.jpg",
+    "width": 500,
+    "height": 500
+   }
+  ],
+  "formats": []
+ }
+}

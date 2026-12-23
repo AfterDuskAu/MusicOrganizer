@@ -214,6 +214,7 @@ FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given th
 FILES_OPEN = 1024
 _DRAINED = "musicorg.drained"  # (not a request: put in a lane by `_drain`)
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
+MAX_ARRIVING = 10_000  # songs on their way put in a playlist at once (an import's)
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
 
 # Error codes (docs/ENGINE_API.md → Errors).
@@ -503,6 +504,7 @@ class Server:
             "playlist.restore": self.playlist_restore,
             "playlist.set_tracks": self.playlist_set_tracks,
             "playlist.export": self.playlist_export,
+            "playlist.add_arriving": self.playlist_add_arriving,
             "sources.add": self.sources_add,
             "sources.list": self.sources_list,
             "sources.scan": self.sources_scan,
@@ -535,6 +537,7 @@ class Server:
             "account.connect": self.account_connect,
             "account.sign_out": self.account_sign_out,
             "import.find": self.import_find,
+            "import.folder": self.import_folder,
             "artist.search": self.artist_search,
             "artist.info": self.artist_info,
             "artist.songs": self.artist_songs,
@@ -1125,6 +1128,39 @@ class Server:
         if not all(isinstance(i, str) for i in ids):
             raise RpcError(INVALID_PARAMS, "track_ids should be a list of track ids.")
         return {"playlists": listening.set_playlist_tracks(self._library(), playlist_id, ids)}
+
+    def playlist_add_arriving(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Songs on their way (already in the download queue) put in a playlist: one
+        that's arrived meanwhile goes in now, the rest when each arrives (2026-12-23)."""
+        playlist_id = need(params, "playlist_id", str)
+        video_ids = need(params, "video_ids", list)
+        if not all(isinstance(v, str) for v in video_ids) or len(video_ids) > MAX_ARRIVING:
+            raise RpcError(
+                INVALID_PARAMS, f"video_ids should be a list of at most {MAX_ARRIVING} ids."
+            )
+        lib = self._library()
+        if not any(found["id"] == playlist_id for found in listening.get(lib)["playlists"]):
+            raise NotFoundError("That playlist doesn't exist any more.")
+        here: dict[str, str] = {}
+        with self._index() as index:
+            for video_id in video_ids:
+                rows = [
+                    row
+                    for row in index.library_tracks_with_source_id(video_id)
+                    if isinstance(row.get("musicorg_id"), str)
+                    and not naming.is_video_path(row["rel_path"])
+                ]
+                if rows:
+                    here[video_id] = rows[0]["musicorg_id"]
+        for track_id in here.values():
+            listening.add_to_playlist(lib, playlist_id, track_id)
+        coming = [v for v in video_ids if v not in here]
+        waiting = listening.wait_for(lib, playlist_id, coming) if coming else 0
+        return {
+            "added": len(here),
+            "waiting": waiting,
+            "playlists": listening.get(lib)["playlists"],
+        }
 
     def playlist_export(self, params: dict[str, Any]) -> dict[str, Any]:
         playlist_id, path = need(params, "playlist_id", str), need(params, "path", str)
@@ -2564,6 +2600,10 @@ class Server:
         source = need(params, "source", str)
         self._library()
         if source == "youtube":
+            # A link, or one of the owner's own lists from `import.playlists` (signed in).
+            playlist_id = want(params, "playlist_id", str)
+            if playlist_id is not None:
+                return imports.from_youtube_account(playlist_id)
             return imports.from_youtube(need(params, "link", str))
         if source == "spotify":
             return imports.from_spotify(need(params, "playlist_id", str))
@@ -2573,13 +2613,34 @@ class Server:
             return imports.from_lastfm(need(params, "list", str))
         if source == "file":
             return imports.from_file(need(params, "path", str), want(params, "playlist", str))
+        if source == "apple_music":
+            return imports.from_apple_music(need(params, "link", str))
+        if source == "music_app":
+            return imports.from_music_app(need(params, "playlist_id", str))
+        if source == "soundcloud":
+            token = want(params, "token", str)
+
+            def progress(done: int, total: int) -> None:
+                if token is not None:
+                    self.writer.notify(
+                        "import.progress", {"token": token, "done": done, "of": total}
+                    )
+
+            return imports.from_soundcloud(need(params, "link", str), progress=progress)
         raise RpcError(INVALID_PARAMS, f"source should be one of: {', '.join(imports.SOURCES)}.")
 
     def import_playlists(self, params: dict[str, Any]) -> dict[str, Any]:
-        """The playlists a signed-in service has, to choose one from."""
-        if need(params, "source", str) != "spotify":
-            raise RpcError(INVALID_PARAMS, "source should be spotify.")
-        return {"playlists": imports.spotify_playlists()}
+        """The playlists a signed-in service, or the Music app, has, to choose one from."""
+        source = need(params, "source", str)
+        if source == "spotify":
+            return {"playlists": imports.spotify_playlists()}
+        if source == "music_app":
+            return {"playlists": imports.music_app_playlists()}
+        if source == "youtube":
+            return {"playlists": imports.youtube_playlists()}
+        raise RpcError(
+            INVALID_PARAMS, f"source should be one of: {', '.join(imports.LISTED_SOURCES)}."
+        )
 
     # -- methods: sign-ins (for reading playlists) --
 
@@ -2715,6 +2776,21 @@ class Server:
             allow = self._kids["allow_explicit"]
             found = [kids.clean_found(one, allow_explicit=allow) for one in found]
         return {"found": found}
+
+    def import_folder(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A folder of the owner's songs (the Music app's own, an iTunes folder) read, each
+        song looked for, and an adopt plan made of them, as a job (2026-12-23). The folder
+        is only read; nothing is copied until the plan is applied (`plan.apply`)."""
+        folder = Path(need(params, "path", str))
+        lib = self._library()
+
+        def work(progress: Callable[..., None]) -> dict[str, Any]:
+            with open_index(lib.paths, write=True) as index:
+                found = imports.copy_in_folder(lib, index, folder, progress=progress)
+            self._review_changed()
+            return found
+
+        return self._start_job("import.folder", work)
 
     # -- methods: the Artist page --
 

@@ -236,3 +236,67 @@ def test_soundcloud_never_waits_on_deno(
     with pytest.raises(ToolMissingError):
         youtube.download_audio("dQw4w9WgXcQ", dest)
     assert youtube.limiter().failures == before
+
+
+# ---- a SoundCloud playlist, for an import (2026-12-23) -----------------------------------
+#
+# Recorded on 2026-12-23: a band's EP of six tracks, three of which SoundCloud only plays
+# locked (DRM) and so gives no way to hear them (format addresses taken out).
+
+EP = "https://soundcloud.com/the-concept-band/sets/the-royal-concept-ep"
+
+
+@pytest.mark.parametrize(
+    ("link", "address"),
+    [
+        (EP, EP),
+        (f"{EP}?si=abc123&utm_source=clipboard", EP),
+        ("soundcloud.com/the-concept-band/sets/the-royal-concept-ep/", EP),
+        (
+            "https://m.soundcloud.com/someone/sets/a-list/s-AbC12",
+            "https://soundcloud.com/someone/sets/a-list/s-AbC12",
+        ),
+        ("https://on.soundcloud.com/AbCd1234", "https://on.soundcloud.com/AbCd1234"),
+    ],
+)
+def test_a_soundcloud_playlists_link(link: str, address: str) -> None:
+    assert youtube.soundcloud_playlist_address(link) == address
+
+
+@pytest.mark.parametrize(
+    ("link", "says"),
+    [
+        ("", "Paste a playlist's link"),
+        ("https://music.youtube.com/playlist?list=PLabc", "isn't a SoundCloud link"),
+        ("https://soundcloud.com/the-concept-band", "not a playlist"),
+        ("https://soundcloud.com/the-concept-band/gimme-twice", "not a playlist"),
+    ],
+)
+def test_a_link_that_isnt_a_soundcloud_playlist(link: str, says: str) -> None:
+    with pytest.raises(YouTubeError, match=says):
+        youtube.soundcloud_playlist_address(link)
+
+
+def test_a_soundcloud_playlist_is_read_track_by_track() -> None:
+    told: list[tuple[int, int]] = []
+    name, tracks, more = youtube.soundcloud_playlist(EP, progress=lambda *at: told.append(at))
+    assert (name, more, len(tracks)) == ("The Royal Concept EP", False, 6)
+    assert told == [(n, 6) for n in range(1, 7)]
+    # An upload named "Band - Song" by the band is the song "Song", as an upload is named.
+    gimme = tracks[1]
+    assert (gimme["title"], gimme["artists"]) == ("Gimme Twice", ["The Royal Concept"])
+    assert gimme["album"] == "The Royal Concept EP"  # an EP's tracks carry its name
+    assert gimme["candidate"]["video_id"] == "sc:47127625"
+    assert gimme["candidate"]["title"] == "The Royal Concept - Gimme Twice"  # SoundCloud's own
+    # A locked track is named, to be looked for, but never offered from SoundCloud.
+    locked = [t["title"] for t in tracks if "candidate" not in t]
+    assert locked == ["World On Fire (Re-Mastered)", "Goldrushed (Re-Mastered)", "In The End"]
+
+
+def test_a_soundcloud_playlist_soundcloud_wont_show(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kw: Any) -> Any:
+        raise YouTubeError("no")
+
+    monkeypatch.setattr(youtube, "_flat", refuse)
+    with pytest.raises(YouTubeError, match="has to be public"):
+        youtube.soundcloud_playlist(EP)

@@ -1,0 +1,25 @@
+{
+ "kind": "soundcloud-track",
+ "key": "75206121",
+ "recorded": "2026-12-23",
+ "trimmed": [
+  "everything but the fields read; the sound's addresses replaced"
+ ],
+ "response": {
+  "id": "75206121",
+  "title": "World On Fire (Re-Mastered)",
+  "uploader": "The Royal Concept",
+  "duration": 199.889,
+  "timestamp": 1358365833,
+  "view_count": 731878,
+  "thumbnails": [
+   {
+    "id": "t500x500",
+    "url": "https://i1.sndcdn.com/artworks-acRKqXJcJGVN-0-t500x500.jpg",
+    "width": 500,
+    "height": 500
+   }
+  ],
+  "formats": []
+ }
+}

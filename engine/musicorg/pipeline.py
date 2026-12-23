@@ -66,7 +66,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -355,6 +355,7 @@ def plan_adopt(
     matched: bool = False,
     unconfirmed: bool = False,
     config: Config | None = None,
+    source_ids: Collection[str] | None = None,
 ) -> fileops.Plan:
     """A dry-run plan copying `only_copy` rips (and with `include_not_found`, every
     `not_found` one) into `Music/`. The summary counts adopts whose names are unsure
@@ -373,7 +374,11 @@ def plan_adopt(
     Its state doesn't change: it stays in the review queue. When it's decided later, the
     usual adopt finds that copy and upgrades it where it is (new tags, new name) instead
     of copying the rip a second time. An upgrade the owner gave no fixes for leaves the
-    copy's names as they are (`_upgrade_place`)."""
+    copy's names as they are (`_upgrade_place`).
+
+    With `source_ids`, only the rips of those sources are planned (2026-12-23: a folder
+    copied in from the Import page brings its own songs and no other source's)."""
+    from_sources = set(source_ids) if source_ids is not None else None
     states = ("only_copy", "not_found") if include_not_found else ("only_copy",)
     if unconfirmed:
         states = tuple(dict.fromkeys(states + UNCONFIRMED_STATES))
@@ -388,6 +393,8 @@ def plan_adopt(
     ops: list[fileops.PlanOp] = []
     low_confidence = unsupported = size = waiting_count = 0
     for item in index.items_in_states(states):
+        if from_sources is not None and item["source_id"] not in from_sources:
+            continue
         if item["id"] in busy:
             skipped["already_queued"] = skipped.get("already_queued", 0) + 1
             continue
@@ -474,6 +481,8 @@ def plan_adopt(
     if matched:
         wanted: dict[str, list[tuple[dict[str, Any], dict[str, Any], Path, fileops.FileCheck]]] = {}
         for item in index.items_in_states(ONLY["all-eligible"]):
+            if from_sources is not None and item["source_id"] not in from_sources:
+                continue
             if item["id"] in busy:
                 skipped["already_queued"] = skipped.get("already_queued", 0) + 1
                 continue
@@ -2507,11 +2516,18 @@ def download_job(ctx: JobContext) -> Outcome:
 
 
 def _join_playlist(lib: Library, op: fileops.PlanOp, track_id: object) -> None:
-    """A song downloaded for a playlist (an import) goes into it now that it's here."""
+    """A song downloaded for a playlist (an import) goes into it now that it's here, and
+    into every playlist that asked for it while it was already on its way (2026-12-23:
+    `listening.wait_for`)."""
+    if not isinstance(track_id, str) or not track_id:
+        return
     playlist_id = op.params.get("playlist_id")
-    if isinstance(playlist_id, str) and isinstance(track_id, str) and track_id:
+    if isinstance(playlist_id, str):
         if not listening.add_to_playlist(lib, playlist_id, track_id):
             log.info("The playlist %s is gone; the song wasn't added to it.", playlist_id)
+    video_id = op.params.get("video_id")
+    if isinstance(video_id, str):
+        listening.arrived(lib, video_id, track_id)
 
 
 def _download_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:

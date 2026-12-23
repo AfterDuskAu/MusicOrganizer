@@ -108,9 +108,23 @@ public enum ImportRequest: Equatable, Sendable {
     case deezer(link: String)
     /// One of the owner's lists on Last.fm (`LastfmList`).
     case lastfm(list: String)
-    /// A playlist saved as a file (an export from Amazon Music, say). `playlist`
-    /// chooses one of the playlists in a file that holds several.
+    /// A playlist saved as a file (an export from Amazon Music, the Music app's own
+    /// export, Spotify's copy of your data). `playlist` chooses one of the playlists in a
+    /// file that holds several.
     case file(path: String, playlist: String?)
+    /// One of the owner's own playlists on the music service (Liked Music is "LM"), read
+    /// with their sign-in (2026-12-23).
+    case youtubeAccount(playlistId: String)
+    /// A public Apple Music playlist or album, by its link (2026-12-23).
+    case appleMusic(link: String)
+    /// One of the Music app's playlists on this Mac, by its id (2026-12-23).
+    case musicApp(playlistId: String)
+    /// A SoundCloud playlist, album or EP, by its link (2026-12-23). Each track is a
+    /// look-up of its own, so how far it has got is said as it reads (`token`).
+    case soundcloud(link: String)
+
+    /// What the engine says how far a SoundCloud playlist's reading has got by.
+    public static let readingToken = "import-reading"  // a progress tag, not a secret: secrets-ok
 
     public var params: [String: String] {
         switch self {
@@ -122,7 +136,89 @@ public enum ImportRequest: Equatable, Sendable {
             var asked = ["source": "file", "path": path]
             if let playlist { asked["playlist"] = playlist }
             return asked
+        case .youtubeAccount(let id): return ["source": "youtube", "playlist_id": id]
+        case .appleMusic(let link): return ["source": "apple_music", "link": link]
+        case .musicApp(let id): return ["source": "music_app", "playlist_id": id]
+        case .soundcloud(let link):
+            return ["source": "soundcloud", "link": link, "token": Self.readingToken]
         }
+    }
+}
+
+/// Where `import.playlists` lists the owner's playlists to choose from (2026-12-23).
+public enum PlaylistLister: String, Sendable, CaseIterable {
+    case spotify
+    case musicApp = "music_app"
+    /// The music service, with the owner's sign-in. The word is the engine's; never shown.
+    case youtube
+}
+
+/// A folder of the owner's song files (the Music app's own, an old iTunes folder, a
+/// friend's) read, each song looked for, and a plan made of copying them in: the engine's
+/// `import.folder` job, as its `job.finished` says it (2026-12-23). Nothing is copied
+/// until the plan is applied.
+public struct FolderCopy: Equatable, Sendable {
+    public var songs: Int
+    public var unreadable: Int
+    public var planId: String
+    /// Songs found for certain: they come in with their official details, keeping the
+    /// owner's own file's sound.
+    public var found: Int
+    /// The rest, which come in under their own names and wait in Review.
+    public var ownNames: Int
+    /// Songs the library has already, which are only linked to it.
+    public var already: Int
+    /// Files of a kind the library doesn't take (a WAV, an AIFF, a WebM).
+    public var cantCome: Int
+    public var megabytes: Double
+
+    public init(
+        songs: Int = 0, unreadable: Int = 0, planId: String = "", found: Int = 0,
+        ownNames: Int = 0, already: Int = 0, cantCome: Int = 0, megabytes: Double = 0
+    ) {
+        (self.songs, self.unreadable, self.planId) = (songs, unreadable, planId)
+        (self.found, self.ownNames, self.already) = (found, ownNames, already)
+        (self.cantCome, self.megabytes) = (cantCome, megabytes)
+    }
+
+    /// From the job's summary; nil if it isn't one.
+    public init?(summary: [String: Any]) {
+        guard let planId = summary["plan_id"] as? String,
+            let plan = summary["summary"] as? [String: Any]
+        else { return nil }
+        func count(_ value: Any?) -> Int { value as? Int ?? 0 }
+        let skipped = plan["skipped"] as? [String: Any] ?? [:]
+        self.init(
+            songs: count(summary["songs"]), unreadable: count(summary["unreadable"]),
+            planId: planId, found: count(plan["with_details"]),
+            ownNames: count(plan["adopts"]) + count(plan["unconfirmed"]),
+            already: count(plan["duplicates"]) + count(skipped["already_in_library"]),
+            cantCome: count(plan["unsupported_format"]) + count(skipped["format_needs_a_download"]),
+            megabytes: (plan["disk_mb"] as? Double) ?? Double(count(plan["disk_mb"])))
+    }
+
+    /// How many files the plan copies in.
+    public var copies: Int { found + ownNames }
+
+    /// "120 songs read: 96 found, which come in with their details and keep your files' own
+    /// sound; 20 under their own names, waiting in Review; 4 you have already."
+    public var words: String {
+        var parts: [String] = []
+        if found > 0 {
+            parts.append("\(found) found, which come in with their official details and keep "
+                + "your files' own sound")
+        }
+        if ownNames > 0 {
+            parts.append("\(ownNames) under their own names, to play now and check in Review")
+        }
+        if already > 0 { parts.append("\(already) you have already") }
+        if cantCome > 0 {
+            parts.append(
+                "\(cantCome) of a kind the library doesn't take (such as WAV or AIFF), left out")
+        }
+        if unreadable > 0 { parts.append("\(unreadable) that couldn't be read") }
+        let read = "\(songs.formatted()) \(songs == 1 ? "song" : "songs") in the folder"
+        return parts.isEmpty ? read + "." : read + ": " + parts.joined(separator: "; ") + "."
     }
 }
 
@@ -378,6 +474,19 @@ public enum Imports {
         }
     }
 
+    /// The songs already on their way (in the download queue before this import), each
+    /// once: they join the playlist when they arrive (`playlist.add_arriving`, 2026-12-23;
+    /// until then they never did).
+    public static func onTheirWay(_ rows: [ImportRow]) -> [String] {
+        var seen = Set<String>()
+        return rows.compactMap { row -> String? in
+            guard row.found?.kind == .queued, let id = row.found?.candidate?.videoId else {
+                return nil
+            }
+            return seen.insert(id).inserted ? id : nil
+        }
+    }
+
     /// The owner's own copies of the playlist's songs, each once, in the playlist's
     /// order: they go into the new playlist straight away.
     public static func ownedIds(_ rows: [ImportRow]) -> [String] {
@@ -403,16 +512,45 @@ public enum Imports {
         return parts.isEmpty ? songs : songs + ": " + parts.joined(separator: ", ")
     }
 
+    /// What the owner is told when an import has nothing new to download: the songs they
+    /// had are in the playlist, and those already on their way join it as they arrive.
+    public static func nothingToDownloadNote(playlist: String, owned: Int, onTheirWay: Int)
+        -> String
+    {
+        guard owned > 0 || onTheirWay > 0 else { return "There was nothing to download." }
+        var parts: [String] = []
+        if owned > 0 {
+            parts.append(
+                "Your playlist \"\(playlist)\" has the \(owned) \(owned == 1 ? "song" : "songs") "
+                    + "you already had.")
+        }
+        if onTheirWay > 0 {
+            let they = onTheirWay == 1
+                ? "1 song that was already on the way joins"
+                : "\(onTheirWay) songs that were already on the way join"
+            parts.append(
+                (owned > 0 ? "" : "Your playlist \"\(playlist)\" is made. ")
+                    + "\(they) it as \(onTheirWay == 1 ? "it arrives" : "they arrive").")
+        }
+        return parts.joined(separator: " ") + " Nothing needed downloading."
+    }
+
     /// What the owner is told once an import's downloads are queued. `allowance` is how
     /// many more downloads the daily limit has room for (before these).
+    /// `onTheirWay`: songs that were already on their way, which join it as well.
     public static func startedNote(
-        _ count: Int, playlist: String, owned: Int, minutes: Int, allowance: Int, limit: Int
+        _ count: Int, playlist: String, owned: Int, minutes: Int, allowance: Int, limit: Int,
+        onTheirWay: Int = 0
     ) -> String {
         var note = "\(count) \(count == 1 ? "song is" : "songs are") on the way, and "
             + "\(count == 1 ? "joins" : "join") your playlist \"\(playlist)\" as "
             + "\(count == 1 ? "it arrives" : "they arrive")"
         note += owned > 0
             ? " (\(owned) you already had \(owned == 1 ? "is" : "are") in it now). " : ". "
+        if onTheirWay > 0 {
+            note += "\(onTheirWay) that \(onTheirWay == 1 ? "was" : "were") already on the way "
+                + "\(onTheirWay == 1 ? "joins" : "join") it too. "
+        }
         let now = min(count, max(allowance, 0))
         if now == count {
             note += "It takes \(roughTime(minutes: minutes)), paced so the service doesn't refuse "

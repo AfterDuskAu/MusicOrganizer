@@ -66,7 +66,7 @@ import re
 import secrets
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from musicorg import state
@@ -588,6 +588,78 @@ def add_to_playlist(lib: Library, playlist_id: str, track_id: str) -> bool:
                     st.data[KEY] = data
                 return True
     return False
+
+
+# Songs already on their way when a playlist asked for them (2026-12-23: a song an
+# imported playlist named that was already in the download queue never joined it). Kept
+# in state.json beside "listening" until the song arrives: the newest, for two months.
+WAITS_KEY = "playlist_waits"
+WAITS_KEPT = 5000
+WAIT_DAYS = 60
+
+
+def wait_for(lib: Library, playlist_id: str, video_ids: list[str]) -> int:
+    """These songs, on their way into the library, join this playlist when each arrives
+    (`arrived`). How many are waiting for it now. A song already waiting for it is
+    counted once."""
+    for video_id in video_ids:
+        if not isinstance(video_id, str) or not (youtube_id(video_id) or soundcloud_id(video_id)):
+            raise UserError(f"{video_id!r} isn't a YouTube video id or a SoundCloud track's.")
+    with state.edit(lib.paths.state_file) as st:
+        _find(_read(st.data), playlist_id)  # says so if it's gone
+        waits = _waits(st.data)
+        there = {(w["playlist_id"], w["video_id"]) for w in waits}
+        now = _now()
+        for video_id in dict.fromkeys(video_ids):
+            if (playlist_id, video_id) not in there:
+                waits.append({"playlist_id": playlist_id, "video_id": video_id, "at": now})
+        st.data[WAITS_KEY] = waits[-WAITS_KEPT:]
+        return sum(1 for w in st.data[WAITS_KEY] if w["playlist_id"] == playlist_id)
+
+
+def arrived(lib: Library, video_id: str, track_id: str) -> int:
+    """A song has arrived in the library: it joins every playlist that was waiting for
+    it, at the end, unless it's in it already. How many it joined. Nothing is written
+    when nothing waits for it."""
+    if not any(w["video_id"] == video_id for w in _waits(lib.load_state().data)):
+        return 0
+    _check_id(track_id)
+    joined = 0
+    with state.edit(lib.paths.state_file) as st:
+        waits = _waits(st.data)
+        wanted = {w["playlist_id"] for w in waits if w["video_id"] == video_id}
+        if not wanted:
+            return 0
+        data = _read(st.data)
+        for found in data["playlists"]:
+            if found["id"] in wanted:
+                joined += 1
+                if track_id not in found["track_ids"]:
+                    found["track_ids"].append(track_id)
+                    found["changed_at"] = _now()
+        st.data[KEY] = data
+        st.data[WAITS_KEY] = [w for w in waits if w["video_id"] != video_id]
+    return joined
+
+
+def _waits(data: dict[str, Any]) -> list[dict[str, str]]:
+    """The songs waiting to join a playlist, well formed and less than two months old."""
+    raw = data.get(WAITS_KEY)
+    oldest = datetime.now(UTC) - timedelta(days=WAIT_DAYS)
+    kept = []
+    for w in raw if isinstance(raw, list) else []:
+        if not isinstance(w, dict):
+            continue
+        when = _time(w.get("at"))
+        if (
+            isinstance(w.get("playlist_id"), str)
+            and isinstance(w.get("video_id"), str)
+            and when is not None
+            and when >= oldest
+        ):
+            kept.append({"playlist_id": w["playlist_id"], "video_id": w["video_id"],
+                         "at": w["at"]})  # fmt: skip
+    return kept
 
 
 def _find(data: dict[str, Any], playlist_id: str) -> dict[str, Any]:

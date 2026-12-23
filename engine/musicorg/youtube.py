@@ -2231,6 +2231,265 @@ def _soundcloud_problem(low: str, detail: str) -> Exception:
     return DownloadError(f"The download from SoundCloud didn't work: {detail}")
 
 
+# ---- playlists for imports: SoundCloud's, and the owner's own on YouTube (2026-12-23) ------
+#
+# The owner, 2026-12-23, asked to finish the imports, choosing both of these by name.
+#
+# **A SoundCloud playlist (a "set", an album or an EP) by its link**, public or by its
+# private share link. Checked against yt-dlp 2026.09.27 with a public set: read flat, a
+# set gives its `title`, `album_type` ("playlist", "album", "ep") and `entries`, each only
+# a track's `id` and an address, with no name: SoundCloud sends the first few tracks whole
+# and the rest as numbers, and yt-dlp names none of them. So each track is then looked up
+# as `soundcloud_track` does, one turn of the limiter apiece: the same pace as a search.
+#
+# **The owner's own YouTube playlists, with their YouTube sign-in** (the one set up for
+# 256 kbps in Settings → Downloads, 2026-12-07: `Premium`). yt-dlp reads the browser's
+# own sign-in, as it does for a download (`cookiesfrombrowser`); nothing of it is copied,
+# kept or logged here, and no cookie is written. Their playlists are YouTube's page of
+# them (`/feed/playlists`), and Liked Music is the list YouTube keeps as `LM`. Read flat,
+# a playlist's entries are videos: `id`, `title`, `duration` and the `channel` it's on.
+# A song's own ("Artist - Topic") gives its artist; anything else is named as an upload
+# is (`normalize.upload_name`). None of it is the song as YouTube Music lists it (no
+# album, no kind of video), so each is looked for, as a Spotify playlist's songs are;
+# the video's id comes with it, so a song the owner downloaded from it is known at once.
+# Not tried with a real sign-in when written: there was none to try with.
+
+SOUNDCLOUD_PAGE_HOSTS = frozenset({"soundcloud.com", "www.soundcloud.com", "m.soundcloud.com"})
+SOUNDCLOUD_SHARE_HOSTS = frozenset({"on.soundcloud.com"})  # the apps' short share links
+SOUNDCLOUD_SET = re.compile(r"/[\w-]+/sets/[\w:-]+(?:/[\w-]+)?/?")
+SOUNDCLOUD_PLAYLIST_MOST = 100  # tracks read from one: each is a look-up of its own
+ACCOUNT_PLAYLISTS_MOST = 200
+LIKED_MUSIC = "LM"
+TOPIC = " - Topic"
+
+
+def soundcloud_playlist_address(link: str) -> str:
+    """The address of the SoundCloud playlist a link points at, or a plain error."""
+    text = link.strip()
+    if not text:
+        raise YouTubeError("Paste a playlist's link first.")
+    url = urlsplit(text if "://" in text else "https://" + text)
+    host = (url.hostname or "").lower()
+    if host in SOUNDCLOUD_SHARE_HOSTS and url.path.strip("/"):
+        return f"https://on.soundcloud.com{url.path}"  # yt-dlp follows it to the set
+    if host not in SOUNDCLOUD_PAGE_HOSTS:
+        raise YouTubeError("That isn't a SoundCloud link.")
+    if not SOUNDCLOUD_SET.fullmatch(url.path):
+        raise YouTubeError(
+            "That link is to a track or a person, not a playlist. Open the playlist (or "
+            "album) on SoundCloud, then Share → Copy link."
+        )
+    return f"https://soundcloud.com{url.path.rstrip('/')}"
+
+
+def soundcloud_playlist(
+    link: str, *, progress: Callable[[int, int], None] | None = None
+) -> tuple[str, list[dict[str, Any]], bool]:
+    """A SoundCloud playlist as an import: (its name, its tracks, whether it's longer
+    than was read). Each track carries its SoundCloud track as its `candidate`. One
+    request for the list, and one for each track (`progress` is told after each)."""
+    address = soundcloud_playlist_address(link)
+    try:
+        raw = _flat("soundcloud-playlist", address, address, SOUNDCLOUD_PLAYLIST_MOST + 1)
+    except YouTubeError:
+        raise YouTubeError(
+            "SoundCloud wouldn't show that playlist. It has to be public, or shared by its "
+            "private link (Share → Copy link)."
+        ) from None
+    numbers = [
+        str(entry.get("id"))
+        for entry in _entries(raw)
+        if isinstance(entry, dict) and str(entry.get("id") or "").isdigit()
+    ]
+    more = len(numbers) > SOUNDCLOUD_PLAYLIST_MOST
+    numbers = list(dict.fromkeys(numbers))[:SOUNDCLOUD_PLAYLIST_MOST]
+    is_album = isinstance(raw, dict) and raw.get("album_type") in ("album", "ep", "compilation")
+    title = raw.get("title") if isinstance(raw, dict) else None
+    name = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Playlist"
+    tracks: list[dict[str, Any]] = []
+    for done, number in enumerate(numbers):
+        found = _soundcloud_listed(number)
+        if found is not None:
+            # "The Royal Concept - Gimme Twice", uploaded by The Royal Concept: named as an
+            # upload is, so the song is looked for by its own title.
+            artists, titled = upload_name(found.title, found.artists[0] if found.artists else None)
+            track = {
+                "title": titled or found.title,
+                "artists": list(artists or found.artists),
+                "album": name if is_album else None,
+                "duration_s": found.duration_s,
+                "is_explicit": None,
+            }
+            if found.video_type != SOUNDCLOUD_LOCKED:
+                track["candidate"] = found.to_dict()
+            tracks.append(track)
+        if progress is not None:
+            progress(done + 1, len(numbers))
+    return name, tracks, more
+
+
+SOUNDCLOUD_LOCKED = "SOUNDCLOUD_DRM"  # a track SoundCloud only plays locked (DRM)
+
+
+def _soundcloud_listed(number: str) -> Candidate | None:
+    """One track of a SoundCloud playlist, named. A label's release is often only played
+    locked (DRM), or only as a 30-second preview, which `soundcloud_track` can't take:
+    its names are still read (formats aren't chosen), and it's marked
+    `SOUNDCLOUD_LOCKED`, to be looked for by name and never downloaded from SoundCloud.
+    None for a track SoundCloud doesn't have any more. Recorded for replay as
+    `soundcloud-track`."""
+    video_id = f"{SOUNDCLOUD_PREFIX}{number}"
+    replay = os.environ.get(REPLAY_ENV)
+    if replay:
+        info = read_recording(Path(replay), "soundcloud-track", number)
+    else:
+        opts = {**_base_options(deno=False), "ignore_no_formats_error": True}
+        del opts["format"]
+
+        def run() -> Any:
+            with _make_ydl(opts) as ydl:
+                return ydl.sanitize_info(
+                    ydl.extract_info(_address(video_id), download=False, process=False)
+                )
+
+        try:
+            info = limiter().call(run)
+        except (YouTubePausedError, OfflineError, ReplayMissError):
+            raise
+        except Exception as exc:
+            problem = download_problem(video_id, exc)
+            if isinstance(problem, VideoUnavailableError):
+                return None
+            raise problem from exc
+    found = _soundcloud_candidate(info)
+    if found is None:
+        return None
+    formats = info.get("formats") if isinstance(info, dict) else None
+    # A 30-second preview (all SoundCloud lets anyone hear of some tracks) isn't the song.
+    open_sound = any(
+        isinstance(f, dict)
+        and not f.get("has_drm")
+        and f.get("url")
+        and "preview" not in str(f.get("format_id") or "")
+        for f in formats or []
+    )
+    return found if open_sound else replace(found, video_type=SOUNDCLOUD_LOCKED)
+
+
+def account_playlists(browser: str) -> list[dict[str, Any]]:
+    """The playlists of the account signed in to YouTube in `browser`, Liked Music first:
+    `[{id, name}]`. One request."""
+    raw = _flat_signed_in(
+        "account-playlists", "feed", "https://www.youtube.com/feed/playlists", browser,
+        ACCOUNT_PLAYLISTS_MOST,
+    )  # fmt: skip
+    lists = [{"id": LIKED_MUSIC, "name": "Liked Music"}]
+    for entry in _entries(raw):
+        if not isinstance(entry, dict):
+            continue
+        number = entry.get("id")
+        if not isinstance(number, str) or not PLAYLIST_ID.fullmatch(number):
+            continue
+        if number in (LIKED_MUSIC, "LL", "WL") or any(found["id"] == number for found in lists):
+            continue  # Liked Music is first already; liked videos and Watch Later aren't music
+        title = entry.get("title")
+        named = " ".join(title.split()) if isinstance(title, str) else ""
+        lists.append({"id": number, "name": named or "Playlist"})
+    return lists
+
+
+def account_playlist(browser: str, playlist_id: str) -> tuple[str, list[dict[str, Any]], bool]:
+    """One of the owner's YouTube playlists (or Liked Music, `LM`), read with their
+    sign-in: (its name, its videos as import tracks, whether it's longer than was read).
+    One request for every hundred videos, as one listing."""
+    if not PLAYLIST_ID.fullmatch(playlist_id):
+        raise YouTubeError("That isn't a playlist's id.")
+    raw = _flat_signed_in(
+        "account-playlist", playlist_id, f"https://www.youtube.com/playlist?list={playlist_id}",
+        browser, PLAYLIST_MOST + 1,
+    )  # fmt: skip
+    entries = [entry for entry in _entries(raw) if isinstance(entry, dict)]
+    tracks = [track for track in map(_account_track, entries[:PLAYLIST_MOST]) if track]
+    title = raw.get("title") if isinstance(raw, dict) else None
+    if playlist_id == LIKED_MUSIC:
+        name = "Liked Music"
+    else:
+        name = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Playlist"
+    return name, tracks, len(entries) > PLAYLIST_MOST
+
+
+def _account_track(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """One video of a playlist read flat, as an import track carrying its video."""
+    video_id, title = entry.get("id"), entry.get("title")
+    if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
+        return None
+    if (
+        not isinstance(title, str)
+        or not title.strip()
+        or title in ("[Private video]", "[Deleted video]")
+    ):
+        return None  # fmt: skip
+    channel = entry.get("channel") or entry.get("uploader")
+    channel = channel if isinstance(channel, str) else ""
+    if channel.endswith(TOPIC):  # a song's own: its title is the song's, its channel the artist
+        artists, named = (channel.removesuffix(TOPIC).strip(),), " ".join(title.split())
+    else:
+        artists, named = upload_name(title, channel or None)
+    duration = entry.get("duration")
+    seconds = (
+        round(duration)
+        if isinstance(duration, int | float) and not isinstance(duration, bool) and duration > 0
+        else None
+    )
+    return {
+        "title": named,
+        "artists": [name for name in artists if name],
+        "album": None,
+        "duration_s": seconds,
+        "is_explicit": None,
+        # The video itself, by its id: no kind is said, so the song is still looked for.
+        "candidate": {
+            "video_id": video_id,
+            "title": named,
+            "artists": list(artists),
+            "duration_s": seconds,
+        },  # fmt: skip
+    }
+
+
+def _flat_signed_in(kind: str, key: str, url: str, browser: str, most: int) -> Any:
+    """One flat listing from yt-dlp with the owner's YouTube sign-in, read from `browser`
+    by yt-dlp itself, through the shared limiter; in replay mode, the answer recorded for
+    it. A browser with no sign-in to read is a `SignInError` in plain words."""
+    if browser not in PREMIUM_BROWSERS:
+        raise SignInError("Set up your YouTube sign-in first, in Settings → Downloads.")
+    replay = os.environ.get(REPLAY_ENV)
+    if replay:
+        return read_recording(Path(replay), kind, key)
+    opts = _base_options()
+    del opts["format"]  # nothing is going to be played or fetched from this
+    opts.update(
+        extract_flat="in_playlist", playlistend=most, noplaylist=False, skip_download=True,
+        cookiesfrombrowser=(browser,),
+    )  # fmt: skip
+
+    def run() -> Any:
+        with _make_ydl(opts) as ydl:
+            _require_sign_in(ydl, browser)
+            return ydl.sanitize_info(ydl.extract_info(url, download=False))
+
+    try:
+        return limiter().call(run)
+    except (YouTubePausedError, OfflineError, ReplayMissError, SignInError, ToolMissingError):
+        raise
+    except Exception as exc:
+        log.info("A signed-in listing from YouTube failed: %s", _without_home(str(exc)))
+        raise YouTubeError(
+            "YouTube wouldn't show that list with your sign-in. Check that the browser is "
+            "still signed in to YouTube, and try again."
+        ) from exc
+
+
 # ---- the videos on any web page (2026-10-17) ----------------------------------------------
 #
 # The owner, 2026-10-17: "Under Media discovery, add in a "URL" which would get the video

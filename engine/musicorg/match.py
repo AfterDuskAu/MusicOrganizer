@@ -501,14 +501,23 @@ def run(
     progress: Progress | None = None,
     prefer_explicit: bool | None = None,
     rng: random.Random | None = None,
+    source_ids: Iterable[str] | None = None,
+    sample: bool = True,
 ) -> MatchResult:
     """`musicorg match`: match `new` items (with `rescan`, `review` and `not_found`
     ones too, skipping the search cache). Each item's result is saved as soon as it's
     known, so an interrupted run carries on where it stopped. An item with a pasted link
-    waiting for the owner's answer is left as it is (`link_waiting`)."""
+    waiting for the owner's answer is left as it is (`link_waiting`).
+
+    With `source_ids`, only the rips of those sources are matched (2026-12-23: a folder
+    the owner copies in from the Import page leaves the other sources' rips alone). With
+    `sample` off, no listening sample is written."""
     started = time.monotonic()
     states = ("new", "review", "not_found") if rescan else ("new",)
     todo = index.items_in_states(states)
+    if source_ids is not None:
+        wanted = set(source_ids)
+        todo = [item for item in todo if item["source_id"] in wanted]
     result = MatchResult()
     data = lib.load_state().data
     rejected = state.turned_down(data)
@@ -552,7 +561,8 @@ def run(
             progress(done, len(todo), (len(todo) - done) * per_item)
 
     result.seconds = time.monotonic() - started
-    result.sample, result.sample_size = write_sample(lib, index, rng=rng)
+    if sample:
+        result.sample, result.sample_size = write_sample(lib, index, rng=rng)
     return result
 
 

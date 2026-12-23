@@ -2111,11 +2111,20 @@ final class AppModel {
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
             return try await self.readImport(what)
         }
-        importing.list = { [weak self] in try await self?.spotifyPlaylists() ?? [] }
+        importing.list = { [weak self] place in try await self?.importPlaylists(from: place) ?? [] }
         importing.find = { [weak self] tracks in try await self?.findImported(tracks) ?? [] }
-        importing.download = { [weak self] name, owned, songs in
+        importing.download = { [weak self] name, owned, songs, coming in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
-            return try await self.downloadImport(named: name, owned: owned, songs: songs)
+            return try await self.downloadImport(
+                named: name, owned: owned, songs: songs, onTheirWay: coming)
+        }
+        importing.startFolder = { [weak self] path in
+            guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
+            _ = try await self.ask("import.folder", ["path": path], as: Empty.self)
+        }
+        importing.copyIn = { [weak self] found in
+            guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
+            return try await self.copyFolderIn(found)
         }
         for page in [whatsNew, find] {
             page.ask = { [weak self] seeds, count, shuffle, name, exclude in
@@ -2393,6 +2402,11 @@ final class AppModel {
                     }
                     if method == "import.progress" {
                         let done = params["done"] as? Int ?? 0
+                        if params["token"] as? String == ImportRequest.readingToken {
+                            let total = params["of"] as? Int ?? 0
+                            Task { @MainActor in self?.importing.reading(done: done, of: total) }
+                            return
+                        }
                         Task { @MainActor in self?.importing.progress(done: done) }
                         return
                     }
@@ -2405,7 +2419,28 @@ final class AppModel {
                     if method == "job.progress" || method == "job.finished" {
                         let said = IndexRebuild(heard: params)
                         let ended = method == "job.finished" ? IndexRebuild.ended(params) : nil
-                        Task { @MainActor in self?.rebuildSaid(said, ended: ended) }
+                        // The engine runs one such job at a time: a folder being copied in
+                        // (Import Playlists, 2026-12-23), or the index made again.
+                        var folderEnd: ImportPage.FolderEnd?
+                        if method == "job.finished" {
+                            if params["ok"] as? Bool == true,
+                                let summary = params["summary"] as? [String: Any],
+                                let found = FolderCopy(summary: summary)
+                            {
+                                folderEnd = .read(found)
+                            } else {
+                                let why = params["error"] as? String
+                                folderEnd = .failed(why ?? "The folder couldn't be read.")
+                            }
+                        }
+                        Task { @MainActor in
+                            guard let self else { return }
+                            if self.rebuilding == nil, self.importing.folderIsWorking {
+                                self.importing.folderSaid(said, ended: folderEnd)
+                            } else {
+                                self.rebuildSaid(said, ended: ended)
+                            }
+                        }
                         return
                     }
                     Task { @MainActor in await self?.engineSaid(method) }
@@ -5926,13 +5961,29 @@ final class AppModel {
         return try await connection.call("import.playlist", what.params, as: ImportedPlaylist.self)
     }
 
-    private func spotifyPlaylists() async throws -> [SpotifyPlaylist] {
+    /// The playlists the owner has in one place: the signed-in Spotify account, the Music
+    /// app on this Mac, their own on the music service (signed in).
+    private func importPlaylists(from place: PlaylistLister) async throws -> [SpotifyPlaylist] {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
         return try await connection.call(
-            "import.playlists", ["source": "spotify"], as: SpotifyPlaylistsAnswer.self
+            "import.playlists", ["source": place.rawValue], as: SpotifyPlaylistsAnswer.self
         ).playlists
+    }
+
+    /// Copy in the songs of a folder that was read (Import Playlists → Apple Music → Copy
+    /// In Song Files): the engine's plan is applied, and the queue copies each. The click
+    /// is the owner's yes; the folder itself is only ever read.
+    private func copyFolderIn(_ found: FolderCopy) async throws -> String {
+        _ = try await ask("plan.apply", ["plan_id": found.planId], as: BatchAnswer.self)
+        await refreshDownloads()
+        let count = found.copies
+        return "\(count.formatted()) \(count == 1 ? "song is" : "songs are") being copied into "
+            + "your library, each showing up as it's copied. The folder itself isn't changed."
+            + (found.ownNames > 0
+                ? " Those under their own names wait in Review, where you can say what they are."
+                : "")
     }
 
     // MARK: Accounts (for reading playlists)
@@ -6191,7 +6242,7 @@ final class AppModel {
     /// arrives. The click is the owner's yes; the engine still plans and journals the
     /// batch. Returns what to say about it.
     private func downloadImport(
-        named name: String, owned: [String], songs: [ImportCandidate]
+        named name: String, owned: [String], songs: [ImportCandidate], onTheirWay: [String]
     ) async throws -> String {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
@@ -6219,12 +6270,21 @@ final class AppModel {
         let wanted = songs.filter {
             !everything.videoIDs.contains($0.videoId) && downloadState(of: $0.videoId) != .working
         }
+        // Songs already on their way, or here by now, join it as they arrive (2026-12-23:
+        // until then they never did).
+        let wantedIds = Set(wanted.map(\.videoId))
+        var seen = Set<String>()
+        let arriving = (onTheirWay + songs.map(\.videoId).filter { !wantedIds.contains($0) })
+            .filter { seen.insert($0).inserted }
+        if !arriving.isEmpty {
+            let answer = try await connection.call(
+                "playlist.add_arriving", ["playlist_id": playlist.id, "video_ids": arriving],
+                as: PlaylistsAnswer.self)
+            listening.playlists = answer.playlists
+        }
         guard !wanted.isEmpty else {
-            return owned.isEmpty
-                ? "There was nothing to download."
-                : "Your playlist \"\(playlist.name)\" has the \(owned.count) "
-                    + "\(owned.count == 1 ? "song" : "songs") you already had. Nothing needed "
-                    + "downloading."
+            return Imports.nothingToDownloadNote(
+                playlist: playlist.name, owned: owned.count, onTheirWay: arriving.count)
         }
         let plan = try await connection.call(
             "plan.create",
@@ -6248,7 +6308,8 @@ final class AppModel {
                 minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1))
         return Imports.startedNote(
             count, playlist: playlist.name, owned: owned.count,
-            minutes: plan.summary.estMinutes ?? 0, allowance: room, limit: limit)
+            minutes: plan.summary.estMinutes ?? 0, allowance: room, limit: limit,
+            onTheirWay: arriving.count)
     }
 
     /// Cancel every download that's still waiting its turn. The one downloading right

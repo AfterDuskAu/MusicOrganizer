@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "21 December 2026"
+    public static let dated = "23 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -81,7 +81,15 @@ public enum Legal {
                 + "browser, and a video you save from it is fetched from that site by the "
                 + "window; the window keeps no history, cookies or sign-ins once it's shut. "
                 + "If you connect Spotify or Last.fm, the app reads your playlists "
-                + "and lists from them, and changes nothing there. If you import from "
+                + "and lists from them, and changes nothing there. A playlist you bring "
+                + "across by its link (from Apple Music, SoundCloud, Deezer or the music "
+                + "service) is read from that service, which sees your internet address. "
+                + "If you bring a playlist across from the Music app on this Mac, the app "
+                + "reads its songs' names from the Music app, on this Mac only, and changes "
+                + "nothing there; your own playlists on the music service are read with "
+                + "the sign-in already in your browser, which is used there and never "
+                + "copied. A file or folder you choose to import from is only read. "
+                + "If you import from "
                 + "Stremio, the app reads what Stremio on this Mac remembers of what you've "
                 + "watched (on this Mac only; Stremio isn't changed, and its sign-in isn't "
                 + "read), and asks your plugins for each title's details."),

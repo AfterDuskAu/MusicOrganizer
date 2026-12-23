@@ -26,9 +26,28 @@ Sources (docs/ENGINE_API.md → "Import source"):
 
 - `file`: a playlist saved as a file (`musicorg.playlistfile`): the way in for Amazon
   Music, which can only be exported through a service such as TuneMyMusic. A CSV, a
-  text file of "Artist - Title" lines, or an M3U playlist, opened read-only.
+  text file of "Artist - Title" lines, or an M3U playlist, opened read-only. Since
+  2026-12-23 also what the Mac's Music app exports (a playlist, or the whole library as
+  XML), and Spotify's own "Download your data" (its zip, or a file from it).
 
-Apple Music comes next, through the same `find()`.
+Since 2026-12-23 (the owner: "finish working on the music conversion from spotify and
+the rest ... or even import music from imusic", choosing every way in offered):
+
+- `apple_music`: a public Apple Music playlist or album, by its link
+  (`musicorg.applemusic`). No sign-in. A title, the artist, the album and a length,
+  searched for.
+
+- `music_app`: one of the playlists in the Music app on this Mac (`musicorg.musicapp`),
+  read through macOS's scripting once macOS has let Bear Media. Searched for.
+
+- `soundcloud`: a SoundCloud playlist, album or EP by its link (`youtube`, the one
+  gate). Each track carries its SoundCloud track. A track found certainly on YouTube
+  Music comes from there, as every download does; otherwise the SoundCloud track itself
+  is `found`, unless SoundCloud only plays it locked (then it's only looked for).
+
+- `youtube` with the owner's sign-in: their own playlists and Liked Music, read with the
+  YouTube sign-in set up for 256 kbps (Settings → Downloads). A private playlist's link
+  is read this way too when it's set up. Each video is looked for, as Spotify's are.
 
 How a song is found: `match.match_item`, the rule the owner's rips are matched by. Only
 its confident answer (the same artist, title and version, official audio, the length
@@ -42,29 +61,48 @@ there's nothing to compare, and without this every such song would be `unsure`.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from musicorg import (
+    applemusic,
     browse,
+    config,
     deezer,
     discover,
     lastfm,
     match,
+    musicapp,
+    naming,
+    pipeline,
     playlistfile,
     queue,
+    scan,
     spotify,
+    state,
     youtube,
 )
-from musicorg.errors import UserError
+from musicorg.errors import OfflineError, SignInError, UserError, YouTubeError, YouTubePausedError
 from musicorg.index import Index
 from musicorg.library import Library
 from musicorg.normalize import parse_tags
 from musicorg.tags import TrackTags
 from musicorg.youtube import Candidate
 
-SOURCES = ("youtube", "spotify", "deezer", "lastfm", "file")
+SOURCES = (
+    "youtube",
+    "spotify",
+    "deezer",
+    "lastfm",
+    "file",
+    "apple_music",
+    "music_app",
+    "soundcloud",
+)
+# Where `import.playlists` can list the owner's playlists to choose from.
+LISTED_SOURCES = ("spotify", "music_app", "youtube")
 STATES = ("owned", "queued", "found", "unsure", "not_found")
 FIND_AT_ONCE = 100  # songs in one `find()`: each may cost a search or two
 MUSIC_VIDEO = "MUSIC_VIDEO_TYPE_OMV"
@@ -80,9 +118,11 @@ Progress = Callable[[int, int], None]  # songs looked at so far, and how many th
 # ---- reading a playlist ------------------------------------------------------------------
 
 
-def youtube_playlist_id(link: str) -> str:
+def youtube_playlist_id(link: str, *, signed_in: bool = False) -> str:
     """The playlist a link points at: "https://music.youtube.com/playlist?list=PL…", the
-    same on youtube.com, a song's link that has `&list=…` in it, or the id by itself."""
+    same on youtube.com, a song's link that has `&list=…` in it, or the id by itself.
+    `signed_in`: the owner's YouTube sign-in is set up, so their own lists (Liked Music)
+    can be read too."""
     text = link.strip()
     if not text:
         raise UserError("Paste a playlist's link first.")
@@ -100,11 +140,12 @@ def youtube_playlist_id(link: str) -> str:
             )
         text = ids[0]
     text = text.removeprefix("VL")  # the id as YouTube Music's own pages write it
-    if text in PRIVATE_LISTS:
+    if text in PRIVATE_LISTS and not signed_in:
         raise UserError(
             "That's one of your account's own lists (Liked Music, Watch Later), which only "
-            "you can open, signed in. Put its songs in a playlist, set that to Unlisted, "
-            "and paste its link."
+            "you can open, signed in. Set up your YouTube sign-in in Settings → Downloads "
+            "(Song Quality), or put its songs in a playlist, set that to Unlisted, and paste "
+            "its link."
         )
     if not youtube.PLAYLIST_ID.fullmatch(text):
         raise UserError("That doesn't look like a playlist's link.")
@@ -113,8 +154,21 @@ def youtube_playlist_id(link: str) -> str:
 
 def from_youtube(link: str) -> dict[str, Any]:
     """A YouTube or YouTube Music playlist as an import: its name and its songs, each
-    carrying the YouTube track it is. One request for every hundred songs."""
-    found = youtube.playlist(youtube_playlist_id(link))
+    carrying the YouTube track it is. One request for every hundred songs. With the
+    owner's YouTube sign-in set up, one of their own lists, or a private playlist that
+    can't be read without it, is read with it (`from_youtube_account`)."""
+    browser = _youtube_browser()
+    playlist_id = youtube_playlist_id(link, signed_in=browser is not None)
+    if playlist_id in PRIVATE_LISTS:  # only with the sign-in: refused above otherwise
+        return from_youtube_account(playlist_id)
+    try:
+        found = youtube.playlist(playlist_id)
+    except (YouTubePausedError, OfflineError):
+        raise
+    except YouTubeError:
+        if browser is None:
+            raise
+        return from_youtube_account(playlist_id)  # private: the owner's own, perhaps
     return {
         "source": "youtube",
         "name": found.title,
@@ -130,6 +184,38 @@ def from_youtube(link: str) -> dict[str, Any]:
             for track in found.tracks
         ],
     }
+
+
+def _youtube_browser() -> str | None:
+    """The browser the owner's YouTube sign-in is read from, if it's set up."""
+    sign_in = config.youtube_sign_in()
+    return str(sign_in["browser"]) if sign_in is not None else None
+
+
+def youtube_playlists() -> list[dict[str, Any]]:
+    """The owner's own YouTube playlists, Liked Music first, read with their sign-in."""
+    browser = _youtube_browser()
+    if browser is None:
+        raise SignInError(
+            "Your YouTube sign-in isn't set up. In Settings → Downloads, choose 256 kbps "
+            "under Song Quality and the browser you're signed in to YouTube with: the same "
+            "sign-in reads your playlists."
+        )
+    return [
+        {"id": found["id"], "name": found["name"], "owner": None, "total": None,
+         "readable": True}
+        for found in youtube.account_playlists(browser)
+    ]  # fmt: skip
+
+
+def from_youtube_account(playlist_id: str) -> dict[str, Any]:
+    """One of the owner's own YouTube playlists (or Liked Music, `LM`), read with their
+    sign-in: each video carries its id, and is looked for as Spotify's songs are."""
+    browser = _youtube_browser()
+    if browser is None:
+        raise SignInError("Your YouTube sign-in isn't set up (Settings → Downloads).")
+    name, tracks, more = youtube.account_playlist(browser, playlist_id.removeprefix("VL"))
+    return {"source": "youtube", "name": name, "tracks": tracks, "more": more}
 
 
 def spotify_playlists() -> list[dict[str, Any]]:
@@ -172,6 +258,107 @@ def from_file(path: str, playlist: str | None = None) -> dict[str, Any]:
         raise UserError("Choose the playlist's file first.")
     found = playlistfile.read(Path(path), playlist)
     return {"source": "file", **found}
+
+
+def from_apple_music(link: str) -> dict[str, Any]:
+    """A public Apple Music playlist or album as an import, by its link. One request."""
+    return {"source": "apple_music", **applemusic.playlist(link)}
+
+
+def music_app_playlists() -> list[dict[str, Any]]:
+    """The Music app's playlists on this Mac, for the app to choose from."""
+    return [
+        {"id": found["id"], "name": found["name"], "owner": None, "total": found["total"],
+         "readable": True}
+        for found in musicapp.playlists()
+    ]  # fmt: skip
+
+
+def from_music_app(playlist_id: str) -> dict[str, Any]:
+    """One of the Music app's playlists as an import."""
+    return {"source": "music_app", **musicapp.playlist(playlist_id)}
+
+
+def from_soundcloud(link: str, *, progress: Progress | None = None) -> dict[str, Any]:
+    """A SoundCloud playlist, album or EP as an import, by its link: a request for the
+    list and one for each track (`progress` is told after each)."""
+    name, tracks, more = youtube.soundcloud_playlist(link, progress=progress)
+    if not tracks:
+        raise UserError("No tracks could be read from that SoundCloud playlist.")
+    return {"source": "soundcloud", "name": name, "tracks": tracks, "more": more}
+
+
+# ---- copying in a folder of songs (2026-12-23) ---------------------------------------------
+
+FolderProgress = Callable[[int, int, str], None]  # done, how many, and what's being done
+READING = "Reading the songs in the folder…"
+
+
+def copy_in_folder(
+    lib: Library, index: Index, folder: Path, *, progress: FolderProgress | None = None
+) -> dict[str, Any]:
+    """The songs in a folder of the owner's (the Music app's own, an old iTunes folder, a
+    friend's) made ready to copy into the library, from the Import page. The folder
+    becomes a source, so it's only ever read, never changed (CLAUDE.md, rule 2); its
+    songs are read and each is looked for on YouTube Music through the limiter; and an
+    adopt plan is made of that folder's songs and no other source's. Nothing is copied
+    until the plan is applied.
+
+    In the plan, a song found for certain comes in with its official details and keeps
+    its own sound (nothing is downloaded); every other song comes in under its own names,
+    marked unconfirmed, and waits in Review (`plan_adopt`'s `matched` and `unconfirmed`).
+    Run again on the same folder, only songs new to it are looked for, and a song already
+    copied in isn't copied twice."""
+    say = progress or (lambda done, total, message: None)
+    source_id = _source_for(lib, index, Path(folder).expanduser())
+    say(0, 0, READING)
+
+    def reading(done: int, total: int, _: str) -> None:
+        say(done, total, READING)
+
+    read = scan.scan(lib, index, source_ids=[source_id], progress=reading)
+
+    def finding(done: int, total: int, seconds_left: float | None) -> None:
+        left = ""
+        if seconds_left and done < total:
+            left = f" · about {max(1, round(seconds_left / 60))} min left"
+        say(done, total, f"Finding each song{left}")
+
+    found = match.run(lib, index, source_ids=[source_id], progress=finding, sample=False)
+    plan = pipeline.plan_adopt(lib, index, matched=True, unconfirmed=True, source_ids=[source_id])
+    return {
+        "source_id": source_id,
+        "songs": read.files,
+        "unreadable": read.unreadable,
+        "looked_for": found.items,
+        "plan_id": plan.plan_id,
+        "summary": plan.summary,
+    }
+
+
+def _source_for(lib: Library, index: Index, given: Path) -> str:
+    """The source a folder is: one already registered for it, else a new one. A folder
+    inside a source, or holding one, is refused with the folder to choose instead."""
+    if not given.is_dir():
+        scan.add_source(lib, index, given)  # says plainly what's wrong with it
+    real = given.resolve()
+    sources = state.sources(lib.load_state().data)
+    same = state.source_id(real)
+    if same in sources:
+        return same
+    for other in sources.values():
+        held = Path(str(other.get("path", "")))
+        if naming.is_within(real, held):
+            raise UserError(
+                f"Bear Media already reads songs from {held}, which holds this folder. "
+                "Choose that folder to copy its songs in."
+            )
+        if naming.is_within(held, real):
+            raise UserError(
+                f"This folder holds {held}, which Bear Media already reads songs from. "
+                f"Choose {held} itself, or a folder that doesn't hold it."
+            )
+    return str(scan.add_source(lib, index, real)["id"])
 
 
 # ---- finding the songs -------------------------------------------------------------------
@@ -243,8 +430,15 @@ def _find_one(
     track: dict[str, Any], owned: discover.Owned, waiting: set[str], index: Index
 ) -> dict[str, Any]:
     given: Candidate | None = track["candidate"]
-    # The song as named where it came from: enough to know whether the owner has it.
+    # A SoundCloud playlist's track is itself the song: it's taken when YouTube Music has
+    # no certain match (2026-12-23).
+    soundcloud = given if given is not None and youtube.is_soundcloud(given.video_id) else None
+    # The song as named where it came from: enough to know whether the owner has it. A
+    # SoundCloud track by its id, or by the name it's imported with ("Gimme Twice"),
+    # which isn't always the upload's own ("The Royal Concept - Gimme Twice").
     named = given or Candidate(video_id="", title=track["title"], artists=track["artists"])
+    if soundcloud is not None:
+        named = replace(soundcloud, title=track["title"], artists=tuple(track["artists"]))
     if owned.has(named):
         return {"state": "owned", "track_id": owned.track_id(named)}
     if given is not None and given.is_official_audio:
@@ -262,11 +456,13 @@ def _find_one(
     outcome = match.match_item(rip, cache=index)
     best = outcome.top[0] if outcome.top else None
     if best is None or outcome.state == "not_found":
-        return {"state": "not_found"}
+        return _placed(soundcloud, waiting, "found") if soundcloud else {"state": "not_found"}
     if owned.has(best.candidate):  # under another name than the playlist's
         return {"state": "owned", "track_id": owned.track_id(best.candidate)}
     if outcome.state == "matched_auto" or (no_length and best.same_song):
         return _placed(best.candidate, waiting, "found")
+    if soundcloud is not None:
+        return _placed(soundcloud, waiting, "found")
     answer = _placed(best.candidate, waiting, "unsure")
     if answer["state"] == "unsure":
         answer["why"] = _why(best, no_length)

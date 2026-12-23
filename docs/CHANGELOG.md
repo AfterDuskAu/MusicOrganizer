@@ -4868,3 +4868,57 @@ before it was changed.
   each can be, and whichever comes first ends it; the clock still counts, so a Mac that was asleep
   starts the queue as it wakes.
 - **Another way to play an episode that was to start at its beginning does too** (Try Another Way in the film player): Next Episode's or Play All's episode that wouldn't start opened, by another way, where it had been left once before. Found by a second reader of a paired video app's code, which had the same fault.
+
+2026-12-23, night. **Imports finished: Apple Music and the Music app, SoundCloud, the owner's own
+playlists on the music service, Spotify's own copy of their data, and a folder of song files
+copied in.** The owner: "finish working on the music conversion from spotify and the rest, the
+things we havnt done, or even import music from imusic". Asked, they said "imusic" is Apple Music
+and the Music app, and chose every way in offered: the Music app's playlists, its exported file, a
+music.apple.com link, and copying its song files in; and also Spotify's data export, private
+YouTube playlists, and SoundCloud playlist links.
+
+- **Apple Music by its link** (`applemusic`, new; source `apple_music`): a public playlist or
+  album, one request, read from the data Apple's page carries for its own player. A link to the
+  owner's own library is refused with how to share it. Recorded pages in `fixtures/applemusic/`.
+- **The Music app's playlists** (`musicapp`, new; source `music_app`, and `import.playlists`):
+  read with osascript (JavaScript), each property asked of every track at once; macOS asks once
+  whether Bear Media may control Music (the app's Info.plist says why:
+  `NSAppleEventsUsageDescription`). Nothing in the Music app is changed. Podcasts, films and the
+  like are left out.
+- **Files** (`playlistfile`): the Music app's library export (XML, every playlist, smart ones too,
+  then the whole library), its text export (UTF-16; its lone carriage returns made the reader
+  fail with a raw `csv.Error` before), an M3U from it that names the title first (told apart by
+  the folder and file names), and Spotify's copy of the owner's data (the zip or a JSON file from
+  it: playlists, Liked Songs, and "Most Played on Spotify" from the listening history, 30 seconds
+  or more counted). A file read is kept in memory while it's unchanged.
+- **SoundCloud playlists** (`youtube.soundcloud_playlist`, source `soundcloud`): the list, then
+  each track through the limiter (yt-dlp's flat listing of a set has only ids); a track named as
+  an upload is; one SoundCloud only plays locked (DRM) or as a preview is named but never offered
+  from SoundCloud. In `import.find`, a SoundCloud track is YouTube Music's song when that's certain
+  and itself otherwise. Recorded: a six-track EP, three of them locked.
+- **The owner's own YouTube playlists and Liked Music**, with the YouTube sign-in already set up
+  for 256 kbps: yt-dlp reads the browser's own sign-in (`cookiesfrombrowser`), as it does for
+  downloads, so nothing of it is copied, kept or given out (`youtube.account_playlists`,
+  `account_playlist`; `import.playlists` source `youtube`). Each video is looked for as Spotify's
+  songs are.
+- **A folder of song files copied in** (`import.folder`, a job; `imports.copy_in_folder`): the
+  folder becomes a source (read only), is scanned and matched, and an adopt plan is made of **its
+  songs alone** (`match.run` and `plan_adopt` gained `source_ids`; `match.run` can skip its
+  listening sample). Found songs come in with their details and their own sound; the rest under
+  their own names, unconfirmed, waiting in Review. Nothing is copied until the owner clicks Copy
+  In.
+- **Songs already on their way join an imported playlist** (`playlist.add_arriving`,
+  `listening.wait_for` and `arrived`, `state.json`'s `playlist_waits`): before, a song already
+  in the download queue when a playlist was imported never joined it.
+- **The app** (Import Playlists): Apple Music (its four ways), SoundCloud, "Your own" playlists
+  under YouTube once the sign-in is set up, Choose Spotify's Data… under Spotify, and Amazon
+  Music's place is now "A File". The layout is mine, made of the page's own pieces, until the
+  owner draws it.
+- **Checked:** the engine's tests of all this (142 in the files touched, no network: recorded
+  pages and listings, the Music app and the browser stood in for), `swift build`, the Kit's tests
+  (`ImportWaysTests`), the Music app's two scripts compiled by `osacompile`.
+- **Not tried against the real services:** the Music app (it would have opened the owner's Music
+  app and asked macOS's question), the YouTube sign-in's playlists (no account to try with; the
+  listing's shape is yt-dlp's as read in its code), a real Spotify data zip (the shape is
+  Spotify's documented one), Apple's pages beyond the two recorded (Apple can change them: then
+  the import says so and names the other ways in). The app's page hasn't been looked at running.

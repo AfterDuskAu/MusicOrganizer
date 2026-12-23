@@ -6,6 +6,9 @@ Amazon Music was at hand when this was written.
 
 from __future__ import annotations
 
+import json
+import plistlib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -179,6 +182,253 @@ def test_the_file_is_only_read(tmp_path: Path) -> None:
     assert before == (
         path.read_bytes(), path.stat().st_mtime_ns, sorted(p.name for p in tmp_path.iterdir()),
     )  # fmt: skip
+
+
+# ---- the Mac's Music app (2026-12-23) -----------------------------------------------------
+
+MUSIC_TEXT_HEADER = (
+    "Name\tArtist\tComposer\tAlbum\tGrouping\tWork\tMovement Number\tMovement Count\t"
+    "Movement Name\tGenre\tSize\tTime\tDisc Number\tDisc Count\tTrack Number\tTrack Count\t"
+    "Year\tDate Modified\tDate Added\tBit Rate\tSample Rate\tVolume Adjustment\tKind\t"
+    "Equaliser\tComments\tPlays\tLast Played\tSkips\tLast Skipped\tMy Rating\tLocation"
+)
+
+
+def music_text_row(title: str, artist: str, album: str, seconds: int) -> str:
+    cells = [title, artist, "", album, "", "", "", "", "", "Pop", "7000000", str(seconds), "1",
+             "1", "3", "12", "2015", "", "", "256", "44100", "", "AAC audio file", "", "", "5",
+             "", "", "", "", "Macintosh HD:Users:someone:Music:song.m4a"]  # fmt: skip
+    return "\t".join(cells)
+
+
+@pytest.mark.parametrize("mark", [b"\xff\xfe", b""])
+def test_the_music_apps_text_export(tmp_path: Path, mark: bytes) -> None:
+    # File → Library → Export Playlist → Unicode Text: tabs, UTF-16, and a lone carriage
+    # return at each line's end, as Macs wrote before macOS (it once broke the reader).
+    text = "\r".join(
+        [MUSIC_TEXT_HEADER, music_text_row("Hello", "Adele", "25", 295),
+         music_text_row("Déjà Vu", "Beyoncé", "B'Day", 240), ""]
+    )  # fmt: skip
+    path = tmp_path / "Road Trip.txt"
+    path.write_bytes(mark + text.encode("utf-16-le"))
+    read = playlistfile.read(path)
+    assert read["name"] == "Road Trip"
+    assert read["tracks"] == [
+        song("Hello", "Adele", album="25", seconds=295),
+        song("Déjà Vu", "Beyoncé", album="B'Day", seconds=240),
+    ]
+
+
+def test_an_m3u_that_names_the_title_first_is_told_apart_by_its_files(tmp_path: Path) -> None:
+    path = saved(
+        tmp_path,
+        "Mixed.m3u8",
+        "#EXTM3U\n"
+        # "Title - Artist", the artist's folder above the album's: the Music app's way.
+        "#EXTINF:431,Hey Jude - Remastered 2015 - The Beatles\n"
+        "/Users/someone/Music/Music/Media.localized/Music/The Beatles/1/21 Hey Jude - "
+        "Remastered 2015.m4a\n"
+        # The file named after the title, the artist nowhere in its folders.
+        "#EXTINF:200,Clocks - Coldplay\n"
+        "file:///Volumes/Rips/Mix/03%20Clocks.mp3\n"
+        # "Artist - Title" stays as it was.
+        "#EXTINF:320,Daft Punk - One More Time\n"
+        "C:\\Music\\Daft Punk\\Discovery\\01 One More Time.m4a\n"
+        # Nothing to tell by: "Artist - Title", as every other player writes it.
+        "#EXTINF:215,Alessia Cara - Here\n"
+        "song.mp3\n",
+    )
+    assert playlistfile.read(path)["tracks"] == [
+        song("Hey Jude - Remastered 2015", "The Beatles", seconds=431),
+        song("Clocks", "Coldplay", seconds=200),
+        song("One More Time", "Daft Punk", seconds=320),
+        song("Here", "Alessia Cara", seconds=215),
+    ]
+
+
+def music_library(**more: object) -> bytes:
+    tracks = {
+        "11": {"Track ID": 11, "Name": "Hello", "Artist": "Adele", "Album": "25",
+               "Total Time": 295000, "Kind": "Apple Music AAC audio file"},
+        "12": {"Track ID": 12, "Name": "Episode 4", "Artist": "A Podcast", "Podcast": True},
+        "13": {"Track ID": 13, "Name": "Lose  Yourself", "Artist": "Eminem", "Explicit": True,
+               "Total Time": 326000},
+        "14": {"Track ID": 14, "Name": "Clean Song", "Artist": "Band", "Clean": True},
+        "15": {"Track ID": 15, "Name": "A Film", "Artist": "Studio", "Movie": True},
+        "16": {"Track ID": 16, "Name": "Chapter 1", "Kind": "Audiobook"},
+        "17": {"Track ID": 17, "Artist": "No Name"},
+    }  # fmt: skip
+
+    def items(*ids: int) -> list[dict[str, int]]:
+        return [{"Track ID": one} for one in ids]
+
+    playlists = [
+        {"Name": "Library", "Master": True, "Playlist Items": items(11, 12, 13, 14, 15, 16, 17)},
+        {"Name": "Music", "Distinguished Kind": 4, "Playlist Items": items(11, 13, 14)},
+        {"Name": "Podcasts", "Distinguished Kind": 10, "Playlist Items": items(12)},
+        {"Name": "Old Stuff", "Folder": True, "Playlist Items": items(11, 13)},
+        {"Name": "Gym", "Playlist Items": items(13, 11, 99)},
+        {"Name": "Top 25 Most Played", "Smart Info": b"x", "Playlist Items": items(14)},
+        {"Name": "Only Podcasts", "Playlist Items": items(12)},
+        {"Name": "Gym", "Playlist Items": items(14)},
+    ]
+    return plistlib.dumps({"Major Version": 1, "Tracks": tracks, "Playlists": playlists, **more})
+
+
+def test_the_music_apps_library_export(tmp_path: Path) -> None:
+    path = tmp_path / "Library.xml"
+    path.write_bytes(music_library())
+    read = playlistfile.read(path)
+    # Playlists anyone made, in order (a smart one too), a second of the same name told
+    # apart; the app's own lists, folders and lists of nothing but podcasts left out;
+    # the whole library last.
+    assert read["playlists"] == ["Gym", "Top 25 Most Played", "Gym (2)", "Library"]
+    assert read["name"] == "Gym"
+    explicit = song("Lose Yourself", "Eminem", seconds=326) | {"is_explicit": True}
+    assert read["tracks"] == [explicit, song("Hello", "Adele", album="25", seconds=295)]
+    clean = song("Clean Song", "Band") | {"is_explicit": False}
+    assert playlistfile.read(path, "Gym (2)")["tracks"] == [clean]
+    # Podcasts, films, audiobooks and a track with no name aren't songs.
+    whole = playlistfile.read(path, "Library")["tracks"]
+    assert [t["title"] for t in whole] == ["Hello", "Lose Yourself", "Clean Song"]
+    # Nothing of where the songs' files are comes with them.
+    assert "Location" not in str(read) and "Users" not in str(read)
+
+
+def test_one_playlist_exported_from_the_music_app(tmp_path: Path) -> None:
+    data = plistlib.dumps({
+        "Tracks": {"7": {"Track ID": 7, "Name": "Here", "Artist": "Alessia Cara"}},
+        "Playlists": [{"Name": "Road Trip", "Playlist Items": [{"Track ID": 7}]}],
+    })  # fmt: skip
+    path = tmp_path / "Road Trip.xml"
+    path.write_bytes(data)
+    read = playlistfile.read(path)
+    assert read["name"] == "Road Trip" and read["playlists"] == []
+    assert read["tracks"] == [song("Here", "Alessia Cara")]
+
+
+def test_an_xml_file_that_isnt_the_music_apps(tmp_path: Path) -> None:
+    with pytest.raises(UserError, match="couldn't be read"):
+        playlistfile.read(saved(tmp_path, "page.xml", "<html><body>no</body></html>"))
+    with pytest.raises(UserError, match="isn't one the Music app saved"):
+        playlistfile.read(saved(tmp_path, "other.xml", plistlib.dumps({"a": 1}).decode()))
+
+
+# ---- Spotify's own data export (2026-12-23) --------------------------------------------------
+
+LOCAL_URI = "spotify:local:Daft+Punk:Discovery:One+More+Time%3A+Live:320"
+SPOTIFY_PLAYLISTS = {
+    "playlists": [
+        {
+            "name": "Gym",
+            "lastModifiedDate": "2026-11-01",
+            "items": [
+                {"track": {"trackName": "Lose Yourself", "artistName": "Eminem",
+                           "albumName": "8 Mile", "trackUri": "spotify:track:aaa"},
+                 "episode": None, "audiobook": None, "localTrack": None,
+                 "addedDate": "2026-01-01"},
+                # One of the owner's own files that Spotify played.
+                {"track": None, "episode": None, "audiobook": None,
+                 "localTrack": {"uri": LOCAL_URI},
+                 "addedDate": "2026-01-02"},
+                # A podcast's episode isn't a song.
+                {"track": None, "episode": {"episodeName": "Ep 1", "showName": "A Show"},
+                 "audiobook": None, "localTrack": None, "addedDate": "2026-01-03"},
+            ],
+        },
+        {"name": "Nothing Here", "items": []},
+    ]
+}  # fmt: skip
+SPOTIFY_LIBRARY = {
+    "tracks": [
+        {"artist": "Adele", "album": "25", "track": "Hello", "uri": "spotify:track:bbb"},
+        {"artist": "", "album": "", "track": "", "uri": "spotify:track:ccc"},
+    ],
+    "albums": [{"artist": "Adele", "album": "25", "uri": "spotify:album:ddd"}],
+}
+SPOTIFY_HISTORY = [
+    {"endTime": "2026-01-01 10:00", "artistName": "Adele", "trackName": "Hello",
+     "msPlayed": 200000},
+    {"endTime": "2026-01-01 10:05", "artistName": "Coldplay", "trackName": "Clocks",
+     "msPlayed": 250000},
+    {"endTime": "2026-01-02 10:00", "artistName": "adele", "trackName": "Hello",
+     "msPlayed": 100000},
+    {"endTime": "2026-01-03 10:00", "artistName": "Band", "trackName": "Skipped", "msPlayed": 9000},
+]  # fmt: skip
+SPOTIFY_EXTENDED = [
+    {"ts": "2026-01-04T10:00:00Z", "master_metadata_track_name": "Clocks",
+     "master_metadata_album_artist_name": "Coldplay",
+     "master_metadata_album_album_name": "A Rush of Blood to the Head", "ms_played": 100000},
+    {"ts": "2026-01-04T11:00:00Z", "master_metadata_track_name": None,
+     "master_metadata_album_artist_name": None, "episode_name": "Ep 2", "ms_played": 900000},
+]  # fmt: skip
+
+
+def spotify_zip(tmp_path: Path, files: dict[str, object]) -> Path:
+    path = tmp_path / "my_spotify_data.zip"
+    with zipfile.ZipFile(path, "w") as zipped:
+        for name, data in files.items():
+            zipped.writestr(name, json.dumps(data))
+    return path
+
+
+def test_spotifys_download_your_data_zip(tmp_path: Path) -> None:
+    path = spotify_zip(
+        tmp_path,
+        {
+            "Spotify Account Data/YourLibrary.json": SPOTIFY_LIBRARY,
+            "Spotify Account Data/StreamingHistory_music_0.json": SPOTIFY_HISTORY,
+            "Spotify Account Data/Playlist1.json": SPOTIFY_PLAYLISTS,
+            "Spotify Account Data/Userdata.json": {"username": "someone"},
+            "__MACOSX/Spotify Account Data/._Playlist1.json": "junk",
+        },
+    )
+    read = playlistfile.read(path)
+    assert read["playlists"] == ["Gym", "Liked Songs", "Most Played on Spotify"]
+    assert read["name"] == "Gym"
+    assert read["tracks"] == [
+        song("Lose Yourself", "Eminem", album="8 Mile"),
+        song("One More Time: Live", "Daft Punk", album="Discovery", seconds=320),
+    ]
+    assert playlistfile.read(path, "Liked Songs")["tracks"] == [song("Hello", "Adele", album="25")]
+    # Listened to longest first, a song's plays added together however its name was
+    # written; one heard for under 30 seconds in all isn't counted.
+    most = playlistfile.read(path, "Most Played on Spotify")["tracks"]
+    assert [(t["title"], t["artists"]) for t in most] == [
+        ("Hello", ["Adele"]),
+        ("Clocks", ["Coldplay"]),
+    ]
+    assert "someone" not in str(read)
+
+
+def test_one_file_from_spotifys_data(tmp_path: Path) -> None:
+    path = saved(tmp_path, "Playlist1.json", json.dumps(SPOTIFY_PLAYLISTS))
+    assert playlistfile.read(path)["name"] == "Gym"
+    path = saved(tmp_path, "YourLibrary.json", json.dumps(SPOTIFY_LIBRARY))
+    assert playlistfile.read(path)["name"] == "Liked Songs"
+    # The extended history: a podcast's episode (no song's name) isn't counted.
+    path = saved(tmp_path, "Streaming_History_Audio_2026_1.json", json.dumps(SPOTIFY_EXTENDED))
+    read = playlistfile.read(path)
+    assert read["name"] == "Most Played on Spotify"
+    assert read["tracks"] == [song("Clocks", "Coldplay", album="A Rush of Blood to the Head")]
+
+
+def test_what_isnt_spotifys_data(tmp_path: Path) -> None:
+    with pytest.raises(UserError, match="isn't one of Spotify's"):
+        playlistfile.read(saved(tmp_path, "other.json", json.dumps({"hello": 1})))
+    with pytest.raises(UserError, match="isn't one of Spotify's"):
+        playlistfile.read(saved(tmp_path, "broken.json", "{not json"))
+    with pytest.raises(UserError, match="none of Spotify's files"):
+        playlistfile.read(spotify_zip(tmp_path, {"Userdata.json": {"a": 1}}))
+    with pytest.raises(UserError, match="zip couldn't be read"):
+        playlistfile.read(saved(tmp_path, "fake.zip", "not a zip"))
+
+
+def test_a_file_changed_since_it_was_read_is_read_again(tmp_path: Path) -> None:
+    path = saved(tmp_path, "list.txt", "A - One\n")
+    assert [t["title"] for t in playlistfile.read(path)["tracks"]] == ["One"]
+    path.write_text("A - One\nA - Two\n", encoding="utf-8")
+    assert [t["title"] for t in playlistfile.read(path)["tracks"]] == ["One", "Two"]
 
 
 # ---- as an import, and over RPC ----------------------------------------------------------

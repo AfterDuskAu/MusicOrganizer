@@ -90,24 +90,27 @@ A SwiftUI app that starts the engine and talks to it (`musicorg serve`). Code in
 
 ## v0.3: imports for friends (started early, 2026-10-02)
 
-- Spotify data export, Exportify CSV, Apple Music library XML, YouTube Music playlist links, most-played first.
+- Spotify data export, Exportify CSV, Apple Music library XML, YouTube Music playlist links, most-played first. (All built by 2026-12-23.)
 - Someone moving off a streaming service gets their songs as local files through the throttled download queue, 250 a day as standard, 500 at most (owner, 2026-10-01).
 
 **Built (2026-10-02):** Discover → Import Playlists, for a YouTube or YouTube Music playlist by its link (public or unlisted, no sign-in). The songs are found, listed, and downloaded with one click into a playlist of the same name. The finding, the list and the button are the same for every service.
 
 **Built (2026-10-03): Spotify sign-in.** Settings → Accounts walks through it: the owner registers a free app at developer.spotify.com (their account needs Spotify Premium; at most 5 people can sign in to one app), pastes its Client ID, and signs in on Spotify's own page in the browser. Their playlists and Liked Songs then appear under Import Playlists → Spotify. Only playlists the owner made or collaborates on give their songs. Not yet tried against Spotify itself.
-  - Someone without Premium has no sign-in. The other way is a file: an Exportify CSV reads through Import Playlists → Amazon Music → Choose File (2026-10-03). Spotify's own "Download your data" export (JSON) isn't read.
+  - Someone without Premium has no sign-in. The other way is a file: an Exportify CSV reads through Import Playlists → Amazon Music → Choose File (2026-10-03). Spotify's own "Download your data" export (JSON) is read since 2026-12-23, below.
 
 **Built (2026-10-03): Deezer, Amazon Music by file, Last.fm.** The owner asked which other big services were worth adding, and chose these three.
   - **Deezer:** a public playlist or album by its link, no sign-in. Tried against Deezer itself.
   - **Amazon Music:** it can't be read from outside and has no export, so the way in is a playlist saved as a CSV or text file by a service such as TuneMyMusic or Soundiiz. Any CSV, text (`Artist - Title` lines) or M3U playlist file reads, from any service. Not yet tried with a real Amazon export.
   - **Last.fm:** the owner's username and their own free API key (Settings → Profile → Last.fm). Their Loved Tracks and most played import as playlists, and "My most played on Last.fm" is a starting point in Discover → Find. Not yet tried against Last.fm itself.
-  - **Looked at and left:** Tidal (would need a registered developer app, like Spotify's). SoundCloud is still a "Coming" row in Settings with nothing behind it.
+  - **Looked at and left:** Tidal (would need a registered developer app, like Spotify's). SoundCloud was a "Coming" row in Settings with nothing behind it (its playlists import since 2026-12-23, below).
 
-**Still to build, and what each needs from the owner** (checked on 2026-10-02):
-
-- **Apple Music.** Signing in to Apple Music from an app needs a paid Apple Developer membership (US$99 a year), which this project doesn't have. Two ways that need none: read the playlists straight from the Music app on this Mac (macOS asks once for permission), or a library file exported from the Music app (File → Library → Export Library…).
-- **Signing in to YouTube**, for private playlists and Liked Music. Possible with the installed `ytmusicapi` using the browser's sign-in; a spare account is suggested, since an account used alongside downloading can be restricted (see Accounts, above). Until then: set a playlist to Unlisted and paste its link.
+**Built (2026-12-23): the rest.** The owner: "finish working on the music conversion from spotify and the rest ... or even import music from imusic" (Apple Music and the Music app), choosing every way in offered.
+  - **Apple Music, with no paid Apple account:** the Music app's playlists on this Mac (macOS asks once whether Bear Media may control Music), the Music app's own export (its library as XML, or a playlist as text or M3U), a public playlist or album by its music.apple.com link, and **Copy In Song Files**: a folder of song files (the Music app's own, an old iTunes folder) copied into the library, each matched first, the folder only read.
+  - **Spotify's own copy of your data** (Account → Privacy → Download your data): playlists, Liked Songs and most played, with no sign-in and no Premium.
+  - **The owner's own YouTube playlists and Liked Music,** with the sign-in already set up for 256 kbps songs, read by yt-dlp from the browser (nothing copied). The spare-account advice above still holds.
+  - **SoundCloud playlists, albums and EPs** by their link; a track found for certain on the music service comes from there, any other from SoundCloud.
+  - **Songs already on their way join the playlist** as they arrive.
+  - Not yet tried against the real services: the Music app, the YouTube sign-in, a real Spotify data zip. Amazon Music's place in the app is now "A File".
 
 ## v0.4: Discover (started early, 2026-10-01)
 

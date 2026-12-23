@@ -3,7 +3,8 @@ import MusicOrganizerKit
 import Observation
 
 /// Discover → Import Playlists: a playlist read from where it lives, each of its songs
-/// found on YouTube Music, and what's said once its downloads are queued.
+/// found on YouTube Music, and what's said once its downloads are queued. And (2026-12-23)
+/// a folder of the owner's song files, read and copied in.
 @MainActor
 @Observable
 final class ImportPage {
@@ -17,11 +18,26 @@ final class ImportPage {
         case failed(String)
     }
 
+    /// A folder of song files being copied in (the engine's `import.folder` job).
+    enum FolderPhase: Equatable {
+        case idle
+        /// Read and looked for: what the engine last said of it.
+        case working(IndexRebuild)
+        /// Ready to copy in: what it would bring.
+        case ready(FolderCopy)
+        case copying(FolderCopy)
+        case started(String)
+        case failed(String)
+    }
+
     typealias Read = (_ what: ImportRequest) async throws -> ImportedPlaylist
-    typealias List = () async throws -> [SpotifyPlaylist]
+    typealias List = (_ from: PlaylistLister) async throws -> [SpotifyPlaylist]
     typealias Find = (_ tracks: [ImportTrack]) async throws -> [ImportFound]
-    typealias Download = (_ name: String, _ owned: [String], _ songs: [ImportCandidate])
-        async throws -> String
+    typealias Download = (
+        _ name: String, _ owned: [String], _ songs: [ImportCandidate], _ onTheirWay: [String]
+    ) async throws -> String
+    typealias StartFolder = (_ path: String) async throws -> Void
+    typealias CopyIn = (_ found: FolderCopy) async throws -> String
 
     private(set) var phase = Phase.idle
     /// The playlist's name where it came from: the owner's playlist gets the same one.
@@ -39,16 +55,26 @@ final class ImportPage {
     /// The not-sure songs the owner ticked to download anyway.
     var ticked = Set<Int>()
     var note: Note?
+    /// How far the reading has got, for a playlist read a track at a time (SoundCloud's).
+    private(set) var readDone = 0
+    private(set) var readOf = 0
 
-    /// The signed-in Spotify account's playlists, to choose one from.
-    private(set) var spotifyPlaylists: [SpotifyPlaylist] = []
-    private(set) var listing = false
-    private(set) var listProblem: String?
+    /// The playlists each place listed, to choose one from: the signed-in Spotify
+    /// account's, the Music app's, the owner's own on the music service.
+    private(set) var playlists: [PlaylistLister: [SpotifyPlaylist]] = [:]
+    private(set) var listingFrom: PlaylistLister?
+    private(set) var listProblems: [PlaylistLister: String] = [:]
+
+    /// A folder of song files being copied in.
+    private(set) var folder = FolderPhase.idle
+    private(set) var folderName = ""
 
     @ObservationIgnored var read: Read?
     @ObservationIgnored var list: List?
     @ObservationIgnored var find: Find?
     @ObservationIgnored var download: Download?
+    @ObservationIgnored var startFolder: StartFolder?
+    @ObservationIgnored var copyIn: CopyIn?
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var chunkStart = 0
@@ -56,34 +82,53 @@ final class ImportPage {
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
     var toDownload: [ImportCandidate] { Imports.toDownload(rows, ticked: ticked) }
+    var listing: Bool { listingFrom != nil }
+
+    /// While a folder is read and looked for, the engine's job notes are its.
+    var folderIsWorking: Bool {
+        if case .working = folder { return true }
+        if case .copying = folder { return true }
+        return false
+    }
+
+    /// The signed-in Spotify account's playlists, to choose one from.
+    var spotifyPlaylists: [SpotifyPlaylist] { playlists[.spotify] ?? [] }
 
     /// Back to how the page starts: another profile's library is in use now. Anything
     /// still being read or looked for is dropped when it comes back.
     func reset() {
         run += 1
         (phase, rows, name, ticked, note, done, problem) = (.idle, [], "", [], nil, 0, nil)
-        (tooLong, downloading, filePlaylists) = (false, false, [])
-        forgetSpotifyPlaylists()
+        (tooLong, downloading, filePlaylists, readDone, readOf) = (false, false, [], 0, 0)
+        (playlists, listProblems) = ([:], [:])
+        if !folderIsWorking { (folder, folderName) = (.idle, "") }
     }
 
-    /// Ask Spotify which playlists the signed-in account has.
-    func listSpotifyPlaylists() {
-        guard !listing, let list else { return }
-        (listing, listProblem) = (true, nil)
+    /// Ask a place which playlists the owner has there.
+    func listPlaylists(from place: PlaylistLister) {
+        guard listingFrom == nil, let list else { return }
+        listingFrom = place
+        listProblems[place] = nil
         Task {
-            defer { listing = false }
+            defer { listingFrom = nil }
             do {
-                spotifyPlaylists = try await list()
+                playlists[place] = try await list(place)
             } catch {
-                listProblem = error.localizedDescription
+                playlists[place] = []
+                listProblems[place] = error.localizedDescription
             }
         }
     }
 
+    /// Ask Spotify which playlists the signed-in account has.
+    func listSpotifyPlaylists() { listPlaylists(from: .spotify) }
+
     /// Signed out, or signed in as someone else: the old list isn't theirs.
-    func forgetSpotifyPlaylists() {
-        (spotifyPlaylists, listProblem) = ([], nil)
+    func forgetPlaylists(of place: PlaylistLister) {
+        (playlists[place], listProblems[place]) = (nil, nil)
     }
+
+    func forgetSpotifyPlaylists() { forgetPlaylists(of: .spotify) }
 
     /// Read a playlist from where it lives, then look for each of its songs.
     func open(_ what: ImportRequest) {
@@ -91,6 +136,7 @@ final class ImportPage {
         run += 1
         let mine = run
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)
+        (readDone, readOf) = (0, 0)
         if case .file = what {} else { filePlaylists = [] }
         Task {
             do {
@@ -150,19 +196,26 @@ final class ImportPage {
         if phase == .finding { self.done = min(chunkStart + done, rows.count) }
     }
 
+    /// The engine says how far the reading of a playlist has got (one read a track at a
+    /// time: SoundCloud's).
+    func reading(done: Int, of total: Int) {
+        if phase == .reading { (readDone, readOf) = (done, total) }
+    }
+
     /// Make the owner's playlist of the same name, put the songs they already have in
     /// it, and queue the rest: each joins the playlist as it arrives.
     func downloadAutomatically() {
         guard phase == .ready, !downloading, let download else { return }
         let songs = toDownload
         let owned = Imports.ownedIds(rows)
-        guard !songs.isEmpty || !owned.isEmpty else { return }
+        let coming = Imports.onTheirWay(rows)
+        guard !songs.isEmpty || !owned.isEmpty || !coming.isEmpty else { return }
         downloading = true
         let mine = run
         Task {
             defer { downloading = false }
             do {
-                let words = try await download(name, owned, songs)
+                let words = try await download(name, owned, songs, coming)
                 guard mine == run else { return }
                 // What was sent is on its way now: it isn't offered a second time.
                 let sent = Set(songs.map(\.videoId))
@@ -179,5 +232,59 @@ final class ImportPage {
                 note = .failed(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: a folder of song files (2026-12-23)
+
+    /// Read a folder of song files and look for each song: the engine's job, whose notes
+    /// come to `folderSaid`. Nothing is copied yet.
+    func readFolder(_ path: String) {
+        guard !folderIsWorking, let startFolder else { return }
+        folderName = URL(fileURLWithPath: path).lastPathComponent
+        folder = .working(IndexRebuild(message: "Starting…"))
+        Task {
+            do {
+                try await startFolder(path)
+            } catch {
+                if case .working = folder { folder = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    /// What the engine says of the folder's job: how far it has got, or how it ended.
+    func folderSaid(_ said: IndexRebuild, ended: FolderEnd?) {
+        guard case .working = folder else { return }
+        switch ended {
+        case nil: folder = .working(said)
+        case .failed(let why): folder = .failed(why)
+        case .read(let found):
+            folder = found.copies > 0 ? .ready(found) : .started(Self.nothingNew(found))
+        }
+    }
+
+    enum FolderEnd: Sendable {
+        case read(FolderCopy)
+        case failed(String)
+    }
+
+    /// Copy the songs in: the plan is applied, and the queue copies each.
+    func copyFolderIn() {
+        guard case .ready(let found) = folder, let copyIn else { return }
+        folder = .copying(found)
+        Task {
+            do {
+                folder = .started(try await copyIn(found))
+            } catch {
+                folder = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func closeFolder() {
+        if !folderIsWorking { (folder, folderName) = (.idle, "") }
+    }
+
+    static func nothingNew(_ found: FolderCopy) -> String {
+        found.words + " There's nothing new to copy in."
     }
 }
