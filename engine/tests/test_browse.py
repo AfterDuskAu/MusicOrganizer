@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from test_rpc import code, out, result, server  # noqa: F401  (out and server are fixtures)
@@ -282,8 +284,15 @@ def test_details_are_read_once_then_come_from_the_index(
 
 def looked(lib: Library, stop: Callable[[], bool] = lambda: False) -> int | None:
     """The disk checked behind the list, as the engine does (`rpc.Server._look`)."""
+    found = look(lib, stop)
+    return None if found is None else found.changed
+
+
+def look(
+    lib: Library, stop: Callable[[], bool] = lambda: False, **more: bool
+) -> browse.Look | None:
     with open_index(lib.paths, write=True) as index:
-        return browse.check(lib, index, stop)
+        return browse.check(lib, index, stop, **more)
 
 
 @pytest.fixture
@@ -380,6 +389,109 @@ def test_what_the_engine_itself_changes_shows_at_once(filled: Library, looks: li
         fileops.trash(b, other)
     assert list(listed(filled)) == [SONG]
     assert looked(filled) == 0
+
+
+def as_a_new_engine() -> None:
+    browse._TOLD.clear()
+    browse._AWAY.clear()
+
+
+@pytest.mark.parametrize("part", ["Music", "Music/Band"])
+def test_songs_whose_folder_is_away_for_a_moment_stay_in_the_list(
+    filled: Library, part: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the second reader): a look while `Music/` or an artist's folder was away
+    kept every song in it as gone, and they weren't listed once it was back, not even by the
+    next engine."""
+    first = listed(filled)
+    folder = filled.root.joinpath(*part.split("/"))
+    away = folder.with_name("Away")
+    folder.rename(away)  # between looks
+    assert look(filled) == browse.Look(0, missing=True)
+    assert look(filled) == browse.Look(0, missing=True)  # at once again: still no telling
+    assert listed(filled) == first
+    as_a_new_engine()
+    assert listed(filled) == first
+    away.rename(folder)
+    assert look(filled) == browse.Look(0, missing=False) and listed(filled) == first
+
+
+@pytest.mark.parametrize("back", [False, True])
+@pytest.mark.parametrize("part", ["Music", "Music/Band"])
+def test_a_folder_that_goes_during_a_look_loses_nothing(
+    filled: Library, part: str, back: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gone as the look comes to its second song, and `back` before it ends, or after."""
+    first = listed(filled)
+    folder = filled.root.joinpath(*part.split("/"))
+    away, asked = folder.with_name("Away"), []
+    real = browse._seen
+
+    def seen(lib: Library, row: dict, folders: Any) -> object:
+        asked.append(row["rel_path"])
+        if len(asked) != 2:
+            return real(lib, row, folders)
+        folder.rename(away)
+        found = real(lib, row, folders)
+        if back:
+            away.rename(folder)
+        return found
+
+    monkeypatch.setattr(browse, "_seen", seen)
+    assert look(filled) == browse.Look(0, missing=True) and len(asked) == 2
+    if not back:
+        away.rename(folder)
+    assert listed(filled) == first
+
+
+def test_a_folder_thats_really_gone_leaves_the_list_and_comes_back_by_itself(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = listed(filled)
+    folder = filled.root.joinpath(*SONG.split("/")).parent
+    away = folder.with_name("Away")
+    folder.rename(away)
+    assert look(filled) == browse.Look(0, missing=True)
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 0.0)  # a while later, and still not there
+    assert look(filled, only_missing=True) == browse.Look(2, missing=True)
+    assert listed(filled) == {}
+    as_a_new_engine()
+    assert listed(filled) == {} and looked(filled) == 0
+    away.rename(folder)
+    assert listed(filled) == first  # no look needed, nor the engine that missed it
+    assert look(filled) == browse.Look(0, missing=False)
+    # `Music/` itself away is never taken for its songs gone, however long.
+    music = filled.paths.music
+    music.rename(music.with_name("Music away"))
+    assert [looked(filled), looked(filled), looked(filled)] == [0, 0, 0]
+    assert listed(filled) == first
+
+
+def test_only_a_file_that_isnt_there_counts_as_none(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: any passing trouble with the disk was taken for "no cover", "no lyrics"."""
+    first = listed(filled)
+    real, failing = Path.stat, [("cover.jpg", ".lrc")]
+
+    def stat(self: Path, **more: bool) -> os.stat_result:
+        if self.name.endswith(failing[0]):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(self, **more)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert first[SONG]["cover"] and first[SONG]["lyrics"] == "synced"
+    assert looked(filled) == 0 and listed(filled) == first
+    # With nothing known of it yet, a song is listed without them, and asked about again.
+    with open_index(filled.paths, write=True) as index, index.transaction() as conn:
+        conn.execute("UPDATE library_tracks SET details_json = NULL")
+    assert (listed(filled)[SONG]["cover"], listed(filled)[SONG]["lyrics"]) == (None, "none")
+    failing[0] = (".m4a",)  # the song itself, of which nothing's known: it isn't shown yet
+    assert list(listed(filled)) == [OTHER]
+    failing[0] = (".nothing",)
+    assert listed(filled) == first
+    failing[0] = (".m4a",)  # and now that it is, it's shown as it was
+    assert look(filled) == browse.Look(0, missing=False) and listed(filled) == first
 
 
 def test_a_check_ended_part_way_keeps_and_says_nothing(filled: Library) -> None:

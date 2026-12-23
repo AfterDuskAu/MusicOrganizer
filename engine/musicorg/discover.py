@@ -264,7 +264,9 @@ class Owned:
 
 # What the owner has, by library, with the state of the index's songs and of the journal it
 # was made from (`owned_songs`).
-_OWNED: dict[Path, tuple[tuple[int, object], list[dict[str, Any]], Owned]] = {}
+_OWNED: dict[
+    Path, tuple[tuple[int, object], list[dict[str, Any]], Owned, list[dict[str, Any]]]
+] = {}
 _OWNING = threading.Lock()
 
 
@@ -273,16 +275,22 @@ def owned_songs(lib: Library, index: Index) -> tuple[list[dict[str, Any]], Owned
 
     Made again only once the songs or the journal have changed (2026-12-23: every look-up
     read all the owner's titles again, and after each download the whole journal too, for a
-    copy not identified yet). The disk isn't asked whether the songs are still there
-    (`browse.there`). The songs are everybody's: they're read, never changed."""
+    copy not identified yet). The disk is only asked about songs that had gone, each time,
+    in case they're back (`browse.owners`): one gone a moment ago is never taken for one the
+    owner doesn't have. The songs are everybody's: they're read, never changed."""
     with _OWNING:
         journal = fileops.journal_stamp(lib)
         stamp = (index.songs_stamp(), journal)
         kept = _OWNED.get(lib.root)
-        if kept is None or kept[0] != stamp or not journal:
-            rows = browse.there(index.library_tracks())
+        if (
+            kept is None
+            or kept[0] != stamp
+            or not journal
+            or any(browse.is_there(lib, row) for row in kept[3])
+        ):
+            rows, gone = browse.owners(lib, index.library_tracks())
             owned = Owned(rows, lambda: browse.typed_titles(lib))
-            kept = _OWNED[lib.root] = (stamp, rows, owned)
+            kept = _OWNED[lib.root] = (stamp, rows, owned, gone)
         return kept[1], kept[2]
 
 

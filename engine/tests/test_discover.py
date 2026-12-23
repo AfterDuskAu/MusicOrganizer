@@ -156,6 +156,7 @@ def test_a_song_whose_file_has_gone_is_not_the_owners(
         "album": None, "plain_lyrics": False})  # fmt: skip
     with open_index(lib.paths, write=True) as index:
         browse.check(lib, index, lambda: False)  # the disk, looked at behind the list
+    monkeypatch.setattr(browse, "STILL_OWNED_S", 0.0)  # a day later
     after = suggest(lib, Seed("library"), count=40)
     assert after["radios"] == 3  # nothing starts from it any more
     assert "Numb" in [pick["title"] for pick in after["picks"]]  # it's on the other radios
@@ -186,6 +187,47 @@ def test_what_the_owner_has_is_read_again_only_once_it_changes(
         pass
     owned()
     assert made == [1, 2, 2]
+
+
+def test_a_song_gone_a_moment_ago_is_still_the_owners(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the second reader): with the artist's folder away for a moment, the owner
+    had none of its songs, so they could be offered, and downloaded, again."""
+    own(lib, *FOUR)
+
+    def look() -> None:
+        with open_index(lib.paths, write=True) as index:
+            browse.check(lib, index, lambda: False)
+
+    def has() -> bool:
+        with open_index(lib.paths, write=True) as index:
+            rows, owned = discover.owned_songs(lib, index)
+            assert len(rows) == (len(FOUR) if owned.ids else 0)
+            return IN_THE_END[2] in owned.ids
+
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 0.0)
+    music, away = lib.paths.music, lib.paths.music.with_name("Away")
+    folders = [one for one in music.iterdir() if one.is_dir()]
+    away.mkdir()
+    for folder in folders:
+        folder.rename(away / folder.name)
+    look()
+    look()
+    with open_index(lib.paths, write=True) as index:
+        assert browse.tracks(lib, index) == []  # they've gone, as far as the list goes
+    assert has()
+    discover._OWNED.clear()  # the next engine
+    assert has()
+    found = suggest(lib, Seed("library"), count=5)
+    assert not {pick["title"] for pick in found["picks"]} & {title for title, *_ in FOUR}
+    # A day on, they aren't; but the moment they're back they are, before any look.
+    monkeypatch.setattr(browse, "STILL_OWNED_S", 0.0)
+    discover._OWNED.clear()
+    assert not has()
+    for folder in folders:
+        (away / folder.name).rename(folder)
+    assert has()
 
 
 def test_a_starting_song_known_only_by_name_is_looked_up(lib: Library) -> None:

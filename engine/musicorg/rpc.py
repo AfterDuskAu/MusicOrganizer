@@ -210,6 +210,9 @@ LOOK_EVERY_S = 60.0
 LOOK_REST = 20.0
 # After a look-up of new songs, which only wants to know what's gone: once an hour.
 LOOK_FOR_LOOK_UPS_S = 3600.0
+# After a look that missed songs (`browse.Look.missing`): these long after it, the missed ones
+# are looked for again, since their folder may only have been away for a moment.
+LOOK_FOR_MISSED_S = (30.0, 120.0)
 KNOWS_THE_OWNERS = frozenset({
     "discover.suggest", "discover.remixes", "discover.playlists",
     "artist.info", "artist.songs", "artist.album", "import.find",
@@ -480,6 +483,7 @@ class Server:
         self._look_first = threading.Event()  # a Refresh is waiting: a look behind gives way
         self._look_lock = threading.Lock()
         self._look_thread: threading.Thread | None = None
+        self._missed_thread: threading.Thread | None = None  # looking again for songs missed
         self._looked: tuple[float, float] | None = None  # when the last ended; how long it took
         self._queue_lock = threading.Lock()
         self._resume_wait = 0  # counts the waits to start the queue again; the newest wins
@@ -1116,7 +1120,7 @@ class Server:
         lib = self._library()
         look = want(params, "look", bool) or False
         if look:
-            self._look(lib, first=True)
+            self._look_for_missed(lib, self._look(lib, first=True))
             if self.stopping.is_set():
                 raise RpcError(USER_ERROR, "The engine is shutting down.")
         with self._index(write=True) as index:
@@ -1143,21 +1147,48 @@ class Server:
             def target() -> None:
                 if self.stopping.wait(LOOK_AFTER_S):
                     return
-                changed = self._look(lib)
-                if changed and not self.stopping.is_set():
-                    log.info("library: %d songs aren't as they were last seen", changed)
-                    note = {"tracks_added": 0, "tracks_changed": changed}
-                    self.writer.notify("library.changed", note)
+                found = self._look(lib)
+                self._say_look(found)
+                self._look_for_missed(lib, found)
 
             self._look_thread = threading.Thread(target=target, name="look", daemon=True)
             self._look_thread.start()
 
-    def _look(self, lib: library.Library, *, first: bool = False) -> int | None:
+    def _say_look(self, found: browse.Look | None) -> None:
+        if found is not None and found.changed and not self.stopping.is_set():
+            log.info("library: %d songs aren't as they were last seen", found.changed)
+            note = {"tracks_added": 0, "tracks_changed": found.changed}
+            self.writer.notify("library.changed", note)
+
+    def _look_for_missed(self, lib: library.Library, found: browse.Look | None) -> None:
+        """After a look that missed songs, look for those alone again soon, twice, and tell
+        the app of any difference: a folder that was only away for a moment is back in the
+        list by itself, and one that's really gone leaves it (`browse.check`)."""
+        if found is None or not found.missing:
+            return
+        with self._look_lock:
+            if self.stopping.is_set():
+                return
+            if self._missed_thread is not None and self._missed_thread.is_alive():
+                return
+
+            def target() -> None:
+                for pause in LOOK_FOR_MISSED_S:
+                    if self.stopping.wait(pause):
+                        return
+                    self._say_look(self._look(lib, only_missing=True))
+
+            self._missed_thread = threading.Thread(target=target, name="missed", daemon=True)
+            self._missed_thread.start()
+
+    def _look(
+        self, lib: library.Library, *, first: bool = False, only_missing: bool = False
+    ) -> browse.Look | None:
         """One look at every song on the disk (`browse.check`), on this thread, with an index
-        connection of its own: how many songs the list shows differently for it. None if it
-        was ended part way (the engine stopping, the index being made again, or a look the
-        owner asked for, `first`, which takes its place) or the index couldn't be read,
-        which is said when the list is asked for."""
+        connection of its own, or only at those an earlier one missed. None if it was ended
+        part way (the engine stopping, the index being made again, or a look the owner asked
+        for, `first`, which takes its place) or the index couldn't be read, which is said when
+        the list is asked for."""
 
         def stop() -> bool:
             return self._queue_should_stop() or (not first and self._look_first.is_set())
@@ -1175,12 +1206,12 @@ class Server:
                     return None
                 began = time.monotonic()
                 with open_index(lib.paths, write=True) as index:
-                    changed = browse.check(lib, index, stop)
+                    found = browse.check(lib, index, stop, only_missing=only_missing)
                     index.write_back()  # so that closing it holds nobody up
-                if changed is not None:
+                if found is not None and not only_missing:
                     ended = time.monotonic()
                     self._looked = (ended, ended - began)
-                return changed
+                return found
             finally:
                 self._looking.release()
         except (MusicOrgError, sqlite3.Error, OSError) as exc:

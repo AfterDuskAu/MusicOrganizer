@@ -29,10 +29,13 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
+import time
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -47,8 +50,8 @@ log = logging.getLogger(__name__)
 DETAILS_VERSION = 3  # raise it when `_details` gains a field, so old rows are read again
 # Kept with a song's details, and no reason to read its tags again (2026-12-23): whether it
 # had a `.lrc`, and its folder a cover, when they were last looked at; and `GONE`, only on a
-# song whose file wasn't there. Details kept before that day have neither of the first two,
-# and are looked at once more.
+# song whose file wasn't there: when that was first seen (Unix time). Details kept before
+# that day have neither of the first two, and are looked at once more.
 TIMED, FOLDER_COVER, GONE = "timed_lyrics", "folder_cover", "gone"
 # What's kept about a file but isn't part of the `Track` shape the app is given.
 NOT_SHOWN = ("v", "plain_lyrics", "cover_file", "lyrics_file", TIMED, FOLDER_COVER, GONE)
@@ -58,17 +61,48 @@ UNCONFIRMED = "unconfirmed"  # MUSICORG_MATCH of a rip copied in before it was i
 OWNER_NAMED_MATCHES = frozenset({UNCONFIRMED, "manual"})
 
 
-def there(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The songs of the index whose file was there when it was last looked at: the index is
-    a cache, and a song whose file has gone isn't the owner's any more.
+# A song isn't believed to have gone for good at once (2026-12-23): `Music/` or an artist's
+# folder may only be away for a moment, renamed in the Finder or on a disk that's slow to
+# come back, and every song in it would be offered, and downloaded, again.
+AWAY_FOR_S = 20.0  # its whole folder missing at two looks this far apart: then it's gone
+MISSED_LATELY_S = 600.0  # gone for less than this: looked for again soon (`Look.missing`)
+STILL_OWNED_S = 86_400.0  # gone for less than this: still one of the owner's songs
 
-    The disk isn't asked. A look-up of new songs asks this of every one of the owner's
-    songs, which on a busy spinning disk took three and a half minutes (the owner,
-    2026-12-21: "been over 30 seconds +, 1 minute ... no others loading"); from then until
-    2026-12-23 a song seen within the hour was believed, so the first look-up of most
-    sittings waited still. A song deleted in the app has left the index already; one deleted
-    by hand is only not suggested again until the next `check`."""
-    return [row for row in rows if (kept_details(row) or {}).get(GONE) is not True]
+
+def owners(
+    lib: Library, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The songs of the index that are the owner's, and those that aren't any more: the index
+    is a cache, and a song whose file has been gone for a day isn't theirs. One gone since
+    is, still: at worst it isn't suggested for a day.
+
+    The disk is asked only about the songs gone for longer, in case they're back. A look-up
+    of new songs asks this of every one of the owner's songs, and asking the disk about them
+    all took three and a half minutes on a busy spinning disk (the owner, 2026-12-21: "been
+    over 30 seconds +, 1 minute ... no others loading"). A song deleted in the app has left
+    the index already."""
+    theirs: list[dict[str, Any]] = []
+    gone: list[dict[str, Any]] = []
+    for row in rows:
+        since = (kept_details(row) or {}).get(GONE)
+        owned = since is None or _lately(since, STILL_OWNED_S) or is_there(lib, row)
+        (theirs if owned else gone).append(row)
+    return theirs, gone
+
+
+def is_there(lib: Library, row: dict[str, Any]) -> bool:
+    """Whether a song's file is on the disk now. One that can't be asked about is."""
+    try:
+        lib.root.joinpath(*row["rel_path"].split("/")).stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _lately(since: object, within_s: float) -> bool:
+    return isinstance(since, int | float) and time.time() - since < within_s
 
 
 # What was read from the journal, with the state of it that it was read from: reading all
@@ -96,24 +130,24 @@ def tracks(lib: Library, index: Index) -> list[dict[str, Any]]:
     """Every track in the index whose file is there, as the `Track` shape in
     docs/ENGINE_API.md. `index` must be writable: details read from a file are stored.
 
-    From the index: on the disk, only the songs with nothing kept yet and those the engine
-    has changed since the last answer are looked at. What was changed by hand is found by
-    `check`."""
+    From the index: on the disk, only the songs with nothing kept yet, those the engine has
+    changed since the last answer, and those that had gone (they may be back) are looked at.
+    What was changed by hand is found by `check`. A song that can't be looked at just now is
+    listed as it was."""
     count, changed = fileops.changed_since(lib, _TOLD.get(lib.root, 0))
     touched = {_fold(path) for path in changed}
     found: list[dict[str, Any]] = []
     fresh: list[dict[str, Any]] = []
-    covers: dict[Path, bool] = {}
+    folders = _Folders()
     for row in index.library_tracks():
-        details = None if _concerns(row["rel_path"], touched) else _kept(row)
-        if details is None:
-            seen = _seen(lib, row, covers)
-            if seen is None:
-                continue  # it couldn't be looked at: it just isn't shown
-            details, now = seen
-            if now is not None:
-                fresh.append(now)
-        shown = _shown(row, details)
+        details = _kept(row)
+        if details is None or GONE in details or _concerns(row["rel_path"], touched):
+            seen = _seen(lib, row, folders)
+            if seen is not None:
+                details, now = seen
+                if now is not None:
+                    fresh.append(now)
+        shown = _shown(row, details) if details is not None else None
         if shown is not None:
             found.append(shown)
     index.set_track_details(fresh)
@@ -123,38 +157,91 @@ def tracks(lib: Library, index: Index) -> list[dict[str, Any]]:
     return found
 
 
-def check(lib: Library, index: Index, stop: Callable[[], bool]) -> int | None:
+@dataclass(frozen=True)
+class Look:
+    """What a look at the songs on the disk found: how many the list shows differently for
+    it (0: nothing to say, however much was put right in what's kept), and whether any is
+    `missing`, or was until lately, and should be looked for again soon."""
+
+    changed: int
+    missing: bool
+
+
+# The folders whose songs a look found missing with them, by library, and when that was first
+# seen (`time.monotonic`). Only `check` reads and changes it, and there's one at a time.
+_AWAY: dict[Path, dict[str, float]] = {}
+
+
+def check(
+    lib: Library, index: Index, stop: Callable[[], bool], *, only_missing: bool = False
+) -> Look | None:
     """Look at every song of the index on the disk, with its `.lrc` and its folder's cover,
-    and keep what's found, for the next `tracks` and `there`. Returns how many songs the
-    list shows differently for it (0: nothing to say, however much was put right in what's
-    kept), or None if `stop` ended it, which is asked before each song: nothing is kept then.
+    and keep what's found, for the next `tracks` and `owners`. None if `stop` ended it, which
+    is asked before each song: nothing is kept then. With `only_missing`, only the songs an
+    earlier look missed, or that nothing's kept of.
+
+    A song is only taken as gone when its folder is there without it, or when the whole
+    folder was missing at an earlier look too, `AWAY_FOR_S` ago or more. While `Music/`
+    itself can't be read, nothing is kept at all.
 
     `index` is the caller's own connection, on its own thread. What a job of the queue
     changes meanwhile is left to the next `tracks`, which looks at it anyway: what was seen
     of it here may be from before."""
     count, _ = fileops.changed_since(lib)
-    covers: dict[Path, bool] = {}
+    began, before = time.monotonic(), _AWAY.get(lib.root, {})
+    if not _readable(lib.paths.music):
+        return _nothing_kept(lib)
+    folders = _Folders()
+    away: dict[str, float] = {}
+    missing = False
     fresh: list[dict[str, Any]] = []
     differ: set[str] = set()
     for row in index.library_tracks():
         if stop():
             return None
-        seen = _seen(lib, row, covers)
-        if seen is None or seen[1] is None:
-            continue  # it couldn't be looked at just now, or it's as it was
+        folder, kept = row["rel_path"].rpartition("/")[0], _kept(row)
+        if only_missing and kept is not None and GONE not in kept and folder not in before:
+            continue
+        seen = _seen(lib, row, folders)
+        if seen is None and folder in folders.away:
+            away[folder] = before.get(folder, began)
+            missing = True
+            if began - away[folder] >= AWAY_FOR_S:
+                seen = _as_gone(row)
+        if seen is None:
+            continue  # it couldn't be looked at just now
         details, now = seen
+        missing = missing or _lately(details.get(GONE), MISSED_LATELY_S)
+        if now is None:
+            continue  # it's as it was
         fresh.append(now)
-        kept = _kept(row)
         if _shown(row, details) != (None if kept is None else _shown(row, kept)):
             differ.add(row["rel_path"])
     _, changed = fileops.changed_since(lib, count)
     touched = {_fold(path) for path in changed}
     if stop():
         return None
+    if not _readable(lib.paths.music):
+        return _nothing_kept(lib)
+    _AWAY[lib.root] = away
     stored = index.set_track_details(
         now for now in fresh if not _concerns(now["rel_path"], touched)
     )
-    return len(differ & stored)
+    return Look(len(differ & stored), missing)
+
+
+def _nothing_kept(lib: Library) -> Look:
+    log.info("browse: the Music folder can't be read just now: its songs are left as they were")
+    _AWAY.pop(lib.root, None)
+    return Look(0, missing=True)
+
+
+def _readable(folder: Path) -> bool:
+    try:
+        with os.scandir(folder):
+            return True
+    except OSError:
+        return False
 
 
 def kept_details(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -171,7 +258,7 @@ def _kept(row: dict[str, Any]) -> dict[str, Any] | None:
     """What the index says of a song, when that's all the list needs: its details with what
     was seen beside it, or that its file has gone. None if the song must be looked at."""
     details = kept_details(row)
-    if details is None or details.get(GONE) is True:
+    if details is None or GONE in details:
         return details
     whole = details.get("v") == DETAILS_VERSION and all(
         isinstance(details.get(name), bool) for name in (TIMED, FOLDER_COVER)
@@ -179,14 +266,30 @@ def _kept(row: dict[str, Any]) -> dict[str, Any] | None:
     return details if whole else None
 
 
-def _seen(
-    lib: Library, row: dict[str, Any], covers: dict[Path, bool]
-) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+class _Folders:
+    """What one look has seen of the songs' folders."""
+
+    def __init__(self) -> None:
+        self.covers: dict[Path, bool | None] = {}  # whether each has a cover (`_is_file`)
+        self.away: set[str] = set()  # those that weren't there, where a song was looked for
+
+    def cover(self, folder: Path) -> bool | None:
+        if folder not in self.covers:
+            self.covers[folder] = _is_file(folder / naming.COVER_NAME)
+        return self.covers[folder]
+
+
+type _Seen = tuple[dict[str, Any], dict[str, Any] | None]
+
+
+def _seen(lib: Library, row: dict[str, Any], folders: _Folders) -> _Seen | None:
     """A song of the index as it is on the disk now: its details, and what to store of them
-    (`Index.set_track_details`), or None there if that's what the index has. `covers` are
-    the folders looked at already. None if the file is there and can't be looked at."""
+    (`Index.set_track_details`), or None there if that's what the index has, or if it isn't
+    sure enough to keep. None if the song can't be looked at now, or its whole folder is
+    away (then it's in `folders.away`), unless it had gone already."""
     rel = row["rel_path"]
     path = lib.root.joinpath(*rel.split("/"))
+    before = kept_details(row) or {}
     now = {name: row[name] for name in ("size", "mtime_ns", "title", "artist", "album")}
     try:
         info = path.stat()
@@ -195,36 +298,69 @@ def _seen(
             details = _details(path, video=naming.is_video_path(rel))
             now = {"size": info.st_size, "mtime_ns": info.st_mtime_ns,
                    **{name: details[name] for name in ("title", "artist", "album")}}  # fmt: skip
+        beside = {TIMED: _is_file(path.with_suffix(".lrc")),
+                  FOLDER_COVER: folders.cover(path.parent)}  # fmt: skip
+        if any(before.get(name) is True and there is False for name, there in beside.items()):
+            path.stat()  # taken away, or did the whole folder go just then?
     except (FileNotFoundError, NotADirectoryError, NotFoundError):
-        details = {**(kept_details(row) or {}), GONE: True}
+        if GONE in before:
+            return before, None
+        if _folder_there(path):
+            return _as_gone(row)
+        folders.away.add(rel.rpartition("/")[0])
+        return None
     except OSError as exc:
         log.info("browse: a song couldn't be looked at: %s", exc)
         return None
-    else:
-        folder = path.parent
-        if folder not in covers:
-            covers[folder] = _is_file(folder / naming.COVER_NAME)
-        details = {name: value for name, value in details.items() if name != GONE}
-        details[TIMED] = _is_file(path.with_suffix(".lrc"))
-        details[FOLDER_COVER] = covers[folder]
+    details = {name: value for name, value in details.items() if name != GONE}
+    sure = True
+    for name, there in beside.items():
+        if there is None:  # it couldn't be asked just now: as it was, when that's known
+            sure = sure and isinstance(before.get(name), bool)
+            there = before.get(name) is True
+        details[name] = there
+    return _to_store(row, now, details) if sure else (details, None)
+
+
+def _as_gone(row: dict[str, Any]) -> _Seen:
+    """A song whose file isn't there, with when that was first seen."""
+    before = kept_details(row) or {}
+    now = {name: row[name] for name in ("size", "mtime_ns", "title", "artist", "album")}
+    return _to_store(row, now, {GONE: int(time.time()), **before})
+
+
+def _to_store(row: dict[str, Any], now: dict[str, Any], details: dict[str, Any]) -> _Seen:
     text = json.dumps(details, ensure_ascii=False)
     was = (row["size"], row["mtime_ns"], row.get("details_json"))
     if (now["size"], now["mtime_ns"], text) == was:
         return details, None
-    return details, {"rel_path": rel, **now, "details_json": text, "was": was}
+    return details, {"rel_path": row["rel_path"], **now, "details_json": text, "was": was}
 
 
-def _is_file(path: Path) -> bool:
+def _folder_there(song: Path) -> bool:
+    """Whether the folder of a song that wasn't found is there, still without it."""
     try:
-        return path.is_file()
+        song.parent.stat()
     except OSError:
         return False
+    return _is_file(song) is False
+
+
+def _is_file(path: Path) -> bool | None:
+    """Whether there's such a file. None when the disk can't say just now: only one that
+    really isn't there counts as none."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return None
 
 
 def _shown(row: dict[str, Any], details: dict[str, Any]) -> dict[str, Any] | None:
     """A song as the app is given it (`Track`), from its row and its details alone. None for
     one whose file has gone: it just isn't shown."""
-    if details.get(GONE) is True:
+    if GONE in details:
         return None
     rel = row["rel_path"]
     folder, _, name = rel.rpartition("/")

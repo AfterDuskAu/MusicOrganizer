@@ -1617,6 +1617,45 @@ def wait_look(srv: rpc.Server) -> None:
         assert not srv._look_thread.is_alive()
 
 
+def test_songs_missed_are_looked_for_again_by_themselves(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the second reader): the artist's folder was away as the disk was looked at,
+    the app was told, and the songs stayed out of the list once it was back."""
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 1e-6)  # the next look is the second one
+    turns = [threading.Event(), threading.Event()]  # when each look again may begin
+    real_wait = opened.stopping.wait
+
+    def wait(timeout: float | None = None) -> bool:
+        if timeout in rpc.LOOK_FOR_MISSED_S:
+            assert turns[rpc.LOOK_FOR_MISSED_S.index(timeout)].wait(10)
+            return opened.stopping.is_set()
+        return real_wait(timeout)
+
+    monkeypatch.setattr(opened.stopping, "wait", wait)
+    result(opened, "library.tracks")
+    wait_look(opened)
+    assert opened._missed_thread is None  # nothing missed: not looked again
+
+    away = one_song.parent.with_name("Away")
+    one_song.parent.rename(away)
+    assert len(result(opened, "library.tracks", look=True)["tracks"]) == 1  # no telling yet
+    missed = opened._missed_thread
+    assert missed is not None and out.notes("library.changed") == []
+    turns[0].set()
+    until = time.monotonic() + 10
+    while len(out.notes("library.changed")) < 1:  # still away: it's said to have gone
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    assert result(opened, "library.tracks")["tracks"] == []
+    away.rename(one_song.parent)
+    turns[1].set()
+    missed.join(10)
+    assert out.notes("library.changed") == [{"tracks_added": 0, "tracks_changed": 1}] * 2
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+
+
 def test_the_disk_is_looked_at_behind_the_list_and_a_difference_is_said_once(
     opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1654,7 +1693,7 @@ def test_refresh_looks_at_the_disk_first_and_holds_nothing_up(
     wait_look(opened)
     one_song.unlink()
     let_go, real = threading.Event(), browse.check
-    monkeypatch.setattr(browse, "check", lambda *a: (let_go.wait(10), real(*a))[1])
+    monkeypatch.setattr(browse, "check", lambda *a, **more: (let_go.wait(10), real(*a, **more))[1])
 
     def send(number: int, method: str, **params: Any) -> None:
         line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
@@ -1680,7 +1719,7 @@ def test_there_is_one_look_at_a_time_and_refresh_takes_its_place(
     at_once, most, ended = [0], [0], []
     began = threading.Event()
 
-    def check(lib: Any, index: Any, stop: Any) -> int | None:
+    def check(lib: Any, index: Any, stop: Any, **_: bool) -> browse.Look | None:
         at_once[0] += 1
         most[0] = max(most[0], at_once[0])
         began.set()
@@ -1689,7 +1728,7 @@ def test_there_is_one_look_at_a_time_and_refresh_takes_its_place(
             time.sleep(0.01)
         ended.append(stop())
         at_once[0] -= 1
-        return None if ended[-1] else 0
+        return None if ended[-1] else browse.Look(0, missing=False)
 
     monkeypatch.setattr(browse, "check", check)
     result(opened, "library.tracks")
@@ -1707,7 +1746,7 @@ def test_a_look_ends_when_the_engine_stops_or_the_index_is_made_again(
 ) -> None:
     began, ended = threading.Event(), []
 
-    def check(lib: Any, index: Any, stop: Any) -> int | None:
+    def check(lib: Any, index: Any, stop: Any, **_: bool) -> browse.Look | None:
         began.set()
         until = time.monotonic() + 10
         while not stop():
