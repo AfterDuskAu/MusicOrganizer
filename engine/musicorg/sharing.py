@@ -1321,6 +1321,11 @@ class _WatchingWriter:
                     if _watching_file["path"] == path:
                         _save_watching_soon()
                 raise
+            except Exception:
+                with _watching_lock:  # still to be written: at the next change, or at the stop
+                    if _watching_file["path"] == path:
+                        _watching_file["dirty"] = True
+                raise
             self.written[path] = made
 
 
@@ -1352,6 +1357,8 @@ def _save_watching_later() -> None:
         _watching_writer.submit(snapshot)
     except ConfigError as exc:
         log.warning("sharing: %s It's tried again in a minute.", exc.message)
+    except Exception:
+        log.exception("sharing: what was watched couldn't be written; it's tried again later")
 
 
 def flush() -> None:
@@ -2354,8 +2361,15 @@ class Share:
             entry = {"device": device["id"], "profile": profile, "kind": device["device"],
                      "at": _now(), "films": films, "wanted": wanted}  # fmt: skip
             before = next((e for e in kept if _same_device(e, profile, device["id"])), None)
-            same = before is not None and all(
-                before.get(field) == entry[field] for field in ("kind", "films", "wanted")
+            # The app takes the list said last by any account of a device as what it has
+            # now, by `at`: a list that's the same as before is written again only when
+            # another account of the device has said one since.
+            others = [e.get("at") or "" for e in kept if e.get("kind") == device["device"]
+                      and not _same_device(e, profile, device["id"])]  # fmt: skip
+            same = (
+                before is not None
+                and all(before.get(f) == entry[f] for f in ("kind", "films", "wanted"))
+                and (before.get("at") or "") >= max(others, default="")
             )
             if not same:  # (2026-12-23: the same list was written at every sync)
                 kept = [e for e in kept if not _same_device(e, profile, device["id"])]

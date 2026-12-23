@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 import unicodedata
 import zlib
@@ -160,9 +162,9 @@ class Index:
         """This thread's connection; None for a read-only open of a missing index. Anything
         that wants the index while it's being tidied (`vacuum`, on another thread) stops
         the tidying at once."""
-        vacuuming = _VACUUMING[0]
-        if vacuuming is not None and vacuuming[1] != threading.get_ident():
-            vacuuming[0].interrupt()
+        tidier = _TIDIER[0]
+        if tidier is not None and tidier != threading.get_ident():
+            _WANTED.set()
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = self._connect()
@@ -512,20 +514,19 @@ class Index:
         """Keep up to `most` of the answers under keys beginning `prefix`, after the key
         `after`, as `slim` makes them and compressed, as `put_search(packed=True)` keeps
         them now; each keeps when it was fetched. Returns how many were, and the key to
-        carry on after (None once there are no more). One that can't be read is let go."""
+        carry on after (None once there are no more). One that can't be read is let go.
+        GaveWay, with nothing changed, when anything else wants the index meanwhile."""
         rows = self._rows(
-            "SELECT query_key, fetched_at, response_json, response_z IS NOT NULL AS packed "
-            "FROM search_cache WHERE query_key > ? AND query_key >= ? AND query_key < ? "
+            "SELECT query_key, fetched_at, response_json FROM search_cache "
+            "WHERE query_key > ? AND query_key >= ? AND query_key < ? AND response_z IS NULL "
             "ORDER BY query_key LIMIT ?",
             (after, prefix, prefix + "\U0010ffff", most),
         )
         if not rows:
             return 0, None
         done = 0
-        with self.transaction() as conn:
+        with self.transaction() as conn, _giving_way(conn):
             for row in rows:
-                if row["packed"]:
-                    continue
                 key, fetched = row["query_key"], row["fetched_at"]
                 try:
                     text = json.dumps(slim(json.loads(row["response_json"])), ensure_ascii=False)
@@ -540,24 +541,35 @@ class Index:
                 done += 1
         return done, rows[-1]["query_key"]
 
-    def prune_search(self, *, most: int = 200) -> int:
-        """Let go of up to `most` answers older than any are believed (`PRUNE_AFTER_DAYS`),
-        never one kept for good. Returns how many went."""
-        before = (datetime.now(UTC) - timedelta(days=PRUNE_AFTER_DAYS)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
+    def expired_search(self) -> list[str]:
+        """The keys of the answers older than any are believed (`PRUNE_AFTER_DAYS`), never
+        one kept for good: found in one reading of the cache, which holds up nobody."""
+        rows = self._rows(
+            f"SELECT query_key FROM search_cache WHERE fetched_at < ? "
+            f"AND NOT ({_KEPT_FOR_GOOD_SQL}) ORDER BY query_key",
+            (_prune_before(),),
         )
-        with self.transaction() as conn:
-            gone = conn.execute(
-                "DELETE FROM search_cache WHERE query_key IN (SELECT query_key FROM "
-                f"search_cache WHERE fetched_at < ? AND NOT ({_KEPT_FOR_GOOD_SQL}) LIMIT ?)",
-                (before, most),
-            ).rowcount
-        return int(gone)
+        return [row["query_key"] for row in rows]
+
+    def prune_search(self, keys: Sequence[str]) -> int:
+        """Let go of these answers, each if it's still past its time (`expired_search`).
+        Returns how many went. GaveWay, with nothing changed, when anything else wants the
+        index meanwhile."""
+        before, gone = _prune_before(), 0
+        with self.transaction() as conn, _giving_way(conn):
+            for key in keys:
+                gone += conn.execute(
+                    f"DELETE FROM search_cache WHERE query_key = ? AND fetched_at < ? "
+                    f"AND NOT ({_KEPT_FOR_GOOD_SQL})",
+                    (key, before),
+                ).rowcount
+        return gone
 
     def room_to_tidy(self) -> int | None:
         """How many bytes of the file a VACUUM would give back, when that's worth it (a
-        fifth of the file and 64 MB at least) and there's room on the disk for it (twice
-        what's kept, and 1 GB besides); else None."""
+        fifth of the file and 64 MB at least) and there's room for it (what's kept, and
+        1 GB besides, in the system's temporary folder, where SQLite makes the new copy,
+        and again beside the index, where it's written back); else None."""
         conn = self._writable()
         page = conn.execute("PRAGMA page_size").fetchone()[0]
         pages = conn.execute("PRAGMA page_count").fetchone()[0]
@@ -565,7 +577,13 @@ class Index:
         spare, kept = free * page, (pages - free) * page
         if spare < TIDY_LEAST_BYTES or spare < pages * page / 5:
             return None
-        if shutil.disk_usage(self.path.parent).free < 2 * kept + TIDY_ROOM_BYTES:
+        here, temporary = self.path.parent, Path(tempfile.gettempdir())
+        need = kept + TIDY_ROOM_BYTES
+        if os.stat(here).st_dev == os.stat(temporary).st_dev:
+            need += kept
+        elif shutil.disk_usage(temporary).free < need:
+            return None
+        if shutil.disk_usage(here).free < need:
             return None
         return int(spare)
 
@@ -575,19 +593,17 @@ class Index:
         at once (`conn`), and nothing is lost: False then. Called on a thread of its own,
         never while a request or a job is working."""
         conn = self._writable()
-        _VACUUMING[0] = (conn, threading.get_ident())
         try:
-            conn.execute("VACUUM")
+            with _giving_way(conn):
+                conn.execute("VACUUM")
+        except GaveWay:
+            return False
         except sqlite3.OperationalError as exc:
-            if "interrupt" in str(exc).lower():
-                return False
             raise _damaged(self.path, exc) from exc
-        finally:
-            _VACUUMING[0] = None
-        try:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # what it wrote, back in the file
+        try:  # what it wrote, back in the file: as much as can be without waiting for anyone
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
         except sqlite3.OperationalError:
-            pass  # someone's reading: it's written back by itself later
+            pass  # written back by itself later
         return True
 
     # ---- fingerprints (step 08) ---------------------------------------------------------
@@ -731,7 +747,43 @@ _KEPT_FOR_GOOD_SQL = " OR ".join(
     f"substr(query_key, 1, {len(prefix)}) = '{prefix}'" for prefix in KEPT_FOR_GOOD
 )
 # The connection a VACUUM is running on, and its thread's id, while it runs (`Index.vacuum`).
-_VACUUMING: list[tuple[sqlite3.Connection, int] | None] = [None]
+# The thread tidying an index (`_giving_way`), and whether anything else has wanted one
+# meanwhile, which stops it.
+_TIDIER: list[int | None] = [None]
+_WANTED = threading.Event()
+
+
+class GaveWay(Exception):
+    """The index's tidying stopped, with nothing changed, for something else that wanted it."""
+
+
+@contextmanager
+def _giving_way(conn: sqlite3.Connection) -> Iterator[None]:
+    """Tidy the index, stopping at once, with nothing changed (GaveWay), when anything else
+    in this engine wants an index meanwhile (`Index.conn`): it's asked between SQLite's
+    steps, so anything that wanted the index since this began, however early, is seen;
+    `conn` only says so, and never touches this connection from another thread."""
+    _WANTED.clear()
+    _TIDIER[0] = threading.get_ident()
+    conn.set_progress_handler(_give_way_step, 1000)
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if "interrupt" in str(exc).lower():
+            raise GaveWay from exc
+        raise
+    finally:
+        conn.set_progress_handler(None, 0)
+        _TIDIER[0] = None
+
+
+def _give_way_step() -> int:
+    """SQLite's progress handler while an index is tidied: not 0 stops it."""
+    return 1 if _WANTED.is_set() else 0
+
+
+def _prune_before() -> str:
+    return (datetime.now(UTC) - timedelta(days=PRUNE_AFTER_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _packed(text: str) -> tuple[str, bytes]:

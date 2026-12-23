@@ -258,7 +258,8 @@ def test_answers_kept_before_are_slimmed_and_packed_a_few_at_a_time(lib: Library
         fetched = {row[0] for row in index.conn.execute(
             "SELECT fetched_at FROM search_cache WHERE query_key LIKE 'lrclib %'")}  # fmt: skip
         assert fetched == {when}  # each kept when it was fetched
-        assert index.repack(lyrics.CACHE_PREFIX, lyrics.slim_kept) == (0, "lrclib search s")
+        # Once all are kept so, one look finds none left.
+        assert index.repack(lyrics.CACHE_PREFIX, lyrics.slim_kept) == (0, None)
 
 
 def test_answers_past_their_time_are_let_go_but_never_those_kept_for_good(lib: Library) -> None:
@@ -270,12 +271,63 @@ def test_answers_past_their_time_are_let_go_but_never_those_kept_for_good(lib: L
         plain_row(index, "video lyrics 2 v1 s1", {"synced": "[00:01.00]A"}, days_ago(900))
         plain_row(index, "heard 1 v2", {"synced": "[00:01.00]B"}, days_ago(900))
         plain_row(index, "Heard 1 v3", {"synced": None}, old)  # not one of theirs: another case
-        assert index.prune_search(most=2) == 2
-        assert index.prune_search(most=10) == 4
-        assert index.prune_search() == 0
+        expired = index.expired_search()
+        assert expired == ["Heard 1 v3", *(f"lrclib get {n}" for n in range(5))]
+        assert index.prune_search(expired[:2]) == 2
+        plain_row(index, "lrclib get 3", {"body": None}, recent)  # fetched again meanwhile
+        assert index.prune_search([*expired, "heard 1 v2", "album new"]) == 3
+        assert index.expired_search() == []
         assert index.conn is not None
         left = {row[0] for row in index.conn.execute("SELECT query_key FROM search_cache")}
-    assert left == {"album new", "video lyrics 2 v1 s1", "heard 1 v2"}
+    assert left == {"album new", "lrclib get 3", "video lyrics 2 v1 s1", "heard 1 v2"}
+
+
+def test_letting_go_and_repacking_give_way_with_nothing_changed(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = days_ago(index_module.PRUNE_AFTER_DAYS + 1)
+    with open_index(lib.paths, write=True) as index, index.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO search_cache (query_key, fetched_at, response_json) VALUES (?, ?, ?)",
+            [(f"lrclib get {n:04}", old, '{"body": {"id": 1}}') for n in range(400)],
+        )
+    steps = threading.Event()
+    real = index_module._give_way_step
+
+    def slowly() -> int:
+        steps.set()
+        time.sleep(0.01)
+        return real()
+
+    monkeypatch.setattr(index_module, "_give_way_step", slowly)
+    for work in (
+        lambda index: index.prune_search(index.expired_search()),
+        lambda index: index.repack(lyrics.CACHE_PREFIX, lyrics.slim_kept, most=400),
+    ):
+        steps.clear()
+        outcome: list[object] = []
+
+        def tidy(work: Any = work, outcome: list[object] = outcome) -> None:
+            with open_index(lib.paths, write=True) as index:
+                try:
+                    outcome.append(work(index))
+                except index_module.GaveWay as gave:
+                    outcome.append(gave)
+
+        tidying = threading.Thread(target=tidy)
+        tidying.start()
+        assert steps.wait(10)
+        with open_index(lib.paths, write=False) as reader:
+            reader.cached_search("album a", max_age_days=1)
+        tidying.join(10)
+        assert len(outcome) == 1 and isinstance(outcome[0], index_module.GaveWay)
+        with open_index(lib.paths, write=False) as reader:
+            assert reader.conn is not None
+            counted = reader.conn.execute(
+                "SELECT COUNT(*), COUNT(response_z) FROM search_cache"
+            ).fetchone()
+        assert tuple(counted) == (400, 0)
+    assert index_module._TIDIER[0] is None
 
 
 def test_no_answer_is_believed_longer_than_the_cache_keeps_it() -> None:
@@ -348,22 +400,24 @@ def test_the_index_is_tidied_when_theres_enough_to_give_back(
         assert index.room_to_tidy() is None
 
 
-def test_tidying_gives_way_at_once_to_anything_that_wants_the_index(lib: Library) -> None:
+def test_tidying_gives_way_at_once_to_anything_that_wants_the_index(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with open_index(lib.paths, write=True) as index:
         a_full_cache(index, rows=2000)
     steps = threading.Event()
     answer: list[bool] = []
+    real = index_module._give_way_step
+
+    def slowly() -> int:  # a VACUUM of minutes, as on the busy disk
+        steps.set()
+        time.sleep(0.01)
+        return real()
+
+    monkeypatch.setattr(index_module, "_give_way_step", slowly)
 
     def tidy() -> None:
         with open_index(lib.paths, write=True) as index:
-            assert index.conn is not None
-
-            def slowly() -> int:  # a VACUUM of minutes, as on the busy disk
-                steps.set()
-                time.sleep(0.001)
-                return 0
-
-            index.conn.set_progress_handler(slowly, 50)
             answer.append(index.vacuum())
 
     tidying = threading.Thread(target=tidy)
@@ -374,10 +428,18 @@ def test_tidying_gives_way_at_once_to_anything_that_wants_the_index(lib: Library
         assert reader.cached_search("album 3", max_age_days=2) is not None
     tidying.join(10)
     assert answer == [False] and time.monotonic() - began < 5
-    assert index_module._VACUUMING[0] is None
+    assert index_module._TIDIER[0] is None
     with open_index(lib.paths, write=False) as reader:
         assert reader.conn is not None
         assert reader.conn.execute("SELECT COUNT(*) FROM search_cache").fetchone()[0] == 2000
+
+
+def test_wanting_the_index_before_tidying_began_is_no_reason_to_stop_it(lib: Library) -> None:
+    with open_index(lib.paths, write=True) as index:
+        a_full_cache(index, rows=50)
+        index_module._WANTED.set()  # left from before
+        assert index.vacuum()
+        assert index_module._TIDIER[0] is None
 
 
 def test_the_only_copies_are_counted_by_sqlite(lib: Library) -> None:

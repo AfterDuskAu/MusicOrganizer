@@ -4606,3 +4606,17 @@ count, 15 s with the old code on the tidied index (the day's other change) and 4
 review's third, one look at each album folder for its cover and lyrics in place of a look for each
 (5,406 looks to 2,016 and 1,374 folders), was measured and left out: the same 4.9 s with nothing in
 memory (medians of eight, on a disk image of the library's names) and slower with it (120 to 150 ms).
+
+2026-12-23. **The day's sync and index changes, put right after a review.** A device's list of films
+the same as before is written again when another account of that device has said its list since: the
+app takes the newest by `at` as what the device has now, and an account switched back to, saying the
+same list, stayed older than the other's list naming a film deleted since, which the Mac would have
+offered. Tidying the index gives way by a flag it asks between SQLite's steps, where it was
+interrupted from another thread, which missed a want that came before its first step and could meet
+a connection closed meanwhile; letting go and repacking give way the same way (on the busy disk one
+batch of letting go held the index for 100 s), and a batch that gave way changes nothing. What's past
+its time is found in one reading and then let go by key, 25 at a time, before anything is repacked;
+the repacking reads only what isn't packed yet, so once it's done it's one look. The write-back after
+a VACUUM waits for nobody (PASSIVE), and the room for one is looked for in the temporary folder too,
+where SQLite makes its copy. An unexpected failure to write `watching.json` leaves what's given
+waiting to be written, at the next change or as the engine stops.

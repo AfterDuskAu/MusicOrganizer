@@ -116,7 +116,7 @@ from musicorg.errors import (
     YouTubeBlockedError,
     YouTubePausedError,
 )
-from musicorg.index import open_index, open_queue
+from musicorg.index import GaveWay, open_index, open_queue
 
 log = logging.getLogger(__name__)
 
@@ -191,6 +191,7 @@ CARE_START_S = 600.0
 CARE_QUIET_S = 30.0
 CARE_PAUSE_S = 1.0
 CARE_EVERY_S = 3600.0
+CARE_BATCH = 25  # answers changed in one go
 FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
 # How many files, connections included, the engine may have open at once (`_allow_more_files`).
 # Under 1,024, what still asks macOS by `select` works with every one of them.
@@ -1443,14 +1444,16 @@ class Server:
         was 737 MB, nine tenths of it LRCLIB's answers, mostly a field that's never read, and
         reading the library's own table took 9.8 s, its pages spread through the file). Once
         for each library opened: the answers LRCLIB gave before are kept slimmed and
-        compressed, a few at a time (`Index.repack`); then, every hour, those past their
-        time are let go (`Index.prune_search`, never one kept for good); and when there's
-        enough to give back and room for it, the file is made as small as what's in it
-        (`Index.vacuum`), which gives way at once to anything that wants the index."""
+        compressed, a few at a time (`Index.repack`); every hour, those past their time are
+        let go first, a few at a time (`Index.prune_search`, never one kept for good); and
+        when there's enough to give back and room for it, the file is made as small as what's
+        in it (`Index.vacuum`). Each of them gives way at once, with nothing changed, to
+        anything else that wants the index, and waits for the engine to be quiet again."""
         if self.stopping.wait(CARE_START_S):
             return
         root: Path | None = None
         after: str | None = ""  # where the repacking got to; None once it's done
+        expired: list[str] | None = None  # what's left to let go this hour
         repacked = pruned = 0
         pruned_at = vacuum_after = 0.0
         while not self.stopping.is_set():
@@ -1459,31 +1462,34 @@ class Server:
                 self.stopping.wait(CARE_EVERY_S / 60)
                 continue
             if lib.root != root:  # another library: started again
-                root, after, repacked, pruned, pruned_at = lib.root, "", 0, 0, 0.0
+                root, after, expired, repacked, pruned = lib.root, "", None, 0, 0
+                pruned_at = vacuum_after = 0.0
             if not self._quiet_for(CARE_QUIET_S):
                 self.stopping.wait(CARE_QUIET_S / 3)
                 continue
             now = time.monotonic()
             try:
                 with open_index(lib.paths, write=True) as index:
+                    if expired is None and (not pruned_at or now - pruned_at >= CARE_EVERY_S):
+                        expired = index.expired_search()
+                    if expired:
+                        pruned += index.prune_search(expired[:CARE_BATCH])
+                        expired = expired[CARE_BATCH:]
+                        self.stopping.wait(CARE_PAUSE_S)
+                        continue
+                    if expired is not None:  # this hour's done
+                        if pruned:
+                            log.info("index: %d answers past their time let go", pruned)
+                        expired, pruned, pruned_at = None, 0, now
                     if after is not None:
                         prefix, slim = lyrics.CACHE_PREFIX, lyrics.slim_kept
-                        done, after = index.repack(prefix, slim, after=after)
+                        done, after = index.repack(prefix, slim, after=after, most=CARE_BATCH)
                         repacked += done
                         if after is None and repacked:
                             log.info("index: %d of LRCLIB's answers kept slimmed, compressed",
                                      repacked)  # fmt: skip
                         self.stopping.wait(CARE_PAUSE_S)
                         continue
-                    if not pruned_at or now - pruned_at >= CARE_EVERY_S:
-                        gone = index.prune_search()
-                        pruned += gone
-                        if gone:
-                            self.stopping.wait(CARE_PAUSE_S)
-                            continue
-                        if pruned:
-                            log.info("index: %d answers past their time let go", pruned)
-                        pruned, pruned_at = 0, now
                     if now >= vacuum_after and index.room_to_tidy() is not None:
                         began = time.monotonic()
                         size = index.path.stat().st_size
@@ -1495,6 +1501,9 @@ class Server:
                             log.info("index: tidying it gave way to a request after %.0f s",
                                      time.monotonic() - began)  # fmt: skip
                             vacuum_after = time.monotonic() + CARE_EVERY_S
+            except GaveWay:  # nothing changed: carried on once the engine is quiet again
+                self.stopping.wait(CARE_QUIET_S / 3)
+                continue
             except (MusicOrgError, sqlite3.Error, OSError) as exc:
                 log.warning("index: it couldn't be tidied just now: %s", exc)
                 self.stopping.wait(CARE_EVERY_S)

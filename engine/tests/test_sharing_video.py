@@ -1017,6 +1017,28 @@ def test_a_film_asked_for_is_sent_by_whichever_account_of_the_device_says_its_fi
     assert its_films(share, second, films)[1]["wanted"] == ["dl-1"]
 
 
+def test_the_account_that_said_its_films_last_is_newest_though_its_list_is_the_same(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app takes the list said last by any account of a device as what it has now. A
+    list the same as before isn't written again (2026-12-23), unless another account has
+    said one since: else that one's film, deleted since, would still be offered."""
+    share.films = True
+    clock = iter(f"2026-12-2{day}T10:00:00Z" for day in range(1, 10))
+    monkeypatch.setattr(sharing, "_now", lambda: next(clock))
+    first = paired_with(share, monkeypatch, KID)
+    second = paired_with(share, monkeypatch, "p_other")
+    a, b = device_film("dl-a"), device_film("dl-b")
+    assert its_films(share, first, [a])[0] == 200  # Monday, one account
+    assert its_films(share, second, [a, b])[0] == 200  # Tuesday, the other
+    assert its_films(share, first, [a])[0] == 200  # Wednesday: B deleted, the first again
+    newest = max(sharing.device_films(), key=lambda said: said["at"])
+    assert newest["profile"] == KID and [f["id"] for f in newest["films"]] == ["dl-a"]
+    at = newest["at"]
+    assert its_films(share, first, [a])[0] == 200  # and again: nothing changes
+    assert max(said["at"] for said in sharing.device_films()) == at
+
+
 def test_a_devices_list_of_films_is_checked(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:
