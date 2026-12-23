@@ -517,3 +517,44 @@ def test_the_computer_is_kept_awake_while_work_gets_on(monkeypatch: pytest.Monke
     awake.look()
     time.sleep(0.03)
     assert kept.kept == 3
+
+
+def test_a_look_that_fails_never_ends_the_keeping_awake_for_good(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """2026-12-24: one failure ended the thread, which was then taken to be running still, so
+    a night's downloads were left to a Mac going to sleep until the app was reopened."""
+    kept = Kept()
+    monkeypatch.setattr(tools, "keep_awake", kept)
+    monkeypatch.setattr(tools.AwakeWhile, "LOOK_S", 0.01)
+    monkeypatch.setattr(tools.AwakeWhile, "LINGER_S", 0.05)
+    answers: list[bool | None | Exception] = [RuntimeError("one bad look")] * 3
+    then: bool | None = True
+
+    def at_work() -> bool | None:
+        answer = answers.pop(0) if answers else then
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    awake = tools.AwakeWhile(at_work, "Something is being done")
+    awake.look()
+    assert soon(lambda: kept.kept == 1)
+    assert caplog.text.count("asked again") == 1  # said once, however often it fails
+    answers = [RuntimeError("while it's kept awake")] * 2
+    assert soon(lambda: not answers)
+    time.sleep(0.02)
+    assert (kept.kept, kept.let_go) == (1, 0)  # the work got on again before it was let go of
+    then = None
+    assert soon(lambda: kept.let_go == 1 and awake._thread is None)
+
+    # The computer refusing to be kept awake is tried again too.
+    def refused() -> contextlib.AbstractContextManager[None]:
+        monkeypatch.setattr(tools, "keep_awake", kept)
+        raise RuntimeError("not now")
+
+    monkeypatch.setattr(tools, "keep_awake", refused)
+    then = True
+    awake.look()
+    assert soon(lambda: kept.kept == 2)
+    awake.stop()

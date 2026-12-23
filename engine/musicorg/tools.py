@@ -433,6 +433,7 @@ class AwakeWhile:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._asked = False  # work may have begun since the thread last looked
+        self._failed = False  # the last look at the work failed: said once, not every time
         self._over = threading.Event()
 
     def look(self) -> None:
@@ -449,13 +450,31 @@ class AwakeWhile:
         if thread is not None:
             thread.join(6)
 
+    def _working(self) -> bool | None:
+        """`at_work`, asked. A look that fails is no answer: it's asked again, as of work
+        that isn't getting on (2026-12-24: it ended the thread, and nothing kept the
+        computer awake again until the engine was next started)."""
+        try:
+            working = self._at_work()
+        except Exception:
+            if not self._failed:
+                log.exception("Whether films keep the computer awake wasn't found out; asked again")
+            self._failed = True
+            return False
+        self._failed = False
+        return working
+
     def _stay(self) -> None:
         while not self._over.is_set():
             with self._lock:
                 self._asked = False
-            working = self._at_work()
+            working = self._working()
             if working:
-                self._hold()
+                try:
+                    self._hold()
+                except Exception:
+                    log.exception("The computer couldn't be kept awake; it's tried again")
+                    self._over.wait(self.LOOK_S)
             elif working is False:
                 self._over.wait(self.LOOK_S)
             else:
@@ -469,7 +488,7 @@ class AwakeWhile:
         with keep_awake():
             last = time.monotonic()
             while time.monotonic() - last < self.LINGER_S and not self._over.wait(self.LOOK_S):
-                if self._at_work():
+                if self._working():
                     last = time.monotonic()
         log.info("The computer is no longer kept awake for films")
 
