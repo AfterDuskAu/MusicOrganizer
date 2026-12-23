@@ -4988,3 +4988,36 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
   megabytes flushed to the disk as the app opens.
 - **Checked:** the engine's tests, each new rule's failing without it. Not tried with the owner's
   TMDB key, with real devices, or with the app's side of any of the four.
+
+### 2026-12-24: what a second reader found in the engine's side of both, put right (writer E2)
+
+- **A removed profile is gone whole, and stays gone.** A part of its removal that failed (a full
+  disk) left the parts after it for good, and a request on its way at that moment, the app's or a
+  device's, brought its watching, a device's films or a copy of its records back. Every part is
+  done, then `sharing.forget_profile` says what couldn't be, so the app asks again; nothing is kept
+  for that profile until the app names it again; and it waits behind the watching, not in front of
+  the library's requests.
+- **A child's profile whose ratings the engine can't tell** (`[]`, or words it doesn't know) gets no
+  set-up code, and the app is told which profile to look at: a set-up's answer is taken as it is, so
+  that child's account would have had no limit.
+- **A film's known rating and language are given though TMDB can't be asked for its days again.**
+  The whole film was left out, so one known to be G went from a child's lists while TMDB was away.
+  One whose rating isn't known is still never given as one a child may see. With no days ever said,
+  `days` is left out.
+- **A change of ratings dated ahead** (the Mac's clock was wrong that day) is one moment, not a later
+  one at every sync, which took the Mac's ratings again over a choice made on the device.
+- **A deleted film doesn't come back after a full disk:** where it was is written again at the next
+  look, not taken as written.
+- **Daily copies, of the library's records and the profiles', survive a clock that was once ahead.**
+  Copies of days to come counted as the newest, so each day's own was deleted as it was made. They
+  go first now, and never the one just made.
+- **Take-offs past their limit:** what was marked Not Watched makes way first. A few dozen series
+  marked so pushed out a heart or a title taken off, which the next device brought back.
+- **A refused Trash or move changes nothing:** the film keeps its turn to be converted, and isn't
+  noted as gone. Both are done once it has gone.
+- **A conversion stopped while its copy goes into the Movies folder stops there,** and leaves nothing
+  (`fileops.keep_media`'s `should_stop`).
+- **One failed look never ends the keeping awake for good** (`tools.AwakeWhile`).
+- **Left as they are:** more than 5,000 hearts are refused, as the Watchlist is; and where films were
+  is remembered relative to the Movies folder, so a folder changed in Settings is taken for the same.
+- **Checked:** the engine's tests; each new one fails on the engine as it was.
