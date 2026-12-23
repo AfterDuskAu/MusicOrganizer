@@ -228,11 +228,34 @@ def test_the_newest_seven_copies_are_kept(
     assert json.loads(kept["state-2026-10-04.json"])["day"] == 3  # as it was before that day
     assert json.loads(kept["state-2026-10-10.json"])["day"] == 9
     assert kept["notes.txt"] == b"mine" and kept["state-2026-10-02.json.old"] == b"mine too"
-    # A clock put back a year doesn't delete a newer copy to make room for an "older" day.
+    # A clock put back a year: that day's copy stays too, and the newest of the others is the
+    # last of them to go.
     on(monkeypatch, "2025-01-01")
     with state.edit(state_file) as st:
         st.data["day"] = 99
     assert "state-2026-10-10.json" in backups(state_file)
+    assert "state-2025-01-01.json" in backups(state_file)
+
+
+def test_a_clock_that_was_once_ahead_doesnt_cost_each_days_copy(
+    state_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: seven copies of days still to come were the newest, so each day's own was
+    deleted as soon as it was made, for as long as the clock had been ahead."""
+    on(monkeypatch, "2026-09-30")
+    state.create_if_missing(state_file)
+    ahead = [f"2027-03-{day:02d}" for day in range(1, 8)]
+    real = [f"2026-10-{day:02d}" for day in range(1, 9)]
+    for day in ahead:
+        on(monkeypatch, day)
+        with state.edit(state_file) as st:
+            st.data["day"] = day
+    for day in real:
+        on(monkeypatch, day)
+        with state.edit(state_file) as st:
+            st.data["day"] = day
+        assert f"state-{day}.json" in backups(state_file) and len(backups(state_file)) == 7
+    assert sorted(backups(state_file)) == [f"state-{day}.json" for day in real[1:]]
 
 
 def test_a_copy_that_cant_be_made_never_stops_the_save(

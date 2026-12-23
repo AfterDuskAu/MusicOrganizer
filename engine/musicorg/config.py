@@ -27,7 +27,7 @@ import platformdirs
 from musicorg import costs
 from musicorg.errors import ConfigError
 from musicorg.state import _sync as _sync_file
-from musicorg.state import _sync_folder, _today
+from musicorg.state import _sync_folder, _today, copies_to_let_go
 
 APP_NAME = "MusicOrganizer"
 CONFIG_FILE_NAME = "config.json"
@@ -606,8 +606,9 @@ def copy_records(profile: str, records: dict[str, str]) -> tuple[bool, str]:
                 "The records themselves are as they were."
             ) from exc
         with suppress(OSError):  # today's is kept; an old one left over goes tomorrow
-            for old in list(_record_copies(profile).values())[:-RECORDS_KEPT]:
-                old.unlink(missing_ok=True)
+            there = _record_copies(profile)
+            for old in copies_to_let_go(there, day, RECORDS_KEPT):
+                there[old].unlink(missing_ok=True)
     return True, day
 
 

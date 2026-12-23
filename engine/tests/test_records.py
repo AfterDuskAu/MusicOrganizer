@@ -110,6 +110,25 @@ def test_an_old_copy_that_cant_be_deleted_doesnt_lose_todays(
     assert len(names()) == 7  # it goes at the next
 
 
+def test_a_clock_that_was_once_ahead_doesnt_cost_each_days_copy(day: list[date]) -> None:
+    """2026-12-24: seven copies of days still to come were the newest, so each day's own was
+    deleted as soon as it was made, for as long as the clock had been ahead."""
+    day[0] = date(2027, 3, 1)
+    for _ in range(7):
+        config.copy_records(MINE, {"watchlist": "ahead"})
+        day[0] += timedelta(days=1)
+    day[0] = FIRST
+    for n in range(8):
+        assert config.copy_records(MINE, {"watchlist": f"day {n}"})[0]
+        today = day[0].isoformat()
+        assert config.read_records(MINE, today) == {"watchlist": f"day {n}"}
+        assert config.copy_records(MINE, RECORDS) == (False, today)  # it's there to stay
+        assert len(names()) == 7
+        day[0] += timedelta(days=1)
+    kept = [one for one, _ in config.record_copies(MINE)]
+    assert kept == [f"2026-12-{n}" for n in range(27, 20, -1)]  # and those to come are gone
+
+
 def test_a_damaged_copy_says_so_and_a_day_without_one_too(day: list[date]) -> None:
     config.copy_records(MINE, RECORDS)
     path = config.records_folder() / names()[0]
