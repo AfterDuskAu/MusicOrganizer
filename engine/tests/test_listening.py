@@ -452,6 +452,93 @@ def test_a_song_that_left_the_library_is_forgotten(lib: Library) -> None:
     listening.forget(lib, [])  # nothing to do
 
 
+def test_a_song_put_back_has_its_heart_plays_and_playlists_again(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: it came back with nothing of what it had been given."""
+    (mix,) = listening.create_playlist(lib, "Mix")
+    listening.set_playlist_tracks(lib, mix["id"], ["t_1", "t_2", "t_3", "t_1", "t_4"])
+    other = next(p for p in listening.create_playlist(lib, "Other") if p["name"] == "Other")
+    listening.set_playlist_tracks(lib, other["id"], ["t_4", "t_2"])
+    gone = next(p for p in listening.create_playlist(lib, "Gone") if p["name"] == "Gone")
+    listening.set_playlist_tracks(lib, gone["id"], ["t_1"])
+    listening.set_favourites(lib, ["t_1", "t_2"], True)
+    listening.move(lib, ["t_1"], to_library=True)
+    for _ in range(3):
+        listening.played(lib, "t_1")
+    listening.listened(lib, "t_1", 60)
+    before = listening.get(lib)
+
+    listening.forget(lib, ["t_1"], batch_id="b_one")
+    listening.forget(lib, ["t_2"], batch_id="b_one")  # its next song, as the queue does them
+    listening.forget(lib, ["t_3"], batch_id="b_two")
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_4"]
+    assert listening.give_back(lib, "b_none", {"t_1"}) == 0
+    assert listening.give_back(lib, "b_one", {"t_9"}) == 0  # its file didn't come back
+    assert listening.give_back(lib, "b_two", {"t_3"}) == 1
+    assert listening.give_back(lib, "b_one", {"t_1", "t_2"}) == 2
+    assert listening.get(lib) == before
+    assert listening.give_back(lib, "b_one", {"t_1", "t_2"}) == 0  # once
+    assert listening.get(lib) == before
+
+    # What was done meanwhile stays: added to, or left.
+    listening.forget(lib, ["t_1"], batch_id="b_three")
+    listening.played(lib, "t_1")  # on a phone that had it still, say
+    listening.listened(lib, "t_1", 5)
+    listening.set_playlist_tracks(lib, mix["id"], ["t_4"])  # shorter than it was
+    listening.set_playlist_tracks(lib, other["id"], ["t_1", "t_4"])  # has it already
+    with state.edit(lib.paths.state_file) as st:  # this one has gone for good
+        st.data["listening"]["playlists"] = [
+            p for p in st.data["listening"]["playlists"] if p["id"] != gone["id"]
+        ]
+    assert listening.give_back(lib, "b_three", {"t_1"}) == 1
+    found = listening.get(lib)
+    assert found["plays"]["t_1"]["count"] == 4 and found["listened"]["t_1"] == 65.0
+    assert {p["name"]: p["track_ids"] for p in found["playlists"]} == {
+        "Mix": ["t_1", "t_4", "t_1"], "Other": ["t_1", "t_4"],
+    }  # fmt: skip
+
+    # As many as Deleted Items lists, the newest; and one from the Trash keeps nothing.
+    monkeypatch.setattr(listening, "TAKEN_SONGS_KEPT", 2)
+    listening.set_favourites(lib, ["t_5", "t_6", "t_7", "t_8"], True)
+    for track_id in ("t_5", "t_6", "t_7"):
+        listening.forget(lib, [track_id], batch_id=f"b_{track_id}")
+    listening.forget(lib, ["t_8"])
+    kept = lib.load_state().data[listening.TAKEN_KEY]
+    assert [one["track_id"] for one in kept] == ["t_6", "t_7"]
+
+
+def test_what_a_deleted_song_took_is_read_as_carefully_as_the_rest(lib: Library) -> None:
+    (made,) = listening.create_playlist(lib, "Mix")
+    with state.edit(lib.paths.state_file) as st:
+        st.data[listening.TAKEN_KEY] = [
+            "nonsense",
+            {"batch_id": "b_1", "track_id": 7, "took": {}},
+            {"batch_id": "b_1", "track_id": "t_1", "took": {
+                "plays": "many", "listened": -3, "favourites": 1,
+                "playlists": [None, {"id": 4}, {"id": made["id"], "at": ["x", -1, 9]}]}},
+        ]  # fmt: skip
+    assert listening.give_back(lib, "b_1", {"t_1"}) == 1
+    found = listening.get(lib)
+    assert (found["plays"], found["listened"], found["favourites"]) == ({}, {}, ["t_1"])
+    assert found["playlists"][0]["track_ids"] == ["t_1"]
+
+
+def test_many_songs_are_hearted_in_one_save(lib: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-23: hearting an album was a save of state.json for each of its songs."""
+    listening.set_favourite(lib, "t_2", True)
+    saves: list[int] = []
+    real = state.edit
+    monkeypatch.setattr(state, "edit", lambda *a, **k: (saves.append(1), real(*a, **k))[1])
+    monkeypatch.setattr(listening, "_now", lambda: "2100-01-01T00:00:00Z")
+    assert listening.set_favourites(lib, ["t_3", "t_1", "t_2"], True) == ["t_3", "t_1", "t_2"]
+    assert listening.set_favourites(lib, ["t_1", "t_2", "t_9"], False) == ["t_3"]
+    assert saves == [1, 1]
+    with pytest.raises(UserError):
+        listening.set_favourites(lib, ["t_4", ""], True)
+    assert listening.get(lib)["favourites"] == ["t_3"]
+
+
 def test_downloads_moved_into_the_main_library_and_back(lib: Library) -> None:
     assert listening.move(lib, ["t_2", "t_1"], to_library=True) == ["t_1", "t_2"]
     assert listening.move(lib, ["t_1"], to_library=True) == ["t_1", "t_2"]  # already there

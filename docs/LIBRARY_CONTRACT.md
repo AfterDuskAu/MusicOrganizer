@@ -200,6 +200,7 @@ MusicBrainz IDs use Picard's standard names and are optional in v0.1. Leave room
 
 - favourites, play counts and playlists (v0.2, `listening`), by `MUSICORG_ID`; a playlist that was deleted, in the app or on a paired phone, is kept too, so that it can be put back (2026-10-11: the newest fifty); and, since 2026-10-10, how long each song has been listened to (one figure a song, in seconds: what the app's player played and what a paired phone player played, together)
 - what has been taken from a paired phone player (2026-10-10): a short hash of each change it sent, so that one arriving twice is taken once, and which playlist was made for a playlist the phone made. These, the playlists, the favourites and the play counts (the last two since 2026-10-11) are **the only things in the library a phone can change**, and only through the engine (`ENGINE_API.md`, section 3): never a music file, a tag, a cover or lyrics
+- what a song deleted from the library and kept on the computer took with it (2026-12-23): its heart, plays, listening time and places in playlists, given back if it's put back; the newest five hundred songs
 - review decisions, including rejected candidates, so they're never suggested again
 - registered sources with their stable ids
 - superseded-rip links (rip path → `MUSICORG_ID`)

@@ -5053,6 +5053,13 @@ def test_the_log_of_downloads_deleted_and_kept_and_putting_one_back(
     apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A, VIDEO_B]))
     (first, second) = sorted(f"Music/{f}" for f in music_files(lib) if f.endswith(".m4a"))
     assert pipeline.removed(lib) == []
+    ids = [
+        str(tags.read_tags(lib.root.joinpath(*rel.split("/"))).musicorg_id)
+        for rel in (first, second)
+    ]
+    listening.set_favourites(lib, ids, True)
+    (mix,) = listening.create_playlist(lib, "Mix")
+    listening.set_playlist_tracks(lib, mix["id"], ids)
 
     # One kept, one to the Trash: only the kept one is in the log.
     kept_batch = apply_and_run(lib, index, pipeline.plan_remove(lib, index, [first], keep=True))
@@ -5069,7 +5076,11 @@ def test_the_log_of_downloads_deleted_and_kept_and_putting_one_back(
     # Put back: it's in the library again, and still in the log, as put back.
     with pytest.raises(UserError, match="deleted from the library and kept"):
         pipeline.put_back(lib, "b_nothing")
+    assert listening.get(lib)["favourites"] == [] == listening.get(lib)["playlists"][0]["track_ids"]
     pipeline.put_back(lib, kept_batch)
+    # With its heart and its place in a playlist, and not the one that's in the Trash.
+    assert listening.get(lib)["favourites"] == ids[:1]
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ids[:1]
     assert [f"Music/{f}" for f in music_files(lib) if f.endswith(".m4a")] == [first]
     with open_index(lib.paths, write=True) as again:
         assert [t["path"] for t in browse.tracks(lib, again)] == [first]

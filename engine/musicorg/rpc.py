@@ -1058,6 +1058,7 @@ class Server:
         back = sum(op["status"] == "done" for op in result["operations"])
         note = {"batch_id": batch_id, "tracks_added": back, "tracks_changed": 0}
         self.writer.notify("library.changed", note)
+        self.writer.notify("listening.changed", {})  # its heart, plays and playlists are back
         return {"removed": pipeline.removed(lib)}
 
     def library_status(self, params: dict[str, Any]) -> dict[str, Any]:
