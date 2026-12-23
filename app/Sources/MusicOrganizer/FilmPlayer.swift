@@ -50,6 +50,15 @@ final class FilmPlayer {
     /// and when it was last opened again where it stopped, how many times there (`reopen`).
     @ObservationIgnored private var streamed: String?
     @ObservationIgnored private var reopened: (place: Double, when: Date, times: Int)?
+    /// A film being opened again where it stopped (`reopen`) whose connection is still away
+    /// (2026-12-23): it's tried again every ten seconds for three minutes, where one try that
+    /// failed was the end of it, with "This film couldn't be opened" and Play doing nothing.
+    @ObservationIgnored private var coming: (location: String, options: [String], since: Date, tried: Date)?
+    /// The first try at opening it again failed: said under the spinner.
+    private(set) var connectionLost = false
+    /// Hears that it couldn't be opened again in all that time, in words for the owner: the app
+    /// lets it go and offers another way to play it (`AppModel.giveUp`).
+    @ObservationIgnored var onLost: ((String) -> Void)?
 
     var isOpen: Bool { title != nil }
     var soundTracks: [FilmTrack] { tracks.filter { $0.kind == .sound } }
@@ -120,7 +129,7 @@ final class FilmPlayer {
             mpv_set_property_string(made, "start", String(Int(place)))
         }
         let location = address.isFileURL ? address.path : address.absoluteString
-        (streamed, reopened) = (address.isFileURL ? nil : location, nil)
+        (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
         command(["loadfile", location])
         clock = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.look() }
@@ -223,7 +232,7 @@ final class FilmPlayer {
     /// short for a piece that's only slow: `torrents._Joined._piece`.) Once every ten
     /// seconds at most, and three times at most at the same place: a film whose length its
     /// file overstates ends there each time, and is then left on its last picture, as before.
-    /// One that can't be opened again says so ("This film couldn't be opened").
+    /// One that can't be opened again is tried again (`openAgain`).
     private func reopen(_ location: String) {
         let now = Date()
         var times = 1
@@ -239,14 +248,37 @@ final class FilmPlayer {
         Self.log.notice(
             "A film from a web address was taken for ended at \(Int(self.time), privacy: .public) s of \(Int(self.duration), privacy: .public): opened again there")
         if Bench.isOn { Bench.say("BENCH film: taken for ended at \(Int(time)) s of \(Int(duration)): opened again there") }
+        remember()  // while its length is known: nothing is noted until it plays again
+        coming = (location, options, now, now)
+        load(location, options)
+        // Its length is read afresh: until then the spinner shows, and if it can't be opened
+        // again, it's tried again (`look`).
+        duration = 0
+    }
+
+    private func load(_ location: String, _ options: [String]) {
         // Paused by the owner, or not: the player paused itself at what it took for the end.
         // (Given with the film, not before it: unpaused there, it met the same end and paused
         // itself again before the film was opened again, found in the unseen copy.)
-        options.append(paused ? "pause=yes" : "pause=no")
-        command(["loadfile", location, "replace", "-1", options.joined(separator: ",")])
-        // Its length is read afresh: until then the spinner shows, and if it can't be opened
-        // again, that's said (`look`).
-        duration = 0
+        let all = options + [paused ? "pause=yes" : "pause=no"]
+        command(["loadfile", location, "replace", "-1", all.joined(separator: ",")])
+    }
+
+    /// The film couldn't be opened again where it stopped: once more, ten seconds after the
+    /// last try, for three minutes; then the app is told, and offers another way.
+    private func openAgain() {
+        guard let now = coming else { return }
+        connectionLost = true
+        buffering = true
+        if Date().timeIntervalSince(now.since) > 180 {
+            coming = nil
+            Self.log.notice("A film from a web address couldn't be opened again in three minutes")
+            let words = "The connection to this film was lost, and it couldn't be opened again."
+            if let onLost { onLost(words) } else { (problem, buffering) = (words, false) }
+        } else if Date().timeIntervalSince(now.tried) >= 10 {
+            coming?.tried = Date()
+            load(now.location, now.options)
+        }
     }
 
     // MARK: a skip that's slow, noted
@@ -333,7 +365,12 @@ final class FilmPlayer {
         // Nothing loaded any more and it never had a length: it couldn't be opened.
         var nothing: Int32 = 0
         mpv_get_property(mpv, "idle-active", MPV_FORMAT_FLAG, &nothing)
+        if duration > 0, coming != nil { (coming, connectionLost) = (nil, false) }
         if nothing != 0, duration == 0 {
+            if coming != nil {
+                openAgain()
+                return
+            }
             problem = "This film couldn't be opened."
             buffering = false
         }
@@ -494,6 +531,9 @@ struct FilmPlayerView: View {
         if model.startingSince != nil, model.filmTorrent != nil {
             Text(FilmStart.line(model.filmStatus, waited: model.startingWaited))
                 .font(.callout).monospacedDigit().foregroundStyle(.white.opacity(0.8))
+        } else if model.film.connectionLost {
+            Text("The connection to this film was lost. Trying again…")
+                .font(.callout).foregroundStyle(.white.opacity(0.8))
         } else if model.filmTorrent != nil, let stopped = model.filmStatus?.stopped {
             // Part way through, its next part isn't coming, and why (2026-12-21).
             Text(stopped).font(.callout).foregroundStyle(.white.opacity(0.8))

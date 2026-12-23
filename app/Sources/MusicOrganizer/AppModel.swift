@@ -1910,6 +1910,7 @@ final class AppModel {
             self.keepHistory()
         }
         film.onEnded = { [weak self] in self?.filmEnded() }
+        film.onLost = { [weak self] words in self?.giveUp(words) }
         let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
