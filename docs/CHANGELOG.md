@@ -5321,3 +5321,24 @@ nothing with an engine from before.
 - **A watching with no `hearts` is handed on without them** (`watching.sent`, `GET
   /sync/v1/watching`): the engine wrote an empty list for a device from before hearts travelled, so
   the app took it for one that has none, and a thumbs down from it could take a heart off everywhere.
+- **What two readers of the joined app and engine found, put right:**
+  - **Rebuild never drops songs that are only away.** With a folder of `Music/` that can't be read
+    just then, it's refused, naming the folder, and the list is left as it was; the songs of a folder
+    that isn't there at all stay as the index had them, unless they're found under another name or
+    have been gone for more than a day; and so does a song whose tags can't be read just then. Until
+    then they left the list for good, even once the folder was back, and could be downloaded again.
+  - Songs waiting to join an imported playlist that arrived with nobody to say so (the engine stopped
+    as one was put in place) join it as the library opens.
+  - A second profile chosen while the first one's library is still opening: what's left of the first
+    opening is let go, from the moment its engine starts. Its failing was said over the second's page,
+    and the rest of it was done with the second's engine.
+  - A removed profile the engine couldn't forget whole no longer keeps the ones removed after it from
+    being forgotten.
+  - The take-offs an app sends are cut as the engine cuts them (`TakenOff.cut`): the oldest films and
+    episodes marked Not Watched go first, never a heart or a title taken off.
+  - A record being written on another thread as a profile is left is finished or taken back first
+    (`Records`, `RecordWriter` in the Kit), so it can't land among the next profile's, and an old value
+    never lands on top of a newer one. Handing a record over never waits, and the ones that are small
+    files of their own (where the film playing has got to) go apart.
+  - The green checks are counted again after a profile's import. The switch for the next way to play
+    travels with an export. The daily copy's limit fits the engine's.

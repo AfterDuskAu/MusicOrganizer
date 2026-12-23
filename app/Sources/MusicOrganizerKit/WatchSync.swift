@@ -141,13 +141,12 @@ public enum WatchSync {
             (.watched, finished.unmarkedAt), (.thumbsDown, thumbsDown.takenOffAt), (.hearts, hearts.takenOffAt),
         ].flatMap { list, times in times.map { (id: $0.key, list: list, at: $0.value) } }
             .sorted { ($0.at, $0.list.rawValue, $0.id) > ($1.at, $1.list.rawValue, $1.id) }
-            .prefix(MusicOrganizerKit.TakenOff.most)
-            .map { TakenOff(id: $0.id, list: $0.list.rawValue, at: stamp($0.at)) }
         return State(
             watchlist: watchlist.items.map { Title($0, at: watchlist.added[$0.id]) }, watched: watched,
             progress: progress, thumbsDown: thumbsDown.items.map { Title($0, at: thumbsDown.added[$0.id]) },
             hidden: removals.all.map { Hidden(id: $0.id, list: $0.list.rawValue, at: stamp($0.at)) },
-            takenOff: Array(off),
+            takenOff: MusicOrganizerKit.TakenOff.cut(off) { $0.list == .watched }
+                .map { TakenOff(id: $0.id, list: $0.list.rawValue, at: stamp($0.at)) },
             // Films and series only (the heart on a page is for nothing else), always, `[]` for none.
             hearts: hearts.items.filter { $0.type == "movie" || $0.type == "series" }.prefix(mostHearts)
                 .map { Title($0, at: hearts.added[$0.id]) })

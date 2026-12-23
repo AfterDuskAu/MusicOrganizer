@@ -119,6 +119,17 @@ public enum TakenOff {
         return true
     }
 
+    /// The take-offs sent, `lines` of every list with the newest first, cut to `most` as the engine
+    /// cuts them (2026-12-24): the oldest of what was marked Not Watched go first, then the oldest of
+    /// the rest. A series marked so is a line for each episode of it, and a few dozen of those would
+    /// push out a heart or a title taken off, which the next device then brings back.
+    static func cut<Line>(_ lines: [Line], most: Int = most, isWatched: (Line) -> Bool) -> [Line] {
+        let over = lines.count - most
+        guard over > 0 else { return lines }
+        let go = Set(lines.indices.filter { isWatched(lines[$0]) }.suffix(over))
+        return Array(lines.indices.filter { !go.contains($0) }.map { lines[$0] }.prefix(most))
+    }
+
     /// Only the newest `most` are kept.
     static func trim(_ off: inout [String: Date]) {
         guard off.count > most else { return }

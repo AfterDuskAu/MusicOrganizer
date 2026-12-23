@@ -373,6 +373,25 @@ final class TakenOffTests: XCTestCase {
         XCTAssertEqual(lines.first?.id, "e\(TakenOff.most + 4)")
     }
 
+    /// 2026-12-24 (a reader): the newest of any kind were sent, so a few long series marked Not
+    /// Watched pushed out a heart taken off before them, and every other device kept that heart.
+    func testManyEpisodesMarkedNotWatchedNeverPushOutAHeartTakenOff() throws {
+        var hearts = MediaFavourites()
+        let film = title("tt-h", "movie")
+        hearts.toggle(film, now: at(1))
+        hearts.toggle(film, now: at(2))
+        var many = Finished()
+        for number in 0..<TakenOff.most { many.mark("e\(number)", watched: false, now: at(Double(number + 10))) }
+        let lines = try XCTUnwrap(
+            WatchSync.state(watchlist: Watchlist(), finished: many, history: WatchHistory(), hearts: hearts).takenOff)
+        XCTAssertEqual(lines.count, TakenOff.most)
+        XCTAssertEqual(lines.last?.id, "tt-h")
+        XCTAssertFalse(lines.contains { $0.id == "e0" })  // the oldest episode went instead
+        XCTAssertTrue(lines.contains { $0.id == "e1" })
+        // With nothing marked Not Watched to let go of, the oldest of the rest.
+        XCTAssertEqual(TakenOff.cut([5, 4, 3, 2], most: 3) { _ in false }, [5, 4, 3])
+    }
+
     func testAnAppFromBeforeReadsItAll() throws {
         // What an app from before reads (its State had no `takenOff`, its Title no `at`): Codable
         // passes over keys it doesn't know.

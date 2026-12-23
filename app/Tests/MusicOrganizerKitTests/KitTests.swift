@@ -1225,8 +1225,11 @@ final class SongVideoTests: XCTestCase {
         // Switching, and what can't be removed.
         list.switchTo("p_1")
         XCTAssertEqual(list.current.name, "C")
-        list.setCurrentLibrary("/Volumes/Music/Library (C)")  // the engine has made it
+        list.libraryMade(for: "p_1")  // the engine has made it
         XCTAssertFalse(list.current.isNew)
+        XCTAssertEqual(list.current.libraryRoot, "/Volumes/Music/Library (C)")
+        // Another chosen while it was being made: only the one it was made for is changed.
+        XCTAssertEqual(list.profiles.first { $0.name == "Kids" }?.isNew, true)
         list.switchTo("nobody")
         XCTAssertEqual(list.current.id, "p_1")
         XCTAssertThrowsError(try list.remove("p_1")) {

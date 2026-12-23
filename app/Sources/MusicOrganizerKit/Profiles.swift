@@ -212,6 +212,13 @@ public struct ProfileList: Codable, Equatable, Sendable {
         profiles[index].isNew = isNew
     }
 
+    /// The engine has made this profile's new library (which may not be the profile in use any
+    /// more: another can be chosen meanwhile).
+    public mutating func libraryMade(for id: String) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].isNew = false
+    }
+
     public static func newId() -> String {
         "p_" + String(format: "%08x", UInt32.random(in: 0...UInt32.max))
     }

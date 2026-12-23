@@ -143,7 +143,7 @@ public enum SettingsCarrier {
     public static let settings = [
         "appLook", "pageChangesLastMinutes", "playSongWhileVideoLoads", "alwaysBestVideo", "playOpensVisualizer",
         "visualizerLyrics", "fullScreenLyrics", "alwaysBestVideoDownload", "convertKeptFilms",
-        "torrentUploadSpeed", NextEpisode.key, MusicSearchSource.key, "musicFinderTab", "sidebarHidden",
+        "torrentUploadSpeed", NextEpisode.key, FilmStart.byItselfKey, MusicSearchSource.key, "musicFinderTab", "sidebarHidden",
         SidebarLayout.key,
         HomeLayout.key, "songColumnOrder", ColumnWidths.key, MostCount.key,
     ]

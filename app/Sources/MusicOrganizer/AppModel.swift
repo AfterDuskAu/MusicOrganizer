@@ -515,7 +515,7 @@ final class AppModel {
         // history first, or its last minute would be lost.
         if let before = placeNow, before.part != note.part || before.profile != note.profile { foldPlaceNow() }
         placeNow = note
-        saver.save("placeNow") { note.write(to: AppModel.placeNowFile) }
+        saver.save("placeNow", toFile: true) { note.write(to: AppModel.placeNowFile) }
     }
 
     /// The place noted in passing put into the history (and, for a film, how far it got: the
@@ -1325,7 +1325,7 @@ final class AppModel {
 
     private func saveChannelNews() {
         let (news, file) = (channelNews, channelNewsFile)
-        saver.save("channelNews") { try? news.save(to: file) }
+        saver.save("channelNews", toFile: true) { try? news.save(to: file) }
     }
 
     /// Read the followed channels' newest videos, unless they were read in the last
@@ -2521,7 +2521,7 @@ final class AppModel {
                 self?.keepQueue()
                 self?.film.noteBeforeQuitting()  // a film still open, as if it were shut
                 self?.foldPlaceNow()  // where the film or video playing has got to
-                self?.saver.flush()
+                self?.saver.flush(quitting: true)
                 self?.stopEngine()
             }
         }
@@ -2610,9 +2610,13 @@ final class AppModel {
             bearMayGo()
             return
         }
+        // Another profile chosen while this engine was starting has one of its own (2026-12-24): this
+        // one's failing isn't said over it, and its library isn't opened twice.
+        var mine: EngineProcess?
         do {
             let engine = try EngineProcess(
                 executable: executable, environment: ["MUSICORG_PROFILE": profiles.current.id])
+            mine = engine
             self.engine = engine
             // This engine is given all that's watched afresh, whatever the last one was given: after
             // one that stopped by itself, what it hadn't written yet (2026-12-23).
@@ -2683,9 +2687,11 @@ final class AppModel {
             let hello = try await engine.connection.call(
                 "engine.hello", ["client": "mac-app", "client_version": appVersion],
                 as: Hello.self)
+            guard self.engine === engine else { return }
             engineVersion = hello.engineVersion
             Bench.mark("the engine answered")
         } catch {
+            guard mine == nil || engine === mine else { return }
             phase = .failed("The engine didn't start: \(error.localizedDescription)")
             bearMayGo()
             return
@@ -5371,9 +5377,11 @@ final class AppModel {
         struct Forgot: Decodable { let devices: Int }
         let defaults = UserDefaults.standard
         for id in defaults.stringArray(forKey: ProfileSettings.profilesToForgetKey) ?? [] {
-            guard engine?.connection != nil,
-                (try? await ask("sharing.forget_profile", ["profile": id], as: Forgot.self)) != nil
-            else { return }
+            guard engine?.connection != nil else { return }
+            // One it couldn't forget whole (a file that can't be deleted) is asked again at the next
+            // start; the ones after it are still told now (2026-12-24, a reader: their devices
+            // stayed paired for ever behind it).
+            guard (try? await ask("sharing.forget_profile", ["profile": id], as: Forgot.self)) != nil else { continue }
             let left = (defaults.stringArray(forKey: ProfileSettings.profilesToForgetKey) ?? []).filter { $0 != id }
             defaults.set(left, forKey: ProfileSettings.profilesToForgetKey)
         }
@@ -5509,13 +5517,19 @@ final class AppModel {
     }
 
     private func open(_ folder: URL) async {
-        guard let connection = engine?.connection else { return }
+        guard let serving = engine else { return }
+        let connection = serving.connection
+        // Another profile chosen while this one's library was opening has an engine of its own
+        // (2026-12-24, a reader): what's left of this opening is let go, so its failing isn't said
+        // over the other's page, and nothing of it is done with the other's engine.
+        let stillThisOne = { self.engine === serving }
         phase = .loading
         do {
             if profiles.current.isNew, profiles.current.libraryRoot == folder.path {
                 // A new profile's library: the engine makes it, once.
+                let id = profiles.currentId
                 _ = try await connection.call("library.init", ["root": folder.path])
-                profiles.setCurrentLibrary(folder.path)
+                profiles.libraryMade(for: id)
                 saveProfiles()
             }
             // The engine of the app's last time may still be stopping, and has the library
@@ -5531,14 +5545,17 @@ final class AppModel {
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
+            guard stillThisOne() else { return }
             Bench.mark("the library was opened")
             // Before anything is looked up: a child's profile finds only clean songs.
             await applyKids()
             Bench.mark("the profile's kind was told")
             await readTMDB()
             await loadFollowedChannels()
+            guard stillThisOne() else { return }
             Bench.mark("the followed channels were read")
             try await load()
+            guard stillThisOne() else { return }
             phase = .ready
             tellListening()  // what was held while there was no engine to tell (`stopEngine`)
             Task { await giveRecordsCopy() }  // taken when the records were read
@@ -5546,6 +5563,7 @@ final class AppModel {
             // taken before the first page shows (Home's Continue Watching), and the engine is
             // given every profile's at the end.
             await takeWatching()
+            guard stillThisOne() else { return }
             Bench.mark("what devices sent was taken")
             // The first page has what it shows: the loading screen may go, and the rest is
             // done behind the page (2026-12-09, the owner: "is there any way to improve the
@@ -5555,11 +5573,13 @@ final class AppModel {
             readStatus()
             // Downloads asked for before the app was last closed carry on in the engine.
             await refreshDownloads()
+            guard stillThisOne() else { return }
             watchDownloads()
             watchDailyLimit()
             loadAccounts()
             loadSettings()  // where kept movies and videos go, for the pages that list them
             await tellKeeping()  // before anything of the films' cache is cleared
+            guard stillThisOne() else { return }
             carryOnKeeps()
             // Sharing is this profile's own switch in Settings, off until it's switched
             // on there. The engine never shares by itself: it's told each time.
@@ -5568,9 +5588,11 @@ final class AppModel {
             } else {
                 loadSharing()  // off: Settings still lists the paired devices
             }
+            guard stillThisOne() else { return }
             Bench.mark("sharing was told")
             await receiveShares()
             await giveWatching(all: true)
+            guard stillThisOne() else { return }
             Bench.mark("every profile's watching was given")
             readStatus(warnings: true)
             // What's downloaded, so Home's cards play what's here (2026-12-23: known only once
@@ -5580,6 +5602,7 @@ final class AppModel {
             filmTitlesGiven = nil  // a new engine knows none of them
             if !keptShelfLooked { await lookAtKeptFilms() } else { await giveFilmTitles() }
         } catch {
+            guard stillThisOne() else { return }
             phase = .failed(error.localizedDescription)
         }
         bearMayGo()
@@ -5961,6 +5984,7 @@ final class AppModel {
         // titles with no time (2026-12-21, found by a review).
         followWatchlist()
         changedRecords()
+        recountWatched()  // the green checks (2026-12-24, a reader: as they were until the next mark)
     }
 
     private func engineSaid(_ method: String) async {

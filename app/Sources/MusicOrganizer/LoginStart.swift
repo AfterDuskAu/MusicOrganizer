@@ -112,9 +112,11 @@ enum LoginStart {
         keep()
         guard watching == nil else { return }
         watching = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+            forName: UserDefaults.didChangeNotification, object: nil, queue: nil
         ) { _ in
-            MainActor.assumeIsolated { if wanted != kept { keep() } }
+            // Handed on, not waited for: named the main queue, whoever changed a setting on another
+            // thread waited there until the main one was free (`Records.flush` waits for that one).
+            Task { @MainActor in if wanted != kept { keep() } }
         }
     }
 

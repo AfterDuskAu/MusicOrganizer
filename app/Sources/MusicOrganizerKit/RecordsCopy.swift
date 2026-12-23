@@ -14,8 +14,10 @@ import Foundation
 public enum RecordsCopy {
     /// The day the profile's records were last given (a profile's own setting, put away with it).
     public static let dayKey = "recordsCopiedOn"
-    /// The engine's limit for one copy.
-    public static let most = 40 * 1024 * 1024
+    /// The most one copy may come to here. The engine's limit is 40 million bytes of it written as
+    /// JSON, where every quote in a record's own JSON takes two: a fifth more or so (2026-12-24, a
+    /// reader: 40 MB of plain text passed here and would have been refused there every day).
+    public static let most = 30_000_000
     static let valuesName = "_values"
     static let base64Name = "_base64"
 
