@@ -379,10 +379,34 @@ class _Limiter:
 _LIMITER = _Limiter(MIN_INTERVAL_S)
 
 
+CACHE_PREFIX = "lrclib "
+# What's kept of an LRCLIB record (2026-12-23): the fields read here. The rest, above all
+# `lyricsfile` (the same words again in another form), was three quarters of the library's
+# index, 658 MB of its 737 in the owner's.
+KEPT_FIELDS = ("id", "trackName", "artistName", "albumName", "duration", "instrumental",
+               "plainLyrics", "syncedLyrics")  # fmt: skip
+
+
+def slim(body: Any) -> Any:
+    """An LRCLIB answer (a record, a list of them, or nothing) with only `KEPT_FIELDS`."""
+    if isinstance(body, dict):
+        return {field: body[field] for field in KEPT_FIELDS if field in body}
+    if isinstance(body, list):
+        return [slim(one) if isinstance(one, dict) else one for one in body]
+    return body
+
+
+def slim_kept(kept: Any) -> Any:
+    """An answer as the search cache keeps it (`{"body": ...}`), slimmed: for answers kept
+    before 2026-12-23 (`Index.repack`)."""
+    return {**kept, "body": slim(kept.get("body"))} if isinstance(kept, dict) else kept
+
+
 def _call(path: str, params: dict[str, Any], cache: Any | None) -> Any:
     """One LRCLIB request: from the cache, a recording (replay mode), or the network. A
-    404 is an answer ("not found") and is cached like any other."""
-    key = f"lrclib {path} " + "&".join(f"{k}={params[k]}" for k in sorted(params))
+    404 is an answer ("not found") and is cached like any other, compressed and with only
+    the fields that are read."""
+    key = CACHE_PREFIX + f"{path} " + "&".join(f"{k}={params[k]}" for k in sorted(params))
     if cache is not None:
         hit = cache.cached_search(key, max_age_days=CACHE_DAYS)
         if hit is not None:
@@ -392,8 +416,9 @@ def _call(path: str, params: dict[str, Any], cache: Any | None) -> Any:
         body = youtube.read_recording(Path(replay), "lrclib", key)
     else:
         body = _live(path, params)
+    body = slim(body)
     if cache is not None:
-        cache.put_search(key, {"body": body})
+        cache.put_search(key, {"body": body}, packed=True)
     return body
 
 

@@ -3,12 +3,18 @@ item ids, and plain-English errors for a damaged or newer index."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import threading
+import time
 import unicodedata
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
+from musicorg import heard, lyrics, videolyrics, youtube
 from musicorg import index as index_module
 from musicorg.errors import LibraryIndexError
 from musicorg.index import Index, item_id, open_index
@@ -147,3 +153,228 @@ def test_candidates_come_best_first_and_a_pasted_link_before_them(lib: Library) 
         # A new match result replaces every row: nothing of the mark is left.
         index.set_match(iid, "review", [], [*plain, a_candidate("link", 0.3)])
         assert [c["video_id"] for c in index.candidates(iid)] == [*by_score, "link"]
+
+
+# ---- the search cache, tidied (2026-12-23) ---------------------------------------------
+
+
+def days_ago(days: float) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def plain_row(index: Index, key: str, answer: Any, fetched_at: str) -> None:
+    """A row as an engine from before 2026-12-23 kept it (its own three columns)."""
+    with index.transaction() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO search_cache (query_key, fetched_at, response_json) "
+            "VALUES (?, ?, ?)",
+            (key, fetched_at, json.dumps(answer)),
+        )
+
+
+def old_engines_answer(lib: Library, key: str) -> Any:
+    """What an engine from before 2026-12-23 reads of a row (its own `cached_search`)."""
+    with closing(sqlite3.connect(lib.paths.index_file)) as conn:
+        row = conn.execute(
+            "SELECT fetched_at, response_json FROM search_cache WHERE query_key = ?", (key,)
+        ).fetchone()
+    return json.loads(row[1])
+
+
+def test_a_packed_answer_reads_back_and_an_older_engine_takes_it_as_nothing_kept(
+    lib: Library,
+) -> None:
+    answer = {"body": {"id": 1, "plainLyrics": "Made-up words\n" * 200}}
+    with open_index(lib.paths, write=True) as index:
+        index.put_search("lrclib get a", answer, packed=True)
+        index.put_search("album b", [{"title": "B"}])
+        assert index.cached_search("lrclib get a", max_age_days=1) == answer
+        assert index.cached_search("album b", max_age_days=1) == [{"title": "B"}]
+        assert index.conn is not None
+        z = index.conn.execute(
+            "SELECT response_z FROM search_cache WHERE query_key = 'lrclib get a'"
+        ).fetchone()[0]
+        assert len(z) < len(json.dumps(answer)) / 5
+    assert old_engines_answer(lib, "lrclib get a") is None  # an older engine asks again
+    assert old_engines_answer(lib, "album b") == [{"title": "B"}]
+    # And what an older engine then keeps there is read as it kept it.
+    with open_index(lib.paths, write=True) as index:
+        plain_row(index, "lrclib get a", {"body": None}, days_ago(0))
+        assert index.cached_search("lrclib get a", max_age_days=1) == {"body": None}
+    # One that's damaged is as good as not kept.
+    with open_index(lib.paths, write=True) as index, index.transaction() as conn:
+        conn.execute(
+            "UPDATE search_cache SET response_json = 'null', response_z = ? WHERE query_key = ?",
+            (b"not zlib", "album b"),
+        )
+    with open_index(lib.paths, write=False) as reader:
+        assert reader.cached_search("album b", max_age_days=1) is None
+
+
+def test_an_index_from_an_older_engine_is_given_the_column_and_read_without_it(
+    lib: Library,
+) -> None:
+    Index(lib.paths, write=True).close()  # its tables made
+    with closing(sqlite3.connect(lib.paths.index_file)) as conn, conn:
+        conn.execute("DROP TABLE search_cache")
+        conn.execute("CREATE TABLE search_cache (query_key TEXT PRIMARY KEY, "
+                     "fetched_at TEXT NOT NULL, response_json TEXT NOT NULL)")  # fmt: skip
+        conn.execute("INSERT INTO search_cache VALUES ('album c', ?, '[1]')", (days_ago(0),))
+    with open_index(lib.paths, write=False) as reader:  # read-only: nothing is added
+        assert reader.cached_search("album c", max_age_days=1) == [1]
+    with open_index(lib.paths, write=True) as index:
+        index.put_search("lrclib get c", {"body": []}, packed=True)
+        assert index.cached_search("lrclib get c", max_age_days=1) == {"body": []}
+        assert index.cached_search("album c", max_age_days=1) == [1]
+
+
+def test_answers_kept_before_are_slimmed_and_packed_a_few_at_a_time(lib: Library) -> None:
+    record = {"id": 1, "trackName": "T", "lyricsfile": "x" * 3000, "syncedLyrics": "[00:01.00]A"}
+    when = days_ago(3)
+    with open_index(lib.paths, write=True) as index:
+        for n in range(7):
+            plain_row(index, f"lrclib get {n}", {"body": record}, when)
+        plain_row(index, "lrclib search s", {"body": [record, record]}, when)
+        plain_row(index, "lrclib get none", {"body": None}, when)
+        plain_row(index, "album a", {"lyricsfile": "kept: not LRCLIB's"}, when)
+        with index.transaction() as conn:
+            conn.execute("INSERT INTO search_cache (query_key, fetched_at, response_json) "
+                         "VALUES ('lrclib get bad', ?, '{not json')", (when,))  # fmt: skip
+        after: str | None = ""
+        rounds = done = 0
+        while after is not None:
+            did, after = index.repack(lyrics.CACHE_PREFIX, lyrics.slim_kept, after=after, most=3)
+            done, rounds = done + did, rounds + 1
+        assert done == 9 and rounds == 5  # ten rows, three at a time, and one that's let go
+        slim = {"id": 1, "trackName": "T", "syncedLyrics": "[00:01.00]A"}
+        assert index.cached_search("lrclib get 0", max_age_days=4) == {"body": slim}
+        assert index.cached_search("lrclib search s", max_age_days=4) == {"body": [slim, slim]}
+        assert index.cached_search("lrclib get none", max_age_days=4) == {"body": None}
+        assert index.cached_search("lrclib get bad", max_age_days=4) is None
+        assert index.cached_search("album a", max_age_days=4) == {
+            "lyricsfile": "kept: not LRCLIB's"
+        }
+        assert index.conn is not None
+        fetched = {row[0] for row in index.conn.execute(
+            "SELECT fetched_at FROM search_cache WHERE query_key LIKE 'lrclib %'")}  # fmt: skip
+        assert fetched == {when}  # each kept when it was fetched
+        assert index.repack(lyrics.CACHE_PREFIX, lyrics.slim_kept) == (0, "lrclib search s")
+
+
+def test_answers_past_their_time_are_let_go_but_never_those_kept_for_good(lib: Library) -> None:
+    old, recent = days_ago(index_module.PRUNE_AFTER_DAYS + 1), days_ago(1)
+    with open_index(lib.paths, write=True) as index:
+        for n in range(5):
+            plain_row(index, f"lrclib get {n}", {"body": None}, old)
+        plain_row(index, "album new", [], recent)
+        plain_row(index, "video lyrics 2 v1 s1", {"synced": "[00:01.00]A"}, days_ago(900))
+        plain_row(index, "heard 1 v2", {"synced": "[00:01.00]B"}, days_ago(900))
+        plain_row(index, "Heard 1 v3", {"synced": None}, old)  # not one of theirs: another case
+        assert index.prune_search(most=2) == 2
+        assert index.prune_search(most=10) == 4
+        assert index.prune_search() == 0
+        assert index.conn is not None
+        left = {row[0] for row in index.conn.execute("SELECT query_key FROM search_cache")}
+    assert left == {"album new", "video lyrics 2 v1 s1", "heard 1 v2"}
+
+
+def test_no_answer_is_believed_longer_than_the_cache_keeps_it() -> None:
+    """Pruning goes by `PRUNE_AFTER_DAYS`: an answer believed longer would be let go while
+    it's still good. Those kept for good are under their own keys, never pruned."""
+    ages = [youtube.SEARCH_CACHE_DAYS, youtube.RADIO_CACHE_DAYS, youtube.ARTIST_PAGE_CACHE_DAYS,
+            lyrics.CACHE_DAYS, videolyrics.CACHE_DAYS]  # fmt: skip
+    assert max(ages) <= index_module.PRUNE_AFTER_DAYS
+    assert heard.CACHE_DAYS > index_module.PRUNE_AFTER_DAYS  # under "heard ": kept for good
+    assert videolyrics.TIMED_DAYS > index_module.PRUNE_AFTER_DAYS  # under "video lyrics "
+
+
+def test_a_rebuild_keeps_the_answers_kept_for_good(lib: Library) -> None:
+    with open_index(lib.paths, write=True) as index:
+        plain_row(index, "video lyrics 2 v1 s1", {"synced": "[00:01.00]A"}, days_ago(400))
+        plain_row(index, "heard 1 v2", {"synced": "[00:01.00]B"}, days_ago(2))
+        index.put_search("heard 1 v3", {"synced": "[00:01.00]C"}, packed=True)
+        index.put_search("album a", [1])
+        index.reset()
+        assert index.cached_search("album a", max_age_days=1) is None
+        assert index.cached_search("video lyrics 2 v1 s1", max_age_days=36_500) == {
+            "synced": "[00:01.00]A"
+        }
+        assert index.cached_search("heard 1 v2", max_age_days=36_500) == {"synced": "[00:01.00]B"}
+        assert index.cached_search("heard 1 v3", max_age_days=36_500) == {"synced": "[00:01.00]C"}
+    # As does one made by an engine before the column was.
+    with closing(sqlite3.connect(lib.paths.index_file)) as conn, conn:
+        conn.execute("DROP TABLE search_cache")
+        conn.execute("CREATE TABLE search_cache (query_key TEXT PRIMARY KEY, "
+                     "fetched_at TEXT NOT NULL, response_json TEXT NOT NULL)")  # fmt: skip
+        conn.execute("INSERT INTO search_cache VALUES ('heard 1 v4', ?, '{\"synced\": null}')",
+                     (days_ago(1),))  # fmt: skip
+    with Index(lib.paths, write=True) as index:
+        index.reset()
+        assert index.cached_search("heard 1 v4", max_age_days=36_500) == {"synced": None}
+
+
+def a_full_cache(index: Index, rows: int = 400) -> None:
+    filler = "Made-up words for the cache to hold. " * 60
+    with index.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO search_cache (query_key, fetched_at, response_json) VALUES (?, ?, ?)",
+            [(f"album {n}", days_ago(1), json.dumps(f"{n} {filler}")) for n in range(rows)],
+        )
+
+
+def pages(index: Index) -> int:
+    assert index.conn is not None
+    return int(index.conn.execute("PRAGMA page_count").fetchone()[0])
+
+
+def test_the_index_is_tidied_when_theres_enough_to_give_back(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(index_module, "TIDY_LEAST_BYTES", 64 * 1024)
+    with open_index(lib.paths, write=True) as index:
+        a_full_cache(index)
+        assert index.room_to_tidy() is None  # nothing to give back
+        with index.transaction() as conn:
+            conn.execute("DELETE FROM search_cache WHERE query_key != 'album 7'")
+        before = pages(index)
+        spare = index.room_to_tidy()
+        assert spare is not None and spare > 0
+        monkeypatch.setattr(index_module, "TIDY_ROOM_BYTES", 10**18)
+        assert index.room_to_tidy() is None  # not without the room for it
+        monkeypatch.setattr(index_module, "TIDY_ROOM_BYTES", 0)
+        assert index.vacuum()
+        assert index.cached_search("album 7", max_age_days=2) is not None
+        assert pages(index) < before / 2
+        assert index.room_to_tidy() is None
+
+
+def test_tidying_gives_way_at_once_to_anything_that_wants_the_index(lib: Library) -> None:
+    with open_index(lib.paths, write=True) as index:
+        a_full_cache(index, rows=2000)
+    steps = threading.Event()
+    answer: list[bool] = []
+
+    def tidy() -> None:
+        with open_index(lib.paths, write=True) as index:
+            assert index.conn is not None
+
+            def slowly() -> int:  # a VACUUM of minutes, as on the busy disk
+                steps.set()
+                time.sleep(0.001)
+                return 0
+
+            index.conn.set_progress_handler(slowly, 50)
+            answer.append(index.vacuum())
+
+    tidying = threading.Thread(target=tidy)
+    tidying.start()
+    assert steps.wait(10)
+    began = time.monotonic()
+    with open_index(lib.paths, write=False) as reader:  # anything at all: a read
+        assert reader.cached_search("album 3", max_age_days=2) is not None
+    tidying.join(10)
+    assert answer == [False] and time.monotonic() - began < 5
+    assert index_module._VACUUMING[0] is None
+    with open_index(lib.paths, write=False) as reader:
+        assert reader.conn is not None
+        assert reader.conn.execute("SELECT COUNT(*) FROM search_cache").fetchone()[0] == 2000

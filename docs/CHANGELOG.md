@@ -4565,3 +4565,20 @@ last time: those lines were nine tenths of the log, which reached back only five
 (`queue.status`), and on the busy disk it held up every other request of the app's 228 times in a
 fortnight, 563 s in all and 20 s at worst. `queue.status`, `queue.downloads` and `queue.tally`, which
 only read, are now answered in turn on their own thread, as the watching's and the films' are.
+
+2026-12-23. **The library's index tidies itself, and lyrics timed for good survive a rebuild.** The
+owner's index was 737 MB, 658 MB of it LRCLIB's answers, three quarters of those a field the engine
+never reads (`lyricsfile`, the same words again); 5,619 answers were past any time they're believed,
+and the library's own table was spread through the whole file. LRCLIB's answers are now kept with only
+the fields read, compressed (`put_search(packed=True)`, in a column of its own, `response_z`, added
+without a new version: an engine from before reads such a row as nothing kept, and asks LRCLIB again).
+A thread of the engine's (`_care_for_index`), never in its first ten minutes and only once nothing has
+been asked of it for half a minute and no job or download is running, keeps the answers kept before
+the same way, 25 at a time; lets go every hour of answers past their time (30 days, the longest any
+is believed), never a song's lyrics timed to its video or by what's heard (`video lyrics `, `heard `);
+and, when there's a fifth of the file and 64 MB to give back and room on the disk, VACUUMs it, which
+anything else in the engine that wants the index stops at once (nothing is lost; it's tried again an
+hour later). Measured on a copy of the owner's index: 737 MB to 36 MB; the 5,438 answers took 64 s
+in all (a batch 3 ms at the median, up to 25 s when this disk flushed the index's log, which holds up
+neither readers nor writers), the pruning 4 s, the VACUUM 2.2 s with the copy in memory. `index
+rebuild` now keeps the lyrics kept for good (the contract, section 5).

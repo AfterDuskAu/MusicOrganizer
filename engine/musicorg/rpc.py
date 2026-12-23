@@ -35,6 +35,7 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -183,6 +184,13 @@ LANE_OF = {
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_READ_LANE, "queue"),
 }
+# The library's index tidied (2026-12-23, `_care_for_index`): never in the engine's first ten
+# minutes, nor until no request has been answered for half a minute and no job is running;
+# a handful of answers at a time, a second apart; what's past its time let go every hour.
+CARE_START_S = 600.0
+CARE_QUIET_S = 30.0
+CARE_PAUSE_S = 1.0
+CARE_EVERY_S = 3600.0
 FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
 # How many files, connections included, the engine may have open at once (`_allow_more_files`).
 # Under 1,024, what still asks macOS by `select` works with every one of them.
@@ -444,6 +452,10 @@ class Server:
         # answered in the order they came by one thread, made when the first arrives.
         self._lanes: dict[str, SimpleQueue[dict[str, Any]]] = {}
         self._lanes_lock = threading.Lock()
+        # Requests being answered now, and when the last one was (`_quiet_for`).
+        self._answering = 0
+        self._answered_at = time.monotonic()
+        self._answering_lock = threading.Lock()
         self.methods: dict[str, Callable[[dict[str, Any]], Any]] = {
             "engine.hello": self.engine_hello,
             "library.init": self.library_init,
@@ -582,6 +594,7 @@ class Server:
         # address, untouched for two days. Each time the engine starts, and every hour after
         # (`sweep_caches`).
         threading.Thread(target=self._sweep_every_hour, daemon=True, name="caches").start()
+        threading.Thread(target=self._care_for_index, daemon=True, name="index-care").start()
         try:
             for raw in iter(self.reader.readline, b""):
                 if self.stopping.is_set():
@@ -680,6 +693,8 @@ class Server:
             if self.stopping.is_set():
                 raise RpcError(USER_ERROR, "The engine is shutting down.")
             began = time.monotonic()
+            with self._answering_lock:
+                self._answering += 1
             try:
                 if method in WAITED_ON:
                     with youtube.waited_on():
@@ -687,7 +702,11 @@ class Server:
                 else:
                     result = handler(params)
             finally:
-                _note_if_slow(method, time.monotonic() - began)
+                ended = time.monotonic()
+                _note_if_slow(method, ended - began)
+                with self._answering_lock:
+                    self._answering -= 1
+                    self._answered_at = ended
         except Exception as exc:  # every error becomes a reply, never a crash
             if "id" not in (message if isinstance(message, dict) else {}):
                 return None
@@ -1411,6 +1430,78 @@ class Server:
             if self.stopping.wait(SWEEP_EVERY_S):
                 return
             films = True
+
+    def _quiet_for(self, seconds: float) -> bool:
+        """Nothing's being answered or done, and nothing has been for `seconds`: no
+        request, no job and no download."""
+        with self._answering_lock:
+            if self._answering or time.monotonic() - self._answered_at < seconds:
+                return False
+        working = (self._queue_thread, self._job.thread if self._job else None)
+        return not any(thread is not None and thread.is_alive() for thread in working)
+
+    def _care_for_index(self) -> None:
+        """Tidy the library's index while the engine has nothing else to do (2026-12-23: it
+        was 737 MB, nine tenths of it LRCLIB's answers, mostly a field that's never read, and
+        reading the library's own table took 9.8 s, its pages spread through the file). Once
+        for each library opened: the answers LRCLIB gave before are kept slimmed and
+        compressed, a few at a time (`Index.repack`); then, every hour, those past their
+        time are let go (`Index.prune_search`, never one kept for good); and when there's
+        enough to give back and room for it, the file is made as small as what's in it
+        (`Index.vacuum`), which gives way at once to anything that wants the index."""
+        if self.stopping.wait(CARE_START_S):
+            return
+        root: Path | None = None
+        after: str | None = ""  # where the repacking got to; None once it's done
+        repacked = pruned = 0
+        pruned_at = vacuum_after = 0.0
+        while not self.stopping.is_set():
+            lib = self.lib
+            if lib is None or not lib.writable:
+                self.stopping.wait(CARE_EVERY_S / 60)
+                continue
+            if lib.root != root:  # another library: started again
+                root, after, repacked, pruned, pruned_at = lib.root, "", 0, 0, 0.0
+            if not self._quiet_for(CARE_QUIET_S):
+                self.stopping.wait(CARE_QUIET_S / 3)
+                continue
+            now = time.monotonic()
+            try:
+                with open_index(lib.paths, write=True) as index:
+                    if after is not None:
+                        prefix, slim = lyrics.CACHE_PREFIX, lyrics.slim_kept
+                        done, after = index.repack(prefix, slim, after=after)
+                        repacked += done
+                        if after is None and repacked:
+                            log.info("index: %d of LRCLIB's answers kept slimmed, compressed",
+                                     repacked)  # fmt: skip
+                        self.stopping.wait(CARE_PAUSE_S)
+                        continue
+                    if not pruned_at or now - pruned_at >= CARE_EVERY_S:
+                        gone = index.prune_search()
+                        pruned += gone
+                        if gone:
+                            self.stopping.wait(CARE_PAUSE_S)
+                            continue
+                        if pruned:
+                            log.info("index: %d answers past their time let go", pruned)
+                        pruned, pruned_at = 0, now
+                    if now >= vacuum_after and index.room_to_tidy() is not None:
+                        began = time.monotonic()
+                        size = index.path.stat().st_size
+                        if index.vacuum():
+                            log.info("index: tidied from %.0f MB to %.0f MB in %.0f s",
+                                     size / 1e6, index.path.stat().st_size / 1e6,
+                                     time.monotonic() - began)  # fmt: skip
+                        else:
+                            log.info("index: tidying it gave way to a request after %.0f s",
+                                     time.monotonic() - began)  # fmt: skip
+                            vacuum_after = time.monotonic() + CARE_EVERY_S
+            except (MusicOrgError, sqlite3.Error, OSError) as exc:
+                log.warning("index: it couldn't be tidied just now: %s", exc)
+                self.stopping.wait(CARE_EVERY_S)
+                continue
+            self.stopping.wait(CARE_EVERY_S / 60)
 
     def torrent_keeping(self, params: dict[str, Any]) -> dict[str, Any]:
         """The app names the torrents of the downloads under way on this Mac, every

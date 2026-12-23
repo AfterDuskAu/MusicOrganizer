@@ -219,7 +219,7 @@ It's written atomically (temp file, fsync, rename) after every batch and every r
 | External items | a rescan of registered sources. Item ids are stable hashes, so decisions reattach correctly. |
 | Decisions and superseded links | `state.json` |
 | `adopted` state | `MUSICORG_ORIGIN_PATH` tags in `Music/` |
-| Candidates, search cache, fingerprints, lyrics cache | recomputed by the next `match` and pipeline runs |
+| Candidates, search cache, fingerprints, lyrics cache | recomputed by the next `match` and pipeline runs; but a song's lyrics timed to its video or by what's heard in it, which are kept for good (the owner's word) and can cost a download to work out again, are kept through a rebuild as they were (2026-12-23) |
 
 `queue.sqlite` is **not** a cache: rebuild never deletes it.
 

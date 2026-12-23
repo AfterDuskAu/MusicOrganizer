@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import threading
 import unicodedata
-from collections.abc import Iterable, Iterator, Sequence
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,7 +30,17 @@ from musicorg.naming import LibraryPaths
 
 # 2: library_tracks.details_json, for the app's library list (v0.2)
 # 3: library_tracks.match (MUSICORG_MATCH), so an `unconfirmed` copy can be told apart
+# (2026-12-23: search_cache.response_z, an answer kept compressed, added without a new
+# version: an engine from before reads such a row as nothing kept, and asks again.)
 SCHEMA_VERSION = 3
+
+# Answers kept in the search cache that are kept for good (the owner: "kept for good"): a
+# song's lyrics timed to its video, or by what's heard in it, which can cost a download to
+# work out again. Never pruned, and kept through `index rebuild` (2026-12-23).
+KEPT_FOR_GOOD = ("video lyrics ", "heard ")
+# The longest any other answer in the search cache is believed (`cached_search`'s
+# `max_age_days`, whoever asks): one older is pruned.
+PRUNE_AFTER_DAYS = 30
 
 _TABLES = """
 CREATE TABLE sources (
@@ -82,7 +94,8 @@ CREATE INDEX library_tracks_origin ON library_tracks (origin_path);
 CREATE TABLE search_cache (
     query_key TEXT PRIMARY KEY,
     fetched_at TEXT NOT NULL,
-    response_json TEXT NOT NULL
+    response_json TEXT NOT NULL,
+    response_z BLOB
 );
 CREATE TABLE candidates (
     id TEXT PRIMARY KEY,
@@ -144,7 +157,12 @@ class Index:
 
     @property
     def conn(self) -> sqlite3.Connection | None:
-        """This thread's connection; None for a read-only open of a missing index."""
+        """This thread's connection; None for a read-only open of a missing index. Anything
+        that wants the index while it's being tidied (`vacuum`, on another thread) stops
+        the tidying at once."""
+        vacuuming = _VACUUMING[0]
+        if vacuuming is not None and vacuuming[1] != threading.get_ident():
+            vacuuming[0].interrupt()
         conn = getattr(self._local, "conn", None)
         if conn is None:
             conn = self._connect()
@@ -186,10 +204,24 @@ class Index:
                         conn.execute("ALTER TABLE library_tracks ADD COLUMN details_json TEXT")
                     conn.execute("ALTER TABLE library_tracks ADD COLUMN match TEXT")
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                return
+                version = SCHEMA_VERSION
         except sqlite3.DatabaseError as exc:
             raise _damaged(self.path, exc) from exc
         self._check_version(version)
+        try:
+            self._add_packed_answers()
+        except sqlite3.DatabaseError as exc:
+            raise _damaged(self.path, exc) from exc
+
+    def _add_packed_answers(self) -> None:
+        """search_cache's `response_z` (2026-12-23): added to an index made before it, or
+        by an engine from before it (whose rebuild makes the table without it)."""
+        conn = self.conn
+        assert conn is not None
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(search_cache)")}
+        if columns and "response_z" not in columns:
+            with conn:
+                conn.execute("ALTER TABLE search_cache ADD COLUMN response_z BLOB")
 
     def _tables(self) -> list[str]:
         conn = self.conn
@@ -257,8 +289,10 @@ class Index:
 
     def reset(self) -> None:
         """Empty the index and recreate its tables (the start of a rebuild). Only
-        index.sqlite is touched; queue.sqlite never is."""
+        index.sqlite is touched; queue.sqlite never is. The answers kept for good
+        (`KEPT_FOR_GOOD`) are kept through it (2026-12-23)."""
         conn = self._writable()
+        kept = self._kept_for_good()
         with conn:
             conn.execute("PRAGMA foreign_keys = OFF")
             for name in _TABLE_NAMES:
@@ -267,7 +301,25 @@ class Index:
         with conn:
             conn.executescript(_TABLES)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.executemany(
+                "INSERT INTO search_cache (query_key, fetched_at, response_json, response_z) "
+                "VALUES (?, ?, ?, ?)",
+                kept,
+            )
         conn.execute("VACUUM")
+
+    def _kept_for_good(self) -> list[tuple[Any, Any, Any, Any]]:
+        """The search cache's rows that are kept for good, as they are (none from an index
+        that can't be read: a rebuild is for that too)."""
+        try:
+            rows = self._rows("SELECT * FROM search_cache WHERE " + _KEPT_FOR_GOOD_SQL)
+        except LibraryIndexError:
+            return []
+        return [
+            (row["query_key"], row["fetched_at"], row["response_json"],
+             row["response_z"] if "response_z" in row.keys() else None)
+            for row in rows
+        ]  # fmt: skip
 
     # ---- sources -----------------------------------------------------------------------
 
@@ -427,9 +479,7 @@ class Index:
 
     def cached_search(self, key: str, *, max_age_days: float) -> Any | None:
         """A raw search response saved under `key`, if it's younger than `max_age_days`."""
-        rows = self._rows(
-            "SELECT fetched_at, response_json FROM search_cache WHERE query_key = ?", (key,)
-        )
+        rows = self._rows("SELECT * FROM search_cache WHERE query_key = ?", (key,))
         if not rows:
             return None
         try:
@@ -438,16 +488,107 @@ class Index:
             return None
         if datetime.now(UTC) - fetched > timedelta(days=max_age_days):
             return None
-        return json.loads(rows[0]["response_json"])
+        return _answer(rows[0])
 
-    def put_search(self, key: str, response: Any) -> None:
+    def put_search(self, key: str, response: Any, *, packed: bool = False) -> None:
+        """Keep a response under `key`. `packed` (2026-12-23): kept compressed, for a big
+        answer that's often asked for again (LRCLIB's lyrics). An engine from before reads
+        it as nothing kept, and asks again."""
         now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        text = json.dumps(response, ensure_ascii=False)
+        kept: tuple[str, bytes | None] = _packed(text) if packed else (text, None)
         with self.transaction() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO search_cache (query_key, fetched_at, response_json) "
-                "VALUES (?, ?, ?)",
-                (key, now, json.dumps(response, ensure_ascii=False)),
+                "INSERT OR REPLACE INTO search_cache (query_key, fetched_at, response_json, "
+                "response_z) VALUES (?, ?, ?, ?)",
+                (key, now, *kept),
             )
+
+    # ---- tidying the search cache (2026-12-23) --------------------------------------------
+
+    def repack(
+        self, prefix: str, slim: Callable[[Any], Any], *, after: str = "", most: int = 25
+    ) -> tuple[int, str | None]:
+        """Keep up to `most` of the answers under keys beginning `prefix`, after the key
+        `after`, as `slim` makes them and compressed, as `put_search(packed=True)` keeps
+        them now; each keeps when it was fetched. Returns how many were, and the key to
+        carry on after (None once there are no more). One that can't be read is let go."""
+        rows = self._rows(
+            "SELECT query_key, fetched_at, response_json, response_z IS NOT NULL AS packed "
+            "FROM search_cache WHERE query_key > ? AND query_key >= ? AND query_key < ? "
+            "ORDER BY query_key LIMIT ?",
+            (after, prefix, prefix + "\U0010ffff", most),
+        )
+        if not rows:
+            return 0, None
+        done = 0
+        with self.transaction() as conn:
+            for row in rows:
+                if row["packed"]:
+                    continue
+                key, fetched = row["query_key"], row["fetched_at"]
+                try:
+                    text = json.dumps(slim(json.loads(row["response_json"])), ensure_ascii=False)
+                except (ValueError, TypeError, RecursionError):
+                    conn.execute("DELETE FROM search_cache WHERE query_key = ?", (key,))
+                    continue
+                conn.execute(
+                    "UPDATE search_cache SET response_json = ?, response_z = ? "
+                    "WHERE query_key = ? AND fetched_at = ? AND response_z IS NULL",
+                    (*_packed(text), key, fetched),
+                )
+                done += 1
+        return done, rows[-1]["query_key"]
+
+    def prune_search(self, *, most: int = 200) -> int:
+        """Let go of up to `most` answers older than any are believed (`PRUNE_AFTER_DAYS`),
+        never one kept for good. Returns how many went."""
+        before = (datetime.now(UTC) - timedelta(days=PRUNE_AFTER_DAYS)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        with self.transaction() as conn:
+            gone = conn.execute(
+                "DELETE FROM search_cache WHERE query_key IN (SELECT query_key FROM "
+                f"search_cache WHERE fetched_at < ? AND NOT ({_KEPT_FOR_GOOD_SQL}) LIMIT ?)",
+                (before, most),
+            ).rowcount
+        return int(gone)
+
+    def room_to_tidy(self) -> int | None:
+        """How many bytes of the file a VACUUM would give back, when that's worth it (a
+        fifth of the file and 64 MB at least) and there's room on the disk for it (twice
+        what's kept, and 1 GB besides); else None."""
+        conn = self._writable()
+        page = conn.execute("PRAGMA page_size").fetchone()[0]
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        free = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        spare, kept = free * page, (pages - free) * page
+        if spare < TIDY_LEAST_BYTES or spare < pages * page / 5:
+            return None
+        if shutil.disk_usage(self.path.parent).free < 2 * kept + TIDY_ROOM_BYTES:
+            return None
+        return int(spare)
+
+    def vacuum(self) -> bool:
+        """VACUUM the index: its file made as small as what's in it, each table's rows put
+        together. Anything else that wants the index meanwhile, in this engine, stops it
+        at once (`conn`), and nothing is lost: False then. Called on a thread of its own,
+        never while a request or a job is working."""
+        conn = self._writable()
+        _VACUUMING[0] = (conn, threading.get_ident())
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.OperationalError as exc:
+            if "interrupt" in str(exc).lower():
+                return False
+            raise _damaged(self.path, exc) from exc
+        finally:
+            _VACUUMING[0] = None
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # what it wrote, back in the file
+        except sqlite3.OperationalError:
+            pass  # someone's reading: it's written back by itself later
+        return True
 
     # ---- fingerprints (step 08) ---------------------------------------------------------
 
@@ -576,6 +717,31 @@ def _damaged(path: Path, exc: Exception) -> LibraryIndexError:
         f"The library's index ({path}) can't be read ({exc}). It's only a cache: run "
         "`musicorg index rebuild` to make it again. Your music and decisions are safe."
     )
+
+
+TIDY_LEAST_BYTES = 64 * 1024 * 1024
+TIDY_ROOM_BYTES = 1024 * 1024 * 1024
+_KEPT_FOR_GOOD_SQL = " OR ".join(
+    f"substr(query_key, 1, {len(prefix)}) = '{prefix}'" for prefix in KEPT_FOR_GOOD
+)
+# The connection a VACUUM is running on, and its thread's id, while it runs (`Index.vacuum`).
+_VACUUMING: list[tuple[sqlite3.Connection, int] | None] = [None]
+
+
+def _packed(text: str) -> tuple[str, bytes]:
+    """An answer as it's kept compressed: `response_json` is `null` (what an engine from
+    before 2026-12-23 reads, as nothing kept), `response_z` the answer, zlib-compressed."""
+    return "null", zlib.compress(text.encode("utf-8"), 6)
+
+
+def _answer(row: sqlite3.Row) -> Any:
+    packed = row["response_z"] if "response_z" in row.keys() else None
+    if packed is not None:
+        try:
+            return json.loads(zlib.decompress(packed).decode("utf-8"))
+        except (zlib.error, UnicodeDecodeError, ValueError):
+            return None  # as good as not kept: it's asked for again
+    return json.loads(row["response_json"])
 
 
 def open_index(paths: LibraryPaths, *, write: bool) -> Index:

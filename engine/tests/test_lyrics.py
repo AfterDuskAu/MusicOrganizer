@@ -545,6 +545,29 @@ def test_answers_are_cached(replay: Path, lib: Library) -> None:
         assert lyrics.find(QUERY, cache=index).status == "synced"
 
 
+def test_only_the_fields_read_are_kept_and_compressed(replay: Path, lib: Library) -> None:
+    """2026-12-23: LRCLIB's answers were nine tenths of the library's index, three quarters
+    of them a field that's never read (`lyricsfile`, the words again in another form)."""
+    record(replay, "lrclib", get_key(), lrclib_record(lyricsfile="[00:01.00]Made up " * 500))
+    searched(replay, [lrclib_record(id=2, lyricsfile="x" * 5000, hasWordSync=True)])
+    with open_index(lib.paths, write=True) as index:
+        assert lyrics.find(QUERY, cache=index).status == "synced"
+        conn = index.conn
+        assert conn is not None
+        rows = conn.execute(
+            "SELECT query_key, response_json, response_z FROM search_cache "
+            "WHERE query_key LIKE 'lrclib %'"
+        ).fetchall()
+        assert rows and all(row[1] == "null" and row[2] for row in rows)
+        for key, *_ in rows:
+            body = index.cached_search(key, max_age_days=1)["body"]
+            for one in body if isinstance(body, list) else [body]:
+                assert set(one) <= set(lyrics.KEPT_FIELDS) and "trackName" in one
+        for path in replay.rglob("*.json"):
+            path.unlink()
+        assert lyrics.find(QUERY, cache=index).status == "synced"
+
+
 def test_a_cached_not_found_isnt_asked_again(replay: Path, lib: Library) -> None:
     no_lrclib(replay)
     with open_index(lib.paths, write=True) as index:

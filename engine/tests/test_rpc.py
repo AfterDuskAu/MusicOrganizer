@@ -184,6 +184,77 @@ def test_the_queues_reads_have_a_lane_of_their_own(
         time.sleep(0.01)
 
 
+def test_the_index_is_tidied_only_while_the_engine_is_quiet(
+    opened: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: LRCLIB's answers kept before are slimmed and compressed, and those past
+    their time let go, by a thread of the engine's that waits for nothing else to be doing."""
+    for name, value in (("CARE_START_S", 0.0), ("CARE_QUIET_S", 0.3), ("CARE_PAUSE_S", 0.0),
+                        ("CARE_EVERY_S", 3.0)):  # fmt: skip
+        monkeypatch.setattr(rpc, name, value)
+    old = (datetime.now(UTC) - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record = {"id": 1, "trackName": "T", "lyricsfile": "x" * 2000}
+    paths = opened._library().paths
+    with open_index(paths, write=True) as index, index.transaction() as conn:
+        rows = [(f"lrclib get {n}", recent, json.dumps({"body": record})) for n in range(30)]
+        rows += [("album gone", old, "[]"), ("heard 1 kept", old, '{"synced": null}')]
+        conn.executemany(
+            "INSERT INTO search_cache (query_key, fetched_at, response_json) VALUES (?, ?, ?)",
+            rows,
+        )
+
+    def packed() -> int:
+        with open_index(paths, write=False) as reader:
+            assert reader.conn is not None
+            return int(reader.conn.execute(
+                "SELECT COUNT(*) FROM search_cache WHERE response_z IS NOT NULL"
+            ).fetchone()[0])  # fmt: skip
+
+    with opened._answering_lock:
+        opened._answering = 1  # a request being answered: nothing is done
+    care = threading.Thread(target=opened._care_for_index, daemon=True)
+    care.start()
+    time.sleep(1.0)
+    assert packed() == 0
+    with opened._answering_lock:
+        opened._answering = 0
+        opened._answered_at = time.monotonic()
+    until = time.monotonic() + 20
+    while packed() < 30:
+        assert time.monotonic() < until, packed()
+        time.sleep(0.1)
+    until = time.monotonic() + 20
+    while True:
+        with open_index(paths, write=False) as reader:
+            if reader.cached_search("album gone", max_age_days=100) is None:
+                break
+        assert time.monotonic() < until
+        time.sleep(0.1)
+    with open_index(paths, write=False) as reader:
+        assert reader.cached_search("heard 1 kept", max_age_days=100) == {"synced": None}
+        body = reader.cached_search("lrclib get 3", max_age_days=10)["body"]
+    assert body == {"id": 1, "trackName": "T"}
+    opened.stopping.set()
+    care.join(10)
+    assert not care.is_alive()
+
+
+def test_quiet_means_no_request_no_job_and_no_download(opened: rpc.Server) -> None:
+    opened._answered_at = time.monotonic() - 100
+    assert opened._quiet_for(30)
+    result(opened, "engine.hello", client="pytest")
+    assert not opened._quiet_for(30)
+    opened._answered_at = time.monotonic() - 100
+    busy = threading.Event()
+    opened._queue_thread = threading.Thread(target=busy.wait, daemon=True)
+    opened._queue_thread.start()
+    assert not opened._quiet_for(30)
+    busy.set()
+    opened._queue_thread.join(5)
+    assert opened._quiet_for(30)
+
+
 def test_the_watching_has_a_lane_of_its_own(
     server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
