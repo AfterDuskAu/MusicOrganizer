@@ -65,6 +65,7 @@ from musicorg.config import app_dirs, ensure_app_dir
 from musicorg.errors import (
     DownloadError,
     FormatUnavailableError,
+    OfflineError,
     ReplayMissError,
     SignInError,
     ToolMissingError,
@@ -99,6 +100,20 @@ JITTER_S = 0.5
 MAX_FAILURES = 3  # in a row, then pause
 BACKOFF_S = 5.0  # after the first failure; doubles after each further one
 PAUSE = timedelta(minutes=30)
+# The internet can't be reached (2026-12-23): after `MAX_FAILURES` such requests in a row,
+# nothing is sent for this long, and nothing is paused.
+OFFLINE_HOLD = timedelta(seconds=15)
+# What only this computer's own connection says: a name that can't be looked up, a network
+# that can't be reached. Never a refusal or a dropped connection, which the service can
+# cause, and which still count as it slowing us down. As requests, urllib3 and yt-dlp say
+# them on macOS, Linux and Windows (made on this Mac with look-ups failing and the network
+# unreachable, 2026-12-23).
+OFFLINE_SIGNS = (
+    "failed to resolve", "name resolution", "nodename nor servname", "name or service not known",
+    "getaddrinfo", "no address associated with hostname", "network is unreachable",
+    "no route to host", "network is down", "unreachable network", "unreachable host",
+    "internet connection appears to be offline",
+)  # fmt: skip
 
 T = TypeVar("T")
 
@@ -1085,7 +1100,7 @@ def page_thumbnail(url: str) -> str | None:
 
     try:
         info = limiter().call(live)
-    except (YouTubePausedError, ReplayMissError):
+    except (YouTubePausedError, OfflineError, ReplayMissError):
         raise
     except Exception as exc:
         raise YouTubeError(f"Couldn't read {url}: {_short_detail(str(exc))}") from exc
@@ -1313,7 +1328,7 @@ def _download(
 
     try:
         info = limiter().call(run)
-    except (YouTubePausedError, ReplayMissError, ToolMissingError, SignInError):
+    except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError, SignInError):
         raise
     except Exception as exc:
         problem = download_problem(video_id, exc)
@@ -1676,7 +1691,7 @@ def _flat(
 
     try:
         return limiter().call(run)
-    except (YouTubePausedError, ReplayMissError):
+    except (YouTubePausedError, OfflineError, ReplayMissError):
         raise
     except Exception as exc:
         log.info("A listing from YouTube failed: %s", exc)
@@ -1855,7 +1870,7 @@ def _look_up(video_id: str, *, first: bool = False) -> dict[str, Any]:
 
     try:
         info = limiter().call(run, first=first)
-    except (YouTubePausedError, ReplayMissError, ToolMissingError):
+    except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError):
         raise
     except Exception as exc:
         raise download_problem(video_id, exc) from exc
@@ -2028,7 +2043,7 @@ def premium_check(browser: str, video_id: str) -> dict[str, Any]:
 
     try:
         info = limiter().call(run)
-    except (YouTubePausedError, ReplayMissError, ToolMissingError, SignInError):
+    except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError, SignInError):
         raise
     except Exception as exc:
         raise download_problem(video_id, exc) from exc
@@ -2916,6 +2931,8 @@ def download_problem(video_id: str, exc: BaseException) -> Exception:
     text = str(exc)
     low = text.lower()
     detail = _short_detail(text)
+    if is_offline(exc):
+        return OfflineError()  # this computer's trouble, not the service's nor the song's
     if is_soundcloud(video_id):
         return _soundcloud_problem(low, detail)
     if any(s in low for s in _REFUSED):
@@ -3084,7 +3101,11 @@ def _int(value: Any) -> int | None:
 class RateLimiter:
     """At most one request per `interval` seconds (± `jitter`), shared by every thread.
     `call()` retries with exponential backoff when YouTube refuses or the connection
-    fails, and raises `YouTubePausedError` after `max_failures` in a row.
+    fails, and raises `YouTubePausedError` after `max_failures` in a row. When it's the
+    internet that can't be reached (`is_offline`), the same tries are made, then
+    `OfflineError` is raised and nothing is sent for `offline_hold`: nothing is paused
+    (2026-12-23: three of them paused everything for half an hour, said to be YouTube
+    slowing us down).
 
     Requests take their turns one at a time. One that someone is waiting on (`first`: a
     song or video they've just clicked to play) takes the next turn, ahead of a batch
@@ -3100,6 +3121,7 @@ class RateLimiter:
         max_failures: int = MAX_FAILURES,
         backoff: float = BACKOFF_S,
         pause: timedelta = PAUSE,
+        offline_hold: timedelta = OFFLINE_HOLD,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         uniform: Callable[[float, float], float] = random.uniform,
@@ -3110,6 +3132,7 @@ class RateLimiter:
         self.max_failures = max_failures
         self.backoff = backoff
         self.pause = pause
+        self.offline_hold = offline_hold
         self._clock, self._sleep, self._uniform, self._now = clock, sleep, uniform, now
         # Whose turn it is: `_taken` while one request waits out its gap, and how many
         # of those waiting for a turn are ones someone is waiting on.
@@ -3118,8 +3141,10 @@ class RateLimiter:
         self._waiting_first = 0
         self._next_at = 0.0
         self.failures = 0  # in a row
+        self.offline = 0  # the internet couldn't be reached, in a row
         self.requests = 0  # made by this process
         self.paused_until: datetime | None = None
+        self.offline_until: datetime | None = None
 
     def wait(self, *, first: bool = False) -> None:
         """Wait for this request's turn. `first`: before the ones in line that can wait."""
@@ -3149,11 +3174,23 @@ class RateLimiter:
     def call(self, request: Callable[[], T], *, first: bool = False) -> T:
         if self.paused_until is not None and self._now() < self.paused_until:
             raise paused_error(self.paused_until)
+        if self.offline_until is not None and self._now() < self.offline_until:
+            raise OfflineError()
         while True:
             self.wait(first=first)
             try:
                 result = request()
             except Exception as exc:
+                if is_offline(exc):
+                    self.offline += 1
+                    log.warning("The internet can't be reached (%d in a row): %s", self.offline,
+                                _short_detail(str(exc)))  # fmt: skip
+                    if self.offline >= self.max_failures:
+                        self.offline = 0
+                        self.offline_until = self._now() + self.offline_hold
+                        raise OfflineError() from exc
+                    self._sleep(self.backoff * 2 ** (self.offline - 1))
+                    continue
                 if not is_slow_down(exc):
                     raise
                 self.failures += 1
@@ -3164,8 +3201,15 @@ class RateLimiter:
                     raise paused_error(self.paused_until) from exc
                 self._sleep(self.backoff * 2 ** (self.failures - 1))
                 continue
-            self.failures = 0
+            self.failures = self.offline = 0
             return result
+
+
+def is_offline(exc: BaseException) -> bool:
+    """This computer can't reach the internet (`OFFLINE_SIGNS`), as opposed to YouTube
+    refusing us or dropping the connection."""
+    low = str(exc).lower()
+    return any(sign in low for sign in OFFLINE_SIGNS)
 
 
 def is_slow_down(exc: BaseException) -> bool:

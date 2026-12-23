@@ -4692,3 +4692,20 @@ before it was changed.
   the queue's stand-in clock: an edit asked for 3 s into a minute's wait for a retry ran at 3 s
   (at 1 min before); one asked for 30 s into a 100 s pause between downloads ran at 30 s (at 100 s,
   after the download, before), and the downloads stayed 100 s apart.
+- **No internet isn't the service refusing us** (`errors.OfflineError`, `youtube.is_offline`,
+  `queue.OFFLINE_WAIT`). A look-up or a download that couldn't reach the internet (a name that can't
+  be looked up, a network that can't be reached: the Wi-Fi off, the router restarting) was taken
+  for YouTube slowing us down: three such look-ups paused every look-up for half an hour with "YouTube
+  is slowing us down", and a download counted as a refusal, so the third song in a row paused the
+  downloads for six hours. Now it has its own error and words ("The internet can't be reached just
+  now. Try again in a moment."), -32000 over RPC rather than -32004 with a time to wait; after three
+  in a row, look-ups say so at once for 15 seconds rather than half an hour; a download waits a
+  minute, its attempt not counted, and the queue's next download as long; nothing is paused and no
+  refusal is counted. Only signs YouTube itself can't cause are taken for it (the operating system's
+  words for a failed name look-up or an unreachable network, on macOS, Windows and Linux, taken from
+  real failures with the look-ups cut off); a refusal, a timeout or a dropped connection still
+  counts towards a pause as before. The audit asked for a pause after ten such holds in a row: with
+  only those signs taken, none is needed. Measured with the limiter's stand-in clock: three look-ups
+  without internet paused look-ups until 30 minutes on with YouTube's words before, and now say the
+  internet can't be reached and hold 15 seconds; two songs without internet downloaded at the third
+  minute with one attempt each, nothing paused.

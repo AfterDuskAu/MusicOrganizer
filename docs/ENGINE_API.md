@@ -103,7 +103,7 @@ Exit codes:
 - JSON-RPC 2.0, **one JSON object per line** (`\n`), UTF-8, on stdin/stdout. Nothing else is ever written to stdout.
 - The app starts the engine as a child process and owns its lifetime. The engine exits cleanly when stdin closes, and is gone within 20 seconds of it whatever is left undone (2026-10-17: one took nearly five minutes, and the app opened again found the library taken).
 - **Profiles (v0.2, 2026-10-03).** The app may set `MUSICORG_PROFILE=<id>` (letters, digits, `-` and `_`, at most 40) in the engine's environment: sign-ins (`account.*`) are kept and read for that profile only. Without it the profile is `default`. A profile's library is simply the library the app opens for it; the engine still serves one library.
-- In `serve`, a background worker runs the queue exactly like `queue run`, from `library.open` until `queue.pause`, a YouTube pause, or EOF. A YouTube pause (`paused_by_youtube`) is six hours, or the 30-minute rest after two different downloads in a row were refused (2026-10-10: `queue`'s notes); either way `resume_at` says when it ends.
+- In `serve`, a background worker runs the queue exactly like `queue run`, from `library.open` until `queue.pause`, a YouTube pause, or EOF. A YouTube pause (`paused_by_youtube`) is six hours, or the 30-minute rest after two different downloads in a row were refused (2026-10-10: `queue`'s notes); either way `resume_at` says when it ends. **A download that can't reach the internet is no refusal** (2026-12-23): it waits a minute, its attempt not counted (its row's `message` says the internet can't be reached), and the queue's next download as long; nothing is paused. **New work reaches a worker that's waiting** (2026-12-23): anything that gives the queue work (`plan.apply`, `queue.resume`, …) tells a worker waiting for a retry or for the pause between downloads, or just ending its run, and it chooses again at once: an edit or a delete no longer waits behind those. The pace between downloads is the same.
 - Long operations return `{ "job_id" }` immediately, then report progress through notifications. Only one long operation runs at a time besides the queue worker; another returns error -32007.
 - JSON-RPC batch requests (arrays) are rejected with -32600.
 
@@ -283,7 +283,7 @@ Standard JSON-RPC codes, plus:
 | -32001 | Library locked by another engine |
 | -32002 | Path outside library |
 | -32003 | External tool missing (`data.tool`) |
-| -32004 | YouTube paused us (`data.resume_at`) |
+| -32004 | YouTube paused us (`data.resume_at`). **Never for the internet being away** (2026-12-23): a request that can't reach it (a name that can't be looked up, a network that can't be reached) is -32000, "The internet can't be reached just now. Try again in a moment.", nothing is paused, and for 15 seconds after three such in a row the same is answered at once. A refusal or a dropped connection still counts towards a pause. |
 | -32005 | Plan out of date; re-plan |
 | -32006 | Not found (item, plan, batch) |
 | -32007 | Busy: another long operation is running |

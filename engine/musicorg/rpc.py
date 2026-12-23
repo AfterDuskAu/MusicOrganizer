@@ -108,6 +108,7 @@ from musicorg.errors import (
     LibraryLockedError,
     MusicOrgError,
     NotFoundError,
+    OfflineError,
     OutsideLibraryError,
     PlanOutOfDateError,
     SignInError,
@@ -290,6 +291,8 @@ def error_for(exc: BaseException) -> RpcError:
         return RpcError(OUTSIDE, exc.message)
     if isinstance(exc, ToolMissingError):
         return RpcError(TOOL_MISSING, exc.message, {"tool": getattr(exc, "tool", None)})
+    if isinstance(exc, OfflineError):
+        return RpcError(USER_ERROR, exc.message)  # the internet, not the service: no pause
     if isinstance(exc, YouTubePausedError | YouTubeBlockedError):
         resume = getattr(exc, "resume_at", None)
         return RpcError(YOUTUBE_PAUSED, exc.message,

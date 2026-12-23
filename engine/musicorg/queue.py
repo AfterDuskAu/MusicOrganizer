@@ -74,6 +74,7 @@ from musicorg.errors import (
     FormatUnavailableError,
     MusicOrgError,
     NotFoundError,
+    OfflineError,
     SignInError,
     UserError,
     VideoUnavailableError,
@@ -99,6 +100,9 @@ NETWORK_FAILURES_TO_REST = 2  # different downloads in a row: the queue rests,
 REST = timedelta(minutes=30)  # this long,
 NETWORK_FAILURES_TO_PAUSE = 3  # and at the third it pauses (`youtube_pause_hours`)
 RETRY_WAIT_LIMIT = timedelta(minutes=30)  # `queue run` waits for a retry this soon; else stops
+# The internet can't be reached (2026-12-23): the job waits this long, its attempt not counted,
+# and the queue's next download as long. Nothing is paused or counted as a refusal.
+OFFLINE_WAIT = timedelta(minutes=1)
 DAY = timedelta(hours=24)
 
 # queue_meta keys
@@ -503,6 +507,8 @@ class _Runner:
         except _DailyCapReached:
             self._requeue(job, attempts=job["attempts"])
             raise
+        except OfflineError as exc:
+            self._offline(job, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
             self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
@@ -607,6 +613,23 @@ class _Runner:
                     f"downloads are resting for {REST.seconds // 60} minutes."
                 )
             ) from exc
+
+    def _offline(self, job: dict[str, Any], exc: OfflineError) -> None:
+        """The internet can't be reached (2026-12-23): not the service refusing us, nor the
+        job's own trouble. It's tried again in a minute, its attempt not counted, and nothing
+        is paused: until then a moment without internet was taken for a refusal, and the
+        third such song paused downloads for six hours."""
+        now = self.clock.now()
+        at = now + OFFLINE_WAIT
+        self.store.update_job(
+            job["id"], _iso(now), state="queued", attempts=job["attempts"],
+            next_attempt_at=_iso(at), last_error=exc.message,
+        )  # fmt: skip
+        if self.next_download_at is None or self.next_download_at < at:
+            self.next_download_at = at
+        log.info("Job %s: the internet can't be reached; tried again at %s", job["id"], _clock(at))
+        self.report(f"Job {job['id']} ({job['kind']}): {exc.message} Tried again at {_clock(at)}.")
+        self._clean(job)
 
     def _retry(
         self, job: dict[str, Any], attempts: int, error: str, wait: timedelta | None = None

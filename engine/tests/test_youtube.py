@@ -15,7 +15,13 @@ from conftest import YTM_FIXTURES
 from ytmusicapi.exceptions import YTMusicServerError
 
 from musicorg import youtube
-from musicorg.errors import ReplayMissError, VideoUnavailableError, YouTubePausedError
+from musicorg.errors import (
+    DownloadError,
+    OfflineError,
+    ReplayMissError,
+    VideoUnavailableError,
+    YouTubePausedError,
+)
 from musicorg.youtube import Album, AlbumTrack, RateLimiter
 
 
@@ -530,6 +536,84 @@ def test_errors_that_are_not_a_slow_down_pass_straight_through() -> None:
 )
 def test_what_counts_as_a_slow_down(exc: Exception, slow: bool) -> None:
     assert youtube.is_slow_down(exc) is slow
+
+
+# What requests and yt-dlp said with no internet, made on this Mac with name look-ups failing
+# and with the network unreachable, as with the Wi-Fi off (2026-12-23; nothing was reached).
+NO_NAMES = (
+    "HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / "
+    "(Caused by NameResolutionError(\"HTTPSConnection(host='music.youtube.com', port=443): "
+    "Failed to resolve 'music.youtube.com' ([Errno 8] nodename nor servname provided, or not "
+    'known)"))'
+)
+OFFLINE_SAID = (
+    NO_NAMES,
+    "HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / "
+    "(Caused by NewConnectionError(\"HTTPSConnection(host='music.youtube.com', port=443): "
+    'Failed to establish a new connection: [Errno 51] Network is unreachable"))',
+    "ERROR: [youtube] abcdefghijk: Unable to download API page: HTTPSConnection(host="
+    "'www.youtube.com', port=443): Failed to resolve 'www.youtube.com' ([Errno 8] nodename nor "
+    'servname provided, or not known) (caused by TransportError("HTTPSConnection(host='
+    "'www.youtube.com', port=443): Failed to resolve 'www.youtube.com' ([Errno 8] nodename nor "
+    'servname provided, or not known)"))',
+    "ERROR: [youtube] abcdefghijk: Unable to download API page: HTTPSConnection(host="
+    "'www.youtube.com', port=443): Failed to establish a new connection: [Errno 51] Network is "
+    "unreachable (caused by TransportError(\"HTTPSConnection(host='www.youtube.com', "
+    'port=443): Failed to establish a new connection: [Errno 51] Network is unreachable"))',
+    "[Errno 11001] getaddrinfo failed",  # Windows
+    "[Errno -3] Temporary failure in name resolution",  # Linux
+)
+
+
+def test_no_internet_isnt_the_service_slowing_us_down() -> None:
+    """2026-12-23 (the audit): three requests that couldn't reach the internet paused every
+    search and every song played from the service for half an hour, saying it was slowing us
+    down, though the Wi-Fi was back in a minute. Now it's said for what it is, nothing is
+    sent for a few seconds, and nothing is paused."""
+    clock = FakeTime()
+    limiter = limiter_with(clock)
+    attempts: list[int] = []
+
+    def offline() -> None:
+        attempts.append(1)
+        raise requests.ConnectionError(NO_NAMES)
+
+    with pytest.raises(OfflineError) as caught:
+        limiter.call(offline)
+    assert len(attempts) == 3 and [s for s in clock.slept if s != 1.5] == [5.0, 10.0]
+    assert "internet can't be reached" in caught.value.message
+    assert "slowing" not in caught.value.message and limiter.paused_until is None
+    with pytest.raises(OfflineError):  # for a moment nothing is sent: said at once
+        limiter.call(lambda: attempts.append(1))
+    assert len(attempts) == 3
+    clock.wall += youtube.OFFLINE_HOLD  # the internet is back
+    assert limiter.call(lambda: "found") == "found"
+    # A refusal after a spell without internet is counted from the start, and the other way.
+    assert limiter.offline == 0 and limiter.failures == 0
+
+
+@pytest.mark.parametrize("said", OFFLINE_SAID)
+def test_what_says_the_internet_cant_be_reached(said: str) -> None:
+    assert youtube.is_offline(requests.ConnectionError(said))
+    # A download that couldn't reach it is nobody's fault: no refusal, no song's own trouble.
+    assert isinstance(youtube.download_problem("abcdefghijk", Exception(said)), OfflineError)
+    assert isinstance(youtube.download_problem("sc:123456", Exception(said)), OfflineError)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "('Connection aborted.', RemoteDisconnected('Remote end closed connection without "
+        "response'))",
+        "ERROR: [youtube] abcdefghijk: Unable to download API page: HTTP Error 403: Forbidden",
+        "ERROR: unable to download video data: <urlopen error timed out>",
+    ],
+)  # fmt: skip
+def test_a_refusal_or_a_dropped_connection_is_still_the_service(said: str) -> None:
+    """What the service can cause itself still counts as it slowing us down."""
+    assert not youtube.is_offline(requests.ConnectionError(said))
+    problem = youtube.download_problem("abcdefghijk", Exception(said))
+    assert isinstance(problem, DownloadError) and problem.network
 
 
 def test_the_pause_message_names_a_time() -> None:

@@ -26,6 +26,7 @@ from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
 from musicorg import config, library, queue, rpc, youtube
+from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index
 
 ENGINE = Path(__file__).resolve().parents[1]
@@ -309,6 +310,12 @@ def test_work_given_as_the_queue_ends_isnt_left_waiting(
         time.sleep(0.01)
     wait_queue(opened)
     assert len(calls) == 2
+
+
+def test_no_internet_is_said_plainly_and_isnt_a_pause() -> None:
+    """2026-12-23: not -32004 with a time to wait: the app shows the words, and asks again."""
+    said = rpc.error_for(OfflineError())
+    assert said.code == rpc.USER_ERROR and "internet can't be reached" in said.message
 
 
 def test_quiet_means_no_request_no_job_and_no_download(opened: rpc.Server) -> None:

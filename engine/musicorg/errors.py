@@ -83,6 +83,19 @@ class YouTubePausedError(YouTubeBlockedError):
         self.resume_at = resume_at
 
 
+class OfflineError(YouTubeBlockedError):
+    """The internet can't be reached (2026-12-23): this computer's trouble, not the music
+    service refusing us, so nothing pauses for it. What talks to the service holds back a
+    few seconds (`youtube.OFFLINE_HOLD`), and a download in the queue is tried again in a
+    minute with its attempt not counted. Background work that stops for a pause by the
+    service stops for this too: it's a YouTubeBlockedError."""
+
+    def __init__(
+        self, message: str = "The internet can't be reached just now. Try again in a moment."
+    ) -> None:
+        super().__init__(message)
+
+
 class DailyLimitError(UserError):
     """The day's downloads are used up, and something that costs one was asked for.
     `resume_at` (an aware datetime) is when there's room for one again."""

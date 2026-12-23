@@ -421,6 +421,33 @@ def test_a_wake_never_brings_a_download_forward(
     assert edited == [START, START + timedelta(seconds=30)]  # at once, not after the download
 
 
+NO_INTERNET = (
+    "ERROR: [youtube] abcdefghijk: Unable to download API page: HTTPSConnection(host="
+    "'www.youtube.com', port=443): Failed to resolve 'www.youtube.com' ([Errno 8] nodename nor "
+    "servname provided, or not known)"
+)  # what yt-dlp said with name look-ups failing, as with the Wi-Fi off (2026-12-23)
+
+
+def test_no_internet_holds_a_download_a_minute_and_pauses_nothing(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the audit): a download that met no internet was taken for the service
+    refusing us: a second such song rested the queue half an hour, and a third paused it for
+    six hours. Now it waits a minute, its attempt not counted, and nothing is paused."""
+    monkeypatch.setattr(youtube, "_LIMITER", RateLimiter(0, 0, sleep=lambda s: None, now=clock.now))
+    enqueue(lib, 2)
+    # Each download is tried three times by the limiter before it says the internet's away.
+    yt.errors = {vid(1): [NO_INTERNET] * 3, vid(2): [NO_INTERNET] * 3}
+    result = run(lib, clock)
+    assert result.counts == {"done": 2}
+    assert [j["attempts"] for j in jobs(lib).values()] == [1, 1]  # the waits weren't tries
+    first = yt.downloads[0][1]
+    assert START + queue.OFFLINE_WAIT * 2 <= first < START + timedelta(minutes=3)
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.YOUTUBE_PAUSED_UNTIL) is None
+        assert store.meta(queue.NETWORK_FAILURES) is None
+
+
 def test_jobs_without_downloads_skip_the_pace(lib: Library, clock: FakeClock) -> None:
     enqueue(lib, 3, kind="adopt")
     kinds = {"adopt": Kind(lambda ctx: Outcome.done(), network=False)}
