@@ -4793,3 +4793,8 @@ before it was changed.
   with `-y`. One thing it found: `discover` imported ytmusicapi for its error, to catch it; it
   now has it from `youtube` (`youtube.ytmusic_error`). Proved: with `discover` as it was, the
   test fails.
+- **A rebuild says how far it has got through the library's songs** (`scan.scan_library`'s
+  `progress`). Its first part reads every song's tags and length (ffprobe, each file), minutes on
+  the owner's spinning disk, and said nothing until the sources' files; meanwhile the index has
+  none of the songs. Now each song read is a `job.progress` ("Reading the library's songs:
+  <path>", out of how many), for `library.rebuild` and `musicorg index rebuild` alike.

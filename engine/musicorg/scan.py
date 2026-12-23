@@ -465,12 +465,16 @@ def _state_deriver(lib: Library, index: Index) -> Callable[[str, Path], str | No
 # ---- the library, and rebuilding the index ---------------------------------------------
 
 
-def scan_library(lib: Library, index: Index) -> int:
+def scan_library(lib: Library, index: Index, *, progress: Progress | None = None) -> int:
     """Index the tracks in Music/ from their tags (paths relative to the library root).
-    Returns how many."""
+    Returns how many. `progress` hears of each song read (2026-12-23: a rebuild from the
+    app read every song's tags and length, minutes on a spinning disk, and said nothing)."""
     rows = []
     walk = _Walk(skip=frozenset())
-    for rel, path, info in _walk(lib.paths.music, walk, videos=True):
+    files = list(_walk(lib.paths.music, walk, videos=True))  # listing is quick; reading isn't
+    for done, (rel, path, info) in enumerate(files):
+        if progress is not None:
+            progress(done, len(files), f"Reading the library's songs: {rel}")
         found = tags.read_tags(path)
         try:
             duration = tags.probe(path).duration_s
@@ -512,7 +516,7 @@ def rebuild(lib: Library, index: Index, *, progress: Progress | None = None) -> 
     superseded links from state.json reattach), and `adopted` from MUSICORG_ORIGIN_PATH.
     queue.sqlite is never touched."""
     index.reset()
-    tracks = scan_library(lib, index)
+    tracks = scan_library(lib, index, progress=progress)
     if not state.sources(lib.load_state().data):
         return RebuildResult(tracks, ScanResult())
     return RebuildResult(tracks, scan(lib, index, progress=progress))

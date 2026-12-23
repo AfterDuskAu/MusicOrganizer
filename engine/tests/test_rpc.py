@@ -1470,19 +1470,24 @@ def test_every_failed_download_can_be_tried_again_at_once(
 
 
 def test_an_index_that_cant_be_read_is_made_again_from_the_app(
-    opened: rpc.Server, out: Capture
+    opened: rpc.Server, out: Capture, samples: dict[str, Path]
 ) -> None:
     """2026-12-23 (the audit): the app had no way to mend a damaged index (its page said to
     run a command in the Terminal). `library.rebuild` makes it again, as a job."""
     lib = opened._library()
+    song = lib.paths.music / "Band" / "Song.m4a"
+    song.parent.mkdir(parents=True)
+    shutil.copyfile(samples["m4a"], song)
     lib.paths.index_file.write_bytes(b"cut short by a full disk " * 100)
     assert code(opened, "library.tracks") != 0  # can't be read
     result(opened, "library.rebuild")
     wait_job(opened)
     (finished,) = out.notes("job.finished")
     assert finished["ok"], finished
-    assert finished["summary"]["library_tracks"] == 0
-    assert result(opened, "library.tracks")["tracks"] == []
+    assert finished["summary"]["library_tracks"] == 1
+    said = [note["message"] for note in out.notes("job.progress")]
+    assert any(m.startswith("Reading the library's songs: ") for m in said), said
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
     assert out.notes("library.changed")
     assert list(lib.paths.index_file.parent.glob("index.sqlite.damaged-*"))
     assert not opened._rebuilding.is_set()
