@@ -9,6 +9,7 @@ a key. The keys here are made up while the tests run, so the file holds none.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -221,6 +222,72 @@ def test_facts_are_kept_in_the_cache_and_no_rating_is_asked_again_after_two_week
     fake.asked.clear()
     assert tmdb.facts(asked[:1], ["language"])["tt0000001"]["language"] == "en"
     assert fake.paths() == ["/find/tt0000001"]
+
+
+def test_a_films_australian_days_and_no_other_countrys(fake: FakeTmdb) -> None:
+    """2026-12-23, the owner's yes: a Watchlist film is on the calendar on the day it comes out
+    in Australia: in cinemas, then at home. Never on another country's day."""
+    set_up()
+
+    def film(number: int, releases: dict[str, Any]) -> dict[str, Any]:
+        return {"id": number, "original_language": "en", "release_dates": releases}
+
+    abroad = au_releases(("2026-11-01", 3, "PG"), ("2026-12-01", 4, ""))
+    abroad["results"][1]["iso_3166_1"] = "NZ"  # the US's is in it too
+    fake.answers["/movie/tt0000011"] = film(111, au_releases(
+        ("2026-12-10", 1, ""),  # a premiere: not in cinemas yet
+        ("2027-01-01", 3, "M"), ("2026-12-26", 2, ""),  # the earlier of the two
+        ("2027-04-01", 5, "M"), ("2027-03-03", 4, ""),
+        ("2026-12-01", 6, ""),  # on television
+    ))  # fmt: skip
+    fake.answers["/movie/tt0000012"] = film(112, au_releases(("2027-02-02", 4, "PG")))
+    fake.answers["/movie/tt0000013"] = film(113, abroad)
+    fake.answers["/find/tt0000014"] = {"tv_results": [{"id": 114, "original_language": "en"}]}
+    asked = [{"id": f"tt00000{n}", "type": "series" if n == 14 else "movie"} for n in range(11, 15)]
+    asked.append({"id": "kitsu:1", "type": "movie"})
+    found = tmdb.facts(asked, ["days"])
+    assert {title: said["days"] for title, said in found.items()} == {
+        "tt0000011": {"cinema": "2026-12-26", "home": "2027-03-03"},
+        "tt0000012": {"home": "2027-02-02"},
+        "tt0000013": {}, "tt0000014": {}, "kitsu:1": {},
+    }  # fmt: skip
+    # In one question a film, and the rating that came with it isn't asked for again.
+    assert fake.paths().count("/movie/tt0000011") == 1
+    fake.asked.clear()
+    assert tmdb.facts(asked[:1], ["rating"]) == {"tt0000011": {"language": None, "rating": "M"}}
+    assert fake.paths() == []  # and who doesn't ask for the days isn't given any
+
+
+def test_a_films_days_are_kept_and_asked_again_until_both_have_come(
+    fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_up()
+    now = datetime(2026, 12, 23, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(tmdb.time, "time", lambda: now)
+    asked = [{"id": f"tmdb:{n}", "type": "movie"} for n in (201, 202, 203)]
+
+    def days() -> list[dict[str, str]]:
+        fake.asked.clear()
+        tmdb._forget_answers()  # the engine started again: what's kept is on the disk
+        return [said["days"] for said in tmdb.facts(asked, ["days"]).values()]
+
+    fake.answers["/movie/201/release_dates"] = {"results": []}
+    fake.answers["/movie/202/release_dates"] = au_releases(("2027-01-14", 3, "M"))
+    both = au_releases(("2026-07-02", 3, "PG"), ("2026-09-09", 4, ""))
+    fake.answers["/movie/203/release_dates"] = both
+    first = [{}, {"cinema": "2027-01-14"}, {"cinema": "2026-07-02", "home": "2026-09-09"}]
+    assert days() == first and len(fake.paths()) == 3
+    now += 6 * 24 * 3600
+    assert days() == first and fake.paths() == []
+    # A week on: the one with no day yet, and the one still to come. Not the one that's out.
+    now += 2 * 24 * 3600
+    fake.answers["/movie/201/release_dates"] = au_releases(("2027-05-06", 3, ""))
+    fake.answers["/movie/202/release_dates"] = au_releases(("2027-02-18", 3, "M"))  # moved
+    assert days() == [{"cinema": "2027-05-06"}, {"cinema": "2027-02-18"}, first[2]]
+    assert sorted(fake.paths()) == ["/movie/201/release_dates", "/movie/202/release_dates"]
+    now += 400 * 24 * 3600
+    days()
+    assert "/movie/203/release_dates" not in fake.paths()
 
 
 def test_a_film_is_asked_by_its_imdb_id_in_one_question(fake: FakeTmdb) -> None:

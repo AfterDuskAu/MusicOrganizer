@@ -6,7 +6,9 @@ asks questions:
   (the owner chose Australia: a film's certification in `release_dates`, a series' rating
   in `content_ratings`; where Australia has none, the UK's, then the US's, counted as the
   Australian class each is closest to: 2026-11-10), for Movie Finder's and Series Finder's
-  language filter and for a child's profile's ratings;
+  language filter and for a child's profile's ratings; and (2026-12-23, the owner's yes:
+  "Watchlist films on the calendar on the day they come out in Australia") the days a film is
+  first in Australia's cinemas and first at home there;
 - **lists**: TMDB's Popular, Top Rated, Upcoming and Trending films and series, for the
   Finders' list menus (`catalog`, in the shape of `addon.catalog`), by TMDB's own genres
   (`genres`) and the original language chosen;
@@ -45,12 +47,13 @@ any synced apps ... They all connect to D's inputted api key"): a device paired 
 computer for sharing, of any profile, may ask for it on the home network (`for_devices`,
 `sharing`'s `GET /sync/v1/tmdb`), so its own TMDB features use the same key.
 
-What TMDB says of a title's facts (its TMDB id, original language and Australian rating) is
+What TMDB says of a title's facts (its TMDB id, original language, Australian rating and days) is
 kept in the app's cache folder, `tmdb/facts.json`, written only by `fileops.write_cached`, so a
 title is asked about once, not again each time the app opens (the owner's yes, 2026-11-07, after
 a child's Movie Finder was "extremely slow to find movies"; until then it was kept in memory
 only). TMDB having no rating for a title, or not knowing it, is believed for `UNRATED_FOR_S` and
-then asked again: a new film is often rated in Australia a few weeks after it's listed. The rest
+then asked again: a new film is often rated in Australia a few weeks after it's listed; a film's
+days, until both have come, for `DAYS_FOR_S`. The rest
 (lists, a title's page, people, the calendar) is kept in memory while the engine runs. At most
 `TOGETHER` questions are asked at once, whoever asks (`_gate`), over connections kept open
 (`_session`, 2026-11-09: a question on a new connection took about 600 ms from the owner's
@@ -78,7 +81,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +97,9 @@ USER_AGENT = "MusicOrganizer (a personal media library app)"
 TIMEOUT_S = 15
 TOGETHER = 8  # questions asked at once (four until 2026-11-07, the owner's yes)
 UNRATED_FOR_S = 14 * 24 * 3600  # "no Australian rating", or "not known", believed this long
+# A film's Australian days (2026-12-23) are believed for good once it has been out in cinemas
+# and at home; one that has no day yet, or one still to come (it may be moved), this long.
+DAYS_FOR_S = 7 * 24 * 3600
 WRITE_EVERY_S = 2.0  # what's learned is written at most this often, and this long after
 FACTS_FOLDER = "tmdb"  # in the app's cache folder
 FACTS_FILE = "facts.json"
@@ -121,6 +127,9 @@ CALENDAR_SERIES_PAGES = 2
 # The kinds of release a film counts on the calendar by (TMDB's numbers): limited
 # theatrical, theatrical, digital.
 RELEASE_KINDS = (2, 3, 4)
+# And the kinds each of a film's days is of: in cinemas (limited theatrical, theatrical), at
+# home (digital, physical). Never a premiere, nor a showing on television.
+CINEMA_KINDS, HOME_KINDS = (2, 3), (4, 5)
 
 # The Finders' TMDB lists (docs/ENGINE_API.md → "TMDB list"). Trending (2026-11-11) is the
 # week's, and can't be asked by genre or language: TMDB's trending takes neither.
@@ -310,6 +319,9 @@ _languages: dict[tuple[int, str], str | None] = {}
 _ratings: dict[tuple[int, str], str | None] = {}
 _imdb: dict[tuple[int, str], str | None] = {}
 _au_dates: dict[int, list[tuple[str, int]]] = {}  # a film's Australian (day, kind) releases
+# The day a film is first in Australia's cinemas, the day it's first at home there (None for no
+# day known), and when TMDB said so (`_days_of`).
+_au_days: dict[int, tuple[str | None, str | None, float]] = {}
 _genres: dict[str, dict[int, str]] = {}
 # When TMDB was found not to know an IMDb id, or to have no Australian rating for a title.
 _missing_at: dict[str, float] = {}
@@ -329,7 +341,7 @@ def _forget_answers() -> None:
             _write_timer.cancel()
             _write_timer = None
         _written_at = 0.0
-        for kept in (_found, _languages, _ratings, _imdb, _au_dates, _genres):
+        for kept in (_found, _languages, _ratings, _imdb, _au_dates, _au_days, _genres):
             kept.clear()
         _missing_at.clear()
         _unrated_at.clear()
@@ -385,6 +397,11 @@ def _read_facts() -> None:
         made = title(key)
         if made and isinstance(said, str):
             _ratings.setdefault(made, said)
+    for number, said in (kept.get("days") or {}).items():
+        whole = isinstance(said, list) and len(said) == 3 and isinstance(said[2], (int, float))
+        if whole and str(number).isdigit():
+            cinema, home = (day if isinstance(day, str) else None for day in said[:2])
+            _au_days.setdefault(int(number), (cinema, home, float(said[2])))
     older_rule = kept.get("rule") != RATING_RULE
     for key, when in ({} if older_rule else kept.get("unrated") or {}).items():
         made = title(key)
@@ -448,6 +465,7 @@ def _write_facts() -> None:
                 for (n, m), when in _unrated_at.items()
                 if _ratings.get((n, m), "") is None
             },
+            "days": {str(n): list(said) for n, said in _au_days.items()},
         }
     path, cache = _facts_path()
     try:
@@ -572,14 +590,18 @@ def _first_country(said: dict[str, list[tuple[bool, str]]]) -> str | None:
 # ---- facts: original language and Australian rating -------------------------------------
 
 
-def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[str, str | None]]:
+def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[str, Any]]:
     """Each title's original language and Australian rating (as `want` asks), by its id:
-    `{id: {"language", "rating"}}`, a value None when TMDB doesn't say. A title TMDB
+    `{id: {"language", "rating"}}`, a value None when TMDB doesn't say. Asked for `days` too
+    (2026-12-23), a film's own have `"days": {"cinema"?, "home"?}`, the days it's first in
+    Australia's cinemas and first at home there, each left out when TMDB has none for
+    Australia (never another country's); a series' is always empty. A title TMDB
     can't be asked about (an id of another kind) has both None. A title TMDB couldn't be
     asked about just now (no connection, TMDB busy or failing) is left out, to be asked
     again (2026-11-09: given as None, it was hidden from a child as "not rated" until the
     app was opened again)."""
-    wanted = set(want) & {"language", "rating"}
+    wanted = set(want) & {"language", "rating", "days"}
+    nothing: dict[str, Any] = {"language": None, "rating": None}
     _saved()  # not set up: said once, not for every title
     asked = [
         (t["id"], t.get("type") or "movie")
@@ -587,11 +609,11 @@ def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[s
         if isinstance(t, dict) and isinstance(t.get("id"), str)
     ]
 
-    def one(pair: tuple[str, str]) -> dict[str, str | None] | None:
+    def one(pair: tuple[str, str]) -> dict[str, Any] | None:
         title_id, kind = pair
-        said: dict[str, str | None] = {"language": None, "rating": None}
+        said = {**nothing, "days": {}} if "days" in wanted else dict(nothing)
         try:
-            if "rating" in wanted and kind != "series" and IMDB_ID.fullmatch(title_id):
+            if wanted & {"rating", "days"} and kind != "series" and IMDB_ID.fullmatch(title_id):
                 _film_at_once(title_id)
             found = _tmdb_of(title_id, kind)
             if not found:
@@ -600,8 +622,10 @@ def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[s
                 said["language"] = _language_of(*found)
             if "rating" in wanted:
                 said["rating"] = _rating_of(*found)
+            if "days" in wanted and found[1] == "movie":
+                said["days"] = _days_of(found[0])
         except _NotFound:
-            return {"language": None, "rating": None}
+            return {**said, **nothing}
         except TmdbError as exc:
             if _refused(exc):
                 raise
@@ -703,6 +727,28 @@ def _rating_of(tmdb_id: int, media: str) -> str | None:
     return found
 
 
+def _days_of(tmdb_id: int) -> dict[str, str]:
+    """The day a film is first in Australia's cinemas (`cinema`) and first at home there
+    (`home`), each only if TMDB has one. Asked again after `DAYS_FOR_S` until both have come."""
+    global _facts_changed
+    with _lock:
+        _read_facts()
+        known = _au_days.get(tmdb_id)
+    if known is not None:
+        cinema, home, when = known
+        today = datetime.fromtimestamp(time.time(), UTC).date().isoformat()
+        over = cinema is not None and home is not None and max(cinema, home) < today
+        if not over and time.time() - when >= DAYS_FOR_S:
+            known = None
+    if known is None:
+        _keep_releases(tmdb_id, _ask(f"/movie/{tmdb_id}/release_dates"))
+        with _lock:
+            _note_rating((tmdb_id, "movie"), _ratings.get((tmdb_id, "movie")))
+            _facts_changed = True
+            known = _au_days.get(tmdb_id, (None, None, 0.0))
+    return {name: day for name, day in zip(("cinema", "home"), known[:2], strict=True) if day}
+
+
 def _note_rating(key: tuple[int, str], said: str | None) -> None:
     """When TMDB had no rating for a title, noted (the lock is held)."""
     if said is None:
@@ -740,8 +786,13 @@ def _keep_releases(tmdb_id: int, body: dict[str, Any]) -> list[tuple[str, int]]:
             if rated:
                 said.setdefault(where, []).append((kind == 3, rated))
     found = _first_country(said)
+
+    def first(kinds: tuple[int, ...]) -> str | None:
+        return min((day for day, kind in releases if kind in kinds), default=None)
+
     with _lock:
         _au_dates[tmdb_id] = releases
+        _au_days[tmdb_id] = (first(CINEMA_KINDS), first(HOME_KINDS), time.time())
         _ratings[(tmdb_id, "movie")] = found
     return releases
 
