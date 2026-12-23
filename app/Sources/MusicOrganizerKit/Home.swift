@@ -351,9 +351,13 @@ public struct WatchHistory: Equatable, Sendable {
     /// Something was started, or has moved on: it goes to the front. An entry for the
     /// same thing keeps its place in the film if the new one doesn't know it yet; a
     /// series' only if it's the same episode (the next one starts at its beginning).
+    /// A video starting again (it comes with its length and no place) keeps the place it was left
+    /// at, unless it was watched past nine tenths (2026-12-23, the second audit: clicked on its
+    /// channel's page, in Video Finder or on the calendar, an hour into a podcast was wiped).
     public mutating func watched(_ entry: Entry) {
         var fresh = entry
-        if let old = entries.first(where: { $0.id == entry.id }), entry.length == 0,
+        if let old = entries.first(where: { $0.id == entry.id }),
+            entry.length == 0 || (entry.seconds < FilmPositions.startS && old.isUnfinished),
             old.episodeId == entry.episodeId || entry.episodeId == nil
         {
             (fresh.seconds, fresh.length) = (old.seconds, old.length)

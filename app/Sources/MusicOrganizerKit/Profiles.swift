@@ -270,8 +270,13 @@ public enum ProfileSettings {
     /// The app's own keys for the profiles themselves, the look the app is dressed in
     /// (the computer's: it's put on when the app opens), and what macOS keeps for the
     /// app (window places, its own switches): those stay as they are.
+    /// Profiles removed whose devices the engine hasn't yet been told to forget (2026-12-23): the
+    /// computer's, kept until it has.
+    public static let profilesToForgetKey = "profilesToForget"
+
     public static func belongsToProfile(_ key: String) -> Bool {
         if key == "profiles" || key.hasPrefix("profiles.unreadable") || key == "libraryRoot" || key == "pendingShares"
+            || key == profilesToForgetKey
             || key == AppLook.key || key == MenuBarSync.addedByKey || key.hasPrefix("profileSettings.")
         {
             return false

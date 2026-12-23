@@ -297,6 +297,17 @@ public struct KeptShelf: Equatable, Sendable {
 }
 
 extension KeptShelf {
+    /// Whether a Movies folder is on a disk that isn't connected (2026-12-23, the second audit): it's
+    /// on another disk ("/Volumes/<disk>/…") and that disk isn't there. The page said there was
+    /// nothing in it yet.
+    public static func onDiskAway(_ folder: URL, exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) })
+        -> Bool
+    {
+        let parts = folder.standardizedFileURL.pathComponents
+        guard parts.count > 2, parts[1] == "Volumes" else { return false }
+        return !exists("/Volumes/" + parts[2])
+    }
+
     /// Which title each film here is, for paired video apps (`sharing.film_titles`, 2026-12-23):
     /// every file of a card whose title is sure (`KeptTitles.sure`), with the title's own id (a
     /// series' for an episode). The shelf never has the 18+ folder or the videos folder in it.

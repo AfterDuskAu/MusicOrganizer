@@ -108,7 +108,7 @@ final class FilmPlayer {
             ("sub-use-margins", "no"), ("sub-ass-force-margins", "no"),
             // A film from a torrent may take a while to start arriving.
             ("network-timeout", "180"),
-        ] + FilmLanguage.playerOptions(for: Self.language) + Self.subtitleLook {
+        ] + FilmLanguage.playerOptions(for: Self.language) + Self.subtitleLook + FilmMemory.options(for: address) {
             mpv_set_option_string(made, name, value)
         }
         mpv_request_log_messages(made, "no")

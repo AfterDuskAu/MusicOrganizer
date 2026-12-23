@@ -131,4 +131,25 @@ final class SoundCloudTests: XCTestCase {
         XCTAssertEqual(MusicSearchSource.allCases.map(\.title), ["Music Service", "SoundCloud"])
     }
 
+
+    func testAnEpisodeIsOutByItsOwnMomentNotItsDay() throws {
+        let tonight = try JSONDecoder().decode(
+            MediaDetails.Video.self,
+            from: Data(#"{"id":"s:1:2","title":"","season":1,"episode":2,"released":"2026-12-23T20:00:00.000Z"}"#.utf8))
+        // The morning of its day, in Australia, is still the day before's evening in London.
+        XCTAssertFalse(tonight.isOut(by: "2026-12-23T09:00:00Z"))
+        XCTAssertTrue(tonight.isOut(by: "2026-12-23T20:00:00Z"))
+        let dayOnly = try JSONDecoder().decode(
+            MediaDetails.Video.self, from: Data(#"{"id":"s:1:3","title":"","season":1,"episode":3,"released":"2026-12-24"}"#.utf8))
+        XCTAssertFalse(dayOnly.isOut(by: "2026-12-23T23:00:00Z"))
+        XCTAssertTrue(dayOnly.isOut(by: "2026-12-24T00:00:00Z"))
+        let undated = try JSONDecoder().decode(
+            MediaDetails.Video.self, from: Data(#"{"id":"s:1:4","title":"","season":1,"episode":4}"#.utf8))
+        XCTAssertTrue(undated.isOut(by: "2026-12-23T00:00:00Z"))
+        let first = try JSONDecoder().decode(
+            MediaDetails.Video.self,
+            from: Data(#"{"id":"s:1:1","title":"","season":1,"episode":1,"released":"2026-12-16T20:00:00.000Z"}"#.utf8))
+        XCTAssertNil(NextEpisode.after("s:1:1", in: [first, tonight], today: "2026-12-23T09:00:00Z"))
+        XCTAssertEqual(NextEpisode.after("s:1:1", in: [first, tonight], today: "2026-12-23T21:00:00Z")?.id, "s:1:2")
+    }
 }

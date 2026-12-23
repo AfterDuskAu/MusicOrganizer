@@ -23,6 +23,11 @@ struct SharingSettings: View {
             Section {
                 Toggle("Share this library with your devices", isOn: $wanted)
                     .onChange(of: wanted) { model.setSharing(wanted) }
+                // Off here while other profiles have it on (2026-12-23): nobody's devices sync
+                // while this one is open.
+                if !wanted, let off = MenuBarSync.offHere(othersOn: model.otherProfilesSharing) {
+                    Label(off, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+                }
                 if wanted {
                     LabeledContent("This Mac's address") { address(status) }
                     Toggle("Share your movies and downloaded videos too", isOn: $films)
@@ -108,8 +113,9 @@ struct SharingSettings: View {
                 SideNote(
                     "Pair a Device pairs one account, or a phone player, with the profile that's open: "
                         + "pair someone's tablet with their profile open. A video app then syncs their "
-                        + "watching whichever profile is open here. Removing a device stops it syncing; "
-                        + "what's already on it stays there.")
+                        + "watching whichever profile is open here, as long as the profile that's open has "
+                        + "syncing switched on. Removing a device stops it syncing; what's already on it "
+                        + "stays there.")
             }
         }
         .formStyle(.grouped)

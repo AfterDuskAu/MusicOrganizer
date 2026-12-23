@@ -211,7 +211,8 @@ final class PageBrowser {
     }
 
     /// The page shown changed (not only its address within it): what was found on the
-    /// last one is forgotten, but what's being saved from it goes on.
+    /// last one is forgotten. A whole file being saved from it goes on; a stream doesn't (its parts
+    /// are asked of the page's frames), so the owner is asked before leaving (`BrowserHelper`).
     func pageChanged() {
         findings = PageFindings()
         choices = [:]
@@ -366,8 +367,22 @@ final class PageBrowser {
     }
 
     func stop(_ mediaId: String) {
+        // A whole file's download is cancelled once, by the save's own cancelling (`downloadWhole`):
+        // WebKit tells only the one who cancels it that it has ended, never its delegate (2026-12-23,
+        // the second audit: read in WebKit's own source), so the save waiting on it is let go there.
+        // Until then the row stayed at "Saving: 43%" for good.
         tasks[mediaId]?.cancel()
-        downloads[mediaId]?.cancel()
+    }
+
+    /// Streams whose lists and parts are being fetched from the page's own frames: those stop if the
+    /// window goes to another page. Not once all their parts are with the engine, and never a whole
+    /// file (the browser's own download, which goes on).
+    @ObservationIgnored private var streaming: Set<String> = []
+    var savingStream: Bool { !streaming.isEmpty }
+
+    /// Stop every stream being fetched from the page (the owner chose to leave it).
+    func stopStreams() {
+        for id in streaming { stop(id) }
     }
 
     func stopAll() {
@@ -410,6 +425,8 @@ final class PageBrowser {
             if media.kind == .file {
                 try await downloadWhole(media, to: URL(fileURLWithPath: started.filePath), engineId: started.id)
             } else if var choice {
+                streaming.insert(media.id)
+                defer { streaming.remove(media.id) }
                 if let list = choice.list {
                     say(media.id, "Reading the stream's parts…")
                     guard case .parts(let parts) = try HLSList.read(try await text(of: list, frame: media.frame), base: list) else {
@@ -534,7 +551,7 @@ final class PageBrowser {
         try await withTaskCancellationHandler {
             try await helper.finish(download, at: path)
         } onCancel: {
-            Task { @MainActor in download.cancel() }
+            Task { @MainActor [helper] in download.cancel { _ in helper.cancelled(download) } }
         }
     }
 
@@ -701,7 +718,29 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
-        navigationAction.shouldPerformDownload ? .cancel : .allow
+        if navigationAction.shouldPerformDownload { return .cancel }
+        // Going to another page while a stream is being saved from this one ends the save: its parts
+        // are asked of the page's own frames (2026-12-23, the second audit). Asked first.
+        // A reload tears the page's frames down too, so it's asked about as well.
+        if navigationAction.targetFrame?.isMainFrame == true, let browser, browser.savingStream,
+            navigationAction.navigationType == .reload || !Self.samePage(navigationAction.request.url, webView.url)
+        {
+            let alert = NSAlert()
+            alert.messageText = "A video is still being saved from this page."
+            alert.informativeText = "Going to another page stops saving it."
+            alert.addButton(withTitle: "Stay")
+            alert.addButton(withTitle: "Leave and Stop")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .cancel }
+            browser.stopStreams()
+        }
+        return .allow
+    }
+
+    /// Two addresses of one page: the same but for what's after "#".
+    static func samePage(_ one: URL?, _ other: URL?) -> Bool {
+        guard let one, let other else { return false }
+        func page(_ url: URL) -> String { url.absoluteString.components(separatedBy: "#")[0] }
+        return page(one) == page(other)
     }
 
     /// A page that opens a window of its own: shown in this one.
@@ -769,6 +808,16 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         end(download, refusals.removeValue(forKey: ObjectIdentifier(download)) ?? error)
+    }
+
+    /// A download this app cancelled has ended (WebKit tells nobody else). A second answer, should
+    /// WebKit give one after all, finds nobody waiting.
+    func cancelled(_ download: WKDownload) {
+        let key = ObjectIdentifier(download)
+        places[key] = nil
+        // Only the one waiting is told: nothing is kept for later, so no later download WebKit gives
+        // the same place in memory finds it ended before it began.
+        waiting.removeValue(forKey: key)?.resume(throwing: CancellationError())
     }
 
     private func end(_ download: WKDownload, _ error: Error?) {

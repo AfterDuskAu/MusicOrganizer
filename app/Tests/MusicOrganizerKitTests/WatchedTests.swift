@@ -156,6 +156,41 @@ final class WatchedTests: XCTestCase {
 
     // MARK: the calendar
 
+    func testTheMonthThatWasTodaysGoesWithTheDay() {
+        let sydney = TimeZone(identifier: "Australia/Sydney")!
+        func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+        let newYearsEve = at("2026-12-31T12:00:00Z")  // 11 pm in Sydney
+        let newYear = at("2026-12-31T14:00:00Z")  // 1 am on 1 January there
+        let december = MonthGrid(year: 2026, month: 12)
+        XCTAssertEqual(december.carriedOn(from: newYearsEve, to: newYear, in: sydney), MonthGrid(year: 2027, month: 1))
+        // A month the owner went to stays where it is.
+        XCTAssertEqual(MonthGrid(year: 2026, month: 10).carriedOn(from: newYearsEve, to: newYear, in: sydney), MonthGrid(year: 2026, month: 10))
+        // Within a month, nothing moves.
+        XCTAssertEqual(december.carriedOn(from: at("2026-12-10T00:00:00Z"), to: at("2026-12-11T00:00:00Z"), in: sydney), december)
+    }
+
+    func testASeriesThatEndedIsReadAboutOnceAWeek() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func episodes(_ days: [String]) throws -> [MediaDetails.Video] {
+            let list = days.enumerated().map { #"{"id":"s:1:\#($0.offset + 1)","title":"","season":1,"episode":\#($0.offset + 1),"released":"\#($0.element)"}"# }
+            return try JSONDecoder().decode([MediaDetails.Video].self, from: Data("[\(list.joined(separator: ","))]".utf8))
+        }
+        var progress = SeriesProgress()
+        progress.learned("ended", episodes: try episodes(["2009-01-01T00:00:00.000Z", "2009-02-01T00:00:00.000Z"]), finished: Finished(), now: now)
+        progress.learned("going", episodes: try episodes(["2026-12-01", "2027-02-01"]), finished: Finished(), now: now)
+        // Ended long ago, but with one listed ahead: going on.
+        progress.learned("back", episodes: try episodes(["2009-01-01", "2030-01-01"]), finished: Finished(), now: now)
+        progress.learned("undated", episodes: try episodes(["", ""]), finished: Finished(), now: now)
+        let later = now.addingTimeInterval(7 * 3600)
+        XCTAssertFalse(progress.isDue("ended", every: 6 * 3600, now: later))
+        for id in ["going", "back", "undated"] { XCTAssertTrue(progress.isDue(id, every: 6 * 3600, now: later), id) }
+        XCTAssertTrue(progress.isDue("ended", every: 6 * 3600, now: now.addingTimeInterval(7 * 86_400 + 1)))
+        // Spread over half a week by the id, and the same each time.
+        XCTAssertEqual(SeriesProgress.spread("tt0944947"), SeriesProgress.spread("tt0944947"))
+        XCTAssertLessThan(SeriesProgress.spread("tt0944947"), 3.5 * 86_400)
+        XCTAssertGreaterThan(Set(["tt1", "tt2", "tt3", "tt4", "tt5"].map(SeriesProgress.spread)).count, 1)
+    }
+
     func testAMonthIsLaidOutMondayFirst() {
         // October 2026 begins on a Thursday and has 31 days: five weeks, as drawn.
         let october = MonthGrid(year: 2026, month: 10)

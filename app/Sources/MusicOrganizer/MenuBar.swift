@@ -63,6 +63,9 @@ struct MenuBarMenu: View {
         ForEach(MenuBarSync.devices(model.sharing), id: \.self) { line in
             Text(line)
         }
+        if model.sharing?.on != true, let off = MenuBarSync.offHere(othersOn: model.otherProfilesSharing) {
+            Text(off)
+        }
         // The engine stopped, or the library didn't open (it's tried again by itself too).
         if model.syncingStopped {
             Button("Try Again") { model.retry() }

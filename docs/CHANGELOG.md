@@ -4983,3 +4983,74 @@ YouTube playlists, and SoundCloud playlist links.
   - What's watched, made again from the history, keeps the Not Watched marks beside it.
   - A second record put aside in a profile that's put away goes beside the first
     ("….unreadable2"), not in place of it.
+- **Move Watched Episodes to Trash…** (a series' card in Videos → Movies/Series): every episode of
+  it here that's watched by the owner's own rule goes to the Trash after a yes, which names how
+  many and how much room they free. **Move to Trash…** is on an episode's row of its series' page
+  too, for one at a time. The page's top line says how much room is left on the Movies folder's
+  disk. Which files go is worked out on the click, never in the card (`KeptShelf.Card.watchedFiles`,
+  `KeptFile.episodesHeld`: a file holding two episodes goes only when both are watched).
+- **The calendar knows the day** (`AppModel.dayNow`, from macOS's own day-changed note). Left open
+  overnight, it showed yesterday ringed as today, and the month it was on stayed, a month behind
+  on the first. Now today moves at midnight and the month comes with it when it was showing the
+  month that just ended (`MonthGrid.carriedOn`). ⌘R reads its General list again; that list is
+  kept for a day, not for good, and is read again when the internet comes back.
+- **A video goes on from its place.** A channel's video played to half way started again from the
+  beginning the next time (only a film kept its place). Now a video opened again starts where it
+  was left, unless it was watched to the end. The history keeps the place it had when the same
+  video is played again from its start and stopped at once (`WatchHistory.watched`). Each row of
+  a channel's videos shows how far it was watched, with a green check once it's watched.
+- **New videos from every followed channel, in turn** (`ChannelNews`). The calendar read only the
+  first eight channels by name, Home's New Videos the first six, so a channel further down the
+  list was never read. Now one reader serves both: each round reads the eight read longest ago (a
+  channel never read first), at most once an hour or at ⌘R. What it finds is kept with when, in
+  the app's cache folder for each profile, so both show it at once when the app opens. A round in
+  which nothing could be read (the internet away) isn't taken for one.
+- **Settings → Sync and the bear's menu say when this profile has syncing off and others have it
+  on** (`MenuBarSync.offHere`). The switch is each profile's own, so leaving the Mac on a child's
+  or a new profile stopped every device's sync with nothing said. The sentence under the switch now
+  says it works "as long as the profile that's open has syncing switched on". Nothing else changes:
+  making the switch the computer's waits for the owner's yes.
+- **A profile removed has its devices unpaired** (`sharing.forget_profile`): its keys stopped
+  working only for lack of a profile, and its devices stayed paired in `devices.json` for good.
+  Asked again at the next start if the engine wasn't running (`profilesToForget`, the computer's).
+  The question before a profile is removed says so.
+- **The browser window's Stop stops.** WebKit tells only the one who cancels a download that it
+  ended, never its delegate, so a whole file being saved stayed at "Saving: 43%" for good after
+  Stop. Going to another page while a stream is being saved from this one now asks first, since the
+  stream's parts come from the page's own frames.
+- **An episode is out by its own moment, not its day in London** (`isOut(by:)`, the iPad's). Next
+  Episode, Play All and Download Season offered an episode coming out that evening from the morning
+  of its day in Australia, and Next Episode ended on a page with nothing to play.
+- **A Movies folder on a disk that isn't connected says so** with its path, where it said there
+  was nothing in it yet (`KeptShelf.onDiskAway`).
+- **Try Again on a film from a plugin's own web address that has run out** (HTTP 401, 403, 404 or
+  410) asks the plugin once more for its ways and takes the one of the same quality, the same size
+  first. A keep now remembers the way's quality and the episode's id for this; one remembered
+  before goes on asking the same address.
+- **Stop Converting** in a kept film's menu while it's converted or waiting its turn
+  (`media.stop_converting`). A film asked for while another converts says "Waiting to convert",
+  and a row's note goes when the engine no longer knows of it (it stayed at "Converting… 42%" for
+  good after the engine started again).
+- **Recently Watched has Remove From This Row**, as Continue Watching and New Episodes do
+  (`RowRemovals` list `recentlyWatched`). It travels with the sync; it isn't the history's Forget.
+  A video still has Forget, since videos don't sync.
+- **A series that ended over a year ago is read about once a week, not every six hours**
+  (`SeriesProgress.Known.newest`), spread over the week by its id. Its page, ⌘R and Mark as Watched
+  still read it at once.
+- **The film player holds less of a film on this Mac or from a torrent** (`FilmMemory`: 64 MB ahead
+  and 16 behind, not mpv's own 150 and 50). A torrent's film is on this disk already, so it was held
+  twice. One from the web keeps mpv's own.
+- **Small copies of covers not read in 90 days are cleared**, once a month, a minute after the app
+  opens (`CoverCopies`). A changed cover got a new copy and the old one stayed for good. A copy read
+  has its date moved on at most once a month.
+- **What a second reader found in groups 3 and 4, put right before they were committed:**
+  - Leaving a page asks only while a stream's parts are still being fetched from it. It asked,
+    and Leave and Stop threw the save away, while a whole file was being put together, or once
+    every part was with the engine.
+  - A whole file's download is cancelled once, and a cancel nobody waits for is kept for nobody, so
+    a later download can't find itself ended before it begins. A reload asks too.
+  - A list of followed channels that couldn't be had never empties what's kept of them, and a
+    channel just followed is read at once rather than at the next round.
+  - The unplugged-disk check is made off the main thread.
+  - The calendar's General list is kept for the day it was read on.
+  - Try Again takes the same plugin's address first (a keep remembers its plugin).

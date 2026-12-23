@@ -204,6 +204,14 @@ final class KeptShelfTests: XCTestCase {
         XCTAssertTrue(checked.isSure(card.key))
     }
 
+    func testAMoviesFolderOnADiskThatIsntConnectedIsSaidSo() {
+        let away = URL(fileURLWithPath: "/Volumes/Films Disk/Movies")
+        XCTAssertTrue(KeptShelf.onDiskAway(away, exists: { _ in false }))
+        XCTAssertFalse(KeptShelf.onDiskAway(away, exists: { $0 == "/Volumes/Films Disk" }))
+        // On the Mac's own disk, a folder not made yet is only empty.
+        XCTAssertFalse(KeptShelf.onDiskAway(URL(fileURLWithPath: "/Users/someone/Movies"), exists: { _ in false }))
+    }
+
     func testTitlesAreKeptInTheirOwnSetting() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "KeptShelfTests"))
         defaults.removePersistentDomain(forName: "KeptShelfTests")

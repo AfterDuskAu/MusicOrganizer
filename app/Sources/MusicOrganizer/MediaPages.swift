@@ -453,6 +453,10 @@ struct ChannelSearchGrid: View {
 /// and how new it is. Double-click plays it; a click on the channel's name opens the channel.
 struct VideoRow: View {
     let video: VideoHit
+    /// How far through it was watched, 0 to 1 (nil: never played), worked out by the list
+    /// (`AppModel.videoProgress`): the bar Home's cards have, and past nine tenths the green check
+    /// films and series have (2026-12-23).
+    var progress: Double?
     var openChannel: ((ChannelRef) -> Void)?
     let play: () -> Void
     @Environment(AppModel.self) private var model
@@ -463,6 +467,22 @@ struct VideoRow: View {
                 .frame(width: 128, height: 72)
                 .overlay { WebPicture(address: video.thumbnail, size: CGSize(width: 128, height: 72)) }
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .bottom) {
+                    if let progress, progress < Finished.mark, progress > 0 {
+                        ProgressView(value: progress).levelTint().tint(.accentColor).padding(.horizontal, 5)
+                            .padding(.bottom, 2)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let progress, progress >= Finished.mark {
+                        Image(systemName: "checkmark.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .green)
+                            .padding(4)
+                            .help("You've watched this video")
+                            .accessibilityLabel("Watched")
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if !video.length.isEmpty {
                         Text(video.length)
@@ -561,8 +581,9 @@ struct ChannelView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
+                    let progress = model.videoProgress
                     List(page.videos) { video in
-                        VideoRow(video: video) { play(page.videos, from: video) }
+                        VideoRow(video: video, progress: progress[video.videoId]) { play(page.videos, from: video) }
                     }
                     .scrollContentBackground(Theme.current.listBackground)
                 }
@@ -655,8 +676,9 @@ struct VideoFinderView: View {
                 // which was a row of its own under Video Finder until 2026-10-08.
                 VideoExploreView()
             } else {
+                let progress = model.videoProgress
                 List(shown) { video in
-                    VideoRow(video: video, openChannel: { model.open($0) }) {
+                    VideoRow(video: video, progress: progress[video.videoId], openChannel: { model.open($0) }) {
                         if let start = shown.firstIndex(of: video) {
                             model.playVideos(
                                 shown.map(\.result), startAt: start,
@@ -822,7 +844,11 @@ struct VideoFileRow: View {
             Button("Play") { model.playFilm(file.url, title: file.name, remembering: remembering) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
             Divider()
-            Button("Convert for Phones and Tablets") { model.convertFilm(file.url) }
+            if FilmConversion.isUnderWay(model.conversionNotes[file.url.path]) {
+                Button("Stop Converting") { model.stopConverting(file.url) }
+            } else {
+                Button("Convert for Phones and Tablets") { model.convertFilm(file.url) }
+            }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
             Menu("Move To") {
@@ -1738,6 +1764,11 @@ struct MovieView: View {
                                     }
                                 }
                             }
+                            // On this Mac: its file, to the Trash after a yes (2026-12-23).
+                            if let file = here?.file(season: one.season, episode: one.episode) {
+                                Divider()
+                                Button("Move to Trash…", role: .destructive) { model.trashingFile = file.file }
+                            }
                         }
                     }
                 }
@@ -1753,8 +1784,8 @@ struct MovieView: View {
     /// rule, in the quality chosen once.
     @ViewBuilder
     private func seasonDownload(_ details: MediaDetails, season: Int) -> some View {
-        let today = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
-        let out = details.episodes(in: season).filter { $0.day.isEmpty || $0.day <= today }
+        let today = MediaDetails.Video.now()  // by the moment each comes out (2026-12-23)
+        let out = details.episodes(in: season).filter { $0.isOut(by: today) }
         let wanted = SeasonDownload.wanted(out, of: film, here: here, coming: model.keepsComing, today: today)
         if let finding = model.seasonFinding[AppModel.seasonKey(film, season)] {
             HStack(spacing: 8) {
@@ -1796,8 +1827,8 @@ struct MovieView: View {
     /// the season showing, on through the series, in a quality chosen once (`AppModel.playAll`).
     @ViewBuilder
     private func playAllButton(_ details: MediaDetails, season: Int) -> some View {
-        let today = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
-        let out = details.episodes(in: season).filter { $0.day.isEmpty || $0.day <= today }
+        let today = MediaDetails.Video.now()  // by the moment each comes out (2026-12-23)
+        let out = details.episodes(in: season).filter { $0.isOut(by: today) }
         if askingPlayAll {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -2037,7 +2068,7 @@ struct MovieView: View {
                                     Button("Download", systemImage: "arrow.down.circle") {
                                         model.keepFilm(
                                             stream, of: film, episode: episode,
-                                            year: details?.year ?? film.year, apart: apart)
+                                            year: details?.year ?? film.year, apart: apart, addon: way.addonId)
                                     }
                                     // One that failed can be asked for again.
                                     .disabled(keeping != nil && keeping?.keepError == nil)
@@ -2321,7 +2352,7 @@ struct MoviesSeriesView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("Movies/Series").font(.title2.weight(.semibold)).heading()
-                        Text(Self.counted(shelf)).foregroundStyle(.secondary)
+                        Text(Self.counted(shelf, free: model.moviesFree)).foregroundStyle(.secondary)
                     }
                     Text(
                         "What's in your Movies folder. A movie plays when it's clicked; a series opens "
@@ -2338,10 +2369,12 @@ struct MoviesSeriesView: View {
             Divider()
             if shelf.isEmpty && model.deviceFilms.waitingCount == 0 {
                 Text(
-                    model.keptShelfLooked
-                        ? "There are no movies or series in your Movies folder yet. Download one from "
+                    !model.keptShelfLooked ? "Looking…"
+                        : model.moviesOnDiskAway
+                            ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
+                                + "Connect it, and what's in it shows up here."
+                        : "There are no movies or series in your Movies folder yet. Download one from "
                             + "its page in Movie Finder or Series Finder, and it shows up here."
-                        : "Looking…"
                 )
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -2393,8 +2426,8 @@ struct MoviesSeriesView: View {
         }
     }
 
-    /// "12 movies · 2 series".
-    private static func counted(_ shelf: KeptShelf) -> String {
+    /// "12 movies · 2 series · 212 GB, 340 GB free" (the room: 2026-12-23).
+    private static func counted(_ shelf: KeptShelf, free: Int64?) -> String {
         func many(_ count: Int, _ one: String, _ more: String) -> String? {
             count == 0 ? nil : "\(count) \(count == 1 ? one : more)"
         }
@@ -2402,7 +2435,12 @@ struct MoviesSeriesView: View {
             many(shelf.movies.count, "movie", "movies"), many(shelf.series.count, "series", "series"),
             many(shelf.anime.count, "anime", "anime"),
         ]
-        return parts.compactMap { $0 }.joined(separator: " · ")
+        var room: String?
+        if !shelf.all.isEmpty {
+            let used = ByteCountFormatter.string(fromByteCount: shelf.bytes, countStyle: .file)
+            room = free.map { "\(used), \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)) free" } ?? used
+        }
+        return (parts + [room]).compactMap { $0 }.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -2453,7 +2491,11 @@ struct MoviesSeriesView: View {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(card.files.map(\.file.url)) }
         if !card.isShow, let file = card.files.first {
             Divider()
-            Button("Convert for Phones and Tablets") { model.convertFilm(file.file.url) }
+            if FilmConversion.isUnderWay(model.conversionNotes[file.file.url.path]) {
+                Button("Stop Converting") { model.stopConverting(file.file.url) }
+            } else {
+                Button("Convert for Phones and Tablets") { model.convertFilm(file.file.url) }
+            }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
             Menu("Move To") {
@@ -2467,6 +2509,10 @@ struct MoviesSeriesView: View {
         Divider()
         // Its files themselves, to the Trash, once the owner says yes.
         Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
+        if card.isShow {
+            // Only the ones watched (2026-12-23): worked out on the click.
+            Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }
+        }
     }
 
     private func openFile() {

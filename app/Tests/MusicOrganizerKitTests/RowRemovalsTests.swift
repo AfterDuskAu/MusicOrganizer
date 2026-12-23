@@ -161,19 +161,22 @@ final class RowRemovalsTests: XCTestCase {
             .init(id: "tt1", list: "continueWatching", at: "2026-12-12T04:00:00Z"),
             .init(id: "tt2", list: "newEpisodes", at: "2026-12-12T03:00:00Z"),
             .init(id: "tt3", list: "continueWatching", at: "2026-12-12T02:00:00Z"),
-            .init(id: "tt4", list: "recentlyWatched", at: "2026-12-12T02:00:00Z"),
+            .init(id: "tt4", list: "aRowToCome", at: "2026-12-12T02:00:00Z"),
             .init(id: "tt5", list: "newEpisodes", at: "yesterday"),
+            // Recently Watched is a row of its own since 2026-12-23.
+            .init(id: "tt6", list: "recentlyWatched", at: "2026-12-12T02:00:00Z"),
         ])
         var merged = mine
         XCTAssertTrue(WatchSync.mergeHidden(sent, into: &merged))
         XCTAssertEqual(merged.removed("tt1", from: .continueWatching), at(5))
         XCTAssertEqual(merged.removed("tt2", from: .newEpisodes), at(3))
         XCTAssertEqual(merged.removed("tt3", from: .continueWatching), at(2))
-        XCTAssertEqual(merged.count, 3)
+        XCTAssertEqual(merged.removed("tt6", from: .recentlyWatched), at(2))
+        XCTAssertEqual(merged.count, 4)
         // The same again: nothing changes. One sent with none never takes one away.
         XCTAssertFalse(WatchSync.mergeHidden(sent, into: &merged))
         XCTAssertFalse(WatchSync.mergeHidden(WatchSync.State(hidden: []), into: &merged))
-        XCTAssertEqual(merged.count, 3)
+        XCTAssertEqual(merged.count, 4)
 
         // A device or an engine from before sends no `hidden`: read, it's nil, and adds nothing.
         let old = try JSONDecoder().decode(
@@ -183,5 +186,22 @@ final class RowRemovalsTests: XCTestCase {
         // And a removal touches nothing else of the watching.
         var (list, done, places) = (Watchlist(), Finished(), WatchHistory())
         XCTAssertFalse(WatchSync.merge(sent, into: &list, finished: &done, history: &places))
+    }
+
+    func testATitleTakenOutOfRecentlyWatchedIsBackOncePlayedAgainAndTravels() throws {
+        let removedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        var removals = RowRemovals()
+        removals.remove("tt1", from: .recentlyWatched, now: removedAt)
+        let before = WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", at: removedAt.addingTimeInterval(-60))
+        let after = WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", at: removedAt.addingTimeInterval(60))
+        XCTAssertTrue(removals.hides(before, from: .recentlyWatched))
+        XCTAssertFalse(removals.hides(after, from: .recentlyWatched))
+        XCTAssertFalse(removals.hides(before))  // Continue Watching is its own row
+        // It travels as the sync's third list, and comes back in.
+        let state = WatchSync.state(watchlist: Watchlist(), finished: Finished(), history: WatchHistory(), removals: removals)
+        XCTAssertEqual(state.hidden?.map(\.list), ["recentlyWatched"])
+        var there = RowRemovals()
+        XCTAssertTrue(WatchSync.mergeHidden(state, into: &there))
+        XCTAssertEqual(there.removed("tt1", from: .recentlyWatched)?.timeIntervalSince1970, removedAt.timeIntervalSince1970)
     }
 }

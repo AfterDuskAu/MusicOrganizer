@@ -8,10 +8,6 @@ import SwiftUI
 @Observable
 final class HomeLists {
     private var lists: [String: MediaList] = [:]
-    private(set) var newVideos: [VideoHit] = []
-    private(set) var newVideosWorking = false
-    @ObservationIgnored private var newVideosFor: [String] = []
-    @ObservationIgnored private var newVideosAt = Date.distantPast
 
     func list(_ id: String) -> MediaList {
         if let found = lists[id] { return found }
@@ -20,41 +16,14 @@ final class HomeLists {
         return made
     }
 
-    /// The latest few videos from each of the first channels followed, newest first.
-    /// One paced request for each channel, made once for the channels as they stand.
-    func loadNewVideos(_ model: AppModel, channels: [ChannelRef]) async {
-        let wanted = channels.prefix(Self.channelsAsked).map(\.channelId)
-        // The same channels again once what's here is old, as the lists are: the videos on show stay
-        // until the new ones have all come.
-        let again = wanted == newVideosFor
-        guard !again || Date().timeIntervalSince(newVideosAt) > MediaList.oldAfter, !newVideosWorking else { return }
-        newVideosWorking = true
-        var found: [VideoHit] = []
-        for channel in wanted {
-            if let page = try? await model.ask(
-                "channel.videos", ["channel_id": channel, "limit": Self.videosEach], as: ChannelPage.self)
-            {
-                found += page.videos
-                if !again { newVideos = VideoSort.newest.arranged(found) }
-            }
-        }
-        if again, !found.isEmpty { newVideos = VideoSort.newest.arranged(found) }
-        (newVideosFor, newVideosWorking) = (wanted, false)
-        if !found.isEmpty { newVideosAt = Date() }  // none could be had: looked for again next time
-    }
-
     /// Every row's list asked again (⌘R); what a row shows stays until the new one has come.
     func askAgain() {
-        newVideosAt = .distantPast
-        for list in lists.values { list.askAgain() }
+        for list in lists.values { list.askAgain() }  // the channels' new videos: `AppModel.refresh`
     }
 
     func internetIsBack() {
         for list in lists.values { list.internetIsBack() }
     }
-
-    static let channelsAsked = 6
-    static let videosEach = 4
 }
 
 /// Home (the owner's drawing, 2026-10-08): rows of what's theirs and what's suggested,
@@ -280,14 +249,14 @@ private struct HomeRow: View {
             // "unwatched": the same videos, without the ones watched past a quarter. A
             // video has no heart of its own, so it's the channels followed that count.
             let videos = section.kind == "new"
-                ? lists.newVideos : lists.newVideos.filter { !model.history.isBegun($0.videoId) }
+                ? model.newVideos : model.newVideos.filter { !model.history.isBegun($0.videoId) }
             if model.followedChannels.isEmpty {
                 note(
                     section.kind == "new"
                         ? "The newest videos from the channels you follow show up here."
                         : "New videos from the channels you follow that you haven't watched show up here.")
             } else if videos.isEmpty {
-                note(lists.newVideosWorking ? "Looking at your channels…" : "Nothing new was found.")
+                note(model.readingUploads ? "Looking at your channels…" : "Nothing new was found.")
             } else {
                 PagedCards(
                     items: videos, width: 208, height: 190,
@@ -411,7 +380,7 @@ private struct HomeRow: View {
             // since (2026-11-11).
             // Never one taken out of the row and not played since (2026-12-12).
             let continuing = historyKind == .series ? model.continuingSeries : model.continuingFilms
-            let entries = (section.kind == "continue" ? continuing : model.history.recent(historyKind))
+            let entries = (section.kind == "continue" ? continuing : model.recentlyWatched(historyKind))
                 .filter { $0.item != nil }
             if entries.isEmpty {
                 note(
@@ -464,7 +433,10 @@ private struct HomeRow: View {
                                     model.removeFromRow(entry.id, .continueWatching)
                                 }
                             } else {
-                                Button("Remove From This Row") { model.forgetWatched(entry) }
+                                // Out of Recently Watched until it's played again, here and on the
+                                // paired video apps (2026-12-23), as Continue Watching's: forgetting
+                                // its history lasted only until the next sync brought it back.
+                                Button("Remove From This Row") { model.removeFromRow(entry.id, .recentlyWatched) }
                             }
                         }
                     }
@@ -642,7 +614,7 @@ private struct HomeRow: View {
             let page = model.whatsNew
             if !page.hasAsked, model.phase == .ready { page.find([.library], count: 20) }
         case (.channels, "new"), (.channels, "unwatched"):
-            await lists.loadNewVideos(model, channels: model.followedChannels)
+            await model.readUploads()  // one reader for Home and the calendar, every channel in turn
         case (.channels, "recommended"):
             if let source = media.catalogs(of: "channel").first {
                 await lists.list(section.id).load(

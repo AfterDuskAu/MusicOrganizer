@@ -11,6 +11,8 @@ import SwiftUI
 struct CalendarView: View {
     @Environment(AppModel.self) private var model
     @State private var month = MonthGrid(containing: Date())
+    /// When `month` was last carried on with the day (`MonthGrid.carriedOn`).
+    @State private var monthAt = Date()
     /// Every episode of the owner's series, by day: laid out again when more are read.
     @State private var episodes: [String: [CalendarEntry]] = [:]
     /// "watchlisted" (the owner's series and channels, as before) or "general" (2026-11-05:
@@ -19,13 +21,15 @@ struct CalendarView: View {
     /// TMDB's releases, by month ("2026-11"), and why a month's couldn't be had.
     @State private var releases: [String: [TMDBRelease]] = [:]
     @State private var releasesProblem: String?
+    /// When each month's were read: asked again after a day (2026-12-23; they were kept for good).
+    @State private var releasesAt: [String: Date] = [:]
 
     private var general: Bool { shows == "general" && model.tmdbHasKey }
     private var monthKey: String { String(format: "%04d-%02d", month.year, month.month) }
 
     var body: some View {
         let uploads = general ? [:] : CalendarEntry.byDay(CalendarEntry.uploads(model.calendarUploads))
-        let today = CalendarEntry.day(of: Date())
+        let today = model.dayNow  // moved on when the day changes (2026-12-23)
         let shown = general ? generalDays : episodes
         VStack(spacing: 0) {
             if model.tmdbHasKey {
@@ -79,7 +83,16 @@ struct CalendarView: View {
         // Laid out again when episodes are read, and when a series is given a thumbs down or has it
         // taken off (2026-11-17): it isn't on the calendar while it has one.
         .task(id: "\(model.seriesRead)|\(model.thumbsDown.ids.count)") { await layOut() }
-        .task(id: "\(monthKey)|\(general)") { if general { await readReleases() } }
+        .task(id: "\(monthKey)|\(general)|\(model.dayNow)") { if general { await readReleases() } }
+        // The day has changed (or the page is shown again after one has): the month that was today's
+        // goes with it.
+        .onChange(of: model.dayNow) { carryOn() }
+        .onAppear { carryOn() }
+        // ⌘R, and the internet back after a month couldn't be had: asked again.
+        .onChange(of: model.calendarRefresh) { if general { Task { await readReleases(again: true) } } }
+        .onChange(of: model.internetBack) {
+            if general, releasesProblem != nil { Task { await readReleases(again: true) } }
+        }
         .task { await model.readSeries(model.ownSeries, episodes: true) }
         .task(id: model.followedChannels.map(\.channelId)) { await model.readUploads() }
     }
@@ -143,22 +156,33 @@ struct CalendarView: View {
         return CalendarEntry.byDay(CalendarEntry.releases(found))
     }
 
-    private func readReleases() async {
+    /// A month's releases, kept for the day they were read on (asked again once the day changes);
+    /// `again` (⌘R, the internet back) asks now. What's on show stays until the new ones have come.
+    private func readReleases(again: Bool = false) async {
         let key = monthKey
         // Another month's trouble isn't this one's.
         releasesProblem = nil
-        guard releases[key] == nil else { return }
+        if !again, releases[key] != nil, let at = releasesAt[key], CalendarEntry.day(of: at) == model.dayNow { return }
         do {
             let found = try await model.ask(
                 "tmdb.calendar", ["year": month.year, "month": month.month], as: TMDBReleases.self
             ).releases
             releases[key] = found
+            releasesAt[key] = Date()
             releasesProblem = nil
             let rules = model.titleRules(language: OriginalLanguage.all)
             model.titles.look(found.map(\.item), rules, languageToo: false, model: model)
         } catch {
             releasesProblem = error.localizedDescription
         }
+    }
+
+    /// The month that was today's goes on with the day (`MonthGrid.carriedOn`).
+    private func carryOn() {
+        let now = Date()
+        let carried = month.carriedOn(from: monthAt, to: now)
+        if carried != month { month = carried }
+        monthAt = now
     }
 
     private func open(_ entry: CalendarEntry) {

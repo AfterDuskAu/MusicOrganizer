@@ -41,15 +41,15 @@ public enum SeasonDownload {
         return alike.first { $0.addonId == chosen.addonId } ?? alike.first
     }
 
-    /// The episodes of a season still to download, in order: out by `today` ("2026-11-06",
-    /// as the plugin writes an episode's day; one with no day counts as out), not on this
+    /// The episodes of a season still to download, in order: out by `today` (now, or a day:
+    /// `isOut(by:)`; one with no day counts as out), not on this
     /// Mac (`here`), and not being downloaded or waiting to be (`coming`).
     public static func wanted(
         _ episodes: [MediaDetails.Video], of series: MediaItem, here: KeptShelf.Card?,
         coming: [PendingKeeps.Keep], today: String
     ) -> [MediaDetails.Video] {
         episodes.filter { episode in
-            if !episode.day.isEmpty, episode.day > today { return false }
+            if !episode.isOut(by: today) { return false }
             if here?.file(season: episode.season, episode: episode.episode) != nil { return false }
             return !coming.contains { $0.isEpisode(episode, of: series) }
         }

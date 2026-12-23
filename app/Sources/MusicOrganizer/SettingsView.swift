@@ -973,8 +973,9 @@ private struct ProfileSettingsTab: View {
         let place = profile.libraryRoot.map { ", in \($0)" } ?? ""
         return "Its music stays where it is\(place), with its playlists, and the profile can be made again "
             + "from that folder. What only Bear Media keeps goes for good: its Watchlist, what it has "
-            + "watched, its hearts for movies and series, and its settings. To keep those, switch to it and "
-            + "export them first (Settings → Profile)."
+            + "watched, its hearts for movies and series, and its settings. Its devices are unpaired, and "
+            + "will have to be paired again. To keep those, switch to it and export them first "
+            + "(Settings → Profile)."
     }
 
     private func row(_ profile: Profile, inUse: Bool) -> some View {

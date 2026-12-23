@@ -729,7 +729,7 @@ public enum WayToPlayColumns {
 
 /// A video as a list shows it (the engine's Video): a search result, or one of a
 /// channel's.
-public struct VideoHit: Decodable, Identifiable, Hashable, Sendable {
+public struct VideoHit: Codable, Identifiable, Hashable, Sendable {
     public let videoId: String
     public let title: String
     public let channel: String?

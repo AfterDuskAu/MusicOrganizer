@@ -16,9 +16,11 @@ import Foundation
 /// whether a removal should travel to their other devices: "Yes, sync it"): of two for one
 /// title and row the later is kept, and nothing is ever taken away (`WatchSync.mergeHidden`).
 public struct RowRemovals: Equatable, Sendable {
-    /// The rows a title can be taken out of, by the names the sync uses.
+    /// The rows a title can be taken out of, by the names the sync uses. Recently Watched since
+    /// 2026-12-23 (the second audit: its Remove From This Row forgot the title's history, which the
+    /// next sync brought back), by Continue Watching's rule.
     public enum Row: String, Codable, CaseIterable, Sendable {
-        case continueWatching, newEpisodes
+        case continueWatching, newEpisodes, recentlyWatched
     }
 
     /// One title taken out of one row, and when.
@@ -82,9 +84,10 @@ public struct RowRemovals: Equatable, Sendable {
         return when != before
     }
 
-    /// Whether Continue Watching leaves this out: taken out of it, and not played since.
-    public func hides(_ entry: WatchHistory.Entry) -> Bool {
-        guard let removed = removed(entry.id, from: .continueWatching) else { return false }
+    /// Whether Continue Watching (or Recently Watched) leaves this out: taken out of it, and not
+    /// played since.
+    public func hides(_ entry: WatchHistory.Entry, from row: Row = .continueWatching) -> Bool {
+        guard let removed = removed(entry.id, from: row) else { return false }
         return entry.at <= removed
     }
 

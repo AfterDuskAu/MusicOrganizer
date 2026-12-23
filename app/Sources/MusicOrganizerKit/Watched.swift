@@ -183,6 +183,9 @@ public struct SeriesProgress: Equatable, Sendable {
         public var fresh: [String]?
         /// When the latest of them came out: the newest first.
         public var freshAt: Date?
+        /// When its newest episode listed comes out, coming ones included (2026-12-23): a series
+        /// whose newest is over a year old has ended, and is read once a week (`isDue`).
+        public var newest: Date?
 
         public init(
             latest: String?, caughtUp: String?, read: Date, seen: String? = nil, fresh: [String]? = nil,
@@ -242,6 +245,7 @@ public struct SeriesProgress: Equatable, Sendable {
             known.seen = watchedSeen
         }
         (known.latest, known.read) = (latest, now)
+        known.newest = episodes.compactMap(\.releasedAt).max()
         if let latest, finished.contains(latest) { known.caughtUp = latest }
         // What's out after the last one seen; with none of it left to watch, everything
         // out now has been seen. (One seen that's gone from the list is the same.)
@@ -469,9 +473,31 @@ public struct SeriesProgress: Equatable, Sendable {
     /// Whether a series' episodes are due to be read again: never read, not for a while,
     /// or not since new episodes were counted (`seen`, 2026-10-18: read once more then, so
     /// Home's New Episodes has them at once).
+    /// Whether a series is to be read again: `interval` since it was last read, or for one that has
+    /// ended (its newest episode listed, coming ones included, over a year old: `endedAfter`) about
+    /// a week (2026-12-23, the second audit: 150 series four times a day, half of them long over).
+    /// The week is spread by the series' id, so those read together aren't all due on one day. One
+    /// with no dates at all is taken as going on. Its page, ⌘R and a Mark as Watched still read it
+    /// at once.
     public func isDue(_ id: String, every interval: TimeInterval, now: Date = Date()) -> Bool {
         guard let known = series[id], known.seen != nil else { return true }
-        return now.timeIntervalSince(known.read) > interval
+        var wait = interval
+        if let newest = known.newest, now.timeIntervalSince(newest) > Self.endedAfter {
+            wait = max(interval, Self.endedEvery - Self.spread(id))
+        }
+        return now.timeIntervalSince(known.read) > wait
+    }
+
+    /// A series whose newest episode is this old has ended.
+    public static let endedAfter: TimeInterval = 365 * 86_400
+    /// How often one that has ended is read, at most.
+    public static let endedEvery: TimeInterval = 7 * 86_400
+
+    /// Up to three and a half days, the same for a series every time (not Swift's own hash, which
+    /// changes at each start).
+    static func spread(_ id: String) -> TimeInterval {
+        let sum = id.unicodeScalars.reduce(UInt64(0)) { ($0 &* 31) &+ UInt64($1.value) }
+        return TimeInterval(sum % 84) * 3600
     }
 
     public static let key = "seriesProgress"
@@ -507,6 +533,20 @@ public struct SeriesProgress: Equatable, Sendable {
 extension MediaDetails.Video {
     /// When it came out, from the add-on's own timestamp ("2023-10-25T01:00:00.000Z").
     public var releasedAt: Date? { released.flatMap(Released.date) }
+
+    /// Whether it's out by `now` (a moment as the plugins write one, "2026-12-23T04:00:00Z", or a
+    /// day): by its own moment where the plugin gives one, the start of its day (UTC) where it gives
+    /// only a day; one with no date counts as out. The one rule for Next Episode, Play All and
+    /// Download Season, as for "+N" and the calendar (2026-12-23, the second audit, as the iPad has
+    /// it): they went by the day in London, so on its day an episode out that evening was offered
+    /// from the morning in Australia, and Next Episode ended on a page with nothing to play.
+    public func isOut(by now: String) -> Bool {
+        guard let at = releasedAt, let moment = Released.date(now) else { return true }
+        return at <= moment
+    }
+
+    /// Now, as `isOut(by:)` takes it.
+    public static func now(_ date: Date = Date()) -> String { ISO8601DateFormatter().string(from: date) }
 }
 
 /// The add-ons' timestamps, read with or without their fractions of a second. The readers
@@ -808,6 +848,13 @@ public struct MonthGrid: Equatable, Sendable {
         calendar.timeZone = timeZone
         let parts = calendar.dateComponents([.year, .month], from: date)
         self.init(year: parts.year!, month: parts.month!)
+    }
+
+    /// The month to show once the day has changed from `old` to `new` (2026-12-23, the second
+    /// audit: the page is kept for weeks, and on 1 January it still showed December): the month that
+    /// was today's goes with the day; one the owner went to stays.
+    public func carriedOn(from old: Date, to new: Date, in timeZone: TimeZone = .current) -> MonthGrid {
+        self == MonthGrid(containing: old, in: timeZone) ? MonthGrid(containing: new, in: timeZone) : self
     }
 
     /// The month `step` months on (or back, below 0).

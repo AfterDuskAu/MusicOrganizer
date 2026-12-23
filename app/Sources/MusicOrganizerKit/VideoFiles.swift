@@ -79,6 +79,8 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
         public let needed: Bool
         /// The slow kind: the picture is made again.
         public let remakesPicture: Bool
+        /// Another is being converted: this one waits its turn (2026-12-23).
+        public let waiting: Bool?
     }
     public struct Now: Decodable, Equatable, Sendable {
         public let path: String
@@ -89,9 +91,47 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
         public let path: String
         public let saved: String?
         public let error: String?
+        /// The owner stopped it (`media.stop_converting`, 2026-12-23).
+        public let stopped: Bool?
     }
     public let converting: Now?
+    /// Those waiting their turn, the next first (2026-12-23).
+    public let waiting: [String]?
     public let last: Ended?
+
+    public init(converting: Now?, waiting: [String]?, last: Ended?) {
+        (self.converting, self.waiting, self.last) = (converting, waiting, last)
+    }
+
+    /// What a file's row says while it waits its turn.
+    public static let waitingNote = "Waiting to convert"
+    /// What it says once its copy is made.
+    public static let convertedNote = "Converted: the MP4 is beside it"
+
+    /// Whether a row's note says it's being converted or waiting to be (Stop Converting is offered).
+    public static func isUnderWay(_ note: String?) -> Bool {
+        guard let note else { return false }
+        return note == waitingNote || note.hasPrefix("Converting…")
+    }
+
+    /// Whether anything is still being converted or waiting to be.
+    public var isGoing: Bool { converting != nil || !(waiting ?? []).isEmpty }
+
+    /// The rows' notes once the engine has said where converting stands (2026-12-23, the second
+    /// audit): the one under way at its percentage, those waiting "Waiting to convert", the one that
+    /// was under way and has ended says how (nothing, for one stopped), and any other note of
+    /// converting the engine no longer knows of goes (it was stopped, or the engine started again:
+    /// it stayed at "Converting… 42%" for good). Notes of anything else stay.
+    public func notes(over old: [String: String]) -> [String: String] {
+        var notes = old.filter { !Self.isUnderWay($0.value) }
+        if let last, Self.isUnderWay(old[last.path]) {
+            notes[last.path] =
+                last.stopped == true ? nil : last.saved != nil ? Self.convertedNote : (last.error ?? "Not converted")
+        }
+        for path in waiting ?? [] { notes[path] = Self.waitingNote }
+        if let converting { notes[converting.path] = Self.note(progress: converting.progress) }
+        return notes
+    }
 
     /// What a file's row says while it's being converted: "Converting… 42%".
     public static func note(progress: Double) -> String {

@@ -73,7 +73,7 @@ public enum NextEpisode {
             guard let a = number(first), let b = number(second) else { return false }
             return a < b
         }
-        if let next, let today, !next.day.isEmpty, next.day > today { return nil }
+        if let next, let today, !next.isOut(by: today) { return nil }
         return next
     }
 

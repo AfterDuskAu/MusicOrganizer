@@ -19,6 +19,39 @@ final class Covers {
 
     private init() {
         cache.totalCostLimit = 200 * 1024 * 1024
+        // Once a month, a minute after the app opens: small copies not read in 90 days are cleared.
+        Task.detached(priority: .background) {
+            try? await Task.sleep(for: .seconds(60))
+            Self.clearOldCopies()
+        }
+    }
+
+    /// Small copies not read in 90 days (`CoverCopies`), in the app's own cache folder only. When
+    /// they were last cleared is the date of a note there of its own.
+    private nonisolated static func clearOldCopies() {
+        guard let folder = thumbnailFolder else { return }
+        let files = FileManager.default
+        let note = folder.appendingPathComponent(".cleared", isDirectory: false)
+        let cleared = (try? note.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard CoverCopies.isDue(lastCleared: cleared) else { return }
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let copies = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
+        let dated = copies.filter { $0.pathExtension == "jpg" }.compactMap { file -> (file: URL, modified: Date)? in
+            guard let modified = (try? file.resourceValues(forKeys: Set(keys)))?.contentModificationDate else { return nil }
+            return (file, modified)
+        }
+        for old in CoverCopies.toClear(dated) { try? files.removeItem(at: old) }
+        if !files.createFile(atPath: note.path, contents: nil) {
+            try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: note.path)
+        }
+    }
+
+    /// A small copy read: its date moved on, at most once a month (`CoverCopies.isToMark`).
+    private nonisolated static func markRead(_ copy: URL) {
+        guard let modified = (try? copy.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+            CoverCopies.isToMark(modified: modified)
+        else { return }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: copy.path)
     }
 
     private func key(_ track: Track, _ size: CoverSize) -> NSString {
@@ -72,6 +105,7 @@ final class Covers {
             if let saved, let source = CGImageSourceCreateWithURL(saved as CFURL, nil),
                 let image = CGImageSourceCreateImageAtIndex(source, 0, unpacked)
             {
+                Self.markRead(saved)
                 return image
             }
             var made: CGImage?
