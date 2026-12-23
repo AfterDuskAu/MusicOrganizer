@@ -562,6 +562,9 @@ def test_rpc_a_timing_worked_out_before_is_there_from_the_first_line(
     path.write_bytes(b"sound with another title in its tags")
     in_the_index(opened, path)
     assert result(opened, "library.lyrics", path=RIP) == given
+    in_the_index(opened, path, details_json=None)  # just edited: not in the list again yet
+    assert result(opened, "library.lyrics", path=RIP) == given
+    in_the_index(opened, path)
     asked = len(fake.asked)
     assert result(opened, "lyrics.time", path=RIP) == timed and len(fake.asked) == asked
 

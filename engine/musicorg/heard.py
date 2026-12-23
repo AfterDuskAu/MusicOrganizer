@@ -531,8 +531,12 @@ def kept(lib: Library, index: Index, rel_path: str, words: str | None) -> Timed 
     row = index.library_track(rel_path.replace("\\", "/"))
     if row is None:
         return None
-    song = Song("", "", None, words or None, browse.track_path(lib, rel_path),
-                filed=_filed_row(row))  # fmt: skip
+    path = browse.track_path(lib, rel_path)
+    filed = _filed_row(row)
+    if filed is None:  # just edited, and not listed since: its format is in its tags
+        form = tags.read_tags(path).source_format
+        filed = filed_as(row["musicorg_id"], row["duration_s"], form, path.name)
+    song = Song("", "", None, words or None, path, filed=filed)
     found = for_song(index, song, lambda: None, ask=False)
     if found.synced is None:
         return None
