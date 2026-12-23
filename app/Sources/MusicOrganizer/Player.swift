@@ -147,6 +147,10 @@ final class Player {
     @ObservationIgnored private var ahead: Ahead?
     @ObservationIgnored private var askedAhead: String?
     private static let maxRetries = 2
+    /// Whether a song that can't be played is passed over for the next (`goesOn`).
+    @ObservationIgnored private var passing = PassingOver()
+    /// Why the song before was passed over: it stays up while the next one plays.
+    @ObservationIgnored private var passedOver: String?
     @ObservationIgnored private var itemWatch: NSKeyValueObservation?
     @ObservationIgnored private var waitingWatch: NSKeyValueObservation?
     @ObservationIgnored private var airPlayWatch: NSKeyValueObservation?
@@ -464,8 +468,12 @@ final class Player {
         UserDefaults.standard.bool(forKey: Self.alwaysBestVideoKey) ? nil : videoPreference
     }
 
-    private func start(_ track: Track?) {
+    /// `byItself`: it follows on from the song before, with nobody having asked for it.
+    /// `why`: the song before it couldn't be played, and this is said while this one is.
+    private func start(_ track: Track?, byItself: Bool = false, passedOver why: String? = nil) {
         guard let track else { return }
+        passing.starting(byItself: byItself)
+        passedOver = why
         if videoOn, !playerPageOpen() { videoOn = false }
         retries = 0
         video = nil
@@ -503,10 +511,27 @@ final class Player {
         guard let root else { return }
         let url = root.appendingPathComponent(track.path, isDirectory: false)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            problem = "“\(track.title)” isn't where the library says it is. Try File → Reload Library."
+            let why = "“\(track.title)” isn't where the library says it is. Try File → Reload Library."
+            if playing, goesOn(past: track, because: why) { return }
+            if passing.byItself {
+                // The song before has ended: this one is what's showing, and Play tries it again.
+                wait(for: track, at: position)
+                isFetching = false
+            }
+            problem = why
             return
         }
         begin(track, AVPlayerItem(url: url), .file, at: position, playing: playing)
+    }
+
+    /// `track` can't be played. One that came by itself is passed over for the next, three in a
+    /// row at most, and why is said while the music goes on (`PassingOver`). False when it stops
+    /// here: it was clicked, or there's nothing after it to go on to.
+    private func goesOn(past track: Track, because why: String) -> Bool {
+        guard passing.goesOn(), let next = queue.advance(), next != track else { return false }
+        PlayerLog.note("passed over: \(why)")
+        start(next, byItself: true, passedOver: why)
+        return true
     }
 
     /// The next song's sound isn't wanted any more (or it's what plays now).
@@ -525,7 +550,7 @@ final class Player {
         current = track
         isPlaying = false
         isFetching = true
-        problem = nil
+        problem = passedOver
         clock.time = position
         if changed {
             clock.duration = track.durationS ?? 0
@@ -574,7 +599,9 @@ final class Player {
             } catch {
                 guard ticket == mine else { return }
                 isFetching = false
-                problem = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
+                let why = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
+                if playing, goesOn(past: track, because: why) { return }
+                problem = why
             }
         }
     }
@@ -758,7 +785,7 @@ final class Player {
         _ track: Track, _ item: AVPlayerItem, _ kind: Loaded, at position: Double = 0,
         playing: Bool = true, length: Double? = nil
     ) {
-        problem = nil
+        problem = passedOver
         isFetching = false
         waitingForVideo = false
         heldVideo = nil
@@ -831,6 +858,7 @@ final class Player {
             clock.duration = length
         }
         clock.time = seconds
+        if audio.timeControlStatus == .playing { passing.played(to: seconds) }
         onTick?(seconds)
         checkPicture()
         fetchNext(seconds)
@@ -888,7 +916,7 @@ final class Player {
         tellListened(of: current)
         if let current { onFinished?(current) }
         if let track = queue.advance(finished: true) {
-            start(track)
+            start(track, byItself: true)
         } else {  // the end of the queue
             isPlaying = false
             audio.seek(to: .zero)
@@ -937,13 +965,15 @@ final class Player {
             playSong(track, insteadAt: position, inVideoTime: true, playing: playing)
             return
         }
-        audio.pause()
-        isPlaying = false
-        isBuffering = false
-        problem =
+        let why =
             loaded == .file
             ? "“\(track.title)” couldn't be played."
             : "“\(track.title)” can't be played from the service right now. Try it again in a minute."
+        if playing, goesOn(past: track, because: why) { return }
+        audio.pause()
+        isPlaying = false
+        isBuffering = false
+        problem = why
         publishNowPlaying()
     }
 
