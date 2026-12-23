@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,7 @@ import yt_dlp
 
 from musicorg import config, fileops, library, queue, tools, youtube
 from musicorg.config import Config
-from musicorg.errors import DailyLimitError
+from musicorg.errors import DailyLimitError, MusicOrgError
 from musicorg.index import open_queue
 from musicorg.library import Library
 from musicorg.queue import Kind, Outcome
@@ -352,6 +353,72 @@ def test_local_work_runs_at_the_daily_limit_and_while_youtube_rests(
     _, later = enqueue(lib, 1, kind="remove")
     assert run(lib, clock, cfg, kinds=kinds).stopped == "paused_by_youtube"
     assert done == removes + shares + later
+
+
+def test_work_that_comes_while_the_queue_waits_is_taken_at_once(
+    lib: Library, clock: FakeClock
+) -> None:
+    """2026-12-23 (the audit): with only a retry left the worker slept until it, up to half an
+    hour, and an Edit Details or a Delete asked for meanwhile waited as long: nothing told it.
+    Now new work wakes it, and it chooses again."""
+    wake = threading.Event()
+    _, (waiting,) = enqueue(lib, 1, kind="lyrics")
+    ran: dict[int, datetime] = {}
+    added: list[int] = []
+
+    def flaky(ctx: Any) -> Outcome:
+        if ctx.job["attempts"] == 0:  # (the tries before this one)
+            raise MusicOrgError("Not just now.")  # tried again in a minute
+        ran[ctx.job["id"]] = clock.t
+        return Outcome.done()
+
+    def note(ctx: Any) -> Outcome:
+        ran[ctx.job["id"]] = clock.t
+        return Outcome.done()
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if not added and clock.t >= START + timedelta(seconds=3):
+            added.extend(enqueue(lib, 1, kind="edit")[1])
+            wake.set()  # as the engine does when it's given work and the worker is there
+
+    timed = queue.Clock(now=clock.now, sleep=sleep, uniform=lambda a, b: a)
+    kinds = {"lyrics": Kind(flaky, network=False), "edit": Kind(note, network=False)}
+    result = queue.run(lib, clock=timed, kinds=kinds, config=settings(), wake=wake)
+    assert result.counts == {"retrying": 1, "done": 2}
+    (edit,) = added
+    assert ran[edit] == START + timedelta(seconds=3)  # not at the retry, a minute on
+    assert ran[waiting] == START + timedelta(minutes=1)  # and the retry when it was due
+
+
+def test_a_wake_never_brings_a_download_forward(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Woken while it waits between two downloads, the worker does the edit at once and the
+    next download still waits for its time: the pace doesn't change."""
+    wake = threading.Event()
+    enqueue(lib, 2)
+    edited: list[datetime] = []
+
+    def sleep(seconds: float) -> None:
+        clock.sleep(seconds)
+        if len(yt.downloads) == 1 and not edited and clock.t >= START + timedelta(seconds=30):
+            enqueue(lib, 1, kind="edit")
+            enqueue(lib, 1, first=3)  # and one more download
+            wake.set()
+            edited.append(START)  # (a mark: added)
+
+    def note(ctx: Any) -> Outcome:
+        edited.append(clock.t)
+        return Outcome.done()
+
+    timed = queue.Clock(now=clock.now, sleep=sleep, uniform=lambda a, b: a)
+    cfg = settings(quiet_start_downloads=0, pause_min_s=100, pause_max_s=100)
+    queue.run(lib, clock=timed, kinds={**KINDS, "edit": Kind(note, network=False)}, config=cfg,
+              wake=wake)  # fmt: skip
+    times = [t for _, t in yt.downloads]
+    assert [(b - a).total_seconds() for a, b in zip(times, times[1:], strict=False)] == [100, 100]
+    assert edited == [START, START + timedelta(seconds=30)]  # at once, not after the download
 
 
 def test_jobs_without_downloads_skip_the_pace(lib: Library, clock: FakeClock) -> None:

@@ -371,10 +371,14 @@ def run(
     kinds: dict[str, Kind] | None = None,
     config: Config | None = None,
     ended: Ended | None = None,
+    wake: threading.Event | None = None,
 ) -> RunResult:
     """Work through the queue until it's empty, paused, or `should_stop()` says so (checked
     between jobs, so the current job always finishes). `ended(job, state)` is told of each
-    job as it ends. Needs the library open for writing."""
+    job as it ends. `wake`, set by whoever gives the queue new work while this runs, stops
+    a wait for a retry or for the pause between downloads, and the next job is chosen again
+    (2026-12-23: an Edit Details or a Delete waited up to half an hour behind a retry); the
+    pause between downloads still holds. Needs the library open for writing."""
     if not lib.writable:
         raise RuntimeError("queue.run needs the library open for writing")
     cfg = config if config is not None else Config.load()
@@ -383,6 +387,7 @@ def run(
             lib, store, cfg.throttle(), clock or Clock(), KINDS if kinds is None else kinds, report
         )
         runner.ended = ended or (lambda job, job_state: None)
+        runner.wake = wake
         runner.requeue_interrupted()
         _clean_old_staging(lib)
         return runner.loop(should_stop)
@@ -415,6 +420,7 @@ class _Runner:
         self.counts: dict[str, int] = {}
         self.should_stop: Callable[[], bool] = lambda: False
         self.ended: Ended = lambda job, job_state: None
+        self.wake: threading.Event | None = None  # new work came (`run`)
 
     # -- the loop --
 
@@ -427,6 +433,8 @@ class _Runner:
                 return self._result(
                     "paused", "The queue is paused. `musicorg queue resume` starts it again."
                 )
+            if self.wake is not None:
+                self.wake.clear()  # what's come so far is chosen from now
             now = self.clock.now()
             held = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
             job = self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held)
@@ -450,7 +458,7 @@ class _Runner:
                         resume_at=retry,
                     )
                 self.report(f"Waiting until {_clock(retry)} to retry a job.")
-                self._sleep_until(retry)  # stopped or paused meanwhile: the loop says which
+                self._sleep_until(retry)  # stopped, paused or woken: the loop says which
                 continue
             kind = self.kinds.get(job["kind"])
             if kind is None:
@@ -461,7 +469,7 @@ class _Runner:
                 if cap is not None:
                     return self._cap_result(cap)
                 if not self._wait_for_turn_between_jobs():
-                    continue  # stopped or paused while waiting: the loop says which
+                    continue  # stopped, paused or woken while waiting: the loop says which
             try:
                 self._run_job(job, kind)
             except _DailyCapReached as cap:
@@ -669,7 +677,9 @@ class _Runner:
         return self.clock.uniform(t["pause_min_s"], t["pause_max_s"])
 
     def _wait_for_turn_between_jobs(self) -> bool:
-        """Wait for the pause between downloads. False if stopped or paused meanwhile."""
+        """Wait for the pause between downloads. False if stopped, paused or given new work
+        meanwhile (`wake`): then the next job is chosen again, and a download chosen waits
+        for the same time as before."""
         if self.next_download_at is None:
             # A run that has just started. The pause counts from this computer's last
             # download, whenever that was: closing the app and opening it again isn't a
@@ -720,12 +730,13 @@ class _Runner:
 
     def _sleep_until(self, when: datetime, *, interruptible: bool = True) -> bool:
         """Sleep in steps of at most a second. With `interruptible`, returns False as soon
-        as Ctrl-C or `queue pause` asks the run to stop."""
+        as Ctrl-C or `queue pause` asks the run to stop, or new work comes (`wake`)."""
         while True:
             left = (when - self.clock.now()).total_seconds()
             if left <= 0:
                 return True
-            if interruptible and (self.should_stop() or self.store.meta(PAUSED) == "1"):
+            woken = self.wake is not None and self.wake.is_set()
+            if interruptible and (woken or self.should_stop() or self.store.meta(PAUSED) == "1"):
                 return False
             self.clock.sleep(min(1.0, left))
 

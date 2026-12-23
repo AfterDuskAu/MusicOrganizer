@@ -281,6 +281,36 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     assert not care.is_alive()
 
 
+def test_work_given_as_the_queue_ends_isnt_left_waiting(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the audit): between a run finding the queue empty and its thread's end, new
+    work found the thread alive and went unrun until something else started the queue (a
+    Delete of several downloads, one batch a song, could meet it, and the app said it didn't
+    work). Now the worker is told, and goes round again."""
+    calls: list[Any] = []
+    ending, go_on = threading.Event(), threading.Event()
+
+    def run(lib: Any, **kwargs: Any) -> queue.RunResult:
+        calls.append(kwargs.get("wake"))
+        if len(calls) == 1:
+            ending.set()  # "the queue is empty", and the thread not yet ended
+            go_on.wait(10)
+        return queue.RunResult("empty", "The queue is empty.")
+
+    monkeypatch.setattr(queue, "run", run)
+    opened.start_queue()
+    assert ending.wait(10)
+    opened.start_queue()  # new work, given then
+    go_on.set()
+    until = time.monotonic() + 10
+    while len(calls) < 2:
+        assert time.monotonic() < until, calls
+        time.sleep(0.01)
+    wait_queue(opened)
+    assert len(calls) == 2
+
+
 def test_quiet_means_no_request_no_job_and_no_download(opened: rpc.Server) -> None:
     opened._answered_at = time.monotonic() - 100
     assert opened._quiet_for(30)

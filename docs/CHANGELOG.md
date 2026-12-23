@@ -4681,3 +4681,14 @@ before it was changed.
   2.3 s before, 1.2 s now. Up to 16 at once, each kept connected. A search's plugin reads its own
   pages until it gives nothing it hadn't given already (it stopped at a page whose titles another
   plugin had found first, so a few more titles may be found now).
+- **The queue's worker hears of new work while it waits, and as a run ends** (`queue.run`'s
+  `wake`, `Server.start_queue`). Waiting for a retry (up to half an hour, and a refused song waits
+  a quarter of one) or for the pause between two downloads, it heard only of a stop or a pause, so an
+  Edit Details or a Delete asked for meanwhile waited as long, though edits and deletes are meant to
+  go first; and work given between a run finding the queue empty and its thread's end waited until
+  something else started the queue (a Delete of several downloads, a batch a song, could meet it).
+  Now the engine tells the worker, which chooses again, and a run ending goes round again if it was
+  told. A download chosen again still waits for its own time: the pace doesn't change. Measured with
+  the queue's stand-in clock: an edit asked for 3 s into a minute's wait for a retry ran at 3 s
+  (at 1 min before); one asked for 30 s into a 100 s pause between downloads ran at 30 s (at 100 s,
+  after the download, before), and the downloads stayed 100 s apart.

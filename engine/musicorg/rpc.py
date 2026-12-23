@@ -431,6 +431,8 @@ class Server:
         self._job: _Job | None = None
         self._job_counter = 0
         self._queue_thread: threading.Thread | None = None
+        # Set when the queue is given work while its worker runs (`start_queue`, `queue.run`).
+        self._queue_wake = threading.Event()
         self._queue_lock = threading.Lock()
         self._resume_wait = 0  # counts the waits to start the queue again; the newest wins
         self._share: sharing.Share | None = None  # the library shared at home, while it's on
@@ -808,10 +810,14 @@ class Server:
         return {"job_id": job_id}
 
     def start_queue(self) -> None:
-        """Run the queue on its thread, if it isn't running already."""
+        """Run the queue on its thread, if it isn't running already; if it is, tell it there's
+        new work (2026-12-23: waiting for a retry or the pause between downloads, or just
+        finding the queue empty, it didn't hear of it, and an Edit Details or a Delete waited
+        up to half an hour, or until something else started the queue)."""
         lib = self._library()
         with self._queue_lock:
             if self._queue_thread is not None and self._queue_thread.is_alive():
+                self._queue_wake.set()
                 return
             if self.stopping.is_set():
                 return
@@ -830,19 +836,29 @@ class Server:
                                                            "tracks_changed": 1})  # fmt: skip
 
             def target() -> None:
-                self._queue_state()
-                try:
-                    result = queue.run(lib, should_stop=self.stopping.is_set, ended=ended)
-                except Exception as exc:
-                    log.error("The queue worker stopped: %s", exc, exc_info=exc)
-                else:
-                    done = result.counts.get("done", 0)
-                    if done:
-                        self.writer.notify("library.changed", {"tracks_added": 0,
-                                                               "tracks_changed": done})  # fmt: skip
-                    if result.resume_at is not None:
-                        self._resume_queue_at(result.resume_at)
-                self._queue_state()
+                while True:
+                    self._queue_wake.clear()  # whatever's come so far, this run will see
+                    self._queue_state()
+                    try:
+                        result = queue.run(lib, should_stop=self.stopping.is_set, ended=ended,
+                                           wake=self._queue_wake)  # fmt: skip
+                    except Exception as exc:
+                        log.error("The queue worker stopped: %s", exc, exc_info=exc)
+                    else:
+                        done = result.counts.get("done", 0)
+                        if done:
+                            changed = {"tracks_added": 0, "tracks_changed": done}
+                            self.writer.notify("library.changed", changed)
+                        if result.resume_at is not None:
+                            self._resume_queue_at(result.resume_at)
+                    self._queue_state()
+                    with self._queue_lock:
+                        # Work given since the run looked last: round again. Else this
+                        # thread takes no more (a `start_queue` from now on makes another).
+                        if not self._queue_wake.is_set() or self.stopping.is_set():
+                            if self._queue_thread is threading.current_thread():
+                                self._queue_thread = None
+                            return
 
             self._queue_thread = threading.Thread(target=target, name="queue", daemon=True)
             self._queue_thread.start()
