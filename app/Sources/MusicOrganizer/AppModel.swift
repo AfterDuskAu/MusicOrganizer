@@ -1986,6 +1986,9 @@ final class AppModel {
         player.onVideoChange = { [weak self] showing in self?.showLyrics(forVideo: showing) }
         player.onFinished = { [weak self] track in self?.countPlay(of: track) }
         player.onQueueChange = { [weak self] in self?.keepQueueSoon() }
+        let centre = NowPlayingCentre(model: self)
+        nowPlayingCentre = centre
+        player.onNowPlaying = { [weak centre] in centre?.songIs($0, picture: $1) }
         player.onListened = { [weak self] track, seconds in
             self?.countListening(of: track, seconds)
         }
@@ -2427,6 +2430,7 @@ final class AppModel {
         // by `watchStart`, for one from the web or a torrent.
         (stuck, startingSince, startingWaited) = (nil, nil, 0)
         startsAfresh = false
+        filmApart = !remembering
         filmsOpened += 1
         // An episode of a series, or (a file, a film) nothing that leads to another.
         (episodeNow, episodeToBe) = (episodeToBe, nil)
@@ -6667,6 +6671,36 @@ final class AppModel {
         let frame = list.convert(list.visibleRect, to: nil)
         return frame.minX < 1 && frame.width <= 300 ? .sidebar : .page
     }
+
+    /// The keyboard's media keys, a headset's button, Control Centre and the Controls menu
+    /// (2026-12-23): the film's while one is open, as the space bar is, and the music's
+    /// otherwise. Next and Previous are the episodes', when there is one to go to.
+    func press(_ press: MediaPress) {
+        guard film.isOpen else {
+            switch press {
+            case .play, .pause, .toggle:
+                if press.startsOrStops(playing: player.isPlaying) { player.toggle() }
+            case .next: player.next()
+            case .previous: player.previous()
+            case .place(let seconds): player.seek(to: seconds)
+            }
+            return
+        }
+        switch press {
+        case .play, .pause, .toggle:
+            guard press.startsOrStops(playing: !film.paused) else { return }
+            film.press(.playPause)
+        case .next: if nextEpisode != nil { playNextEpisode() }
+        case .previous: if previousEpisode != nil { playPreviousEpisode() }
+        case .place(let seconds): film.seek(to: seconds)
+        }
+        keyPresses += 1
+    }
+
+    @ObservationIgnored private var nowPlayingCentre: NowPlayingCentre?
+    /// The film that's open is one nothing is remembered of (the Finder kept apart, or Videos →
+    /// 18+): Now Playing doesn't name it.
+    @ObservationIgnored private(set) var filmApart = false
 
     /// One of the player's keys was pressed: true if it was taken here.
     /// `held`: the key is being held down, which carries on for the sound and for going

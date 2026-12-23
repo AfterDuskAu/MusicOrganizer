@@ -1,6 +1,5 @@
 import AVFoundation
 import AppKit
-import MediaPlayer
 import MusicOrganizerKit
 import Observation
 
@@ -203,7 +202,6 @@ final class Player {
             let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             Task { @MainActor in self?.waitingChanged(waiting) }
         }
-        setUpMediaKeys()
     }
 
     /// The player itself, for the view that shows a video's picture.
@@ -1037,57 +1035,23 @@ final class Player {
         }
     }
 
-    // MARK: the keyboard's media keys and the menu bar's Now Playing
+    // MARK: the menu bar's Now Playing
 
-    private func setUpMediaKeys() {
-        let commands = MPRemoteCommandCenter.shared()
-        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (Player) -> Void) {
-            command.addTarget { [weak self] _ in
-                guard let self else { return .commandFailed }
-                MainActor.assumeIsolated { action(self) }
-                return .success
-            }
-        }
-        on(commands.playCommand) { if !$0.isPlaying { $0.toggle() } }
-        on(commands.pauseCommand) { if $0.isPlaying { $0.toggle() } }
-        on(commands.togglePlayPauseCommand) { $0.toggle() }
-        on(commands.nextTrackCommand) { $0.next() }
-        on(commands.previousTrackCommand) { $0.previous() }
-        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
-            guard let self, let event = event as? MPChangePlaybackPositionCommandEvent else {
-                return .commandFailed
-            }
-            let position = event.positionTime
-            MainActor.assumeIsolated { self.seek(to: position) }
-            return .success
-        }
-    }
-
-    @ObservationIgnored private var artwork: (path: String, image: MPMediaItemArtwork)?
+    /// The song, for the menu bar's Now Playing, and its cover once that's been read. It's shown
+    /// there unless a film is open (`NowPlayingCentre`). Nil with nothing in the player.
+    @ObservationIgnored var onNowPlaying: ((NowPlaying?, NSImage?) -> Void)?
 
     private func publishNowPlaying(artwork image: NSImage? = nil) {
-        let center = MPNowPlayingInfoCenter.default()
         guard let current, !isPutBack else {
-            center.nowPlayingInfo = nil
-            center.playbackState = .stopped
+            onNowPlaying?(nil, nil)
             return
         }
-        if let image {
-            artwork = (current.path, MPMediaItemArtwork(boundsSize: image.size) { _ in image })
-        }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: current.title,
-            MPMediaItemPropertyArtist: current.artistName,
-            MPMediaItemPropertyAlbumTitle: current.albumName,
-            MPMediaItemPropertyPlaybackDuration: clock.duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.time,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-        ]
-        if let artwork, artwork.path == current.path {
-            info[MPMediaItemPropertyArtwork] = artwork.image
-        }
-        center.nowPlayingInfo = info
-        center.playbackState = isPlaying ? .playing : .paused
+        onNowPlaying?(
+            NowPlaying(
+                id: current.path, title: current.title, artist: current.artistName,
+                album: current.albumName, length: clock.duration, place: clock.time,
+                playing: isPlaying),
+            image)
     }
 }
 

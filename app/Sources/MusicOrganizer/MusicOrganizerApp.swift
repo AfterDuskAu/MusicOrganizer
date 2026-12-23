@@ -85,12 +85,18 @@ struct MusicOrganizerApp: App {
                 ColumnsMenu()
             }
             CommandMenu("Controls") {
-                Button(model.player.isPlaying ? "Pause" : "Play") { model.player.toggle() }
-                    .keyboardShortcut("p")
-                Button("Next Song") { model.player.next() }
+                // The film's while one is open, and the music's otherwise (`AppModel.press`).
+                let film = model.film.isOpen
+                Button((film ? !model.film.paused : model.player.isPlaying) ? "Pause" : "Play") {
+                    model.press(.toggle)
+                }
+                .keyboardShortcut("p")
+                Button(film ? "Next Episode" : "Next Song") { model.press(.next) }
                     .keyboardShortcut(.rightArrow)
-                Button("Previous Song") { model.player.previous() }
+                    .disabled(film && model.nextEpisode == nil)
+                Button(film ? "Previous Episode" : "Previous Song") { model.press(.previous) }
                     .keyboardShortcut(.leftArrow)
+                    .disabled(film && model.previousEpisode == nil)
                 Divider()
                 Toggle("Shuffle", isOn: Binding(
                     get: { model.player.queue.shuffle }, set: { model.player.setShuffle($0) }))
