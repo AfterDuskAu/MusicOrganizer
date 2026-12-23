@@ -9,11 +9,12 @@ so what's left is exactly what a dead process would leave for recovery.
 from __future__ import annotations
 
 import errno
+import json
 import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -213,6 +214,70 @@ def test_a_batch_is_journaled(lib: Library, rip: Path) -> None:
     assert {line["batch_id"] for line in journal(lib)} == {b.batch_id}
     today = datetime.now(UTC).strftime("%Y-%m-%d")
     assert [p.name for p in lib.paths.journal.iterdir()] == [f"{today}.jsonl"]
+
+
+def days_from(made_id: str, days: int) -> str:
+    made = datetime.strptime(made_id.split("_")[1][:8], "%Y%m%d")
+    return f"{made + timedelta(days=days):%Y-%m-%d}.jsonl"
+
+
+def test_one_batch_is_read_from_the_day_its_id_was_made_on(
+    lib: Library, rip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: each job of the queue read all of the journal (22 MB for the owner) to
+    find its own batch. Its lines can only be in the files of its day and after."""
+    b = fileops.open_batch(lib, "demo")
+    fileops.copy_in(fileops.resume_batch(lib, b.batch_id), rip, "Artist/Unsorted/Song.mp3")
+    fileops.close_batch(lib, b.batch_id)
+    folder = lib.paths.journal
+    (today,) = folder.iterdir()
+    start, *rest = today.read_text("utf-8").splitlines(keepends=True)
+    # An open batch goes on over days: its first line on its day, the rest the next.
+    today.unlink()
+    (folder / days_from(b.batch_id, 0)).write_text(start, "utf-8")
+    (folder / days_from(b.batch_id, 1)).write_text("".join(rest), "utf-8")
+    other = {"type": "batch_start", "batch_id": "b_20000101-000000-abcdef", "kind": "demo"}
+    (folder / days_from(b.batch_id, -2)).write_text(json.dumps(other) + "\n", "utf-8")
+    read: list[str] = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: (read.append(path.name), real(path))[1])
+    record = fileops.read_batch(lib, b.batch_id)
+    assert record is not None and record.end is not None and record.open_batch
+    assert [op.status for op in record.ops] == ["done"]
+    assert read == [days_from(b.batch_id, 0), days_from(b.batch_id, 1)]
+    assert record == fileops.read_journal(lib)[b.batch_id]
+    # What undid it is told too, from later.
+    monkeypatch.setattr(Path, "read_bytes", real)
+    undo = fileops.undo(lib, b.batch_id)
+    record = fileops.read_batch(lib, b.batch_id)
+    assert record is not None and record.undone_by == [undo.undo_batch_id]
+
+
+def test_one_batch_is_found_with_a_clock_put_back_over_midnight(lib: Library) -> None:
+    made_id = "b_20261223-000001-0a1b2c"
+    start = {
+        "type": "batch_start",
+        "batch_id": made_id,
+        "kind": "demo",
+        "ts": "2026-12-22T23:59:59.000Z",
+    }
+    lib.paths.journal.mkdir(parents=True, exist_ok=True)
+    (lib.paths.journal / "2026-12-22.jsonl").write_text(json.dumps(start) + "\n", "utf-8")
+    record = fileops.read_batch(lib, made_id)
+    assert record is not None and record.kind == "demo"
+    assert fileops.read_batch(lib, "b_20261225-000001-0a1b2c") is None
+
+
+def test_a_batch_whose_id_has_no_day_is_looked_for_in_all_of_the_journal(lib: Library) -> None:
+    lib.paths.journal.mkdir(parents=True, exist_ok=True)
+    for name, made_id in (
+        ("2020-01-01.jsonl", "b"),
+        ("2020-01-02.jsonl", "b_20261399-000000-abcdef"),
+    ):
+        line = {"type": "batch_start", "batch_id": made_id, "kind": "demo"}
+        (lib.paths.journal / name).write_text(json.dumps(line) + "\n", "utf-8")
+    assert fileops.read_batch(lib, "b") is not None
+    assert fileops.read_batch(lib, "b_20261399-000000-abcdef") is not None  # no such day
 
 
 def test_journal_paths_are_relative_to_the_library(lib: Library, rip: Path) -> None:

@@ -70,7 +70,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Protocol
 
@@ -132,6 +132,7 @@ _CHUNK = 1024 * 1024
 # allows for file systems that store times in 2-second steps (FAT, exFAT).
 _CLOCK_SLACK_S = 2.0
 _JOURNAL_FILE = re.compile(r"\d{4}-\d{2}-\d{2}\.jsonl")
+_DATED_ID = re.compile(r"[a-z]+_(\d{4})(\d{2})(\d{2})-\d{6}-[0-9a-f]+")
 _SIDECAR_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,8}")
 _PLAN_ID = re.compile(r"p_[0-9A-Za-z-]{1,64}")
 _O_BINARY = getattr(os, "O_BINARY", 0)
@@ -397,10 +398,15 @@ def _stamp(when: datetime) -> str:
     return when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def _journal_lines(paths: LibraryPaths) -> Iterator[dict[str, Any]]:
-    """Every readable journal line, oldest first. A line cut short by a crash is skipped."""
+def _journal_lines(paths: LibraryPaths, since: str = "") -> Iterator[dict[str, Any]]:
+    """Every readable journal line, oldest first; with `since` (a day, "2026-12-23"), only
+    those of the files of that day and after. A line cut short by a crash is skipped."""
     try:
-        files = sorted(p for p in paths.journal.iterdir() if _JOURNAL_FILE.fullmatch(p.name))
+        files = sorted(
+            p
+            for p in paths.journal.iterdir()
+            if _JOURNAL_FILE.fullmatch(p.name) and p.name >= since
+        )
     except FileNotFoundError:
         return
     except OSError as exc:
@@ -499,12 +505,38 @@ def journal_stamp(lib: LibraryPaths | _HasPaths) -> tuple[tuple[str, int, int], 
     )
 
 
-def read_journal(lib: LibraryPaths | _HasPaths) -> dict[str, BatchRecord]:
-    """Every batch in the journal, oldest first. Needs no lock."""
+def read_batch(lib: LibraryPaths | _HasPaths, batch_id: str) -> BatchRecord | None:
+    """One batch as the journal tells it, with what undid it; None if it isn't there. Needs
+    no lock.
+
+    Read from the journal's files of the day before its id was made and after (2026-12-23:
+    each job of the queue read all of the journal, 22 MB for the owner, to find its own
+    batch). Every line of a batch is written after its id is made, each into the file of
+    the day it's written, by the same clock (UTC); the day before is for a clock put back a
+    little over midnight. An id `_new_id` didn't make is looked for in all of it."""
+    day = _id_day(batch_id)
+    since = (day - timedelta(days=1)).isoformat() if day is not None and day > date.min else ""
+    return read_journal(lib, since=since).get(batch_id)
+
+
+def _id_day(made_id: str) -> date | None:
+    """The day (UTC) an id of `_new_id`'s was made, from the id itself."""
+    found = _DATED_ID.fullmatch(made_id)
+    if found is None:
+        return None
+    try:
+        return date(int(found[1]), int(found[2]), int(found[3]))
+    except ValueError:
+        return None
+
+
+def read_journal(lib: LibraryPaths | _HasPaths, *, since: str = "") -> dict[str, BatchRecord]:
+    """Every batch in the journal, oldest first; with `since`, only those begun in the files
+    of that day and after (`read_batch`). Needs no lock."""
     paths = _paths_of(lib)
     batches: dict[str, BatchRecord] = {}
     ops: dict[tuple[str, int], OpRecord] = {}
-    for record in _journal_lines(paths):
+    for record in _journal_lines(paths, since):
         kind = record["type"]
         batch_id = record.get("batch_id")
         if not isinstance(batch_id, str):
@@ -636,7 +668,7 @@ def resume_batch(lib: LibraryPaths | _HasPaths, batch_id: str) -> Batch:
     """The open batch `batch_id`, so a job can add operations to it."""
     paths = _paths_of(lib)
     _require_lock(paths, "Adding to a batch")
-    record = read_journal(paths).get(batch_id)
+    record = read_batch(paths, batch_id)
     if record is None:
         raise NotFoundError(f"There's no batch called {batch_id} in this library's journal.")
     if not record.open_batch or record.end is not None:
@@ -653,7 +685,7 @@ def close_batch(
     """End an open batch, with a summary from the journal. Does nothing if it has ended."""
     paths = _paths_of(lib)
     _require_lock(paths, "Closing a batch")
-    record = read_journal(paths).get(batch_id)
+    record = read_batch(paths, batch_id)
     if record is None:
         raise NotFoundError(f"There's no batch called {batch_id} in this library's journal.")
     if record.end is not None:

@@ -4582,3 +4582,13 @@ hour later). Measured on a copy of the owner's index: 737 MB to 36 MB; the 5,438
 in all (a batch 3 ms at the median, up to 25 s when this disk flushed the index's log, which holds up
 neither readers nor writers), the pruning 4 s, the VACUUM 2.2 s with the copy in memory. `index
 rebuild` now keeps the lyrics kept for good (the contract, section 5).
+
+2026-12-23. **One batch is read from its own days of the journal.** Each job of the queue, as it
+started, read all of the journal to find its own batch (`resume_batch`): the owner's is 22 MB, 13,202
+operations, 0.34 s each time with its files in memory. One batch is now read from the journal's files
+of the day before its id was made and after (`fileops.read_batch`, also for `close_batch` and the
+pipeline's looks at its own batch): every line of a batch, and of whatever undid it, is written after
+its id is made, each into the file of the day it's written, by the same clock (UTC), and the day
+before is for a clock put back a little over midnight. 14 ms for the owner's latest batch. An id of
+another form is looked for in all of it; recovery after a crash, undo and the lists of batches still
+read all of it.

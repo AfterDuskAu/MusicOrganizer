@@ -677,7 +677,7 @@ def _upgrade_begun(ctx: JobContext, rip: Path) -> tuple[Path, Path | None] | Non
     Read from the journal: the batch's first tag write on a library file whose tags name
     this rip, then every move of that file. The file found must still say it came from
     this rip."""
-    record = fileops.read_journal(ctx.lib).get(ctx.batch.batch_id)
+    record = fileops.read_batch(ctx.lib, ctx.batch.batch_id)
     start = place = None
     for done in record.ops if record else []:
         if done.status != "done":
@@ -2063,7 +2063,7 @@ def _moved_by_this_batch(ctx: JobContext, op: fileops.PlanOp) -> Path | None:
     found it. The journal says where it went. None if it wasn't this batch that moved
     it, or the file there isn't the same song."""
     assert op.source is not None
-    record = fileops.read_journal(ctx.lib).get(ctx.batch.batch_id)
+    record = fileops.read_batch(ctx.lib, ctx.batch.batch_id)
     for done in reversed(record.ops if record else []):
         landed = done.result_path
         if done.op != "move" or done.status != "done" or not landed:
@@ -2905,7 +2905,7 @@ def put_back(lib: Library, batch_id: str) -> fileops.UndoResult:
     """Put a download the owner deleted from the library, and kept, back in it (the
     app's Undo in Settings → Deleted Items): the undo of that one batch, and of no
     other kind of batch."""
-    record = fileops.read_journal(lib).get(batch_id)
+    record = fileops.read_batch(lib, batch_id)
     if (
         record is None
         or record.kind != "remove"
@@ -3452,7 +3452,7 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
     with open_queue(lib.paths, write=False) as store:
         jobs = store.jobs(batch_id=batch_id)
     ops = [op for job in jobs if job["payload"].get("ops") for op in _ops(job["payload"])]
-    record = fileops.read_journal(lib).get(batch_id)
+    record = fileops.read_batch(lib, batch_id)
     touched = _touched_paths(record)
     touched |= {
         step.to for step in result.steps if step.status == "done" and _is_track_path(step.to)
@@ -4229,7 +4229,7 @@ def _swapped_out_by_this_batch(ctx: JobContext, op: fileops.PlanOp) -> Path | No
     """Where this job's batch put the song in `_Replaced/`, if it did and the new file
     isn't in yet. None otherwise."""
     assert op.source is not None
-    record = fileops.read_journal(ctx.lib).get(ctx.batch.batch_id)
+    record = fileops.read_batch(ctx.lib, ctx.batch.batch_id)
     for done in reversed(record.ops if record else []):
         if done.op != "supersede" or done.status != "done" or not done.result_path:
             continue
