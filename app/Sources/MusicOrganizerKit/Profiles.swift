@@ -24,6 +24,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// have (`AustralianRating`), or nil for any. Kept to these, a title with no rating known
     /// (Australia's, else the UK's, else the US's: the engine's) isn't shown. Needs the computer's TMDB key; without it nothing is kept out.
     public var allowedRatings: [String]?
+    /// When its child mark or its ratings were last changed on this Mac (the owner's yes, 2026-12-23:
+    /// "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs"): given to the
+    /// engine with the profiles, so a paired device takes the change. Noted at each change from then
+    /// on; nil for a profile not changed since.
+    public var ratingsChanged: Date?
 
     public init(
         id: String, name: String, libraryRoot: String? = nil, isNew: Bool = false,
@@ -45,7 +50,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum Keys: String, CodingKey {
-        case id, name, libraryRoot, isNew, isChild, allowsExplicit, allowedRatings
+        case id, name, libraryRoot, isNew, isChild, allowsExplicit, allowedRatings, ratingsChanged
     }
 
     /// A list saved before there was a child's mark reads as nobody's being a child's.
@@ -58,6 +63,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         isChild = try saved.decodeIfPresent(Bool.self, forKey: .isChild) ?? false
         allowsExplicit = try saved.decodeIfPresent(Bool.self, forKey: .allowsExplicit) ?? false
         allowedRatings = try saved.decodeIfPresent([String].self, forKey: .allowedRatings)
+        ratingsChanged = try? saved.decodeIfPresent(Date.self, forKey: .ratingsChanged)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -69,6 +75,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try saved.encode(isChild, forKey: .isChild)
         try saved.encode(allowsExplicit, forKey: .allowsExplicit)
         try saved.encodeIfPresent(allowedRatings, forKey: .allowedRatings)
+        try saved.encodeIfPresent(ratingsChanged, forKey: .ratingsChanged)
     }
 }
 
@@ -130,7 +137,7 @@ public struct ProfileList: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func add(
         name: String, libraryRoot: String, isChild: Bool = false,
-        newId: () -> String = ProfileList.newId
+        newId: () -> String = ProfileList.newId, now: Date = Date()
     ) throws -> Profile {
         let shown = try checked(name: name)
         let folder = Self.folderKey(libraryRoot)
@@ -139,8 +146,9 @@ public struct ProfileList: Codable, Equatable, Sendable {
         }
         var id = newId()
         while profiles.contains(where: { $0.id == id }) { id = Self.newId() }
-        let made = Profile(
+        var made = Profile(
             id: id, name: shown, libraryRoot: libraryRoot, isNew: true, isChild: isChild)
+        if isChild { made.ratingsChanged = now }  // made a child's: that's a change for the devices
         profiles.append(made)
         return made
     }
@@ -158,10 +166,12 @@ public struct ProfileList: Codable, Equatable, Sendable {
         profiles.removeAll { $0.id == id }
     }
 
-    /// Mark a profile as a child's, or take the mark off.
-    public mutating func setChild(_ id: String, _ isChild: Bool) {
-        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+    /// Mark a profile as a child's, or take the mark off. A change is noted with its time
+    /// (`ratingsChanged`), for the paired devices.
+    public mutating func setChild(_ id: String, _ isChild: Bool, now: Date = Date()) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }), profiles[index].isChild != isChild else { return }
         profiles[index].isChild = isChild
+        profiles[index].ratingsChanged = now
     }
 
     /// In a child's profile, let a song with no clean version be shown as it is, or not.
@@ -172,18 +182,22 @@ public struct ProfileList: Codable, Equatable, Sendable {
 
     /// A rating ticked for a child's profile, or unticked (2026-11-05). The first one ticked
     /// keeps the profile to it; unticking the last leaves it kept to none, so any rating.
-    public mutating func setRating(_ id: String, _ rating: String, allowed: Bool) {
+    public mutating func setRating(_ id: String, _ rating: String, allowed: Bool, now: Date = Date()) {
         guard let index = profiles.firstIndex(where: { $0.id == id }), AustralianRating.offered.contains(rating)
         else { return }
         var kept = Set(profiles[index].allowedRatings ?? [])
         if allowed { kept.insert(rating) } else { kept.remove(rating) }
-        profiles[index].allowedRatings = kept.isEmpty ? nil : AustralianRating.offered.filter(kept.contains)
+        let allowedNow = kept.isEmpty ? nil : AustralianRating.offered.filter(kept.contains)
+        guard allowedNow != profiles[index].allowedRatings else { return }
+        profiles[index].allowedRatings = allowedNow
+        profiles[index].ratingsChanged = now
     }
 
     /// A child's profile shown any rating again.
-    public mutating func allowAnyRating(_ id: String) {
-        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+    public mutating func allowAnyRating(_ id: String, now: Date = Date()) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }), profiles[index].allowedRatings != nil else { return }
         profiles[index].allowedRatings = nil
+        profiles[index].ratingsChanged = now
     }
 
     public mutating func switchTo(_ id: String) {
