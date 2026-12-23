@@ -4666,3 +4666,18 @@ waiting to be written, at the next change or as the engine stops.
   - It counts as open once it has a length and isn't at an end: for a moment after it's asked for again, the player still answers for the film as it was, and a try that then failed stood there for good.
 - **A reading of the series' episodes is one profile's.** Another profile chosen while they were being read had to wait for the old one's to end, and what was read of the old one's series went into the new one's records. Now the old one stops there and the new one's own can start at once (tried in the unseen copy with a slow made-up plugin and two profiles: nothing more of the first's was asked for, and the second's six series were read within two seconds). A pasted list and an import from Stremio stop there too: the rest of either would have gone into the new profile's records.
 - A test of clearing `_Staging` failed on Windows once in a while: its clock moves in steps, so scratch made just before wasn't always older than "now". The test makes it an hour old.
+
+2026-12-23, afternoon. The owner asked for a full audit of every app by agents, and for what it
+found to be built at once. These are the engine's pieces, each proved against the code as it was
+before it was changed.
+
+- **A film's ways to play, and a Finder's search, ask every plugin at once** (`addons.streams`,
+  `addons.search`). They were asked one after another, so choosing an episode, opening a film, Next
+  Episode, Play All, Download Season and Try Another Way all waited for every plugin's time added
+  up, eight seconds more for each one that was down. Now the wait is the slowest plugin's. The ways
+  are in the owner's order of plugins, never the order the answers came in (the next episode's rule
+  and the three of a quality go by it), and one that fails is still named in `problems`. Measured with
+  four made-up plugins taking 1, 0.6, 0.3 and 0.8 s: 2.7 s before, about 1 s now; a search of three:
+  2.3 s before, 1.2 s now. Up to 16 at once, each kept connected. A search's plugin reads its own
+  pages until it gives nothing it hadn't given already (it stopped at a page whose titles another
+  plugin had found first, so a few more titles may be found now).

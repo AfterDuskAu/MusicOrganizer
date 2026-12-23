@@ -63,6 +63,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -153,12 +154,36 @@ def _session() -> Any:
 
             made = requests.Session()
             made.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
-            # Room for a batch of pages of one add-on, and a few add-ons asked about a film.
-            kept = HTTPAdapter(pool_connections=8, pool_maxsize=ALSO_AT_ONCE * 2)
+            # Room for a batch of pages of one add-on, and every add-on asked about a film at
+            # once (`ADDONS_AT_ONCE`), each kept connected.
+            kept = HTTPAdapter(pool_connections=ADDONS_AT_ONCE, pool_maxsize=ALSO_AT_ONCE * 2)
             made.mount("https://", kept)
             made.mount("http://", kept)
             _kept_session = made
         return _kept_session
+
+
+# Add-ons asked at once about one title's ways to play, or for one search (2026-12-23: they
+# were asked one after another, so the wait was every add-on's time added up).
+ADDONS_AT_ONCE = 16
+
+
+def _at_once(addons: list[Any], ask: Callable[[Any], Any]) -> list[Any]:
+    """`ask` of each at once, the answers in the list's order, never the order they came in:
+    an add-on's AddonError is its answer; anything else wrong (replay mode's miss) is raised,
+    as it was when they were asked in turn."""
+
+    def one(addon: Any) -> Any:
+        try:
+            return ask(addon)
+        except AddonError as exc:
+            return exc
+
+    if len(addons) <= 1:
+        return [one(addon) for addon in addons]
+    at_once = min(len(addons), ADDONS_AT_ONCE)
+    with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="addons") as pool:
+        return list(pool.map(one, addons))
 
 
 # ---- the manifest ------------------------------------------------------------------------
@@ -588,7 +613,10 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
     before the words, which brings titles the first answer had no room for; of those,
     only the ones with every word of the search in their name are kept, so nothing
     unlike what was asked for is added. An add-on that fails is named in `problems`
-    and the rest still answer."""
+    and the rest still answer.
+
+    The add-ons are asked at once (2026-12-23), each one's own pages in turn, and what they
+    find is put together in the owner's order, never the order the answers came in."""
     words = " ".join(query.split())
     if not words:
         raise AddonError("Type something to search for first.")
@@ -609,6 +637,7 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
         return new
 
     wider = None if wanted[0] == "the" else f"the {words}"
+    asked: list[tuple[dict[str, Any], str]] = []  # (add-on, its list that takes a search)
     for addon in addons:
         if not supports(addon, "catalog", kind):
             continue
@@ -624,21 +653,40 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
             ),
             None,
         )
-        if listing is None:
-            continue
+        if listing is not None:
+            asked.append((addon, listing["id"]))
+
+    def ask(pair: tuple[dict[str, Any], str]) -> tuple[list[Any], list[Any], AddonError | None]:
+        """One add-on's pages and its wider answer, and what went wrong, if it did, after
+        whatever came before it."""
+        addon, listing_id = pair
+        pages: list[list[dict[str, Any]]] = []
+        wide: list[dict[str, Any]] = []
+        own: set[str] = set()
         try:
             skip = 0
             for _ in range(SEARCH_PAGES):
-                page = catalog(addon, kind, listing["id"], search=words, skip=skip)
+                page = catalog(addon, kind, listing_id, search=words, skip=skip)
+                pages.append(page["items"])
+                fresh = {item["id"] for item in page["items"]} - own
+                own |= fresh
                 # An add-on that takes no notice of `skip` sends the same again: stop.
-                if not take(page["items"], only_alike=False) or not page["more"]:
+                if not fresh or not page["more"]:
                     break
                 skip = page["next_skip"]
             if wider is not None:
-                take(catalog(addon, kind, listing["id"], search=wider)["items"], only_alike=True)
+                wide = catalog(addon, kind, listing_id, search=wider)["items"]
         except AddonError as exc:
+            return pages, wide, exc
+        return pages, wide, None
+
+    for (addon, _), (pages, wide, failed) in zip(asked, _at_once(asked, ask), strict=True):
+        for page in pages:
+            take(page, only_alike=False)
+        take(wide, only_alike=True)
+        if failed is not None:
             named_as = str(addon.get("name") or "An add-on")
-            problems.append({"addon": named_as, "message": exc.message})
+            problems.append({"addon": named_as, "message": failed.message})
     return {"items": items, "problems": problems}
 
 
@@ -819,15 +867,18 @@ def _stream(raw: Any) -> dict[str, Any] | None:
 def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, Any]:
     """Every way to play one film, from every add-on that offers streams for it:
     `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}]}`.
-    An add-on that fails is named in `problems` and the rest still answer."""
+    An add-on that fails is named in `problems` and the rest still answer. They're asked at
+    once (2026-12-23: in turn, the wait was every add-on's time added up, eight seconds more
+    for each one that was down), and answer in the owner's order, never the order they came
+    in, which the next episode's rule and the three of a quality go by."""
+    asked = [addon for addon in addons if supports(addon, "stream", kind, item_id)]
+    answers = _at_once(
+        asked, lambda addon: _http(build_url(addon["base"], "stream", kind, item_id))
+    )
     sources, problems = [], []
-    for addon in addons:
-        if not supports(addon, "stream", kind, item_id):
-            continue  # it doesn't offer them: nothing is asked
-        try:
-            raw = _http(build_url(addon["base"], "stream", kind, item_id))
-        except AddonError as exc:
-            problems.append({"addon": addon["name"], "message": exc.message})
+    for addon, raw in zip(asked, answers, strict=True):
+        if isinstance(raw, AddonError):
+            problems.append({"addon": addon["name"], "message": raw.message})
             continue
         given = raw.get("streams") if isinstance(raw, dict) else None
         found = [s for s in (_stream(one) for one in given or []) if s is not None]

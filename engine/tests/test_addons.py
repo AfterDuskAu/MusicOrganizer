@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -656,6 +657,77 @@ def test_a_searchs_pages_are_read_until_nothing_new_comes(monkeypatch: pytest.Mo
     seen.clear()
     addons.search([searchable("One", "https://one.invalid")], "movie", "The Avengers")
     assert seen == ["search=The%20Avengers.json"]
+
+
+def streaming(name: str, base: str) -> dict[str, Any]:
+    return {"id": f"org.{name.lower()}", "name": name, "base": base, "types": ["movie"],
+            "resources": [{"name": "stream", "types": ["movie"], "id_prefixes": ["tt"]}],
+            "catalogs": []}  # fmt: skip
+
+
+def test_every_add_on_is_asked_at_once_and_answers_in_the_owners_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-23: the add-ons were asked one after another, so a film's ways to play waited
+    for every add-on's time added up, eight seconds more for each one that was down. Now
+    they're asked at once: the wait is the slowest one's, and the ways are in the owner's
+    order however they arrive, one that fails still named."""
+    together, most = [0], [0]
+    lock = threading.Lock()
+
+    def http(url: str) -> Any:
+        with lock:
+            together[0] += 1
+            most[0] = max(most[0], together[0])
+        try:
+            # The first in the owner's list answers last.
+            time.sleep({"one": 1.0, "two": 0.6, "three": 0.3, "four": 0.8}[url[8:].split(".")[0]])
+            if url.startswith("https://three."):
+                raise addons.AddonError("three.invalid couldn't be reached.")
+            return {"streams": [{"url": f"{url[:20]}/film.mp4", "name": "1080p"}]}
+        finally:
+            with lock:
+                together[0] -= 1
+
+    monkeypatch.setattr(addons, "_http", http)
+    mine = [streaming(name, f"https://{name.lower()}.invalid")
+            for name in ("One", "Two", "Three", "Four")]  # fmt: skip
+    began = time.monotonic()
+    found = addons.streams(mine, "movie", "tt0012349")
+    took = time.monotonic() - began
+    assert [source["addon"] for source in found["sources"]] == ["One", "Two", "Four"]
+    assert found["problems"] == [
+        {"addon": "Three", "message": "three.invalid couldn't be reached."}
+    ]
+    assert most[0] == 4 and took < 1.8, took  # one after another: 2.7 s
+
+
+def test_a_search_asks_every_add_on_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same for a search, each add-on's own pages still one after another."""
+    asked: list[str] = []
+
+    def http(url: str) -> Any:
+        asked.append(url)
+        host = url[8:].split(".")[0]
+        time.sleep({"one": 0.6, "two": 0.3, "three": 0.5}[host])
+        if host == "three":
+            raise addons.AddonError("It didn't answer.")
+        if "the%20" in url:
+            return titles((f"{host}-wide", "The Avengers Again"), (f"{host}-x", "Other"))
+        return titles((f"{host}-1", "Avengers"), ("shared", "Avengers: Shared"))
+
+    monkeypatch.setattr(addons, "_http", http)
+    owned = [
+        searchable(name, f"https://{name.lower()}.invalid") for name in ("One", "Two", "Three")
+    ]
+    began = time.monotonic()
+    found = addons.search(owned, "movie", "avengers")
+    took = time.monotonic() - began
+    assert [item["id"] for item in found["items"]] == [
+        "one-1", "shared", "one-wide", "two-1", "two-wide",
+    ]  # fmt: skip
+    assert found["problems"] == [{"addon": "Three", "message": "It didn't answer."}]
+    assert len(asked) == 5 and took < 1.8, took  # one after another: 2.3 s
 
 
 # ---- anime (the owner, 2026-10-08) ---------------------------------------------------------
