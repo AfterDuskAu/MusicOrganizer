@@ -292,8 +292,9 @@ class JobContext:
             )
             meter.finished()
             return found
-        except SignInError:
-            # The sign-in is read before anything is fetched: it wasn't a download.
+        except (SignInError, OfflineError):
+            # The sign-in is read before anything is fetched, and with no internet nothing
+            # was (2026-12-23: offline for hours, each minute's try used one of the day's).
             self._runner.uncount_download(counted)
             self.downloaded -= 1
             raise
@@ -313,7 +314,7 @@ class JobContext:
         job's staging folder. One download, for the pace and the daily cap, like a song.
         `at_most`: the largest picture up to `height` (a video kept outside the library)."""
         self._runner.wait_for_download_turn()
-        self._runner.count_download()
+        counted = self._runner.count_download()
         self.downloaded += 1
         meter = _Meter(self.job["id"], progress, expected_extra=self._sound_bytes())
         try:
@@ -327,6 +328,10 @@ class JobContext:
             )
             meter.finished()
             return found
+        except OfflineError:
+            self._runner.uncount_download(counted)  # nothing was fetched
+            self.downloaded -= 1
+            raise
         finally:
             self._runner.downloaded()
 
@@ -536,7 +541,7 @@ class _Runner:
             self._requeue(job, attempts=job["attempts"])
             raise
         except OfflineError as exc:
-            self._offline(job, exc)
+            self._offline(job, attempts, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
             self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
@@ -691,11 +696,20 @@ class _Runner:
                 )
             ) from exc
 
-    def _offline(self, job: dict[str, Any], exc: OfflineError) -> None:
+    def _offline(self, job: dict[str, Any], attempts: int, exc: OfflineError) -> None:
         """The internet can't be reached (2026-12-23): not the service refusing us, nor the
         job's own trouble. It's tried again in a minute, its attempt not counted, and nothing
         is paused: until then a moment without internet was taken for a refusal, and the
-        third such song paused downloads for six hours."""
+        third such song paused downloads for six hours.
+
+        Unless something has reached the internet since this job first met none (another
+        download, a search): then it's the song's own address that can't be reached, and
+        the try counts as any failure does, so it ends after five (it was tried every
+        minute for ever)."""
+        if _reached_since_offline(self.lib, job["id"]):
+            self._retry(job, attempts, f"{exc.message} Other requests get through, so it's "
+                        "this song's own address that can't be reached.")  # fmt: skip
+            return
         now = self.clock.now()
         at = now + OFFLINE_WAIT
         self.store.update_job(
@@ -1357,6 +1371,25 @@ def _free_bytes(root: Path) -> int | None:
     except OSError as exc:
         log.debug("Couldn't see how much room there is at %s: %s", root, exc)
         return None
+
+
+# What the limiter had reached when each job first met no internet, while the engine runs
+# (the limiter's own life): {(library, job id): (the limiter's id, its `reached`)}.
+_OFFLINE_FIRST: dict[tuple[str, int], tuple[int, int]] = {}
+_OFFLINE_LOCK = threading.Lock()
+
+
+def _reached_since_offline(lib: Library, job_id: int) -> bool:
+    """Whether a request has got through since this job first met no internet (2026-12-23):
+    then a song still meeting none can't reach its own address, and its tries count."""
+    limiter = youtube.limiter()
+    key = (str(lib.root), job_id)
+    with _OFFLINE_LOCK:
+        seen = _OFFLINE_FIRST.get(key)
+        if seen is None or seen[0] != id(limiter):
+            _OFFLINE_FIRST[key] = (id(limiter), limiter.reached)
+            return False
+        return limiter.reached > seen[1]
 
 
 def _job_video_id(job: dict[str, Any]) -> str | None:

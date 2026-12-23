@@ -447,6 +447,34 @@ def test_no_internet_holds_a_download_a_minute_and_pauses_nothing(
     with open_queue(lib.paths, write=False) as store:
         assert store.meta(queue.YOUTUBE_PAUSED_UNTIL) is None
         assert store.meta(queue.NETWORK_FAILURES) is None
+    # Nothing was fetched by a try that met no internet: only the two that came count
+    # (2026-12-23, a second reading: offline for hours, every minute's try was counted, and
+    # the day's limit was gone in five and a half hours).
+    assert queue.status(lib.paths, now=clock.t)["daily_count"] == 2
+
+
+def test_a_song_whose_own_address_cant_be_reached_ends_while_the_rest_come(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A song whose own address never resolves, while others come: it was tried every
+    minute for ever. Once something has got through since it first met no internet, it's
+    the song's own trouble, and its tries count: it ends after five, pausing nothing."""
+    monkeypatch.setattr(youtube, "_LIMITER", RateLimiter(0, 0, sleep=lambda s: None, now=clock.now))
+    enqueue(lib, 3)
+    yt.errors = {vid(1): [NO_INTERNET] * 300}  # (it would come after a hundred minutes)
+    result = run(lib, clock)
+    while result.stopped == "waiting":  # its later tries are hours apart, as any job's
+        assert result.resume_at is not None
+        clock.t = result.resume_at
+        result = run(lib, clock)
+    assert result.stopped == "empty"
+    state = jobs(lib)
+    assert [state[n]["state"] for n in (2, 3)] == ["done", "done"]
+    assert (state[1]["state"], state[1]["attempts"]) == ("failed", queue.MAX_ATTEMPTS)
+    assert "internet" in state[1]["last_error"]
+    assert queue.status(lib.paths, now=clock.t)["daily_count"] == 2
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.YOUTUBE_PAUSED_UNTIL) is None
 
 
 def test_jobs_without_downloads_skip_the_pace(lib: Library, clock: FakeClock) -> None:

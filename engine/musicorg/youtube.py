@@ -3142,6 +3142,9 @@ class RateLimiter:
         self._next_at = 0.0
         self.failures = 0  # in a row
         self.offline = 0  # the internet couldn't be reached, in a row
+        # Requests answered, ever: the internet was reached. The queue tells a song whose own
+        # address can't be reached from no internet at all by it (2026-12-23).
+        self.reached = 0
         self.requests = 0  # made by this process
         self.paused_until: datetime | None = None
         self.offline_until: datetime | None = None
@@ -3202,6 +3205,7 @@ class RateLimiter:
                 self._sleep(self.backoff * 2 ** (self.failures - 1))
                 continue
             self.failures = self.offline = 0
+            self.reached += 1
             return result
 
 
