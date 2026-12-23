@@ -849,10 +849,17 @@ def test_remixes_are_told_of_as_each_search_finds_them(
     found = result(opened, "discover.remixes", count=1, token="t")
     first, second = told()
     assert first["picks"] == found["picks"] and "picks" not in second
-    # A child's page never has an explicit one on it, not even meanwhile.
-    result(opened, "kids.set", on=True, allow_explicit=False)
-    result(opened, "discover.remixes", count=10, token="t")
-    assert [ids(note) for note in told()] == [["vid00000001"], ["vid00000003"]]
+    # A child's page never has an explicit one on it meanwhile. One with no clean version may
+    # be let through, which only the whole answer can tell; the Moon Remix has one, by then.
+    searches["Melody cover"] = [
+        song(3, "Melody (Cover)", "Someone", is_explicit=False),
+        song(4, "Melody (Cover)", "Another", is_explicit=True),
+    ]
+    for allowed, last in ((False, []), (True, ["vid00000004"])):
+        result(opened, "kids.set", on=True, allow_explicit=allowed)
+        found = result(opened, "discover.remixes", count=10, token="t")
+        assert [ids(note) for note in told()] == [["vid00000001"], ["vid00000003"]]
+        assert sorted(ids(found)) == sorted(["vid00000001", "vid00000003", *last])
 
 
 def test_playlists_around_what_the_owner_plays(

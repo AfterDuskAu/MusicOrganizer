@@ -2715,7 +2715,9 @@ class Server:
 
         def progress(done: int, total: int, picks: list[dict[str, Any]]) -> None:
             note: dict[str, Any] = {"token": token, "done": done, "of": total}
-            new = self._clean({"picks": picks}, "picks")["picks"]  # as a child's page has them
+            # A child's page has only clean ones meanwhile: whether an explicit one has a clean
+            # version, and so goes, isn't known until the last search.
+            new = [one for one in picks if not self._kids["on"] or kids.is_clean(one)]
             self.writer.notify("discover.progress", note | ({"picks": new} if new else {}))
 
         with self._index(write=True) as index:
