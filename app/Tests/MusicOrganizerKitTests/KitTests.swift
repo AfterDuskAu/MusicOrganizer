@@ -76,6 +76,19 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(library.tracks.map(\.title), ["Élan", "Opening", "Second Song", "Zed"])
     }
 
+    /// A search finds a genre and a year too, on their own or with other words (2026-12-23).
+    func testSearchFindsGenreAndYear() {
+        let library = Library(tracks: tracks + [
+            Track(path: "Music/C/Singles/Night.m4a", title: "Night", artist: "C", year: 2010, genre: "Électro Pop")
+        ])
+        XCTAssertEqual(library.search("electro").map(\.title), ["Night"])
+        XCTAssertEqual(library.search("2010").map(\.title), ["Night", "Zed"])
+        XCTAssertEqual(library.search("2010 pop").map(\.title), ["Night"])
+        XCTAssertEqual(library.albums(matching: "2001").map(\.title), ["First"])
+        XCTAssertNil(Library.moreInDownloads(0))
+        XCTAssertEqual(Library.moreInDownloads(3), "3 more in Downloads")
+    }
+
     func testDecodesTheEnginesTrack() throws {
         let json = """
             {"root": "/library", "tracks": [{"track_id": "t_1", "path": "Music/A/B (2020)/01 S.m4a",

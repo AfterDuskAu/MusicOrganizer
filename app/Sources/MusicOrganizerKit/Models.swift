@@ -1006,7 +1006,7 @@ public struct Library: Sendable {
     public let tracks: [Track]  // by title
     public let albums: [Album]  // by artist, then year, then title
     public let artists: [Artist]  // by name
-    private let searchText: [String: String]  // track path → folded "title artist album"
+    private let searchText: [String: String]  // track path → folded "title artist album genre year"
     private let byID: [String: Track]
     /// The YouTube videos the library's songs came from: "is this one mine already?"
     public let videoIDs: Set<String>
@@ -1047,7 +1047,9 @@ public struct Library: Sendable {
         var text: [String: String] = [:]
         text.reserveCapacity(tracks.count)
         for track in tracks {
-            text[track.path] = fold("\(track.title) \(track.artistName) \(track.albumName)")
+            text[track.path] = fold(
+                "\(track.title) \(track.artistName) \(track.albumName) \(track.genre ?? "") "
+                    + (track.year.map(String.init) ?? ""))
         }
         searchText = text
         var ids: [String: Track] = [:]
@@ -1122,6 +1124,11 @@ public struct Library: Sendable {
     /// The songs matching every word of `query`, whatever the case or accents.
     public func search(_ query: String) -> [Track] {
         filter(tracks, query)
+    }
+
+    /// Said beside the songs a search found when songs kept under Downloads match it too.
+    public static func moreInDownloads(_ more: Int) -> String? {
+        more > 0 ? "\(more.formatted()) more in Downloads" : nil
     }
 
     public func albums(matching query: String) -> [Album] {

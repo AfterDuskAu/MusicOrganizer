@@ -130,6 +130,8 @@ struct SongList: View {
     @State private var total = 0
     /// How many of a playlist's songs aren't in the library any more: their files have gone.
     @State private var missing = 0
+    /// What a search in Songs would find under Downloads as well, while they're kept apart.
+    @State private var inDownloads = 0
     @State private var ready = false
     @State private var selection = Set<Int>()
     @State private var sortOrder: [KeyPathComparator<TrackRow>] = []
@@ -206,8 +208,9 @@ struct SongList: View {
         // that changes makes no row different and nothing is drawn again.
         let listened = showsListened ? model.listening.listened ?? [:] : [:]
         let (members, most) = (key.members, key.most)
+        let elsewhere = source == .all && !search.isEmpty && model.keepDownloadsSeparate ? downloaded : []
         let worked = await Task.detached(priority: .userInitiated) {
-            () -> (rows: [TrackRow], total: Int, missing: Int) in
+            () -> (rows: [TrackRow], total: Int, missing: Int, inDownloads: Int) in
             // A playlist's lines keep their places in it; every other list has no gaps.
             var lines: [(place: Int, track: Track)] = []
             let tracks: [Track] =
@@ -238,7 +241,10 @@ struct SongList: View {
             // No column chosen: the list's own order (a playlist's, or newest first).
             var missing = 0
             if case .playlist = source { missing = members.count - lines.count }
-            return (sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), lines.count, missing)
+            return (
+                sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), lines.count, missing,
+                everything.filter(elsewhere, search).count
+            )
         }.value
         guard !Task.isCancelled else { return }
         // Only what's different is set: a list shown again with the same songs in it
@@ -246,6 +252,7 @@ struct SongList: View {
         if rows != worked.rows { rows = worked.rows }
         if total != worked.total { total = worked.total }
         if missing != worked.missing { missing = worked.missing }
+        if inDownloads != worked.inDownloads { inDownloads = worked.inDownloads }
         if !ready { ready = true }
     }
 
@@ -261,6 +268,11 @@ struct SongList: View {
                     Text(title).font(.title2.weight(.semibold)).heading().lineLimit(1)
                     Text(counted(total))
                         .foregroundStyle(.secondary)
+                    if let more = Library.moreInDownloads(inDownloads) {
+                        Button(more) { model.goTo = .downloads }
+                            .buttonStyle(.link)
+                            .help("Songs kept under Downloads that match this search")
+                    }
                 }
                 if let note {
                     Text(note).font(.callout).foregroundStyle(.secondary)
@@ -614,9 +626,12 @@ private struct AlbumSongs: View {
             }
         }
         .contextMenu(forSelectionType: Track.ID.self) { ids in
+            // The menu every list of songs has.
             if let index = index(of: ids) {
-                Button("Play") { model.player.play(album.tracks, startAt: index) }
-                Button("Edit Details…") { model.editing = album.tracks[index] }
+                SongActions(songs: album.tracks.filter { ids.contains($0.id) }) {
+                    model.player.play(album.tracks, startAt: index)
+                }
+                .environment(model)
             }
         } primaryAction: { ids in
             if let index = index(of: ids) { model.player.play(album.tracks, startAt: index) }
@@ -626,7 +641,7 @@ private struct AlbumSongs: View {
     }
 
     private func index(of ids: Set<Track.ID>) -> Int? {
-        ids.first.flatMap { id in album.tracks.firstIndex { $0.id == id } }
+        album.tracks.firstIndex { ids.contains($0.id) }
     }
 
     private var header: some View {
