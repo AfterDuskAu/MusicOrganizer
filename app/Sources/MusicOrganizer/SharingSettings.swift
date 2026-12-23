@@ -58,9 +58,10 @@ struct SharingSettings: View {
                         + "change a music file. What's done on it comes back when it syncs: "
                         + "a playlist made, changed or deleted, a heart, a play counted, "
                         + "and time spent listening. A video app on a phone or tablet syncs what's "
-                        + "been watched both ways: the Watchlist, every episode and movie watched, and "
-                        + "where you got to. What you take off your Watchlist, mark as not watched or "
-                        + "take a thumbs down off goes with it too. Off: nothing is listening.")
+                        + "been watched both ways: the Watchlist, every episode and movie watched, "
+                        + "where you got to, and the movies and series you've given a heart or a thumbs "
+                        + "down. What you take off your Watchlist, mark as not watched, or take a heart "
+                        + "or a thumbs down off goes with it too. Off: nothing is listening.")
                 if wanted {
                     SideNote(
                         "The menu bar: on, closing Bear Media (its red button, ⌘W or ⌘Q) leaves a bear "
