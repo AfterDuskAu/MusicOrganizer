@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import config, fileops, library, queue, rpc, scan, youtube
+from musicorg import browse, config, fileops, library, queue, rpc, scan, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -1568,3 +1568,154 @@ def test_the_queue_waits_while_the_index_is_made_again(
     wait_job(opened)
     wait_queue(opened)
     assert calls == ["rebuild", "queue"]
+
+
+# ---- the songs looked at on the disk, behind the list (2026-12-23) ------------------------
+
+
+@pytest.fixture
+def one_song(opened: rpc.Server, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The library open with a song in it, and no wait before the disk is looked at."""
+    monkeypatch.setattr(rpc, "LOOK_AFTER_S", 0.0)
+    lib = opened._library()
+    song = lib.paths.music / "Band" / "Song.m4a"
+    song.parent.mkdir(parents=True)
+    shutil.copyfile(samples["m4a"], song)
+    with open_index(lib.paths, write=True) as index:
+        scan.scan_library(lib, index)
+    return song
+
+
+def wait_look(srv: rpc.Server) -> None:
+    if srv._look_thread is not None:
+        srv._look_thread.join(10)
+        assert not srv._look_thread.is_alive()
+
+
+def test_the_disk_is_looked_at_behind_the_list_and_a_difference_is_said_once(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+    assert opened._looked is not None and out.notes("library.changed") == []  # nothing to say
+    one_song.unlink()  # by hand, in the Finder
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+    assert out.notes("library.changed") == []  # not within a minute of the last look
+    monkeypatch.setattr(rpc, "LOOK_EVERY_S", 0.0)
+    monkeypatch.setattr(rpc, "LOOK_REST", 0.0)
+    result(opened, "library.tracks")
+    wait_look(opened)
+    assert out.notes("library.changed") == [{"tracks_added": 0, "tracks_changed": 1}]
+    assert result(opened, "library.tracks")["tracks"] == []  # the app reads the list again
+    wait_look(opened)
+    assert len(out.notes("library.changed")) == 1  # and that starts nothing round again
+
+
+def test_a_look_that_took_long_isnt_soon_begun_again(opened: rpc.Server, one_song: Path) -> None:
+    opened._looked = (time.monotonic() - 100, 10.0)
+    result(opened, "library.tracks")
+    assert opened._look_thread is None
+    opened._looked = (time.monotonic() - 201, 10.0)
+    result(opened, "library.tracks")
+    assert opened._look_thread is not None
+    wait_look(opened)
+
+
+def test_refresh_looks_at_the_disk_first_and_holds_nothing_up(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result(opened, "library.tracks")
+    wait_look(opened)
+    one_song.unlink()
+    let_go, real = threading.Event(), browse.check
+    monkeypatch.setattr(browse, "check", lambda *a: (let_go.wait(10), real(*a))[1])
+
+    def send(number: int, method: str, **params: Any) -> None:
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        opened.handle_line(json.dumps(line).encode() + b"\n")
+
+    def answer(number: int) -> Any:
+        return next((m["result"] for m in out.lines() if m.get("id") == number), None)
+
+    send(71, "library.tracks", look=True)
+    send(72, "library.tracks")  # answered from the index meanwhile
+    assert len(answer(72)["tracks"]) == 1 and answer(71) is None
+    let_go.set()
+    until = time.monotonic() + 10
+    while answer(71) is None:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert answer(71)["tracks"] == []
+
+
+def test_there_is_one_look_at_a_time_and_refresh_takes_its_place(
+    opened: rpc.Server, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_once, most, ended = [0], [0], []
+    began = threading.Event()
+
+    def check(lib: Any, index: Any, stop: Any) -> int | None:
+        at_once[0] += 1
+        most[0] = max(most[0], at_once[0])
+        began.set()
+        until = time.monotonic() + (10 if not ended else 0)
+        while time.monotonic() < until and not stop():
+            time.sleep(0.01)
+        ended.append(stop())
+        at_once[0] -= 1
+        return None if ended[-1] else 0
+
+    monkeypatch.setattr(browse, "check", check)
+    result(opened, "library.tracks")
+    assert began.wait(5)
+    behind = opened._look_thread
+    result(opened, "library.tracks")
+    assert opened._look_thread is behind  # one is under way
+    result(opened, "library.tracks", look=True)
+    wait_look(opened)
+    assert ended == [True, False] and most == [1]
+
+
+def test_a_look_ends_when_the_engine_stops_or_the_index_is_made_again(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    began, ended = threading.Event(), []
+
+    def check(lib: Any, index: Any, stop: Any) -> int | None:
+        began.set()
+        until = time.monotonic() + 10
+        while not stop():
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        ended.append(opened.lib is not None)  # the library's still open
+        return None
+
+    monkeypatch.setattr(browse, "check", check)
+    result(opened, "library.tracks")
+    assert began.wait(5)
+    result(opened, "library.rebuild")
+    wait_job(opened)
+    assert ended == [True] and out.notes("job.finished")[-1]["ok"]
+    began.clear()
+    opened._look_again(0)
+    assert began.wait(5)
+    opened.shutdown()
+    assert ended == [True, True]
+
+
+def test_a_look_up_has_the_disk_looked_at_once_an_hour(
+    opened: rpc.Server, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(opened.methods, "discover.suggest", lambda _: {})
+    result(opened, "discover.suggest")
+    assert opened._look_thread is not None
+    wait_look(opened)
+    first = opened._look_thread
+    opened._looked = (time.monotonic() - 1800, 0.1)
+    result(opened, "discover.suggest")
+    assert opened._look_thread is first
+    opened._looked = (time.monotonic() - 3700, 0.1)
+    result(opened, "discover.suggest")
+    assert opened._look_thread is not first
+    wait_look(opened)

@@ -2,9 +2,15 @@
 one track's lyrics. Read-only as far as the library goes: nothing here changes a file.
 
 The details come from each file's tags (rule 1: files are the source of truth) and are
-kept in the index beside the size and modified time they were read at, so the list is
-instant after the first time and corrects itself when a file changes. Covers and `.lrc`
-files are looked for on disk every time, which is cheap.
+kept in the index beside the size and modified time they were read at, with whether the
+song had a `.lrc` and its folder a cover when they were last looked at. **The list is
+answered from the index, and the disk is looked at behind it** (2026-12-23: every song,
+its `.lrc` and its cover were looked for on the disk before each answer, 5,400 looks for
+the owner, 22 s on average on their busy disk, at each opening and after each song that
+arrived, and everything else the app asked for waited). `tracks` looks only at the songs
+with nothing kept yet and those the engine itself has changed since (`fileops`), so what
+the engine does shows at once; `check`, on a thread of its own, looks at all of them, for
+what was changed by hand. File → Refresh does that first, then asks for the list.
 
 Paths in and out are relative to the library root with `/` separators, as in the index.
 
@@ -24,7 +30,7 @@ import logging
 import os
 import re
 import threading
-import time
+import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -39,37 +45,30 @@ from musicorg.normalize import Parsed, parse_filename, parse_owner_title, parse_
 log = logging.getLogger(__name__)
 
 DETAILS_VERSION = 3  # raise it when `_details` gains a field, so old rows are read again
+# Kept with a song's details, and no reason to read its tags again (2026-12-23): whether it
+# had a `.lrc`, and its folder a cover, when they were last looked at; and `GONE`, only on a
+# song whose file wasn't there. Details kept before that day have neither of the first two,
+# and are looked at once more.
+TIMED, FOLDER_COVER, GONE = "timed_lyrics", "folder_cover", "gone"
 # What's kept about a file but isn't part of the `Track` shape the app is given.
-NOT_SHOWN = ("v", "plain_lyrics", "cover_file", "lyrics_file")
+NOT_SHOWN = ("v", "plain_lyrics", "cover_file", "lyrics_file", TIMED, FOLDER_COVER, GONE)
 UNCONFIRMED = "unconfirmed"  # MUSICORG_MATCH of a rip copied in before it was identified
 # MUSICORG_MATCH of a rip's copy whose names are the owner's (`owner_named`). No match
 # tag at all says the same: an only copy the owner gave no fixes for.
 OWNER_NAMED_MATCHES = frozenset({UNCONFIRMED, "manual"})
 
 
-# Songs seen on the disk, and when. A look-up of new songs asks whether each of the owner's
-# is still there; asked of the disk every time, that's two thousand small reads, which on a
-# busy spinning disk took three and a half minutes (the owner, 2026-12-21: "been over 30
-# seconds +, 1 minute ... no others loading"). A song seen within the hour is taken as there:
-# one deleted in the app has left the index already, and one deleted by hand is only not
-# suggested again until then.
-_SEEN: dict[Path, float] = {}
-SEEN_FOR_S = 3600.0
+def there(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The songs of the index whose file was there when it was last looked at: the index is
+    a cache, and a song whose file has gone isn't the owner's any more.
 
-
-def there(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The songs of the index whose file is there: the index is a cache, and a song whose
-    file has gone isn't the owner's any more."""
-    now, kept = time.monotonic(), []
-    for row in rows:
-        path = lib.root.joinpath(*row["rel_path"].split("/"))
-        if now - _SEEN.get(path, -SEEN_FOR_S) >= SEEN_FOR_S:
-            if not path.is_file():
-                _SEEN.pop(path, None)
-                continue
-            _SEEN[path] = now
-        kept.append(row)
-    return kept
+    The disk isn't asked. A look-up of new songs asks this of every one of the owner's
+    songs, which on a busy spinning disk took three and a half minutes (the owner,
+    2026-12-21: "been over 30 seconds +, 1 minute ... no others loading"); from then until
+    2026-12-23 a song seen within the hour was believed, so the first look-up of most
+    sittings waited still. A song deleted in the app has left the index already; one deleted
+    by hand is only not suggested again until the next `check`."""
+    return [row for row in rows if (_parsed(row) or {}).get(GONE) is not True]
 
 
 # What was read from the journal, with the state of it that it was read from: reading all
@@ -88,54 +87,175 @@ def _from_journal[T](what: str, lib: Library, read: Callable[[], T]) -> T:
         return kept[1]
 
 
+# How far through what the engine has changed (`fileops.changed_since`) each library's list
+# has been told: a song changed since is looked at again by the next `tracks`.
+_TOLD: dict[Path, int] = {}
+
+
 def tracks(lib: Library, index: Index) -> list[dict[str, Any]]:
     """Every track in the index whose file is there, as the `Track` shape in
-    docs/ENGINE_API.md. `index` must be writable: details read from a file are stored."""
-    found, fresh = [], []
+    docs/ENGINE_API.md. `index` must be writable: details read from a file are stored.
+
+    From the index: on the disk, only the songs with nothing kept yet and those the engine
+    has changed since the last answer are looked at. What was changed by hand is found by
+    `check`."""
+    count, changed = fileops.changed_since(lib, _TOLD.get(lib.root, 0))
+    touched = {_fold(path) for path in changed}
+    found: list[dict[str, Any]] = []
+    fresh: list[dict[str, Any]] = []
     covers: dict[Path, bool] = {}
     for row in index.library_tracks():
-        rel = row["rel_path"]
-        path = lib.root.joinpath(*rel.split("/"))
-        try:
-            info = path.stat()
-        except OSError:
-            _SEEN.pop(path, None)
-            continue  # the index is a cache: a file that has gone just isn't shown
-        _SEEN[path] = time.monotonic()
-        video = naming.is_video_path(rel)
+        details = None if _concerns(row["rel_path"], touched) else _kept(row)
+        if details is None:
+            seen = _seen(lib, row, covers)
+            if seen is None:
+                continue  # it couldn't be looked at: it just isn't shown
+            details, now = seen
+            if now is not None:
+                fresh.append(now)
+        shown = _shown(row, details)
+        if shown is not None:
+            found.append(shown)
+    index.set_track_details(fresh)
+    _TOLD[lib.root] = max(count, _TOLD.get(lib.root, 0))
+    if fresh:
+        log.info("browse: the details of %d songs kept anew", len(fresh))
+    return found
+
+
+def check(lib: Library, index: Index, stop: Callable[[], bool]) -> int | None:
+    """Look at every song of the index on the disk, with its `.lrc` and its folder's cover,
+    and keep what's found, for the next `tracks` and `there`. Returns how many songs the
+    list shows differently for it (0: nothing to say, however much was put right in what's
+    kept), or None if `stop` ended it, which is asked before each song: nothing is kept then.
+
+    `index` is the caller's own connection, on its own thread. What a job of the queue
+    changes meanwhile is left to the next `tracks`, which looks at it anyway: what was seen
+    of it here may be from before."""
+    count, _ = fileops.changed_since(lib)
+    covers: dict[Path, bool] = {}
+    fresh: list[dict[str, Any]] = []
+    differ: set[str] = set()
+    for row in index.library_tracks():
+        if stop():
+            return None
+        seen = _seen(lib, row, covers)
+        if seen is None or seen[1] is None:
+            continue  # it couldn't be looked at just now, or it's as it was
+        details, now = seen
+        fresh.append(now)
+        kept = _kept(row)
+        if _shown(row, details) != (None if kept is None else _shown(row, kept)):
+            differ.add(row["rel_path"])
+    _, changed = fileops.changed_since(lib, count)
+    touched = {_fold(path) for path in changed}
+    if stop():
+        return None
+    stored = index.set_track_details(
+        now for now in fresh if not _concerns(now["rel_path"], touched)
+    )
+    return len(differ & stored)
+
+
+def _parsed(row: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        details = json.loads(row.get("details_json") or "null")
+    except ValueError:
+        return None
+    return details if isinstance(details, dict) else None
+
+
+def _kept(row: dict[str, Any]) -> dict[str, Any] | None:
+    """What the index says of a song, when that's all the list needs: its details with what
+    was seen beside it, or that its file has gone. None if the song must be looked at."""
+    details = _parsed(row)
+    if details is None or details.get(GONE) is True:
+        return details
+    whole = details.get("v") == DETAILS_VERSION and all(
+        isinstance(details.get(name), bool) for name in (TIMED, FOLDER_COVER)
+    )
+    return details if whole else None
+
+
+def _seen(
+    lib: Library, row: dict[str, Any], covers: dict[Path, bool]
+) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """A song of the index as it is on the disk now: its details, and what to store of them
+    (`Index.set_track_details`), or None there if that's what the index has. `covers` are
+    the folders looked at already. None if the file is there and can't be looked at."""
+    rel = row["rel_path"]
+    path = lib.root.joinpath(*rel.split("/"))
+    now = {name: row[name] for name in ("size", "mtime_ns", "title", "artist", "album")}
+    try:
+        info = path.stat()
         details = _stored(row, info.st_size, info.st_mtime_ns)
         if details is None:
-            details = _details(path, video=video)
-            fresh.append({"rel_path": rel, "size": info.st_size, "mtime_ns": info.st_mtime_ns,
-                          "title": details["title"], "artist": details["artist"],
-                          "album": details["album"],
-                          "details_json": json.dumps(details, ensure_ascii=False)})  # fmt: skip
+            details = _details(path, video=naming.is_video_path(rel))
+            now = {"size": info.st_size, "mtime_ns": info.st_mtime_ns,
+                   **{name: details[name] for name in ("title", "artist", "album")}}  # fmt: skip
+    except (FileNotFoundError, NotADirectoryError, NotFoundError):
+        details = {**(_parsed(row) or {}), GONE: True}
+    except OSError as exc:
+        log.info("browse: a song couldn't be looked at: %s", exc)
+        return None
+    else:
         folder = path.parent
         if folder not in covers:
-            covers[folder] = (folder / naming.COVER_NAME).is_file()
-        synced = path.with_suffix(".lrc").is_file()
-        shown = {k: v for k, v in details.items() if k not in NOT_SHOWN}
-        found.append({
-            "track_id": row["musicorg_id"],
-            "path": rel,
-            **shown,
-            "title": details["title"] or path.stem,
-            "duration_s": row["duration_s"],
-            "only_copy": bool(row["only_copy"]),
-            "source": row["source"],
-            "source_id": row["source_id"],
-            "video": video,
-            "height": details.get("height") if video else None,
-            # A video's cover is its own picture, inside the file; the folder has none.
-            "cover": f"{rel.rsplit('/', 1)[0]}/{naming.COVER_NAME}"
-            if covers[folder] and not video
-            else None,
-            "lyrics": "synced" if synced else "plain" if details["plain_lyrics"] else "none",
-        })  # fmt: skip
-    index.set_track_details(fresh)
-    if fresh:
-        log.info("browse: read the details of %d tracks", len(fresh))
-    return found
+            covers[folder] = _is_file(folder / naming.COVER_NAME)
+        details = {name: value for name, value in details.items() if name != GONE}
+        details[TIMED] = _is_file(path.with_suffix(".lrc"))
+        details[FOLDER_COVER] = covers[folder]
+    text = json.dumps(details, ensure_ascii=False)
+    was = (row["size"], row["mtime_ns"], row.get("details_json"))
+    if (now["size"], now["mtime_ns"], text) == was:
+        return details, None
+    return details, {"rel_path": rel, **now, "details_json": text, "was": was}
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
+def _shown(row: dict[str, Any], details: dict[str, Any]) -> dict[str, Any] | None:
+    """A song as the app is given it (`Track`), from its row and its details alone. None for
+    one whose file has gone: it just isn't shown."""
+    if details.get(GONE) is True:
+        return None
+    rel = row["rel_path"]
+    folder, _, name = rel.rpartition("/")
+    video = naming.is_video_path(rel)
+    return {
+        "track_id": row["musicorg_id"],
+        "path": rel,
+        **{k: v for k, v in details.items() if k not in NOT_SHOWN},
+        "title": details["title"] or PurePosixPath(name).stem,
+        "duration_s": row["duration_s"],
+        "only_copy": bool(row["only_copy"]),
+        "source": row["source"],
+        "source_id": row["source_id"],
+        "video": video,
+        "height": details.get("height") if video else None,
+        # A video's cover is its own picture, inside the file; the folder has none.
+        "cover": f"{folder}/{naming.COVER_NAME}" if details[FOLDER_COVER] and not video else None,
+        "lyrics": "synced" if details[TIMED] else "plain" if details["plain_lyrics"] else "none",
+    }
+
+
+def _concerns(rel: str, touched: set[str]) -> bool:
+    """Whether any of these changed files (`_fold`ed) is this song, its `.lrc` or its
+    folder's cover."""
+    if not touched:
+        return False
+    folder, _, name = rel.rpartition("/")
+    beside = (name, f"{PurePosixPath(name).stem}.lrc", naming.COVER_NAME)
+    return any(_fold(f"{folder}/{one}") in touched for one in beside)
+
+
+def _fold(path: str) -> str:
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def lyrics(lib: Library, rel_path: str) -> dict[str, str | None]:
@@ -306,12 +426,8 @@ def row_match(row: dict[str, Any]) -> str | None:
     off the file's own tags when the row has them, else from its `match` column. The
     column was added on 2026-10-01 and is empty on rows written before that, whatever
     their tags say; the details hold what the tags said."""
-    try:
-        details = json.loads(row.get("details_json") or "null")
-    except ValueError:
-        details = None
-    known = isinstance(details, dict) and "match" in details
-    found = details["match"] if known else row.get("match")
+    details = _parsed(row) or {}
+    found = details["match"] if "match" in details else row.get("match")
     return found if isinstance(found, str) and found else None
 
 
@@ -379,13 +495,10 @@ def _measured(data: bytes, kind: str) -> dict[str, Any]:
 
 
 def _stored(row: dict[str, Any], size: int, mtime_ns: int) -> dict[str, Any] | None:
-    if (row["size"], row["mtime_ns"]) != (size, mtime_ns) or not row.get("details_json"):
+    if (row["size"], row["mtime_ns"]) != (size, mtime_ns):
         return None
-    try:
-        details = json.loads(row["details_json"])
-    except ValueError:
-        return None
-    return details if isinstance(details, dict) and details.get("v") == DETAILS_VERSION else None
+    details = _parsed(row)
+    return details if details is not None and details.get("v") == DETAILS_VERSION else None
 
 
 def _details(path: Path, *, video: bool = False) -> dict[str, Any]:

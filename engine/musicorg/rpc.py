@@ -200,6 +200,19 @@ LANE_OF = {
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
 }
+# The library's songs looked at on the disk, behind the list the app was given (2026-12-23,
+# `_look_again`): once the app has had a few seconds of the disk for itself; never within a
+# minute of the last look's end, nor before twenty times as long as that one took (after each
+# of a night's downloads the list is asked for again), so it's at most a twentieth of the time.
+LOOK_AFTER_S = 5.0
+LOOK_EVERY_S = 60.0
+LOOK_REST = 20.0
+# After a look-up of new songs, which only wants to know what's gone: once an hour.
+LOOK_FOR_LOOK_UPS_S = 3600.0
+KNOWS_THE_OWNERS = frozenset({
+    "discover.suggest", "discover.remixes", "discover.playlists",
+    "artist.info", "artist.songs", "artist.album", "import.find",
+})  # fmt: skip
 # The library's index tidied (2026-12-23, `_care_for_index`): never in the engine's first ten
 # minutes, nor until no request has been answered for half a minute and no job is running;
 # a handful of answers at a time, a second apart; what's past its time let go every hour.
@@ -263,13 +276,17 @@ def _youtube_account() -> dict[str, Any]:
 
 def _answered_aside(message: dict[str, Any]) -> bool:
     """A request answered on a thread of its own, so the app's others don't wait behind
-    it: a lookup (`SLOW_METHODS`), or the 256 swap's plan, which reads every download's
-    tags (seconds, on a busy disk: 2026-12-07)."""
-    method = message.get("method")
+    it: a lookup (`SLOW_METHODS`), the 256 swap's plan, which reads every download's tags
+    (seconds, on a busy disk: 2026-12-07), or the app's Refresh, which looks at every song
+    on the disk before it answers."""
+    method, params = message.get("method"), message.get("params")
     if method in SLOW_METHODS:
         return True
-    params = message.get("params")
-    return method == "plan.create" and isinstance(params, dict) and params.get("kind") == "swap"
+    if not isinstance(params, dict):
+        return False
+    return (method == "plan.create" and params.get("kind") == "swap") or (
+        method == "library.tracks" and params.get("look") is True
+    )
 
 
 def _note_if_slow(method: str, seconds: float) -> None:
@@ -454,6 +471,13 @@ class Server:
         # The worker's stops on a problem in a row, and what `queue.state` says of the last.
         self._worker_stops = 0
         self._worker_problem: tuple[str, datetime | None] | None = None
+        # The songs looked at on the disk (`_look`): held by the one look there is at a time,
+        # and by the index being made again.
+        self._looking = threading.Lock()
+        self._look_first = threading.Event()  # a Refresh is waiting: a look behind gives way
+        self._look_lock = threading.Lock()
+        self._look_thread: threading.Thread | None = None
+        self._looked: tuple[float, float] | None = None  # when the last ended; how long it took
         self._queue_lock = threading.Lock()
         self._resume_wait = 0  # counts the waits to start the queue again; the newest wins
         self._share: sharing.Share | None = None  # the library shared at home, while it's on
@@ -731,6 +755,8 @@ class Server:
                         result = handler(params)
                 else:
                     result = handler(params)
+                if method in KNOWS_THE_OWNERS:
+                    self._look_again(LOOK_FOR_LOOK_UPS_S)
             finally:
                 ended = time.monotonic()
                 _note_if_slow(method, ended - began)
@@ -781,6 +807,9 @@ class Server:
         for thread in (self._queue_thread, self._job.thread if self._job else None):
             if thread is not None and thread.is_alive():
                 thread.join(max(0.0, deadline - time.monotonic()))
+        # A look at the songs ends at its next song, with nothing kept (`_look`).
+        if self._looking.acquire(timeout=max(0.1, deadline - time.monotonic())):
+            self._looking.release()
         if self.lib is not None:
             self.lib.close()
             self.lib = None
@@ -1058,7 +1087,8 @@ class Server:
                 songs = scan.read_library(lib, progress=progress)
                 if self.stopping.is_set():
                     raise MusicOrgError(stopping)
-                with open_for_rebuild(lib.paths) as index:
+                # (A look at the songs under way ends at its next one.)
+                with self._looking, open_for_rebuild(lib.paths) as index:
                     done = scan.rebuild(lib, index, progress=progress, songs=songs)
             finally:
                 self._rebuilding.clear()
@@ -1073,9 +1103,85 @@ class Server:
         return self.stopping.is_set() or self._rebuilding.is_set()
 
     def library_tracks(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The list of songs, from the index; the disk is looked at behind it, and what that
+        finds is said with `library.changed` (2026-12-23). With `look` (the app's Refresh)
+        it's looked at first."""
         lib = self._library()
+        look = want(params, "look", bool) or False
+        if look:
+            self._look(lib, first=True)
+            if self.stopping.is_set():
+                raise RpcError(USER_ERROR, "The engine is shutting down.")
         with self._index(write=True) as index:
-            return {"root": str(lib.root), "tracks": browse.tracks(lib, index)}
+            found = {"root": str(lib.root), "tracks": browse.tracks(lib, index)}
+        if not look:
+            self._look_again(LOOK_EVERY_S)
+        return found
+
+    def _look_again(self, every_s: float) -> None:
+        """Look at the library's songs on the disk soon, on a thread of its own, unless a
+        look is under way or the last ended less than `every_s` ago (or twenty times as long
+        as it took). The app is told only of a difference in what it was given."""
+        with self._look_lock:
+            if self.stopping.is_set() or self._rebuilding.is_set() or self.lib is None:
+                return
+            if self._look_thread is not None and self._look_thread.is_alive():
+                return
+            if self._looked is not None:
+                ended, took = self._looked
+                if time.monotonic() - ended < max(every_s, LOOK_REST * took):
+                    return
+            lib = self.lib
+
+            def target() -> None:
+                if self.stopping.wait(LOOK_AFTER_S):
+                    return
+                changed = self._look(lib)
+                if changed and not self.stopping.is_set():
+                    log.info("library: %d songs aren't as they were last seen", changed)
+                    note = {"tracks_added": 0, "tracks_changed": changed}
+                    self.writer.notify("library.changed", note)
+
+            self._look_thread = threading.Thread(target=target, name="look", daemon=True)
+            self._look_thread.start()
+
+    def _look(self, lib: library.Library, *, first: bool = False) -> int | None:
+        """One look at every song on the disk (`browse.check`), on this thread, with an index
+        connection of its own: how many songs the list shows differently for it. None if it
+        was ended part way (the engine stopping, the index being made again, or a look the
+        owner asked for, `first`, which takes its place) or the index couldn't be read,
+        which is said when the list is asked for."""
+
+        def stop() -> bool:
+            return self._queue_should_stop() or (not first and self._look_first.is_set())
+
+        if first:
+            self._look_first.set()
+        try:
+            while not self._looking.acquire(timeout=0.2):
+                if stop():
+                    return None
+            try:
+                if first:
+                    self._look_first.clear()
+                if stop():
+                    return None
+                began = time.monotonic()
+                with open_index(lib.paths, write=True) as index:
+                    changed = browse.check(lib, index, stop)
+                    index.write_back()  # so that closing it holds nobody up
+                if changed is not None:
+                    ended = time.monotonic()
+                    self._looked = (ended, ended - began)
+                return changed
+            finally:
+                self._looking.release()
+        except (MusicOrgError, sqlite3.Error, OSError) as exc:
+            log.warning("library: the songs couldn't be looked at just now: %s", exc)
+            return None
+        finally:
+            if first:
+                self._look_first.clear()
 
     def library_lyrics(self, params: dict[str, Any]) -> dict[str, Any]:
         return browse.lyrics(self._library(), need(params, "path", str))
@@ -1602,6 +1708,8 @@ class Server:
         with self._answering_lock:
             if self._answering or time.monotonic() - self._answered_at < seconds:
                 return False
+        if self._looking.locked():
+            return False
         working = (self._queue_thread, self._job.thread if self._job else None)
         return not any(thread is not None and thread.is_alive() for thread in working)
 

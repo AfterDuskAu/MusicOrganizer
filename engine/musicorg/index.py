@@ -288,6 +288,28 @@ class Index:
         with conn:
             yield conn
 
+    @contextmanager
+    def _writing_songs(self) -> Iterator[sqlite3.Connection]:
+        """A transaction that changes the library's songs, counted for `songs_stamp`: once
+        it's over, however it ends."""
+        try:
+            with self.transaction() as conn:
+                yield conn
+        finally:
+            self._songs_written()
+
+    def _songs_written(self) -> None:
+        with _SONGS_LOCK:
+            _SONGS_WRITTEN[self.path] = _SONGS_WRITTEN.get(self.path, 0) + 1
+
+    def songs_stamp(self) -> int:
+        """Tells one state of the library's songs in this index from another, without
+        reading them (2026-12-23): it goes up each time this process writes them, and only
+        the process that holds the library's lock does. Asked for before the songs are read,
+        so what's made of them is never taken as newer than it is."""
+        with _SONGS_LOCK:
+            return _SONGS_WRITTEN.get(self.path, 0)
+
     def _writable(self) -> sqlite3.Connection:
         if not self.write:
             raise RuntimeError("the index was opened read-only")
@@ -331,6 +353,8 @@ class Index:
                         aside.name)  # fmt: skip
             self._prepare()
             self._reset(songs)
+        finally:
+            self._songs_written()
 
     def _reset(self, songs: list[dict[str, Any]]) -> None:
         conn = self._writable()
@@ -707,7 +731,7 @@ class Index:
         rows = list(tracks)
         if not rows:
             return
-        with self.transaction() as conn:
+        with self._writing_songs() as conn:
             _put_library_tracks(conn, rows)
 
     def library_tracks(self) -> list[dict[str, Any]]:
@@ -729,29 +753,35 @@ class Index:
         )
         return [dict(row) for row in rows]
 
-    def set_track_details(self, rows: Iterable[dict[str, Any]]) -> None:
+    def set_track_details(self, rows: Iterable[dict[str, Any]]) -> set[str]:
         """Store what the app shows for a track (`browse`), with the size and mtime it
         was read at. Each row: rel_path, size, mtime_ns, title, artist, album,
-        details_json."""
-        batch = [
-            (r["size"], r["mtime_ns"], r["title"], r["artist"], r["album"], r["details_json"],
-             r["rel_path"])
-            for r in rows
-        ]  # fmt: skip
+        details_json, and `was`: the size, mtime_ns and details_json of the row it was
+        worked out from. A track whose row isn't that any more (a job has written the song
+        again meanwhile) is left as it is (2026-12-23: the disk is checked behind the
+        engine's other work). Returns the paths stored."""
+        batch = list(rows)
+        stored: set[str] = set()
         if not batch:
-            return
-        with self.transaction() as conn:
-            conn.executemany(
-                "UPDATE library_tracks SET size = ?, mtime_ns = ?, title = ?, artist = ?, "
-                "album = ?, details_json = ? WHERE rel_path = ?",
-                batch,
-            )
+            return stored
+        with self._writing_songs() as conn:
+            for r in batch:
+                done = conn.execute(
+                    "UPDATE library_tracks SET size = ?, mtime_ns = ?, title = ?, artist = ?, "
+                    "album = ?, details_json = ? WHERE rel_path = ? "
+                    "AND size = ? AND mtime_ns = ? AND details_json IS ?",
+                    (r["size"], r["mtime_ns"], r["title"], r["artist"], r["album"],
+                     r["details_json"], r["rel_path"], *r["was"]),
+                )  # fmt: skip
+                if done.rowcount:
+                    stored.add(r["rel_path"])
+        return stored
 
     def remove_library_tracks(self, rel_paths: Iterable[str]) -> int:
         batch = [(p,) for p in rel_paths]
         if not batch:
             return 0
-        with self.transaction() as conn:
+        with self._writing_songs() as conn:
             conn.executemany("DELETE FROM library_tracks WHERE rel_path = ?", batch)
         return len(batch)
 
@@ -804,6 +834,10 @@ def _damaged(path: Path, exc: Exception) -> LibraryIndexError:
         "`musicorg index rebuild` to make it again. Your music and decisions are safe."
     )
 
+
+# How many times this process has written each index's songs (`Index.songs_stamp`).
+_SONGS_WRITTEN: dict[Path, int] = {}
+_SONGS_LOCK = threading.Lock()
 
 TIDY_LEAST_BYTES = 64 * 1024 * 1024
 TIDY_ROOM_BYTES = 1024 * 1024 * 1024

@@ -43,12 +43,14 @@ import json
 import logging
 import math
 import random
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from musicorg import browse, lastfm, listening, naming, queue, state, youtube
+from musicorg import browse, fileops, lastfm, listening, naming, queue, state, youtube
 from musicorg.errors import NotFoundError, UserError, YouTubeError
 from musicorg.index import Index
 from musicorg.library import Library
@@ -260,6 +262,30 @@ class Owned:
         return self._counts[key]
 
 
+# What the owner has, by library, with the state of the index's songs and of the journal it
+# was made from (`owned_songs`).
+_OWNED: dict[Path, tuple[tuple[int, object], list[dict[str, Any]], Owned]] = {}
+_OWNING = threading.Lock()
+
+
+def owned_songs(lib: Library, index: Index) -> tuple[list[dict[str, Any]], Owned]:
+    """The owner's songs, as the index has them, and what they come to for "is this mine?".
+
+    Made again only once the songs or the journal have changed (2026-12-23: every look-up
+    read all the owner's titles again, and after each download the whole journal too, for a
+    copy not identified yet). The disk isn't asked whether the songs are still there
+    (`browse.there`). The songs are everybody's: they're read, never changed."""
+    with _OWNING:
+        journal = fileops.journal_stamp(lib)
+        stamp = (index.songs_stamp(), journal)
+        kept = _OWNED.get(lib.root)
+        if kept is None or kept[0] != stamp or not journal:
+            rows = browse.there(index.library_tracks())
+            owned = Owned(rows, lambda: browse.typed_titles(lib))
+            kept = _OWNED[lib.root] = (stamp, rows, owned)
+        return kept[1], kept[2]
+
+
 def suggest(
     lib: Library,
     index: Index,
@@ -283,8 +309,7 @@ def suggest(
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
 
-    rows = browse.there(lib, index.library_tracks())
-    owned = Owned(rows, lambda: browse.typed_titles(lib))
+    rows, owned = owned_songs(lib, index)
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
     skip_ids |= {
@@ -433,8 +458,7 @@ def remixes(
     to what's been played lately; the searches are kept in the index for 30 days."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
-    rows = browse.there(lib, index.library_tracks())
-    owned = Owned(rows, lambda: browse.typed_titles(lib))
+    rows, owned = owned_songs(lib, index)
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
     skip_ids |= {
@@ -530,7 +554,7 @@ def playlists(
     `exclude` leaves out playlists already shown."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_PLAYLISTS:
         raise UserError(f"How many playlists should be 1 to {MAX_PLAYLISTS}.")
-    rows = browse.there(lib, index.library_tracks())
+    rows, _ = owned_songs(lib, index)
     starts = _listened(
         rows, listening.get(lib), random.Random(f"playlists {shuffle}"), newest=NEWEST_FIRST
     )

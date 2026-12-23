@@ -68,7 +68,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from musicorg import (
     applemusic,
-    browse,
     config,
     deezer,
     discover,
@@ -399,8 +398,7 @@ def find(
     `prefer_explicit` off, so of a clean and an explicit version the clean one is found."""
     if len(tracks) > FIND_AT_ONCE:
         raise UserError(f"That's too many songs at once (the limit is {FIND_AT_ONCE}).")
-    rows = browse.there(lib, index.library_tracks())
-    owned = discover.Owned(rows, lambda: browse.typed_titles(lib))
+    _, owned = discover.owned_songs(lib, index)
     waiting = {
         row["video_id"] for row in queue.downloads(lib.paths) if isinstance(row["video_id"], str)
     }

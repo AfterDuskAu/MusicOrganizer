@@ -7,6 +7,7 @@ playlist), so nothing here reaches the network.
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,17 @@ from typing import Any
 import pytest
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import browse, discover, lastfm, listening, pipeline, rpc, state, youtube
+from musicorg import (
+    browse,
+    discover,
+    fileops,
+    lastfm,
+    listening,
+    pipeline,
+    rpc,
+    state,
+    youtube,
+)
 from musicorg.discover import Seed
 from musicorg.errors import NotFoundError, UserError, YouTubeError
 from musicorg.index import open_index
@@ -118,31 +129,63 @@ def test_what_is_never_suggested(lib: Library) -> None:
     assert left_out <= {pick["video_id"] for pick in before}
 
 
-def test_the_owners_songs_arent_looked_for_on_the_disk_at_every_look_up(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The owner, 2026-12-21: What's New took minutes on a busy disk, which was asked
-    about every song each time."""
+def test_a_look_up_never_waits_for_the_disk(lib: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner, 2026-12-21: What's New took minutes on a busy disk, which was asked about
+    every song each time; from then until 2026-12-23, once an hour."""
     own(lib, *FOUR)
     asked: list[Path] = []
-    real = Path.is_file
-    monkeypatch.setattr(Path, "is_file", lambda self: (asked.append(self), real(self))[1])
+    real = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **m: (asked.append(self), real(self, **m))[1])
     suggest(lib, Seed("library"), count=5)
-    assert len([p for p in asked if p.suffix == ".m4a"]) == len(FOUR)
-    asked.clear()
+    hours = time.monotonic() + 7200
+    monkeypatch.setattr(time, "monotonic", lambda: hours)
     suggest(lib, Seed("library"), count=5)
     assert not [p for p in asked if p.suffix == ".m4a"]
 
 
-def test_a_song_whose_file_has_gone_is_not_the_owners(lib: Library) -> None:
+def test_a_song_whose_file_has_gone_is_not_the_owners(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
     own(lib, *FOUR)
     before = suggest(lib, Seed("library"), count=40)
     assert "Numb" not in [pick["title"] for pick in before["picks"]]
     (lib.root / "Music" / "Linkin Park" / "Numb.m4a").unlink()
-    browse._SEEN.clear()  # an hour later (`browse.there`), or the app's list read again
+    # (The files are empty here, so their names stand in for their tags.)
+    monkeypatch.setattr(browse, "_details", lambda path, *, video: {
+        "v": browse.DETAILS_VERSION, "title": path.stem, "artist": path.parent.name,
+        "album": None, "plain_lyrics": False})  # fmt: skip
+    with open_index(lib.paths, write=True) as index:
+        browse.check(lib, index, lambda: False)  # the disk, looked at behind the list
     after = suggest(lib, Seed("library"), count=40)
     assert after["radios"] == 3  # nothing starts from it any more
     assert "Numb" in [pick["title"] for pick in after["picks"]]  # it's on the other radios
+
+
+def test_what_the_owner_has_is_read_again_only_once_it_changes(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: every look-up went through all the owner's titles again."""
+    own(lib, NUMB)
+    with fileops.batch(lib, "edit"):  # something in the journal
+        pass
+    made: list[int] = []
+    real = discover.Owned
+    monkeypatch.setattr(
+        discover, "Owned", lambda rows, typed: (made.append(len(rows)), real(rows, typed))[1]
+    )
+
+    def owned() -> discover.Owned:
+        with open_index(lib.paths, write=True) as index:
+            return discover.owned_songs(lib, index)[1]
+
+    first = owned()
+    assert owned() is first and made == [1]
+    own(lib, IN_THE_END)  # a song that arrived
+    assert IN_THE_END[2] in owned().ids and made == [1, 2]
+    with fileops.batch(lib, "edit"):  # the journal: a title typed in Edit Details, perhaps
+        pass
+    owned()
+    assert made == [1, 2, 2]
 
 
 def test_a_starting_song_known_only_by_name_is_looked_up(lib: Library) -> None:
