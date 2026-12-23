@@ -53,6 +53,8 @@ What the owner should know, and what this module holds to:
 - **A film libtorrent stops over its files is started again** (`Player._mend`, 2026-12-21),
   and one with no room left on the disk says so and carries on once there is. The log says
   how each film's start went, and what was found of one that never came: never which film.
+- **libtorrent runs only while it's wanted** (`Player._rest`, 2026-12-23): with nothing open,
+  being kept or being left for half an hour it's ended, and the next film starts it again.
 - Nothing is joined by itself: only `torrent.play` and `torrent.keep`, each from the
   owner's click (and the next episode, by the owner's switch: the app's).
 - **A torrent whose film isn't a video is refused the moment its details arrive**
