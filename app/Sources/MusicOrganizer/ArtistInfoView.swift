@@ -14,6 +14,8 @@ import SwiftUI
 ///
 /// Concerts aren't here yet: they need a ticket seller's key (docs/ROADMAP.md).
 struct ArtistsPage: View {
+    /// This is the page showing.
+    var isActive = true
     @Environment(AppModel.self) private var model
     @AppStorage("whatsNewCount") private var whatsNewCount = 50
 
@@ -59,6 +61,11 @@ struct ArtistsPage: View {
             if !model.whatsNew.hasAsked, model.phase == .ready {
                 model.whatsNew.find([.library], count: whatsNewCount)
             }
+        }
+        // Come to again on a later day, those artists are asked for again (2026-12-23), as What's
+        // New is; not while an artist is open, with the lists out of sight.
+        .onChange(of: isActive && !model.inMenuBar, initial: true) { _, shown in
+            if shown, page.opened == nil { model.whatsNew.renew([.library], count: whatsNewCount) }
         }
     }
 

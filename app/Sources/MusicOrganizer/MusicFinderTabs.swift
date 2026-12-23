@@ -17,6 +17,7 @@ struct RemixesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if page.renewing { ProgressView().controlSize(.small) }
                 Picker("How many", selection: $count) {
                     ForEach([10, 50, 100], id: \.self) { Text("\($0) songs").tag($0) }
                 }
@@ -66,6 +67,8 @@ struct FoundPlaylistsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                // The ones here stay until the new ones have come.
+                if model.findingPlaylists, !model.foundPlaylists.isEmpty { ProgressView().controlSize(.small) }
                 Button("Different Playlists", systemImage: "arrow.triangle.2.circlepath") {
                     model.findPlaylists(different: true)
                 }
@@ -75,7 +78,7 @@ struct FoundPlaylistsView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             Divider()
-            if model.findingPlaylists {
+            if model.findingPlaylists, model.foundPlaylists.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Looking for playlists around your songs…")
@@ -108,13 +111,10 @@ struct FoundPlaylistsView: View {
                 .keepsItsPlace()
             }
         }
-        // Asked the first time the tab is opened, and again whenever a song has been
-        // played through since the page was found: it follows what's being listened to.
-        .task(id: "\(model.phase == .ready) \(model.listening.playedStamp)") {
-            guard model.phase == .ready else { return }
-            if !model.playlistsAsked || model.playlistsStamp != model.listening.playedStamp {
-                model.findPlaylists()
-            }
+        // Asked the first time the tab is opened; and again when it's come to afresh, if a song
+        // has been played through since (`AppModel.cameTo`): it follows what's being listened to.
+        .task(id: model.phase == .ready) {
+            if model.phase == .ready, !model.playlistsAsked { model.findPlaylists() }
         }
     }
 

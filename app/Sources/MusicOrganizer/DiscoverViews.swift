@@ -17,6 +17,7 @@ struct WhatsNewView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if page.renewing { ProgressView().controlSize(.small) }
                 Picker("How many", selection: $count) {
                     ForEach([10, 50, 100], id: \.self) { Text("\($0) songs").tag($0) }
                 }
@@ -37,7 +38,8 @@ struct WhatsNewView: View {
                 empty: "Nothing new was found. Try Different Songs.")
         }
         .task(id: model.phase) {
-            // Asked once, when the page is first opened; after that only when told to.
+            // Asked once, when the page is first opened; after that when told to, or when the
+            // page is come to with old ones on it (`AppModel.cameTo`).
             if !page.hasAsked, model.phase == .ready { page.find([.library], count: count) }
         }
         .onChange(of: count) { page.find([.library], count: count) }

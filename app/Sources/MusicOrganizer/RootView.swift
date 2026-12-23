@@ -1483,7 +1483,7 @@ struct PageView: View {
         case .albums:
             AlbumsView()
         case .artists:
-            ArtistsPage()
+            ArtistsPage(isActive: active)
         case .favourites:
             SongList(
                 source: .favourites, title: "Favourites",
@@ -1519,7 +1519,7 @@ struct PageView: View {
                         + "below, switch to Video, and click Download Video.",
                 isActive: active)
         case .youtube:
-            MusicFinderView()
+            MusicFinderView(isActive: active)
         case .youtubeQueue:
             YouTubeQueueView()
         case .downloads:

@@ -130,6 +130,10 @@ final class AppModel {
     /// downloaded under the names it was shown by here.
     @ObservationIgnored private var uploadsFound: [String: SearchResult] = [:]
     private(set) var youtubeSearching = false
+    /// The words and the place of the search on the page (or on its way), whatever has been typed
+    /// in the box since; and which asking is the newest: an answer to an older one is dropped.
+    @ObservationIgnored private var youtubeSearched: (query: String, source: MusicSearchSource)?
+    @ObservationIgnored private var youtubeAsked = NewestAsked()
     /// How many results the last search asked for, and whether asking for more may find more.
     private(set) var youtubeLimit = AppModel.youtubeStep
     private(set) var youtubeHasMore = false
@@ -296,11 +300,14 @@ final class AppModel {
     private(set) var readingPlaylist = false
     private(set) var playlistProblem2: String?
     /// What had been played when the playlists on the page were found (`Listening.playedStamp`).
-    private(set) var playlistsStamp = ""
+    @ObservationIgnored private var playlistsStamp: String?
+    @ObservationIgnored private var playlistsNewest = NewestAsked()
     /// Discover → Import Playlists: a playlist from elsewhere, and what was found of it.
     let importing = ImportPage()
     /// Library → Artists: the Discover side's artists, and the artist being looked at.
     let artistBrowser = ArtistBrowser()
+    /// The page the Artists page's Back went to last: it's to be as it was left.
+    @ObservationIgnored private var cameBackTo: SidebarItem?
     /// A page to open in the sidebar, asked for from somewhere else in the app (Artist
     /// Info on a song). The main view opens it and clears this.
     var goTo: SidebarItem?
@@ -4812,11 +4819,13 @@ final class AppModel {
         (setupCode, justSetUp) = (nil, false)
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (removedLog, puttingBack, removedAsked) = ([], [], false)
-        (youtubeQuery, youtubeResults, youtubeProblem, searchText) = ("", [], nil, "")
-        (youtubeUploads, youtubeUploadsFor) = ([], "")
+        searchText = ""
+        clearYouTubeSearch()
         libraryVersion += 1
         for page in [whatsNew, find, remixes] { page.reset() }
         (foundPlaylists, playlistsProblem, playlistsNote, playlistsAsked) = ([], nil, nil, false)
+        playlistsNewest.putAway()
+        (findingPlaylists, playlistsStamp) = (false, nil)
         closePlaylist()
         importing.reset()
         artistBrowser.reset()
@@ -5575,23 +5584,34 @@ final class AppModel {
     // MARK: YouTube Music: search, play, download when asked
 
     func searchYouTube() {
-        runYouTubeSearch(limit: Self.youtubeStep)
-    }
-
-    /// The same search again, asking for the next lot of results as well.
-    func moreFromYouTube() {
-        runYouTubeSearch(limit: min(youtubeLimit + Self.youtubeStep, Self.youtubeMost))
-    }
-
-    private func runYouTubeSearch(limit: Int) {
         let query = youtubeQuery.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty, !youtubeSearching, let connection = engine?.connection else { return }
+        // Where the search looks (the choice beside the search box): the music service,
+        // or SoundCloud.
+        let source = MusicSearchSource.saved()
+        // The same words again while they're being looked for: they're on their way.
+        if youtubeSearching, let out = youtubeSearched, out == (query, source) { return }
+        runYouTubeSearch(for: query, at: source, limit: Self.youtubeStep)
+    }
+
+    /// The search on the page again, asking for the next lot of results as well. Those on the page
+    /// stay, whatever comes of it, and so does what's been typed since.
+    func moreFromYouTube() {
+        guard !youtubeSearching, let shown = youtubeSearched else { return }
+        runYouTubeSearch(for: shown.query, at: shown.source, limit: youtubeLimit + Self.youtubeStep, more: true)
+    }
+
+    /// The newest search wins (2026-12-23): one typed while another is out takes over from it, and
+    /// one put away (`clearYouTubeSearch`) stays away. Until then the second was ignored, and the
+    /// first one's results arrived under its words.
+    private func runYouTubeSearch(for query: String, at source: MusicSearchSource, limit: Int, more: Bool = false) {
+        guard !query.isEmpty, let connection = engine?.connection else { return }
+        let mine = youtubeAsked.next()
+        youtubeSearched = (query, source)
         youtubeSearching = true
         youtubeProblem = nil
-        youtubeKidsNote = nil
-        // Where the search looks (the choice beside the search box): the music service,
-        // or SoundCloud, which is asked for fifty at most.
-        let onSoundCloud = MusicSearchSource.saved() == .soundCloud
+        if !more { youtubeKidsNote = nil }
+        // SoundCloud is asked for fifty at most.
+        let onSoundCloud = source == .soundCloud
         let most = onSoundCloud ? Self.soundCloudMost : Self.youtubeMost
         let limit = min(limit, most)
         if youtubeUploadsFor != query || onSoundCloud { (youtubeUploads, youtubeUploadsFor) = ([], "") }
@@ -5600,6 +5620,7 @@ final class AppModel {
                 let found = try await connection.call(
                     onSoundCloud ? "search.soundcloud" : "search.ytmusic",
                     ["query": query, "limit": limit], as: SearchAnswer.self)
+                guard youtubeAsked.isNewest(mine) else { return }
                 youtubeResults = found.results
                 if !onSoundCloud { findUploads(for: query, among: found.results) }
                 youtubeKidsNote = found.kidsNote
@@ -5611,7 +5632,9 @@ final class AppModel {
                     youtubeProblem = found.kidsNote ?? "Nothing found for “\(query)”."
                 }
             } catch {
-                youtubeProblem = error.localizedDescription
+                guard youtubeAsked.isNewest(mine) else { return }
+                // Show More that fails leaves the results on the page.
+                if more { notice = error.localizedDescription } else { youtubeProblem = error.localizedDescription }
             }
             youtubeSearching = false
         }
@@ -5636,16 +5659,20 @@ final class AppModel {
         }
     }
 
-    /// Save an upload as a song, under the names it was shown by.
-    /// The search on the page run again from its start: where it looks has been changed.
+    /// The search on the page, or on its way, run again from its start: where it looks has been
+    /// changed. By what's in the box, or by its own words if that's been emptied.
     func searchAgain() {
-        guard !youtubeResults.isEmpty || youtubeProblem != nil else { return }
+        guard youtubeSearching || !youtubeResults.isEmpty || youtubeProblem != nil else { return }
         (youtubeResults, youtubeProblem, youtubeKidsNote, youtubeHasMore) = ([], nil, nil, false)
-        searchYouTube()
+        let typed = youtubeQuery.trimmingCharacters(in: .whitespaces)
+        runYouTubeSearch(
+            for: typed.isEmpty ? youtubeSearched?.query ?? "" : typed, at: .saved(), limit: Self.youtubeStep)
     }
 
-    /// Music Finder's search is put away: the page shows its tabs again.
+    /// Music Finder's search is put away, one still on its way too: the page shows its tabs again.
     func clearYouTubeSearch() {
+        youtubeAsked.putAway()
+        (youtubeSearching, youtubeSearched) = (false, nil)
         (youtubeQuery, youtubeResults, youtubeProblem, youtubeKidsNote) = ("", [], nil, nil)
         (youtubeUploads, youtubeUploadsFor) = ([], "")
         youtubeHasMore = false
@@ -5653,21 +5680,25 @@ final class AppModel {
 
     /// Music Finder → Playlists: playlists around what's been played lately. `different`
     /// starts from other songs, and leaves out the playlists already on the page.
-    func findPlaylists(different: Bool = false) {
+    ///
+    /// Those on the page stay until the new ones are here. `quietly`: nobody asked for it (the tab
+    /// was come to, and a song has been played since), so one that fails says nothing, and the
+    /// answer is dropped if a playlist has been opened meanwhile: Back shows the ones it was in.
+    func findPlaylists(different: Bool = false, quietly: Bool = false) {
         guard !findingPlaylists, let connection = engine?.connection else { return }
         if different { playlistsRound += 1 }
-        (findingPlaylists, playlistsProblem, playlistsAsked) = (true, nil, true)
+        let mine = playlistsNewest.next()
+        (findingPlaylists, playlistsAsked) = (true, true)
+        if !quietly { playlistsProblem = nil }
         let stamp = listening.playedStamp
-        playlistsStamp = stamp
-        let day = Date.now.formatted(.iso8601.year().month().day())
         // What's been played is part of the word, so the page moves on as the owner
         // listens; and the playlists shown lately are left out, so it isn't the same
         // ones again. (Until there's nothing else: then they come round again.)
         var seen = PlaylistsSeen.load()
         if different { seen.add(foundPlaylists.map(\.playlistId)) }
-        var asked: [String: Any] = ["count": 24, "shuffle": "\(day) \(playlistsRound) \(stamp)"]
+        var asked: [String: Any] = ["count": 24, "shuffle": "\(LocalDay.of()) \(playlistsRound) \(stamp)"]
         Task {
-            defer { findingPlaylists = false }
+            defer { if playlistsNewest.isNewest(mine) { findingPlaylists = false } }
             do {
                 if !seen.ids.isEmpty { asked["exclude"] = seen.ids }
                 var found = try await connection.call(
@@ -5678,11 +5709,36 @@ final class AppModel {
                     found = try await connection.call(
                         "discover.playlists", asked, as: FoundPlaylistsAnswer.self)
                 }
-                (foundPlaylists, playlistsNote) = (found.playlists, found.note)
+                guard playlistsNewest.isNewest(mine), !quietly || openedPlaylist == nil else { return }
+                (foundPlaylists, playlistsNote, playlistsProblem) = (found.playlists, found.note, nil)
+                playlistsStamp = stamp
                 seen.add(found.playlists.map(\.playlistId))
                 seen.save()
             } catch {
+                guard playlistsNewest.isNewest(mine), !quietly else { return }
                 playlistsProblem = error.localizedDescription
+            }
+        }
+    }
+
+    /// Music Finder has been come to, on this tab (its page shown, its window brought back, or the
+    /// tab chosen): what's here is looked for again if it's old (`DiscoverPage.renew`,
+    /// `PlaylistsTurn`). Never while it's being looked at.
+    func cameTo(_ tab: MusicFinderTab, count: Int) {
+        let back = cameBackTo == .youtube
+        cameBackTo = nil
+        guard phase == .ready else { return }
+        switch tab {
+        case .whatsNew: whatsNew.renew([.library], count: count)
+        case .remixes: remixes.renew([.library], count: count)
+        case .find: break  // it answers what was asked of it, when it's asked
+        case .playlists:
+            let searched = youtubeSearching || !youtubeResults.isEmpty || youtubeProblem != nil
+            if PlaylistsTurn.asksAgain(
+                found: playlistsStamp, played: listening.playedStamp, failed: playlistsProblem != nil,
+                covered: openedPlaylist != nil || searched, back: back)
+            {
+                findPlaylists(quietly: true)
             }
         }
     }
@@ -5788,6 +5844,7 @@ final class AppModel {
         artistBrowser.back()
         if last, let page = artistCameFrom {
             artistCameFrom = nil
+            cameBackTo = page
             goTo = page
         }
     }

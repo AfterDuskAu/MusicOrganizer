@@ -5,7 +5,12 @@ import SwiftUI
 /// exactly that, as it always has; with nothing searched for, the page is What's New,
 /// Find, Playlists, or Covers & Remixes (what was Music Finder → Explore).
 struct MusicFinderView: View {
+    /// This is the page showing.
+    var isActive = true
     @Environment(AppModel.self) private var model
+    // What each tab's own menu says (`WhatsNewView`, `RemixesView`).
+    @AppStorage("whatsNewCount") private var whatsNewCount = 50
+    @AppStorage("remixesCount") private var remixesCount = 50
     @AppStorage(MusicFinderTab.key) private var tabName = ""
     @AppStorage("musicExploreFind") private var showedFind = false
     @AppStorage(MusicSearchSource.key) private var source = MusicSearchSource.service.rawValue
@@ -26,6 +31,7 @@ struct MusicFinderView: View {
                     set: {
                         tabName = $0.rawValue
                         model.clearYouTubeSearch()  // a tab chosen puts the search away
+                        cameTo($0)
                     })
             ) {
                 ForEach(MusicFinderTab.allCases) { Text($0.title).tag($0) }
@@ -77,6 +83,14 @@ struct MusicFinderView: View {
                 }
             }
         }
+        // Shown, or its window brought back from the menu bar: what's old by now is asked again.
+        .onChange(of: isActive && !model.inMenuBar, initial: true) { _, shown in
+            if shown { cameTo(tab) }
+        }
+    }
+
+    private func cameTo(_ tab: MusicFinderTab) {
+        model.cameTo(tab, count: tab == .remixes ? remixesCount : whatsNewCount)
     }
 }
 
