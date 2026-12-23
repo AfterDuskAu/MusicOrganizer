@@ -101,6 +101,7 @@ the means without a new dependency, and an announcement made by the app ends wit
 from __future__ import annotations
 
 import errno
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -216,6 +217,12 @@ FILMS = "films"
 # others that are open within moments. Said in `hello` as `watching_wait`, after `watching`.
 WATCHING_WAIT = "watching_wait"
 WAIT_QUERY = "after"
+# An ordinary sync that already has this revision (2026-12-23, `?unless=<it>`) is answered
+# 304 with nothing else: every sync was given all of it, some 350 MB a day read, sent and
+# added up again, nearly all of it the same as last time. A device that doesn't say is given
+# all of it, as before; one that says it to a computer from before this is too.
+UNLESS_QUERY = "unless"
+SQUEEZE_OVER = 4096  # an answer longer than this is gzipped, for a device that says it reads that
 WATCHING_WAIT_S = 50.0
 MOST_WAITING = 8  # requests waiting at once; one more is answered at once, with 304
 WAIT_CHECK_S = 1.0  # how often a waiting request looks whether its device is still there
@@ -2949,14 +2956,15 @@ class _Handler(BaseHTTPRequestHandler):
         if owner is None or (device is None and not _for_any_profile(path)):
             self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
             return
-        after = parse_qs(asked.query).get(WAIT_QUERY) if path == PREFIX + "watching" else None
+        query = parse_qs(asked.query) if path == PREFIX + "watching" else {}
+        after = query.get(WAIT_QUERY)
         if after:
             # Waiting for a change isn't syncing: it doesn't keep the computer awake.
             self._watching_waited(owner, after[0])
             return
         share.busy()  # a paired device is syncing: the computer stays awake for it
         if path == PREFIX + "watching":
-            self._watching_given(owner)
+            self._watching_given(owner, unless=(query.get(UNLESS_QUERY) or [None])[0])
             return
         if path == PREFIX + "films":
             self._films(owner)
@@ -3122,7 +3130,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- what's watched, and films, for a video app (2026-10-16) --
 
-    def _watching_given(self, owner: tuple[str, dict[str, Any]]) -> None:
+    def _watching_given(self, owner: tuple[str, dict[str, Any]], unless: str | None = None) -> None:
+        """A profile's watching; or, when it's still at the revision the device says it has
+        (`unless`), 304 and nothing else. Either is a sync."""
         try:
             found = self.server.share.watching_for(owner)
         except (MusicOrgError, OSError) as exc:
@@ -3132,6 +3142,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(500, refusal(
                 "unavailable", "The computer doesn't have that yet. Try again at the next sync."
             ))  # fmt: skip
+            return
+        if unless and unless == found["revision"]:
+            self._unchanged()
             return
         self._answer(200, found)
 
@@ -3369,12 +3382,26 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        squeezed = len(data) > SQUEEZE_OVER and self._reads_gzip()
+        if squeezed:  # text like this goes to about an eighth; the quickest setting is enough
+            data = gzip.compress(data, compresslevel=1, mtime=0)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if squeezed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def _reads_gzip(self) -> bool:
+        """Whether the device says it can read a gzipped answer (`Accept-Encoding`)."""
+        headers = getattr(self, "headers", None)  # none when the request couldn't be read
+        for one in ((headers.get("Accept-Encoding") if headers else None) or "").split(","):
+            name, _, more = one.partition(";")
+            if name.strip().lower() == "gzip":
+                return re.fullmatch(r"\s*q\s*=\s*0(\.0*)?\s*", more.lower()) is None
+        return False
 
     def _send(self, shared: SharedFile) -> bool:
         """Send a file's bytes. False (and nothing sent) if it isn't what the list said
