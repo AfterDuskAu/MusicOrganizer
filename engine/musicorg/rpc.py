@@ -277,15 +277,16 @@ def _youtube_account() -> dict[str, Any]:
 def _answered_aside(message: dict[str, Any]) -> bool:
     """A request answered on a thread of its own, so the app's others don't wait behind
     it: a lookup (`SLOW_METHODS`), the 256 swap's plan, which reads every download's tags
-    (seconds, on a busy disk: 2026-12-07), or the app's Refresh, which looks at every song
-    on the disk before it answers."""
+    (seconds, on a busy disk: 2026-12-07), the app's Refresh, which looks at every song on
+    the disk before it answers, or the library's warnings, for which macOS is asked."""
     method, params = message.get("method"), message.get("params")
     if method in SLOW_METHODS:
         return True
     if not isinstance(params, dict):
         return False
     return (method == "plan.create" and params.get("kind") == "swap") or (
-        method == "library.tracks" and params.get("look") is True
+        (method == "library.tracks" and params.get("look") is True)
+        or (method == "library.status" and params.get("warnings") is True)
     )
 
 
@@ -1059,8 +1060,11 @@ class Server:
         return {"removed": pipeline.removed(lib)}
 
     def library_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How the library stands. Its warnings are looked for only when they're asked for
+        (`warnings`, 2026-12-23): the app reads this after every change, and showed none."""
         lib = self._library()
-        found = status.get_status(lib.root, brief=True)
+        warnings = want(params, "warnings", bool) or False
+        found = status.get_status(lib.root, brief=True, warnings=warnings)
         return {"items_by_state": found["items_by_state"], "tracks": found["tracks"],
                 "only_copy": found.get("only_copy", 0), "queue": found["queue"],
                 "warnings": found["warnings"]}  # fmt: skip

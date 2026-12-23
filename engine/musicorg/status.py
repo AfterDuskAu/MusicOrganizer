@@ -16,10 +16,12 @@ from musicorg.index import Index
 from musicorg.naming import LibraryPaths
 
 
-def get_status(root: Path | None, *, brief: bool = False) -> dict[str, Any]:
+def get_status(root: Path | None, *, brief: bool = False, warnings: bool = True) -> dict[str, Any]:
     """`brief` (2026-12-23, the app's `library.status`): only what the app is given, with
     how many tracks are only copies (`only_copy`), and not the sources or the parses of low
-    confidence, which it isn't (they read state.json and every item)."""
+    confidence, which it isn't (they read state.json and every item). Without `warnings`
+    there are none, and nothing is looked for: macOS is asked about the Time Machine disk
+    by running a program of its own, and the disk how much room it has."""
     exists = root is not None and root.is_dir()
     is_library = root is not None and exists and library.is_library(root)
     result: dict[str, Any] = {
@@ -33,7 +35,9 @@ def get_status(root: Path | None, *, brief: bool = False) -> dict[str, Any]:
         "low_confidence": 0,
         "tracks": 0,
         "queue": None,
-        "warnings": library.environment_warnings(root) if root is not None and is_library else [],
+        "warnings": library.environment_warnings(root)
+        if warnings and root is not None and is_library
+        else [],
     }
     if root is None or not is_library:
         return result
@@ -52,5 +56,6 @@ def get_status(root: Path | None, *, brief: bool = False) -> dict[str, Any]:
             result["tracks"] = index.library_track_count()
         result["queue"] = queue.status(paths)
     except MusicOrgError as exc:
-        result["warnings"].append(exc.message)
+        if warnings:
+            result["warnings"].append(exc.message)
     return result

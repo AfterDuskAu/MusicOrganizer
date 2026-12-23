@@ -651,12 +651,24 @@ def test_a_thousand_notifications_from_threads_never_break_a_line(out: Capture) 
 
 
 def test_library_and_sources(opened: rpc.Server, root: Path, tmp_path: Path,
-                             samples: dict[str, Path], out: Capture) -> None:  # fmt: skip
+                             samples: dict[str, Path], out: Capture,
+                             monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     rips = tmp_path / "rips"
     rips.mkdir()
     shutil.copyfile(samples["mp3"], rips / "Band - Song.mp3")
     status = result(opened, "library.status")
     assert set(status) == {"items_by_state", "tracks", "only_copy", "queue", "warnings"}
+    # Its warnings are looked for (macOS asked about the Time Machine disk) only when
+    # they're asked for: the app reads this after every change (2026-12-23).
+    looked: list[Path] = []
+    monkeypatch.setattr(
+        library, "environment_warnings", lambda at: looked.append(at) or ["Nearly full."]
+    )
+    assert result(opened, "library.status")["warnings"] == [] and looked == []
+    assert result(opened, "library.status", warnings=True)["warnings"] == ["Nearly full."]
+    assert len(looked) == 1
+    assert rpc._answered_aside({"method": "library.status", "params": {"warnings": True}})
+    assert not rpc._answered_aside({"method": "library.status", "params": {}})
     source = result(opened, "sources.add", path=str(rips))["source"]
     listed = result(opened, "sources.list")["sources"]
     assert [s["id"] for s in listed] == [source["id"]]
