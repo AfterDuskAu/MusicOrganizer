@@ -4992,3 +4992,15 @@ past a child's profile unchecked; these are the edges:
   explicit (Spotify, Deezer, Apple Music, a YouTube Music playlist's own song): it took the
   explicit one and then said there was no clean version.
 
+### Writer E1 (2026-12-23, night): the engine's side of the music page findings
+
+- **The song list no longer waits for the disk.** `library.tracks` looked at every song, its `.lrc` and its cover before each answer (22 seconds on average on the owner's busy disk). It's answered from the index now; a look at the disk follows on a thread of its own, one at a time and never within a minute of the last, and `library.changed` is sent only if something isn't as the list had it. `"look": true` (File → Refresh) looks first. What the engine changes itself is noted as it's written (`fileops.changed_since`) and looked at in the next answer. The first list after this update still looks at every song, once.
+- **Look-ups of new songs don't ask the disk either:** what the owner has (`discover.owned_songs`) is kept until the index's songs or the journal change.
+- **A refused play is remembered for ten minutes** (`youtube.REFUSED_FOR_S`): `youtube.stream`, `youtube.video` and `youtube.sources` then give the same answer with no request sent, `fresh` or not, until something comes through. -32004 with `resume_at` null, in words about playing, not downloads. SoundCloud isn't touched by it. The queue makes its own requests, by its own rule and words (`youtube.own_requests`). Never worked around.
+- **`library.status` looks for its warnings only with `"warnings": true`** (macOS was asked about its backups after every change, and the app showed none).
+- **`listening.favourite` takes `track_ids`:** many songs in one save.
+- **A song put back from Deleted Items has its heart, plays, listening time and places in playlists again.** What a deleted song takes is kept in `state.json` (`taken_with_songs`, the newest 500 songs); what's been done since is added to, never replaced.
+- **Timed lyrics:** a heading such as `[al:…]` or `[by:…]` is left out instead of refusing the whole set (LRCLIB's, and ones pasted into Edit Details); and when LRCLIB's first answer has no times, its other records of the song are asked for once.
+- **A timing worked out by what's heard is there from the first line**, given by `library.lyrics` with `how`, `source` and `note`. It's kept by the song's id, length and sound's format, so Edit Details doesn't lose it; those kept by a file's name are still found, and filed under their songs while the engine is quiet.
+- **Covers & Remixes** gives its picks as each search finds them (`discover.progress`'s `picks`).
+- **Checked** with the engine's tests only, no request made to any service. Not timed on the owner's disk.
