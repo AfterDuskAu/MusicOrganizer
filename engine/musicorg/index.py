@@ -220,10 +220,24 @@ class Index:
         by an engine from before it (whose rebuild makes the table without it)."""
         conn = self.conn
         assert conn is not None
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(search_cache)")}
-        if columns and "response_z" not in columns:
-            with conn:
+        columns = self._search_cache_columns()
+        if not columns or "response_z" in columns:
+            return
+        # Looked at again once no other engine can be adding it too (2026-12-23: two opens at
+        # once both added it, and the second was told the index was damaged).
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if "response_z" not in self._search_cache_columns():
                 conn.execute("ALTER TABLE search_cache ADD COLUMN response_z BLOB")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+    def _search_cache_columns(self) -> set[str]:
+        conn = self.conn
+        assert conn is not None
+        return {row[1] for row in conn.execute("PRAGMA table_info(search_cache)")}
 
     def _tables(self) -> list[str]:
         conn = self.conn
@@ -294,20 +308,30 @@ class Index:
         index.sqlite is touched; queue.sqlite never is. The answers kept for good
         (`KEPT_FOR_GOOD`) are kept through it (2026-12-23)."""
         conn = self._writable()
-        kept = self._kept_for_good()
-        with conn:
-            conn.execute("PRAGMA foreign_keys = OFF")
-            for name in _TABLE_NAMES:
-                conn.execute(f"DROP TABLE IF EXISTS {name}")
-        conn.execute("PRAGMA foreign_keys = ON")
-        with conn:
-            conn.executescript(_TABLES)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            conn.executemany(
-                "INSERT INTO search_cache (query_key, fetched_at, response_json, response_z) "
-                "VALUES (?, ?, ?, ?)",
-                kept,
-            )
+        conn.execute("PRAGMA foreign_keys = OFF")  # (it can't be changed within a transaction)
+        try:
+            # All of it in one transaction, so a crash or Ctrl-C part way leaves the index as
+            # it was (2026-12-23: each DROP was its own, and what's kept for good was only in
+            # memory until the end). `executescript` would commit first, so one at a time.
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                kept = self._kept_for_good()
+                for name in _TABLE_NAMES:
+                    conn.execute(f"DROP TABLE IF EXISTS {name}")
+                for statement in _statements(_TABLES):
+                    conn.execute(statement)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                conn.executemany(
+                    "INSERT INTO search_cache (query_key, fetched_at, response_json, response_z) "
+                    "VALUES (?, ?, ?, ?)",
+                    kept,
+                )
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("VACUUM")
 
     def _kept_for_good(self) -> list[tuple[Any, Any, Any, Any]]:
@@ -587,6 +611,17 @@ class Index:
             return None
         return int(spare)
 
+    def write_back(self) -> None:
+        """Write what's in the index's log back into its file, as much as can be without
+        waiting for anyone (a PASSIVE checkpoint): readers and writers go on meanwhile."""
+        conn = self.conn
+        if conn is None or not self.write:
+            return
+        try:
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.OperationalError:
+            pass  # written back by itself later
+
     def vacuum(self) -> bool:
         """VACUUM the index: its file made as small as what's in it, each table's rows put
         together. Anything else that wants the index meanwhile, in this engine, stops it
@@ -600,10 +635,7 @@ class Index:
             return False
         except sqlite3.OperationalError as exc:
             raise _damaged(self.path, exc) from exc
-        try:  # what it wrote, back in the file: as much as can be without waiting for anyone
-            conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
-        except sqlite3.OperationalError:
-            pass  # written back by itself later
+        self.write_back()  # what it wrote, back in the file
         return True
 
     # ---- fingerprints (step 08) ---------------------------------------------------------
@@ -775,6 +807,11 @@ def _giving_way(conn: sqlite3.Connection) -> Iterator[None]:
     finally:
         conn.set_progress_handler(None, 0)
         _TIDIER[0] = None
+
+
+def _statements(script: str) -> list[str]:
+    """The statements of `_TABLES`, one by one (none of them has a ";" of its own)."""
+    return [one.strip() for one in script.split(";") if one.strip()]
 
 
 def _give_way_step() -> int:

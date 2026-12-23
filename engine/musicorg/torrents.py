@@ -69,6 +69,7 @@ In replay mode (`MUSICORG_REPLAY_DIR`, every test) no torrent is ever joined:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import ipaddress
 import logging
@@ -1895,7 +1896,7 @@ class Player:
                 handle = self._session.add_torrent(self._params(info_hash, link))
                 joined = _Joined(handle, info_hash, file_index, self.folder)
                 joined.through_libtorrent = True
-                joined.let_go = self._let_go_of
+                joined.let_go = functools.partial(self._let_go_of, by=joined)
                 self._joined[info_hash] = joined
             else:
                 # Joined already: perhaps for another file of it (the episode before).
@@ -1914,16 +1915,21 @@ class Player:
             "url": f"http://127.0.0.1:{port}/{self._key}/{info_hash}{which}",
         }
 
-    def _let_go_of(self, addresses: list[str]) -> None:
-        """Turn these sharers away for `LET_GO_FOR_S` (`_Joined._free_stuck`): libtorrent's
-        IP filter disconnects them now, and what they'd been asked for is asked of others.
-        Those turned away long enough are let back, which is all an empty list does. The
-        addresses are never logged."""
+    def _let_go_of(self, addresses: list[str], *, by: _Joined | None = None) -> None:
+        """Turn these sharers away for `LET_GO_FOR_S` (`_Joined._free_stuck`, for the film
+        `by`): libtorrent's IP filter disconnects them now, and what they'd been asked for is
+        asked of others. Those turned away long enough are let back, which is all an empty
+        list does. The addresses are never logged.
+
+        The filter is for every torrent joined, so a sharer another one is connected to (a
+        download under way beside the film) is left be (2026-12-23): it may be sending that
+        one all it has."""
         import libtorrent as lt
 
+        busy = self._connected_elsewhere(by) if addresses else set()
         now = time.monotonic()
         with self._lock:
-            new = [a for a in addresses if a not in self._turned_away]
+            new = [a for a in addresses if a not in self._turned_away and a not in busy]
             for address in new:
                 self._turned_away[address] = now + LET_GO_FOR_S
             over = [a for a, until in self._turned_away.items() if until <= now]
@@ -1944,6 +1950,20 @@ class Player:
                 return
         if new:
             log.info("torrents: %d sharer(s) holding up a film's next piece were let go", len(new))
+
+    def _connected_elsewhere(self, by: _Joined | None) -> set[str]:
+        """The addresses of the sharers the torrents joined, other than `by`, are connected
+        to (none of one being left)."""
+        found: set[str] = set()
+        for joined in list(self._joined.values()):
+            peers = getattr(joined.handle, "get_peer_info", None)  # (none in a stand-in)
+            if joined is by or joined.removing or peers is None:
+                continue
+            try:
+                found.update(peer.ip[0] for peer in peers())
+            except (RuntimeError, AttributeError, IndexError, TypeError):
+                continue
+        return found
 
     def status(self, info_hash: str) -> dict[str, Any]:
         joined = self._joined.get(info_hash.lower())

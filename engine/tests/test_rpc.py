@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
 from musicorg import config, library, queue, rpc, youtube
-from musicorg.index import open_index
+from musicorg.index import Index, open_index
 
 ENGINE = Path(__file__).resolve().parents[1]
 MODULES = ENGINE / "musicorg"
@@ -157,41 +158,78 @@ def test_a_slow_request_is_logged_by_its_name_alone(
     assert "song" not in caplog.text and seen == ["ran", "ran"]
 
 
-def test_the_queues_reads_have_a_lane_of_their_own(
+def test_the_queues_requests_have_a_lane_of_their_own(
     server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2026-12-23: the app asks how the queue stands every minute, and on the busy disk that
     held up the main line for up to 20 s. Now it waits for nothing on the main line, nor the
-    main line for it."""
+    main line for it; and a download taken off the list is answered after a list asked for
+    before it, never before (the row came back for a moment)."""
     result(server, "engine.hello", client="pytest")
-    let_go = threading.Event()
-    assert set(rpc.QUEUE_READ_LANE) == {"queue.status", "queue.downloads", "queue.tally"}
-    for method in rpc.QUEUE_READ_LANE:
-        monkeypatch.setitem(server.methods, method, lambda _: let_go.wait(10) and {"state": "idle"})
+    let_go, order = threading.Event(), []
+    assert set(rpc.QUEUE_LANE) == {"queue.status", "queue.downloads", "queue.tally",
+                                   "queue.dismiss"}  # fmt: skip
+    for method in rpc.QUEUE_LANE:
+        said = lambda _, method=method: let_go.wait(10) and order.append(method) or {}  # noqa: E731
+        monkeypatch.setitem(server.methods, method, said)
     monkeypatch.setitem(server.methods, "engine.ping", lambda _: {"pong": True})
-    for number, method in enumerate(("queue.status", "queue.downloads", "engine.ping"), start=1):
+    asked = ("queue.downloads", "queue.dismiss", "queue.status", "engine.ping")
+    for number, method in enumerate(asked, start=1):
         line = {"jsonrpc": "2.0", "id": number, "method": method, "params": {}}
-        threading.Thread(target=server.handle_line, args=(json.dumps(line).encode(),)).start()
+        server.handle_line(json.dumps(line).encode() + b"\n")
     until = time.monotonic() + 5
-    while not [m for m in out.lines() if m.get("id") == 3]:
+    while not [m for m in out.lines() if m.get("id") == 4]:
         assert time.monotonic() < until, out.lines()
         time.sleep(0.01)
-    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3)] == [3]
+    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3, 4)] == [4]
     let_go.set()
     until = time.monotonic() + 10
-    while len([m for m in out.lines() if m.get("id") in (1, 2)]) < 2:
+    while len([m for m in out.lines() if m.get("id") in (1, 2, 3)]) < 3:
         assert time.monotonic() < until, out.lines()
         time.sleep(0.01)
+    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3, 4)] == [4, 1, 2, 3]
+    assert order == ["queue.downloads", "queue.dismiss", "queue.status"]
 
 
 def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     opened: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """2026-12-23: LRCLIB's answers kept before are slimmed and compressed, and those past
-    their time let go, by a thread of the engine's that waits for nothing else to be doing."""
+    their time let go, by a thread of the engine's that waits for nothing else to be doing.
+    Each time it opens the index it writes its log back before closing it, and with nothing
+    due it doesn't open it at all."""
     for name, value in (("CARE_START_S", 0.0), ("CARE_QUIET_S", 0.3), ("CARE_PAUSE_S", 0.0),
-                        ("CARE_EVERY_S", 3.0)):  # fmt: skip
+                        ("CARE_EVERY_S", 60.0)):  # fmt: skip
         monkeypatch.setattr(rpc, name, value)
+    events: list[str] = []
+    real_open, real_write_back = rpc.open_index, Index.write_back
+    real_wait = opened.stopping.wait
+    care = threading.Thread(target=opened._care_for_index, daemon=True)
+
+    @contextmanager
+    def watched_open(*args: Any, **kwargs: Any) -> Iterator[Any]:
+        if threading.current_thread() is not care:
+            with real_open(*args, **kwargs) as index:
+                yield index
+            return
+        events.append("open")
+        with real_open(*args, **kwargs) as index:
+            yield index
+        events.append("close")
+
+    def watched_write_back(self: Index) -> None:
+        if threading.current_thread() is care:
+            events.append("write back")
+        real_write_back(self)
+
+    def watched_wait(timeout: float | None = None) -> bool:
+        if threading.current_thread() is care and timeout == rpc.CARE_EVERY_S / 60:
+            events.append("idle")  # nothing due: it waits without opening the index
+        return real_wait(timeout)
+
+    monkeypatch.setattr(rpc, "open_index", watched_open)
+    monkeypatch.setattr(Index, "write_back", watched_write_back)
+    monkeypatch.setattr(opened.stopping, "wait", watched_wait)
     old = (datetime.now(UTC) - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
     recent = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     record = {"id": 1, "trackName": "T", "lyricsfile": "x" * 2000}
@@ -213,28 +251,31 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
 
     with opened._answering_lock:
         opened._answering = 1  # a request being answered: nothing is done
-    care = threading.Thread(target=opened._care_for_index, daemon=True)
     care.start()
     time.sleep(1.0)
-    assert packed() == 0
+    assert packed() == 0 and events == []
     with opened._answering_lock:
         opened._answering = 0
         opened._answered_at = time.monotonic()
-    until = time.monotonic() + 20
-    while packed() < 30:
-        assert time.monotonic() < until, packed()
-        time.sleep(0.1)
-    until = time.monotonic() + 20
-    while True:
-        with open_index(paths, write=False) as reader:
-            if reader.cached_search("album gone", max_age_days=100) is None:
-                break
-        assert time.monotonic() < until
-        time.sleep(0.1)
+    # Not looked at meanwhile: a look would make the tidying give way (on a loaded Mac, over
+    # and over). Pruned, repacked, and whether it's worth a VACUUM looked at, then nothing due.
+    until = time.monotonic() + 120
+    while "idle" not in events:
+        assert time.monotonic() < until, events
+        time.sleep(0.05)
+    assert packed() == 30
     with open_index(paths, write=False) as reader:
+        assert reader.cached_search("album gone", max_age_days=100) is None
         assert reader.cached_search("heard 1 kept", max_age_days=100) == {"synced": None}
         body = reader.cached_search("lrclib get 3", max_age_days=10)["body"]
     assert body == {"id": 1, "trackName": "T"}
+    worked = events[: events.index("idle")]
+    assert len(worked) >= 3 * 4 and worked == ["open", "write back", "close"] * (len(worked) // 3)
+    until = time.monotonic() + 30
+    while events.count("idle") < 3:
+        assert time.monotonic() < until, events
+        time.sleep(0.05)
+    assert events[len(worked) :] == ["idle"] * (len(events) - len(worked))  # never opened
     opened.stopping.set()
     care.join(10)
     assert not care.is_alive()

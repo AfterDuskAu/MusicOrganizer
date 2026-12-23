@@ -4579,8 +4579,9 @@ is believed), never a song's lyrics timed to its video or by what's heard (`vide
 and, when there's a fifth of the file and 64 MB to give back and room on the disk, VACUUMs it, which
 anything else in the engine that wants the index stops at once (nothing is lost; it's tried again an
 hour later). Measured on a copy of the owner's index: 737 MB to 36 MB; the 5,438 answers took 64 s
-in all (a batch 3 ms at the median, up to 25 s when this disk flushed the index's log, which holds up
-neither readers nor writers), the pruning 4 s, the VACUUM 2.2 s with the copy in memory. `index
+in all (a batch 3 ms at the median, up to 25 s when this disk flushed the index's log as a batch
+closed the index, which held off whatever asked for it meanwhile: put right the same day, below), the
+pruning 4 s, the VACUUM 2.2 s with the copy in memory. `index
 rebuild` now keeps the lyrics kept for good (the contract, section 5).
 
 2026-12-23. **One batch is read from its own days of the journal.** Each job of the queue, as it
@@ -4620,6 +4621,35 @@ the repacking reads only what isn't packed yet, so once it's done it's one look.
 a VACUUM waits for nobody (PASSIVE), and the room for one is looked for in the temporary folder too,
 where SQLite makes its copy. An unexpected failure to write `watching.json` leaves what's given
 waiting to be written, at the next change or as the engine stops.
+
+2026-12-23. **The index's tidying and the queue's lane, put right after a second review.**
+- **A rebuild stopped part way loses nothing** (`Index.reset`). Each table dropped was its own
+  transaction, and the lyrics kept for good were only in memory until the last of it: a Ctrl-C or a
+  crash there lost them. It's one transaction now, so the index stays as it was until all of it is done.
+- **Tidying the index holds nobody off as it closes it.** Each batch opened and closed the index, and
+  the engine's last connection to close writes what's in the index's log back into the file, holding off
+  everyone else meanwhile: with a 42 MB log a reader was told the index was locked, and past 30 s a
+  request would fail. Each batch now writes the log back first, waiting for nobody (PASSIVE). Measured on
+  a made-up index with a 41 MB log and a reader opening it every 5 ms: the close took 1.4 and 1.7 s and
+  the reader was turned away 82 and 110 times; with the write-back first the close took 0.07 and 0.14 s,
+  and the reader was turned away once, then not at all.
+- **Once the tidying is done the index isn't opened just to look.** It was opened for writing every quiet
+  minute; now only when an hour's letting go is due or under way, the repacking isn't done, or a VACUUM
+  is to be weighed (once after each, and an hour after one that gave way).
+- **Two engines opening an index from before at once** both added the new column, and the second was told
+  the index was damaged and to rebuild it. The column is looked for again once nobody else can be adding
+  it (`BEGIN IMMEDIATE`).
+- **A download taken off the list** (`queue.dismiss`) is answered on the queue's lane too, in turn with
+  `queue.downloads`, so a list asked for before it can't arrive after it and put the row back for a
+  moment.
+- **A slow sharer let go from a film is left be while a download under way is connected to it**
+  (`torrents`, the iPad's review, which the Mac shares). libtorrent's filter turns a sharer away from
+  every torrent joined, so one holding up the film's next piece was turned away from a download beside it
+  too, for ten minutes, though it might have been sending that all it had. Now
+  a sharer that any other torrent joined (not one being left) is connected to isn't let go. With Sintel
+  at film pace in a scratch cache beside Big Buck Bunny being kept: up to 11 sharers were connected to
+  both at once, the first part came in 5.5 s (3.4 s with Sintel alone), and every byte read matched the
+  finished file.
 
 2026-12-23. The owner: "look for ways to improve, cut down memory, resources ... improve functionality, smoothness". Each app was read through by a reviewer of its own; this is the Mac app's part (the engine's is with it).
 

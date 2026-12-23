@@ -1098,7 +1098,9 @@ def test_sharers_let_go_are_turned_away_for_a_while_then_let_back(
     player = torrents.Player(tmp_path)
     try:
         player.play(HASH, 0, [])
-        assert player._joined[HASH].let_go == player._let_go_of
+        let_go = player._joined[HASH].let_go
+        assert let_go.func == player._let_go_of  # type: ignore[union-attr]
+        assert let_go.keywords == {"by": player._joined[HASH]}  # type: ignore[union-attr]
         player._let_go_of([far(1)])
         rules = session.filters[-1]
         assert rules.access(far(1)) == 1 and rules.access(far(2)) == 0  # type: ignore[attr-defined]
@@ -1117,6 +1119,51 @@ def test_sharers_let_go_are_turned_away_for_a_while_then_let_back(
         session.set_ip_filter = refuses  # type: ignore[method-assign]
         player._let_go_of([far(2)])
         assert player._turned_away == {}
+    finally:
+        player.stop()
+
+
+def test_a_sharer_another_torrent_is_connected_to_is_left_be(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: libtorrent's filter turns a sharer away from every torrent joined, so one
+    holding up a film's next piece is left be while a download under way beside it is
+    connected to it."""
+
+    class EachItsOwn(TurningAway):
+        def add_torrent(self, params: object) -> StandInHandle:
+            self.added.append(params)
+            return StandInHandle()
+
+    session = EachItsOwn()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    monkeypatch.setattr(torrents.Player, "_close_idle", lambda self: None)
+    player = torrents.Player(tmp_path)
+    beside = "cd" * 20
+    try:
+        player.play(HASH, 0, [])
+        player.play(beside, 0, [])
+        film, download = player._joined[HASH], player._joined[beside]
+        download.handle.get_peer_info = lambda: [sharer(1, 300_000)]  # type: ignore[attr-defined]
+        film.handle.get_peer_info = lambda: [sharer(1, 0), sharer(2, 0)]  # type: ignore[attr-defined]
+        assert film.let_go is not None
+        film.let_go([far(1), far(2)])
+        assert set(player._turned_away) == {far(2)}
+        rules = session.filters[-1]
+        assert rules.access(far(1)) == 0 and rules.access(far(2)) == 1  # type: ignore[attr-defined]
+        # One being left counts for nothing; nor does a torrent that can't say.
+        download.removing = True
+        film.let_go([far(1)])
+        assert set(player._turned_away) == {far(1), far(2)}
+        download.removing = False
+
+        def gone() -> list[object]:
+            raise RuntimeError("invalid torrent handle")
+
+        download.handle.get_peer_info = gone  # type: ignore[attr-defined]
+        player._turned_away.clear()
+        film.let_go([far(1)])
+        assert set(player._turned_away) == {far(1)}
     finally:
         player.stop()
 

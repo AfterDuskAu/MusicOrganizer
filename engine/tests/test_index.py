@@ -459,3 +459,58 @@ def test_the_only_copies_are_counted_by_sqlite(lib: Library) -> None:
             == 4
             == sum(1 for row in index.library_tracks() if row["only_copy"])
         )
+
+
+@pytest.mark.parametrize("stopped_by", [KeyboardInterrupt, sqlite3.OperationalError])
+def test_a_rebuild_stopped_part_way_leaves_the_index_as_it_was(
+    lib: Library, monkeypatch: pytest.MonkeyPatch, stopped_by: type[BaseException]
+) -> None:
+    """2026-12-23: each DROP of the rebuild's start was its own transaction, and the answers
+    kept for good were only in memory until the end: a Ctrl-C or a crash there lost them."""
+    with open_index(lib.paths, write=True) as index:
+        plain_row(index, "video lyrics 2 v1 s1", {"synced": "[00:01.00]A"}, days_ago(400))
+        plain_row(index, "heard 1 v2", {"synced": "[00:01.00]B"}, days_ago(2))
+        plain_row(index, "album a", [1], days_ago(1))
+
+        def stop(script: str) -> list[str]:
+            raise stopped_by("stopped")  # after the tables are dropped, before they're made
+
+        monkeypatch.setattr(index_module, "_statements", stop)
+        with pytest.raises(stopped_by):
+            index.reset()
+    with closing(sqlite3.connect(lib.paths.index_file)) as conn:
+        keys = {row[0] for row in conn.execute("SELECT query_key FROM search_cache")}
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 0  # (a new connection's)
+    assert keys == {"video lyrics 2 v1 s1", "heard 1 v2", "album a"}
+    monkeypatch.undo()
+    with open_index(lib.paths, write=True) as index:
+        assert index.conn is not None
+        assert index.conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        index.reset()
+        assert index.cached_search("heard 1 v2", max_age_days=36_500) is not None
+        assert index.cached_search("album a", max_age_days=36_500) is None
+
+
+def test_two_engines_adding_the_column_at_once_dont_take_the_index_for_damaged(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Index(lib.paths, write=True).close()  # its tables made
+    with closing(sqlite3.connect(lib.paths.index_file)) as conn, conn:
+        conn.execute("DROP TABLE search_cache")
+        conn.execute("CREATE TABLE search_cache (query_key TEXT PRIMARY KEY, "
+                     "fetched_at TEXT NOT NULL, response_json TEXT NOT NULL)")  # fmt: skip
+    first = Index(lib.paths, write=True)  # adds it
+    real = Index._search_cache_columns
+    looks: list[int] = []
+
+    def as_it_was_a_moment_ago(self: Index) -> set[str]:
+        looks.append(1)
+        found = real(self)
+        return found - {"response_z"} if len(looks) == 1 else found
+
+    monkeypatch.setattr(Index, "_search_cache_columns", as_it_was_a_moment_ago)
+    with Index(lib.paths, write=True) as second:  # it looked just before the first added it
+        second.put_search("lrclib get a", {"body": None}, packed=True)
+        assert second.cached_search("lrclib get a", max_age_days=1) == {"body": None}
+    first.close()
+    assert len(looks) == 2

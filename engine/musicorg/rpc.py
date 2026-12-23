@@ -176,13 +176,15 @@ FILM_LANE = frozenset(
     {"torrent.play", "torrent.status", "torrent.keep", "torrent.keeping", "torrent.stop",
      "torrent.stop_keeping"}
 )  # fmt: skip
-# How the queue stands, read only (2026-12-23): the app asks every minute, and on the busy disk
+# How the queue stands (2026-12-23): the app asks every minute, and on the busy disk
 # `queue.status` held up the main line 228 times in a fortnight, 563 s in all, 20 s at worst.
-QUEUE_READ_LANE = frozenset({"queue.status", "queue.downloads", "queue.tally"})
+# Taking a download off the list is answered in turn with them, so a list asked for before it
+# never arrives after it, putting the row back for a moment.
+QUEUE_LANE = frozenset({"queue.status", "queue.downloads", "queue.tally", "queue.dismiss"})
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
-    **dict.fromkeys(QUEUE_READ_LANE, "queue"),
+    **dict.fromkeys(QUEUE_LANE, "queue"),
 }
 # The library's index tidied (2026-12-23, `_care_for_index`): never in the engine's first ten
 # minutes, nor until no request has been answered for half a minute and no job is running;
@@ -1453,7 +1455,8 @@ class Server:
             return
         root: Path | None = None
         after: str | None = ""  # where the repacking got to; None once it's done
-        expired: list[str] | None = None  # what's left to let go this hour
+        expired: list[str] | None = None  # what's left to let go this hour; None between
+        look_for_room = False  # whether it's time to see if a VACUUM is worth it
         repacked = pruned = 0
         pruned_at = vacuum_after = 0.0
         while not self.stopping.is_set():
@@ -1462,45 +1465,52 @@ class Server:
                 self.stopping.wait(CARE_EVERY_S / 60)
                 continue
             if lib.root != root:  # another library: started again
-                root, after, expired, repacked, pruned = lib.root, "", None, 0, 0
+                root, after, expired, look_for_room, repacked, pruned = (
+                    lib.root, "", None, False, 0, 0
+                )  # fmt: skip
                 pruned_at = vacuum_after = 0.0
+            now = time.monotonic()
+            prune_due = expired is None and (not pruned_at or now - pruned_at >= CARE_EVERY_S)
+            room_due = look_for_room and now >= vacuum_after
+            if not (prune_due or expired is not None or after is not None or room_due):
+                self.stopping.wait(CARE_EVERY_S / 60)  # nothing to do: the index isn't opened
+                continue
             if not self._quiet_for(CARE_QUIET_S):
                 self.stopping.wait(CARE_QUIET_S / 3)
                 continue
-            now = time.monotonic()
             try:
                 with open_index(lib.paths, write=True) as index:
-                    if expired is None and (not pruned_at or now - pruned_at >= CARE_EVERY_S):
-                        expired = index.expired_search()
-                    if expired:
-                        pruned += index.prune_search(expired[:CARE_BATCH])
-                        expired = expired[CARE_BATCH:]
-                        self.stopping.wait(CARE_PAUSE_S)
-                        continue
-                    if expired is not None:  # this hour's done
-                        if pruned:
-                            log.info("index: %d answers past their time let go", pruned)
-                        expired, pruned, pruned_at = None, 0, now
-                    if after is not None:
-                        prefix, slim = lyrics.CACHE_PREFIX, lyrics.slim_kept
-                        done, after = index.repack(prefix, slim, after=after, most=CARE_BATCH)
-                        repacked += done
-                        if after is None and repacked:
-                            log.info("index: %d of LRCLIB's answers kept slimmed, compressed",
-                                     repacked)  # fmt: skip
-                        self.stopping.wait(CARE_PAUSE_S)
-                        continue
-                    if now >= vacuum_after and index.room_to_tidy() is not None:
-                        began = time.monotonic()
-                        size = index.path.stat().st_size
-                        if index.vacuum():
-                            log.info("index: tidied from %.0f MB to %.0f MB in %.0f s",
-                                     size / 1e6, index.path.stat().st_size / 1e6,
-                                     time.monotonic() - began)  # fmt: skip
-                        else:
-                            log.info("index: tidying it gave way to a request after %.0f s",
-                                     time.monotonic() - began)  # fmt: skip
-                            vacuum_after = time.monotonic() + CARE_EVERY_S
+                    try:
+                        if prune_due:
+                            expired = index.expired_search()
+                        if expired:
+                            pruned += index.prune_search(expired[:CARE_BATCH])
+                            expired = expired[CARE_BATCH:]
+                        elif expired is not None:  # this hour's done
+                            if pruned:
+                                log.info("index: %d answers past their time let go", pruned)
+                            expired, pruned, pruned_at, look_for_room = None, 0, now, True
+                        elif after is not None:
+                            prefix, slim = lyrics.CACHE_PREFIX, lyrics.slim_kept
+                            done, after = index.repack(prefix, slim, after=after, most=CARE_BATCH)
+                            repacked += done
+                            if after is None:
+                                look_for_room = True
+                                if repacked:
+                                    log.info("index: %d of LRCLIB's answers kept slimmed, "
+                                             "compressed", repacked)  # fmt: skip
+                        elif room_due:
+                            look_for_room = False
+                            if index.room_to_tidy() is not None:
+                                self._tidy(index)
+                                if index.room_to_tidy() is not None:  # it gave way: later
+                                    look_for_room = True
+                                    vacuum_after = time.monotonic() + CARE_EVERY_S
+                    finally:
+                        # Written back now, waiting for nobody, so that closing it (perhaps
+                        # the engine's last connection to it, which writes back what's left
+                        # holding everyone else off) has next to nothing left to do.
+                        index.write_back()
             except GaveWay:  # nothing changed: carried on once the engine is quiet again
                 self.stopping.wait(CARE_QUIET_S / 3)
                 continue
@@ -1508,7 +1518,18 @@ class Server:
                 log.warning("index: it couldn't be tidied just now: %s", exc)
                 self.stopping.wait(CARE_EVERY_S)
                 continue
-            self.stopping.wait(CARE_EVERY_S / 60)
+            self.stopping.wait(CARE_PAUSE_S)
+
+    def _tidy(self, index: Any) -> None:
+        """VACUUM the index (`_care_for_index`), saying how it went."""
+        began = time.monotonic()
+        size = index.path.stat().st_size
+        if index.vacuum():
+            log.info("index: tidied from %.0f MB to %.0f MB in %.0f s", size / 1e6,
+                     index.path.stat().st_size / 1e6, time.monotonic() - began)  # fmt: skip
+        else:
+            log.info("index: tidying it gave way to a request after %.0f s",
+                     time.monotonic() - began)  # fmt: skip
 
     def torrent_keeping(self, params: dict[str, Any]) -> dict[str, Any]:
         """The app names the torrents of the downloads under way on this Mac, every
