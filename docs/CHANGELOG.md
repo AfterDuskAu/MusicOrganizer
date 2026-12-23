@@ -5054,3 +5054,5 @@ YouTube playlists, and SoundCloud playlist links.
   - The unplugged-disk check is made off the main thread.
   - The calendar's General list is kept for the day it was read on.
   - Try Again takes the same plugin's address first (a keep remembers its plugin).
+- **The URL page's player from another site that couldn't be read has Try Again**, which reads
+  that player again on its own; it took reading the whole page again.

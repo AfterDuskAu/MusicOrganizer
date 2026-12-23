@@ -179,7 +179,15 @@ struct PageVideosView: View {
                 Text("Finding its qualities…").font(.callout).foregroundStyle(.secondary)
             }
         } else if let why = readProblems[video.id] {
-            Text(why).font(.callout).foregroundStyle(.secondary)
+            // A player from another site that couldn't be read: tried again on its own, without
+            // reading the whole page again (2026-12-23, the second audit).
+            HStack(spacing: 8) {
+                Text(why).font(.callout).foregroundStyle(.secondary)
+                Button("Try Again") {
+                    readProblems[video.id] = nil
+                    choose(video)
+                }
+            }
         } else if let offered = video.qualities, !offered.isEmpty {
             let quality = Binding(
                 get: { qualities[video.id] ?? offered[0].id },
