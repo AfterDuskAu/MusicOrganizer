@@ -13,7 +13,8 @@ final class AskingTests: XCTestCase {
         XCTAssertTrue(asked.isNewest(second))
         asked.putAway()
         XCTAssertFalse(asked.isNewest(second))
-        XCTAssertTrue(asked.isNewest(asked.next()))
+        let third = asked.next()
+        XCTAssertTrue(asked.isNewest(third))
     }
 
     func testTheDayIsThisMacsOwn() {
