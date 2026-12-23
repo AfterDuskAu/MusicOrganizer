@@ -344,6 +344,43 @@ def test_a_worker_that_stops_on_a_problem_says_so_and_starts_again(
     assert result(opened, "queue.status")["state"] == "idle"  # forgotten once a run ends well
 
 
+def test_a_queue_file_that_cant_be_read_holds_the_worker_and_says_so(
+    opened: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (a second reading): the worker said how the queue stood before its run,
+    outside what catches a stop, so a queue file that couldn't be read ended the worker
+    with nothing said and no restart."""
+    monkeypatch.setattr(rpc, "WORKER_RESTART_S", 0.05)
+    monkeypatch.setattr(rpc, "RESUME_LEAST_S", 0.01)
+    monkeypatch.setattr(rpc, "RESUME_CHECK_S", 0.01)
+    real = queue.status
+    broken = [2]  # its first two readings fail
+
+    def status(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if broken[0] > 0:
+            broken[0] -= 1
+            raise sqlite3.DatabaseError("file is not a database")
+        return real(*args, **kwargs)
+
+    calls: list[int] = []
+
+    def run(lib: Any, **kwargs: Any) -> queue.RunResult:
+        calls.append(1)
+        return queue.RunResult("empty", "The queue is empty.")
+
+    monkeypatch.setattr(queue, "status", status)
+    monkeypatch.setattr(queue, "run", run)
+    opened.start_queue()
+    until = time.monotonic() + 10
+    while not calls or (opened._queue_thread and opened._queue_thread.is_alive()):
+        assert time.monotonic() < until, (calls, out.notes("queue.state"))
+        time.sleep(0.01)
+    held = [n for n in out.notes("queue.state") if n["state"] == "held"]
+    assert held and "file is not a database" in held[0]["reason"] and held[0]["resume_at"]
+    assert calls == [1]  # started again, and ran
+    assert result(opened, "queue.status")["state"] == "idle"
+
+
 def test_a_worker_that_keeps_stopping_is_left_stopped_after_five(
     opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:

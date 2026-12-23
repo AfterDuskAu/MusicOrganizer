@@ -854,8 +854,10 @@ class Server:
                 while True:
                     self._queue_wake.clear()  # whatever's come so far, this run will see
                     self._worker_problem = None  # running again (its stops still counted)
-                    self._queue_state()
                     try:
+                        # Inside: a queue file that can't be read stops the worker as any
+                        # problem does, saying so (2026-12-23: it ended the thread unsaid).
+                        self._queue_state()
                         result = queue.run(lib, should_stop=self._queue_should_stop,
                                            ended=ended, wake=self._queue_wake)  # fmt: skip
                     except Exception as exc:
@@ -869,7 +871,10 @@ class Server:
                             self.writer.notify("library.changed", changed)
                         if result.resume_at is not None:
                             self._resume_queue_at(result.resume_at)
-                    self._queue_state()
+                    try:
+                        self._queue_state()
+                    except Exception as exc:  # said at the next start: never ends the thread
+                        log.error("Couldn't say how the queue stands: %s", exc)
                     with self._queue_lock:
                         # Work given since the run looked last: round again. Else this
                         # thread takes no more (a `start_queue` from now on makes another).
