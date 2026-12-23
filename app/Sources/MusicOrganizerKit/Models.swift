@@ -940,8 +940,11 @@ public struct LibraryStatus: Decodable, Sendable {
     /// asked for (2026-12-23), and empty otherwise.
     public let warnings: [String]?
 
-    /// The warnings in the app's words.
-    public var saysOfTheFolder: [String] { (warnings ?? []).map(Wording.plain) }
+    /// The warnings in the app's words. One that ends in a command to type isn't the app's to say
+    /// (an index that can't be read, which the app has a page of its own for).
+    public var saysOfTheFolder: [String] {
+        (warnings ?? []).filter { !$0.contains("`musicorg") }.map(Wording.plain)
+    }
 
     public var waitingForReview: Int { itemsByState["review"] ?? 0 }
     public var notFound: Int { itemsByState["not_found"] ?? 0 }
@@ -1090,8 +1093,7 @@ public struct Library: Sendable {
                 keys = known
             } else {
                 var seen = Set<String>()
-                let whole = ArtistNames.credited(line) { artists[$0] != nil }
-                keys = (whole + parts(of: whole, artists: artists)).map(ArtistNames.key)
+                keys = ArtistNames.credited(line) { artists[$0] != nil }.map(ArtistNames.key)
                     .filter { !$0.isEmpty && seen.insert($0).inserted }
                 names[line] = keys
             }
@@ -1101,21 +1103,10 @@ public struct Library: Sendable {
         return found
     }
 
-    /// An album by "A & B" makes them an artist as they stand, as a band's name does; they're also
-    /// A and B when either is an artist here alone.
-    private static func parts(of names: [String], artists: [String: Artist]) -> [String] {
-        names.flatMap { name in
-            let parts = ArtistNames.credited(name)
-            let known = parts.count > 1 && parts.contains { artists[ArtistNames.key($0)] != nil }
-            return known ? parts : [name]
-        }
-    }
-
     /// Each name a song credits, for Artist Info.
     public func names(on track: Track) -> [String] {
         guard let line = track.artist ?? track.albumArtist else { return [] }
-        return Self.parts(
-            of: ArtistNames.credited(line) { artistsByKey[$0] != nil }, artists: artistsByKey)
+        return ArtistNames.credited(line) { artistsByKey[$0] != nil }
     }
 
     /// What's here of an artist, however their name is spelled (the Artists page).
@@ -1277,6 +1268,13 @@ public struct LyricsRun: Equatable, Sendable {
             + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
             + "\(tally.none.formatted()) have none to be found."
         self.batch = tally.timed + tally.plain > 0 ? batch : nil
+    }
+
+    /// A run that stopped part way. `batch` if it had begun: what it had saved can be undone.
+    public init(stopped why: String, batch: String?) {
+        self.init(
+            words: batch == nil ? why : "\(why)\n\nUndo takes back what it had saved before that.",
+            batch: batch)
     }
 
     /// How its undoing went, as the engine says it (`job.finished`). One that couldn't be done

@@ -39,13 +39,16 @@ public struct PicksAsked: Equatable, Sendable {
     /// How many were asked for, and not how many were found: a page that found 37 of 50 has all
     /// there were, and isn't asked again for the rest of the day.
     public let count: Int
+    /// Show More has added to them. They're what somebody is going through, so for the rest of the
+    /// day they aren't changed for others, however few were asked for at first.
+    public var addedTo = false
 
     public init(day: String, count: Int) {
         (self.day, self.count) = (day, count)
     }
 
     public func isOld(on today: String, wanting count: Int) -> Bool {
-        today > day || self.count < count
+        today > day || (self.count < count && !addedTo)
     }
 }
 

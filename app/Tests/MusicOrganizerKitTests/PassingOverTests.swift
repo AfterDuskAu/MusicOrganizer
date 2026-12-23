@@ -59,6 +59,12 @@ final class PassingOverTests: XCTestCase {
         XCTAssertEqual(other.goOn(turnedAway: false)?.title, "two")
     }
 
+    func testASoundCloudSongIsntTheServicesToRefuse() {
+        var queue = queue([found("one"), found("two"), found("sc:3"), own("four")])
+        XCTAssertEqual(queue.goOn(turnedAway: true)?.title, "sc:3")
+        XCTAssertEqual([found("one"), found("sc:3"), own("four")].map(\.isTheServices), [true, false, false])
+    }
+
     func testWithNoneInTheLibraryItStopsWhereItIs() {
         var queue = queue([own("before"), found("one"), found("two")], startAt: 1)
         XCTAssertNil(queue.goOn(turnedAway: true))

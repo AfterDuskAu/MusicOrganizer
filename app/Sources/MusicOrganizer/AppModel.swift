@@ -2768,6 +2768,7 @@ final class AppModel {
         player.stop()
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
+        (libraryWarnings, lyricsSearch) = ([], nil)  // and so were these
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 
@@ -5393,7 +5394,11 @@ final class AppModel {
                 try await connection.call("listening.favourite", params, as: FavouritesAnswer.self)
             }
             // Another heart clicked meanwhile is shown already, and isn't in this answer.
-            guard let answer, self.heartsAsked.isNewest(mine) else { return }
+            guard let answer, self.heartsAsked.isNewest(mine) else {
+                // An engine asked for one at a time may have answered that one part way through.
+                if ids.count > 1 { await self.reloadListening() }
+                return
+            }
             self.listening.favourites = answer.favourites
             self.favourites = Set(answer.favourites)
         }
@@ -5787,12 +5792,13 @@ final class AppModel {
         let back = cameBackTo == .youtube
         cameBackTo = nil
         guard phase == .ready else { return }
+        // A search's results are over the tab: it's not what's being looked at.
+        let searched = youtubeSearching || !youtubeResults.isEmpty || youtubeProblem != nil
         switch tab {
-        case .whatsNew: whatsNew.renew([.library], count: count)
-        case .remixes: remixes.renew([.library], count: count)
+        case .whatsNew: if !searched { whatsNew.renew([.library], count: count) }
+        case .remixes: if !searched { remixes.renew([.library], count: count) }
         case .find: break  // it answers what was asked of it, when it's asked
         case .playlists:
-            let searched = youtubeSearching || !youtubeResults.isEmpty || youtubeProblem != nil
             if PlaylistsTurn.asksAgain(
                 found: playlistsStamp, played: listening.playedStamp, failed: playlistsProblem != nil,
                 covered: openedPlaylist != nil || searched, back: back)
@@ -6966,7 +6972,7 @@ final class AppModel {
                 }
                 ended = LyricsRun(jobs: jobs, batch: batch)
             } catch {
-                ended = LyricsRun(words: error.localizedDescription)
+                ended = LyricsRun(stopped: error.localizedDescription, batch: batch)
             }
             if profiles.currentId == profile { lyricsSearch = .finished(ended) }
         }
@@ -7072,11 +7078,14 @@ final class AppModel {
         if let current = player.current, paths.contains(current.path) { player.stop() }
         let profile = profiles.currentId
         Task {
+            var allGone = false
             do {
                 if keepingFiles {
                     try await setAside(paths)
+                    allGone = true
                 } else {
-                    _ = try await run(plan: "remove", ["paths": paths])
+                    let jobs = try await run(plan: "remove", ["paths": paths])
+                    allGone = !jobs.isEmpty && jobs.allSatisfy(\.worked)
                 }
             } catch {
                 notice = error.localizedDescription
@@ -7084,7 +7093,8 @@ final class AppModel {
             }
             // One that has gone isn't suggested again (2026-12-23): it was, the next day.
             guard profiles.currentId == profile, phase == .ready else { return }
-            dontSuggest(tracks.filter { $0.isDownload && !$0.isVideo && everything.now($0) == nil }
+            // (The list may still be the one from before, when another reading took over.)
+            dontSuggest(tracks.filter { $0.isDownload && !$0.isVideo && (allGone || everything.now($0) == nil) }
                 .compactMap(\.sourceId))
         }
     }

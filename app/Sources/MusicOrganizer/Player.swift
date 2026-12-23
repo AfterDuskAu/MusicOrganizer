@@ -643,7 +643,7 @@ final class Player {
         Task {
             do {
                 let (url, headers, length, likes) = try await findStream(videoId, again)
-                hold.answered()
+                if track.isTheServices { hold.answered() }
                 guard ticket == mine else { return }  // something else was chosen meanwhile
                 songLikes = likes
                 // To an Apple TV by its own address, as it always was: macOS may hand that on,
@@ -657,11 +657,11 @@ final class Player {
                     track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
                     playing: playsWhenFound, length: (track.durationS ?? 0) > 0 ? nil : length)
             } catch {
-                hold.failed(error)
+                if track.isTheServices { hold.failed(error) }
                 guard ticket == mine else { return }
                 isFetching = false
                 let why = ServiceHold.why(track.title, error)
-                let turnedAway = ServiceHold.isRefusal(error)
+                let turnedAway = track.isTheServices && ServiceHold.isRefusal(error)
                 if playsWhenFound, goesOn(past: track, because: why, turnedAway: turnedAway) { return }
                 problem = why
             }
@@ -777,7 +777,8 @@ final class Player {
         let left = clock.duration - seconds
         guard isPlaying, left > 3, left < 30, let findStream, let next = queue.upNext.first,
             let videoId = next.videoId, !next.isVideo, askedAhead != videoId,
-            !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one, !hold.isOn()
+            !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one,
+            !(next.isTheServices && hold.isOn())
         else { return }
         askedAhead = videoId
         ahead = nil
@@ -786,7 +787,7 @@ final class Player {
             do {
                 found = try await findStream(videoId, false)
             } catch {
-                hold.failed(error)
+                if next.isTheServices { hold.failed(error) }
                 return
             }
             guard askedAhead == videoId else { return }

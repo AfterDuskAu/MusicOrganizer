@@ -46,6 +46,11 @@ public final class DiscoverPage {
     @ObservationIgnored public var ask: Ask?
     /// The day it is, as a test may say.
     @ObservationIgnored var today: () -> String = { LocalDay.of() }
+    @ObservationIgnored var now: () -> Date = { Date() }
+    /// How long after an asking that failed the page may ask again by itself. The service may be
+    /// refusing us, and each visit to a page would be another question.
+    static let quietAfterFailure: TimeInterval = 30 * 60
+    @ObservationIgnored private var failedAt: Date?
     @ObservationIgnored private var last: (seeds: [DiscoverSeed], count: Int)?
     /// What the songs on the page were asked for as, and when. Nil until some have come.
     @ObservationIgnored private var asked: PicksAsked?
@@ -86,7 +91,7 @@ public final class DiscoverPage {
             return true
         } catch {
             guard newest.isNewest(mine) else { return false }
-            (working, after) = (false, nil)
+            (working, after, failedAt) = (false, nil, now())
             if arriving {  // what was found before it stays, and isn't all there is
                 (arriving, asked, problemWithMore) = (false, nil, error.localizedDescription)
             } else {
@@ -98,8 +103,8 @@ public final class DiscoverPage {
 
     /// The page is come to again: asked again, quietly, when what's here is from an earlier day,
     /// was asked for as fewer than `count`, or is only why the last asking failed. The songs here
-    /// stay until the new ones come, and one that fails says nothing and is asked again next time.
-    /// Not with songs ticked, which would be lost, and not before the page's own first asking.
+    /// stay until the new ones come, and one that fails says nothing. Not with songs ticked, which
+    /// would be lost, not before the page's own first asking, and not soon after one that failed.
     public func renew(_ seeds: [DiscoverSeed], count: Int) {
         guard hasAsked, !loadingMore, selected.isEmpty, let ask else { return }
         if working || renewing {
@@ -107,6 +112,7 @@ public final class DiscoverPage {
             if asking < count { after = (seeds, count) }
             return
         }
+        if let failedAt, now().timeIntervalSince(failedAt) < Self.quietAfterFailure { return }
         let day = today()
         // Never fewer than the page held: Home's row doesn't shrink What's New.
         let count = max(count, asked?.count ?? 0)
@@ -117,6 +123,7 @@ public final class DiscoverPage {
             let answer = try? await ask(seeds, count, "\(day) \(round)", token(mine), [])
             guard newest.isNewest(mine) else { return }
             renewing = false
+            if answer == nil { failedAt = now() }
             // Ticked meanwhile, or nothing at all came: what's here stays.
             guard let answer, selected.isEmpty, picks.isEmpty || !answer.picks.isEmpty else {
                 after = nil
@@ -138,7 +145,7 @@ public final class DiscoverPage {
     private func token(_ asking: Int) -> String { "\(name) \(asking)" }
 
     private func show(_ answer: DiscoverAnswer, _ asked: PicksAsked) {
-        self.asked = asked
+        (self.asked, failedAt) = (asked, nil)
         picks = answer.picks
         (noMore, problemWithMore) = (false, nil)
         note = answer.note
@@ -163,7 +170,7 @@ public final class DiscoverPage {
     public func reset() {
         newest.putAway()
         (picks, problem, note, seeds, hasAsked, selected, last) = ([], nil, nil, [], false, [], nil)
-        (working, arriving, renewing, asked, after) = (false, false, false, nil, nil)
+        (working, arriving, renewing, asked, after, failedAt) = (false, false, false, nil, nil, nil)
         (loadingMore, noMore, problemWithMore) = (false, false, nil)
         (done, of, round) = (0, 0, 0)
     }
@@ -185,6 +192,7 @@ public final class DiscoverPage {
                 guard newest.isNewest(mine) else { return }
                 add(answer.picks)
                 noMore = Set(picks.map(\.id)).subtracting(shown).isEmpty
+                if !noMore { asked?.addedTo = true }
             } catch {
                 guard newest.isNewest(mine) else { return }
                 problemWithMore = error.localizedDescription

@@ -39,12 +39,18 @@ public struct PassingOver: Sendable, Equatable {
 
 extension PlayQueue {
     /// The song the music goes on to when the one playing can't be. While the service turns us
-    /// away that's the next one in the library: any other would be asked of the service too, and
+    /// away that's the next one that isn't its own: any other would be asked of the service too, and
     /// refused like this one (2026-12-23: up to three more requests in a row). Nil when there's
     /// none to go on to.
     public mutating func goOn(turnedAway: Bool) -> Track? {
-        turnedAway ? advance(toNext: { $0.videoId == nil }) : advance()
+        turnedAway ? advance(toNext: { !$0.isTheServices }) : advance()
     }
+}
+
+extension Track {
+    /// Played straight from the music service. A library song isn't, nor is one from SoundCloud,
+    /// which goes on giving out songs while the service refuses.
+    public var isTheServices: Bool { videoId.map { !$0.hasPrefix("sc:") } ?? false }
 }
 
 /// The service turning us away for a while (2026-12-23, the owner: four songs clicked, every one

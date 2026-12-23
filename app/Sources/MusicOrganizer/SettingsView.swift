@@ -1448,7 +1448,7 @@ private struct LyricsSettings: View {
                     + "otherwise. A song timed by what's heard uses one of the day's downloads. "
                     + "It takes about fifteen seconds a song, you can keep using the app while "
                     + "it runs, and Undo, beside what it found, puts everything back as it was, "
-                    + "until Bear Media is closed.")
+                    + "for as long as it's shown there.")
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)

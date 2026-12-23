@@ -220,36 +220,44 @@ public enum ArtistNames {
             }
     }
 
-    /// The names in one line of credits: "A, B & C feat. D" is four. A stretch of it that's an
-    /// artist as it stands (`isWhole`, by its `key`: the artist of an album here) is one name,
-    /// whatever is in it: "Earth, Wind & Fire".
-    public static func credited(_ line: String, isWhole: (String) -> Bool = { _ in false }) -> [String] {
+    /// The artists one line of credits may name: "A, B & C feat. D" is A, B, C and D. `isArtist`
+    /// says, by its `key`, whether a name is an artist here (the artist of an album), which tells
+    /// "Earth, Wind & Fire" from three people. A line that could be read either way gives both, as
+    /// it stands first: "Simon & Garfunkel" with no album here, and "Ann & Bo", who made an album
+    /// together when Ann has one of her own.
+    public static func credited(_ line: String, isArtist: (String) -> Bool = { _ in false }) -> [String] {
         let line = line.trimmingCharacters(in: .whitespaces)
         if line.isEmpty { return [] }
         // Every cut has one of these in it (feat., ft.): most credits are one name, and are quick.
-        guard line.contains(where: { ",&fF".contains($0) }), !isWhole(key(line)) else { return [line] }
+        guard line.contains(where: { ",&fF".contains($0) }) else { return [line] }
         var names: [String] = []
-        for part in pieces(of: line, cutAt: guests) {
-            var part = String(line[part]).trimmingCharacters(in: .whitespaces)
+        for range in pieces(of: line, cutAt: guests) {
+            var part = String(line[range]).trimmingCharacters(in: .whitespaces)
             // "A (feat. B)": the bracket was opened before the cut.
             if let last = part.last, ")]".contains(last), !part.contains(where: { "([".contains($0) }) {
                 part = String(part.dropLast())
             }
-            let single = pieces(of: part, cutAt: between)
-            var from = 0
-            while from < single.count {
-                // The longest stretch from here that's an artist as it stands, or else one name.
-                var to = single.count - 1
-                while to > from,
-                    !isWhole(key(String(part[single[from].lowerBound..<single[to].upperBound])))
-                {
+            let cuts = pieces(of: part, cutAt: between)
+            let single = cuts.map { part[$0].trimmingCharacters(in: .whitespaces) }
+            var (found, anyKnown, from): ([String], Bool, Int) = ([], false, 0)
+            while from < cuts.count {
+                // The longest stretch from here that's an artist, or else one name.
+                var to = cuts.count - 1
+                while to > from, !isArtist(key(String(part[cuts[from].lowerBound..<cuts[to].upperBound]))) {
                     to -= 1
                 }
-                let name = part[single[from].lowerBound..<single[to].upperBound]
-                    .trimmingCharacters(in: .whitespaces)
-                if !name.isEmpty { names.append(name) }
+                if to > from {
+                    found.append(String(part[cuts[from].lowerBound..<cuts[to].upperBound]))
+                    if single[from...to].contains(where: { isArtist(key($0)) }) { found += single[from...to] }
+                    anyKnown = true
+                } else {
+                    found.append(single[from])
+                    anyKnown = anyKnown || isArtist(key(single[from]))
+                }
                 from = to + 1
             }
+            if !anyKnown, single.count > 1 { found.insert(part, at: 0) }
+            names += found.filter { !$0.isEmpty }
         }
         return names
     }

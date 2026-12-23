@@ -69,10 +69,12 @@ final class DiscoverPageTests: XCTestCase {
 
     private var engine = Engine()
     private var day = "2026-12-23"
+    private var time = Date(timeIntervalSince1970: 1_798_000_000)
 
     private func page() -> DiscoverPage {
         let page = DiscoverPage(named: "whatsNew")
         page.today = { [weak self] in self?.day ?? "" }
+        page.now = { [weak self] in self?.time ?? Date() }
         page.ask = { [engine] _, count, shuffle, token, exclude in
             try await withCheckedThrowingContinuation { answer in
                 engine.asked.append(
@@ -195,9 +197,37 @@ final class DiscoverPageTests: XCTestCase {
         await fail(1)
         XCTAssertNil(page.problem)
         XCTAssertEqual(page.picks.map(\.id), ["a", "b"])
+        // Not at every visit: the service may be refusing us.
+        page.renew([.library], count: 50)
+        time += DiscoverPage.quietAfterFailure - 1
+        page.renew([.library], count: 50)
+        await settle()
+        XCTAssertEqual(engine.waiting, 2)
+        time += 1
         page.renew([.library], count: 50)
         await settle()
         XCTAssertEqual(engine.waiting, 3)
+        // One that worked leaves nothing to wait out.
+        await answer(2, ["c"])
+        day = "2026-12-25"
+        page.renew([.library], count: 50)
+        await settle()
+        XCTAssertEqual(engine.waiting, 4)
+    }
+
+    func testSongsAddedByShowMoreArentTakenAwayTheSameDay() async {
+        let page = await filled(20)  // Home's row
+        page.more()
+        await settle()
+        await answer(1, ["c"])
+        page.renew([.library], count: 50)  // What's New opened
+        await settle()
+        XCTAssertEqual(engine.waiting, 2)
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b", "c"])
+        day = "2026-12-24"
+        page.renew([.library], count: 50)
+        await settle()
+        XCTAssertEqual(engine.asked.last?.count, 50)
     }
 
     func testAPageThatOnlySaysWhyItFailedIsAskedAgain() async {
@@ -206,6 +236,7 @@ final class DiscoverPageTests: XCTestCase {
         await settle()
         await fail(1)
         XCTAssertEqual(page.problem, "No.")
+        time += DiscoverPage.quietAfterFailure
         page.renew([.library], count: 50)
         await settle()
         await answer(2, ["c"])
@@ -316,7 +347,8 @@ final class DiscoverPageTests: XCTestCase {
         XCTAssertFalse(page.arriving)
         XCTAssertNil(page.problem)
         XCTAssertEqual(page.problemWithMore, "No.")
-        // It isn't all there is: come to again, the page asks again.
+        // It isn't all there is: come to again later, the page asks again.
+        time += DiscoverPage.quietAfterFailure
         page.renew([.library], count: 50)
         await settle()
         XCTAssertEqual(engine.waiting, 2)

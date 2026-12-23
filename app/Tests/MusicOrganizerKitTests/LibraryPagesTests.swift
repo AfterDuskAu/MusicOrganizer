@@ -16,26 +16,40 @@ final class LibraryPagesTests: XCTestCase {
     // MARK: the names in a credit
 
     func testACreditsNamesAreTakenApart() {
-        XCTAssertEqual(ArtistNames.credited("Artist A, Artist B"), ["Artist A", "Artist B"])
-        XCTAssertEqual(ArtistNames.credited("A feat. B"), ["A", "B"])
-        XCTAssertEqual(ArtistNames.credited("A (feat. B)"), ["A", "B"])
-        XCTAssertEqual(ArtistNames.credited("A [ft. B & C]"), ["A", "B", "C"])
-        XCTAssertEqual(ArtistNames.credited("A, B & C Featuring D"), ["A", "B", "C", "D"])
-        XCTAssertEqual(ArtistNames.credited(" Solo "), ["Solo"])
-        XCTAssertEqual(ArtistNames.credited(""), [])
+        let here: Set<String> = ["artista", "a", "d"]
+        func names(_ line: String) -> [String] { ArtistNames.credited(line) { here.contains($0) } }
+        XCTAssertEqual(names("Artist A, Artist B"), ["Artist A", "Artist B"])
+        XCTAssertEqual(names("A feat. B"), ["A", "B"])
+        XCTAssertEqual(names("B (feat. A)"), ["B", "A"])
+        XCTAssertEqual(names("B [ft. A & C]"), ["B", "A", "C"])
+        XCTAssertEqual(names("A, B & C Featuring D"), ["A", "B", "C", "D"])
+        XCTAssertEqual(names(" Solo "), ["Solo"])
+        XCTAssertEqual(names(""), [])
         // Not a cut: a word that only starts so, and a name with "&" and no spaces.
-        XCTAssertEqual(ArtistNames.credited("Daft Punk"), ["Daft Punk"])
-        XCTAssertEqual(ArtistNames.credited("R&B Kid"), ["R&B Kid"])
-        XCTAssertEqual(ArtistNames.credited("Name (Band)"), ["Name (Band)"])
+        XCTAssertEqual(names("Daft Punk"), ["Daft Punk"])
+        XCTAssertEqual(names("R&B Kid"), ["R&B Kid"])
+        XCTAssertEqual(names("Name (Band)"), ["Name (Band)"])
     }
 
     func testAnArtistAsItStandsIsOneNameWhateverIsInIt() {
         let whole: Set<String> = [ArtistNames.key("Earth, Wind & Fire"), ArtistNames.key("Simon & Garfunkel")]
-        let isWhole: (String) -> Bool = { whole.contains($0) }
-        XCTAssertEqual(ArtistNames.credited("Earth, Wind & Fire", isWhole: isWhole), ["Earth, Wind & Fire"])
+        func names(_ line: String) -> [String] { ArtistNames.credited(line) { whole.contains($0) } }
+        XCTAssertEqual(names("Earth, Wind & Fire"), ["Earth, Wind & Fire"])
         XCTAssertEqual(
-            ArtistNames.credited("Guest, Earth, Wind & Fire feat. Simon & Garfunkel", isWhole: isWhole),
+            names("Guest, Earth, Wind & Fire feat. Simon & Garfunkel"),
             ["Guest", "Earth, Wind & Fire", "Simon & Garfunkel"])
+    }
+
+    func testACreditThatCouldBeOneNameOrSeveralIsBoth() {
+        // Nobody of these has an album here, so nothing says which it is.
+        XCTAssertEqual(
+            ArtistNames.credited("Tyler, The Creator feat. B"),
+            ["Tyler, The Creator", "Tyler", "The Creator", "B"])
+        let library = Library(tracks: [
+            song("Guests", by: "Simon & Garfunkel", on: "Collection", of: "Various Artists")
+        ])
+        XCTAssertEqual(library.songs(of: "Simon & Garfunkel").words, "You have 1 of their songs")
+        XCTAssertEqual(library.names(on: library.tracks[0]).first, "Simon & Garfunkel")
     }
 
     // MARK: an artist's songs
@@ -81,7 +95,7 @@ final class LibraryPagesTests: XCTestCase {
         let band = try XCTUnwrap(library.tracks.first { $0.title == "Reasons" })
         XCTAssertEqual(library.names(on: band), ["Earth, Wind & Fire"])
         let duet = try XCTUnwrap(library.tracks.first { $0.title == "Duet" })
-        XCTAssertEqual(library.names(on: duet), ["Ann", "Bo"])
+        XCTAssertEqual(library.names(on: duet), ["Ann & Bo", "Ann", "Bo"])
     }
 
     func testNobodysNameHasNoSongs() {
@@ -106,6 +120,10 @@ final class LibraryPagesTests: XCTestCase {
         let old = try decoder.decode(
             LibraryStatus.self, from: Data(#"{"items_by_state": {}, "tracks": 2}"#.utf8))
         XCTAssertEqual(old.saysOfTheFolder, [])
+        // What's to be typed for the engine isn't the app's to say.
+        let typed = try decoder.decode(LibraryStatus.self, from: Data(
+            #"{"items_by_state": {}, "tracks": 2, "warnings": ["Run `musicorg index rebuild`."]}"#.utf8))
+        XCTAssertEqual(typed.saysOfTheFolder, [])
     }
 
     // MARK: a song's own lyrics
@@ -135,6 +153,13 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertEqual(some.batch, "b_1")
         XCTAssertTrue(some.words.hasPrefix("Looked at 2 songs: 1 got timed lyrics"))
         XCTAssertNil(LyricsRun(jobs: [.init(state: "done", message: "not_found")], batch: "b_2").batch)
+    }
+
+    func testARunThatStoppedPartWayCanStillBeUndone() {
+        let begun = LyricsRun(stopped: "The engine stopped.", batch: "b_1")
+        XCTAssertEqual(begun.batch, "b_1")
+        XCTAssertTrue(begun.words.hasPrefix("The engine stopped.\n\nUndo takes back"))
+        XCTAssertEqual(LyricsRun(stopped: "No.", batch: nil), LyricsRun(words: "No."))
     }
 
     func testHowAnUndoWentIsSaid() {
