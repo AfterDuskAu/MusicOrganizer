@@ -445,6 +445,53 @@ public struct PlaylistsSeen: Codable, Equatable, Sendable {
     public func save(to defaults: UserDefaults = .standard) { defaults.set(ids, forKey: Self.key) }
 }
 
+/// The songs the owner doesn't want suggested (2026-12-23): Don't Suggest This in a pick's menu,
+/// and a download they deleted. Films have had a thumbs down since November; a song not wanted was
+/// offered again the next day. Known by the service's id, so another upload of it may still come.
+/// Kept by the app on this Mac, a profile's own; the oldest are forgotten first.
+public struct NotSuggested: Equatable, Sendable {
+    public static let key = "songsNotSuggested"
+    public static let most = 2000
+    /// The one said last is at the end.
+    public private(set) var ids: [String] = []
+
+    public init() {}
+
+    public mutating func add(_ more: [String]) {
+        var seen = Set<String>()
+        let new = more.filter { !$0.isEmpty && seen.insert($0).inserted }
+        ids.removeAll(where: seen.contains)
+        ids += new
+        if ids.count > Self.most { ids.removeFirst(ids.count - Self.most) }
+    }
+
+    /// Downloaded after all, or put back in the library. True if any of them was here.
+    @discardableResult
+    public mutating func remove(_ wanted: some Sequence<String>) -> Bool {
+        let (gone, before) = (Set(wanted), ids.count)
+        ids.removeAll(where: gone.contains)
+        return ids.count != before
+    }
+
+    public static func saved(in defaults: UserDefaults = .standard) -> NotSuggested {
+        var kept = NotSuggested()
+        kept.ids = defaults.stringArray(forKey: key) ?? []
+        return kept
+    }
+
+    public func save(in defaults: UserDefaults = .standard) { defaults.set(ids, forKey: Self.key) }
+}
+
+extension DiscoverAnswer {
+    /// Without these songs: said not to be wanted while the answer was on its way.
+    public func without(_ ids: [String]) -> DiscoverAnswer {
+        let gone = Set(ids)
+        return DiscoverAnswer(
+            picks: picks.filter { !gone.contains($0.videoId) }, wanted: wanted, radios: radios, note: note,
+            seeds: seeds)
+    }
+}
+
 extension Listening {
     /// Changes whenever a song has been played through: the song played last, and when.
     /// The Playlists page looks again when this does.

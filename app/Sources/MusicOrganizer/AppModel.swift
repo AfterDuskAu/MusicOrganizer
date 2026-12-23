@@ -2133,7 +2133,9 @@ final class AppModel {
         for page in [whatsNew, find] {
             page.ask = { [weak self] seeds, count, shuffle, name, exclude in
                 guard let self else { throw CancellationError() }
-                return try await self.suggest(seeds, count, shuffle, name, exclude: exclude)
+                return try await self.suggest(
+                    seeds, count, shuffle, name, exclude: exclude + self.notSuggested.ids
+                ).without(self.notSuggested.ids)
             }
         }
         // The same kind of page, asked another way: the engine starts from the owner's
@@ -2143,8 +2145,10 @@ final class AppModel {
                 throw RPCError(code: 0, message: "The engine isn't running.")
             }
             var params: [String: Any] = ["count": count, "shuffle": shuffle, "token": name]
+            let exclude = exclude + self.notSuggested.ids
             if !exclude.isEmpty { params["exclude"] = exclude }
             return try await connection.call("discover.remixes", params, as: DiscoverAnswer.self)
+                .without(self.notSuggested.ids)
         }
         film.onPlace = { [weak self] seconds, length in
             guard let self, let id = self.watchingFilm else { return }
@@ -4870,6 +4874,7 @@ final class AppModel {
         showsWatched = WatchedShown.saved()
         begun = PartWatched.saved()
         channelPictures = ChannelPictures.saved()
+        notSuggested = NotSuggested.saved()
     }
 
     private func open(_ folder: URL) async {
@@ -5331,15 +5336,18 @@ final class AppModel {
         for id in ids {  // shown at once; the engine's answer then settles it
             if on { favourites.insert(id) } else { favourites.remove(id) }
         }
+        let mine = heartsAsked.next()
         change { connection in
-            for id in ids {
-                let answer = try await connection.call(
-                    "listening.favourite", ["track_id": id, "on": on], as: FavouritesAnswer.self)
-                self.listening.favourites = answer.favourites
-                self.favourites = Set(answer.favourites)
+            let answer = try await HeartsTogether.set(ids, on: on) { params in
+                try await connection.call("listening.favourite", params, as: FavouritesAnswer.self)
             }
+            // Another heart clicked meanwhile is shown already, and isn't in this answer.
+            guard let answer, self.heartsAsked.isNewest(mine) else { return }
+            self.listening.favourites = answer.favourites
+            self.favourites = Set(answer.favourites)
         }
     }
+    @ObservationIgnored private var heartsAsked = NewestAsked()
 
     private func countPlay(of track: Track) {
         if track.trackId == nil, let videoId = track.videoId {
@@ -5928,6 +5936,27 @@ final class AppModel {
         !everything.videoIDs.contains(pick.videoId) && downloadState(of: pick.videoId) != .working
     }
 
+    /// Songs never to be suggested (`NotSuggested`): said on a pick, or a download deleted.
+    @ObservationIgnored private var notSuggested = NotSuggested.saved()
+
+    /// Don't Suggest This, on a pick: its card goes from every page, and it isn't found again.
+    func dontSuggest(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        notSuggested.add(ids)
+        keepNotSuggested()
+        for page in [whatsNew, find, remixes] { page.remove(ids) }
+    }
+
+    /// Downloaded on purpose, or put back: it may be suggested again.
+    private func suggestAgain(_ ids: some Sequence<String>) {
+        if notSuggested.remove(ids) { keepNotSuggested() }
+    }
+
+    private func keepNotSuggested() {
+        let kept = notSuggested
+        saver.save(NotSuggested.key) { kept.save() }
+    }
+
     /// Several picks at once. It's a batch, so the plan comes first: how many and how
     /// long. Nothing is queued until the owner says yes (`confirmBatch`).
     func planDownloads(_ picks: [DiscoverPick]) {
@@ -6433,6 +6462,7 @@ final class AppModel {
     /// until they arrive.
     func start(_ batch: BatchDownload) {
         guard let connection = engine?.connection else { return }
+        suggestAgain(batch.videoIds)
         starting.formUnion(batch.videoIds)
         Task {
             do {
@@ -6481,6 +6511,7 @@ final class AppModel {
     private func startDownload(_ videoId: String, _ options: [String: Any]) {
         guard downloadState(of: videoId) != .working, let connection = engine?.connection
         else { return }
+        suggestAgain([videoId])
         starting.insert(videoId)
         startProblems[videoId] = nil
         Task {
@@ -6959,17 +6990,22 @@ final class AppModel {
         guard !paths.isEmpty else { return }
         // The one that's playing stops first: it's about to go.
         if let current = player.current, paths.contains(current.path) { player.stop() }
+        let profile = profiles.currentId
         Task {
             do {
                 if keepingFiles {
                     try await setAside(paths)
-                    return
+                } else {
+                    _ = try await run(plan: "remove", ["paths": paths])
                 }
-                _ = try await run(plan: "remove", ["paths": paths])
             } catch {
                 notice = error.localizedDescription
                 await reload()
             }
+            // One that has gone isn't suggested again (2026-12-23): it was, the next day.
+            guard profiles.currentId == profile, phase == .ready else { return }
+            dontSuggest(tracks.filter { $0.isDownload && !$0.isVideo && everything.now($0) == nil }
+                .compactMap(\.sourceId))
         }
     }
 
@@ -7030,6 +7066,7 @@ final class AppModel {
                     "library.put_back", ["batch_id": entry.batchId], as: RemovedAnswer.self
                 ).removed
                 await reload()
+                suggestAgain(everything.videoIDs)
             } catch {
                 notice = error.localizedDescription
                 loadRemoved()

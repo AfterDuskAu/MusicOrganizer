@@ -574,7 +574,7 @@ private struct PickCard: View {
         }
         .font(.callout)
         .onHover { hovering = $0 }
-        .contextMenu { ArtistInfoItems(artists: pick.artists) }
+        .contextMenu { PickMenuItems(pick: pick).environment(model) }
     }
 
     @ViewBuilder
@@ -602,6 +602,20 @@ private struct PickCard: View {
                     .controlSize(.small)
                     .help("Save this song in your library")
             }
+        }
+    }
+}
+
+/// A pick's right-click menu, here and on Home's Recommended Songs.
+struct PickMenuItems: View {
+    let pick: DiscoverPick
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ArtistInfoItems(artists: pick.artists)
+        if !model.everything.videoIDs.contains(pick.videoId) {
+            Divider()
+            Button("Don't Suggest This") { model.dontSuggest([pick.videoId]) }
         }
     }
 }

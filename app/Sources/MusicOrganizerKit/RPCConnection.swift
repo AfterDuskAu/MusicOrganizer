@@ -7,6 +7,8 @@ public struct RPCError: Error, LocalizedError, Equatable {
     /// When it will be worth asking again, if the engine said (a refusal by the service).
     public let resumeAt: Date?
 
+    /// A parameter the engine doesn't take (one from before it did).
+    public static let invalidParams = -32602
     public static let locked = -32001
     /// The service is turning us away for now, and nothing is asked of it meanwhile.
     public static let paused = -32004

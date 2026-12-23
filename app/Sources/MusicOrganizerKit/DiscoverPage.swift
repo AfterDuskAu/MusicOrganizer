@@ -141,6 +141,12 @@ public final class DiscoverPage {
         }
     }
 
+    /// These songs aren't wanted: their cards go, ticked or not.
+    public func remove(_ ids: [String]) {
+        picks.removeAll { ids.contains($0.id) }
+        selected.subtract(ids)
+    }
+
     /// Back to how the page starts: another profile's library is in use now, and nothing still
     /// on its way for the last one is shown.
     public func reset() {

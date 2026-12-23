@@ -255,4 +255,15 @@ final class DiscoverPageTests: XCTestCase {
         await answer(1, ["theirs"])
         XCTAssertEqual(page.picks.map(\.id), ["theirs"])
     }
+
+    func testASongNotWantedLeavesThePage() async {
+        let page = await filled()
+        page.selected = ["a", "b"]
+        page.remove(["a"])
+        XCTAssertEqual(page.picks.map(\.id), ["b"])
+        XCTAssertEqual(page.selected, ["b"])
+        let late = DiscoverAnswer(picks: [pick("a"), pick("c")], wanted: 2, radios: 1, note: "n", seeds: nil)
+        XCTAssertEqual(late.without(["a"]).picks.map(\.id), ["c"])
+        XCTAssertEqual(late.without(["a"]).note, "n")
+    }
 }

@@ -835,6 +835,30 @@ public struct FavouritesAnswer: Decodable, Sendable {
     public let favourites: [String]
 }
 
+/// Hearts put on many songs, or taken off, in one question (2026-12-23). It was one a song, each
+/// of them a saving of all the library's records, and each answer said only what was saved so far:
+/// an album's hearts came on, went off, and came back one at a time.
+public enum HeartsTogether {
+    /// The favourites after it. An engine that takes one song at a time refuses the list, and is
+    /// asked for each; only the last answer has them all.
+    public static func set(
+        _ ids: [String], on: Bool, ask: (_ params: [String: Any]) async throws -> FavouritesAnswer
+    ) async throws -> FavouritesAnswer? {
+        var seen = Set<String>()
+        let ids = ids.filter { seen.insert($0).inserted }
+        if ids.count > 1 {
+            do {
+                return try await ask(["track_ids": ids, "on": on])
+            } catch let error as RPCError where error.code == RPCError.invalidParams {
+                // One song at a time, then.
+            }
+        }
+        var last: FavouritesAnswer?
+        for id in ids { last = try await ask(["track_id": id, "on": on]) }
+        return last
+    }
+}
+
 public struct PlaylistsAnswer: Decodable, Sendable {
     public let playlists: [Playlist]
     /// Only a delete and its Undo say this: the deleted playlists as they are after it.
@@ -1079,6 +1103,24 @@ public struct Library: Sendable {
 
     public func album(of track: Track) -> Album? {
         albums.first { $0.id == track.folder }
+    }
+
+    /// The album a song's Go to Album opens (2026-12-23): in the main library, or for a song kept
+    /// only under Downloads, among everything. Nil for a song with no album to its name, a video
+    /// (its folder is its artist's), and a song that isn't a file here.
+    public static func album(for song: Track, main: Library, everything: Library) -> Album? {
+        guard song.videoId == nil, !song.isVideo,
+            !(song.album ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        else { return nil }
+        return [main, everything].lazy.compactMap { $0.album(of: song) }
+            .first { $0.tracks.contains { $0.isSameSong(as: song) } }
+    }
+
+    /// An album's page as it is now: the main library's, unless it was opened from a song that's
+    /// kept only under Downloads. That one's folder may hold songs of both.
+    public static func now(_ album: Album, main: Library, everything: Library) -> Album? {
+        let apart = album.tracks.contains { main.now($0) == nil && everything.now($0) != nil }
+        return (apart ? nil : main.now(album)) ?? everything.now(album)
     }
 }
 

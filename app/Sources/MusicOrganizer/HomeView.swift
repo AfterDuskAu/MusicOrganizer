@@ -210,6 +210,7 @@ private struct HomeRow: View {
                                 .controlSize(.small)
                         }
                     }
+                    .contextMenu { PickMenuItems(pick: pick).environment(model) }
                 }
             }
         } else {
