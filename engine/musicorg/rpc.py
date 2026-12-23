@@ -93,9 +93,13 @@ from musicorg.config import (
     TORRENT_UPLOADS,
     Config,
     app_dirs,
+    copy_records,
     default_media_folders,
+    forget_records,
     is_profile_id,
     media_folders,
+    read_records,
+    record_copies,
     save_account,
     save_daily_cap,
     save_media_folder,
@@ -106,6 +110,7 @@ from musicorg.config import (
     youtube_sign_in,
 )
 from musicorg.errors import (
+    ConfigError,
     LibraryLockedError,
     MusicOrgError,
     NotFoundError,
@@ -196,10 +201,14 @@ FILM_LANE = frozenset(
 QUEUE_LANE = frozenset(
     {"queue.status", "queue.downloads", "queue.tally", "queue.dismiss", "queue.retry"}
 )
+# The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
+# as the app opens, when everything else is being asked for, what devices sent included.
+RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
+    **dict.fromkeys(RECORDS_LANE, "records"),
 }
 # The library's index tidied (2026-12-23, `_care_for_index`): never in the engine's first ten
 # minutes, nor until no request has been answered for half a minute and no job is running;
@@ -384,6 +393,13 @@ def need(params: dict[str, Any], name: str, kind: type | tuple[type, ...]) -> An
     if name not in params:
         raise RpcError(INVALID_PARAMS, f"The parameter {name!r} is missing.")
     return want(params, name, kind)
+
+
+def _profile_of(params: dict[str, Any]) -> str:
+    profile = need(params, "profile", str)
+    if not is_profile_id(profile):
+        raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+    return profile
 
 
 def want(
@@ -616,6 +632,9 @@ class Server:
             "watching.set": self.watching_set,
             "watching.sent": self.watching_sent,
             "watching.done": self.watching_done,
+            "records.copy": self.records_copy,
+            "records.copies": self.records_copies,
+            "records.read": self.records_read,
             "tmdb.status": self.tmdb_status,
             "tmdb.connect": self.tmdb_connect,
             "tmdb.forget": self.tmdb_forget,
@@ -778,6 +797,7 @@ class Server:
         if not self.stopping.is_set():
             # (Once stopping, a request is refused.)
             self._drain("film", FILM_DRAIN_S)
+            self._drain("records", FILM_DRAIN_S)
             self._drain("watching", SHUTDOWN_GRACE_S)
         self.stopping.set()
         if self.on_stopping is not None:
@@ -2346,10 +2366,12 @@ class Server:
         """A profile was taken out of the app's list (2026-12-23): its devices' keys, its
         watching and its devices' films go. Works with sharing off too, and needs no open
         library; one that never had any is no mistake."""
-        profile = need(params, "profile", str)
-        if not is_profile_id(profile):
-            raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+        profile = _profile_of(params)
         many = sharing.forget_profile(profile)
+        try:
+            forget_records(profile)
+        except ConfigError as exc:  # the rest of what was its goes all the same
+            log.warning("records: %s", exc.message)
         busy = self._share.leave_out(profile) if self._share is not None else []
         sharing.forget_uploads_of(profile, skip=busy)
         self.writer.notify("sharing.changed", {})
@@ -2386,9 +2408,7 @@ class Server:
     def watching_set(self, params: dict[str, Any]) -> dict[str, Any]:
         """A profile's watching, for its paired devices to have (section 3). Checked as a
         device's is; kept in watching.json, never in the library."""
-        profile = need(params, "profile", str)
-        if not is_profile_id(profile):
-            raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+        profile = _profile_of(params)
         try:
             revision = sharing.set_watching(profile, need(params, "watching", dict))
         except sharing.WatchingError as exc:
@@ -2405,6 +2425,29 @@ class Server:
         if not all(isinstance(one, str) for one in ids):
             raise RpcError(INVALID_PARAMS, "ids should be the ids watching.sent gave.")
         return {"left": sharing.done_watching(ids)}
+
+    def records_copy(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The app's own records of a profile (its Watchlist, what's watched and the rest) as
+        they stand, kept as the day's copy (2026-12-23), once a day; never the library's."""
+        profile, records = _profile_of(params), need(params, "records", dict) or {}
+        if not all(isinstance(text, str) for text in records.values()):
+            raise RpcError(INVALID_PARAMS, "records should be texts, each by its name.")
+        if not records:
+            raise RpcError(INVALID_PARAMS, "records has nothing in it to keep a copy of.")
+        try:
+            kept, day = copy_records(profile, records)
+        except ValueError as exc:
+            raise RpcError(INVALID_PARAMS, str(exc)) from None
+        if kept:
+            log.info("records: the day's copy is kept (%d records)", len(records))
+        return {"kept": kept, "day": day}
+
+    def records_copies(self, params: dict[str, Any]) -> dict[str, Any]:
+        copies = record_copies(_profile_of(params))
+        return {"copies": [{"day": day, "size": size} for day, size in copies]}
+
+    def records_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        return {"records": read_records(_profile_of(params), need(params, "day", str) or "")}
 
     def youtube_stream(self, params: dict[str, Any]) -> dict[str, Any]:
         # `fresh`: the address given before has stopped working, so YouTube is asked

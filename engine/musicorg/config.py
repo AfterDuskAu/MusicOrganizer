@@ -1,7 +1,8 @@
 """Settings (config.json) and the app's own folders for config, logs and cache.
 
 Under rule 3 of CLAUDE.md this module may write config.json (and beside it accounts.json,
-downloads.json, devices.json, addons.json and, since 2026-10-16, watching.json),
+downloads.json, devices.json, addons.json and, since 2026-10-16, watching.json; and since
+2026-12-23, in backups/ there, a copy of each day's records of each profile's),
 atomically, and it is the one place that creates the app's own folders. The library is
 never stored here.
 
@@ -15,6 +16,8 @@ import json
 import os
 import re
 import tempfile
+import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -24,7 +27,7 @@ import platformdirs
 from musicorg import costs
 from musicorg.errors import ConfigError
 from musicorg.state import _sync as _sync_file
-from musicorg.state import _sync_folder
+from musicorg.state import _sync_folder, _today
 
 APP_NAME = "MusicOrganizer"
 CONFIG_FILE_NAME = "config.json"
@@ -527,6 +530,128 @@ def save_watching_text(text: str, *, path: Path | None = None) -> None:
             f"Couldn't save what was watched on this computer: {exc.strerror or exc}."
         ) from exc
     costs.count(costs.WRITES)
+
+
+# ---- a copy of each day's records of a profile's (2026-12-23) -----------------------------------
+# The owner's yes to "A daily copy of the Watchlist and what's watched", as state.json has. What
+# they hold is the app's to say (its own records, each a name and its text): it's kept as given
+# and never read here. **No sign-in, key or plugin's address is ever given to it.**
+
+RECORDS_FOLDER = "backups"
+RECORDS_FORMAT = 1
+RECORDS_KEPT = 7  # the newest of each profile; an older one is deleted
+RECORDS_MOST = 40_000_000  # bytes, one day's copy
+_DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+_records_lock = threading.Lock()
+
+
+def records_folder() -> Path:
+    return app_dirs().config / RECORDS_FOLDER
+
+
+def _records_there(profile: str, name: str) -> dict[str, Path]:
+    """What's in the folder by a name of this profile's: by day, the oldest first."""
+    named = re.compile(name.format(profile=re.escape(profile), day=f"({_DAY})"))
+    try:
+        found = [(named.fullmatch(one.name), one) for one in records_folder().iterdir()]
+    except FileNotFoundError:
+        return {}
+    return dict(sorted((match.group(1), path) for match, path in found if match))
+
+
+def _record_copies(profile: str) -> dict[str, Path]:
+    return _records_there(profile, r"records-{profile}-{day}\.json")
+
+
+def _clear_half_written(profile: str) -> None:
+    """A copy the engine was stopped in the middle of writing is only ever half a file by
+    another name (`_write_atomic`): it goes. One that can't be deleted is in nobody's way."""
+    with suppress(OSError):
+        for left in _records_there(profile, r"\.records-{profile}-{day}\.json\..*\.tmp").values():
+            left.unlink(missing_ok=True)
+
+
+def copy_records(profile: str, records: dict[str, str]) -> tuple[bool, str]:
+    """The profile's records as they stand kept as today's copy, `backups/
+    records-<profile>-<day>.json`, by this computer's clock: (whether it was made now, the
+    day). A day that has its copy is left alone, never written over. The newest
+    `RECORDS_KEPT` of the profile's are kept. Readable by this user only, as every file here.
+    ValueError for more than `RECORDS_MOST`."""
+    day = _today().isoformat()
+    folder = records_folder()
+    path = folder / f"records-{profile}-{day}.json"
+    with _records_lock:
+        if path.exists():
+            return False, day
+        kept = {"format": RECORDS_FORMAT, "profile": profile, "day": day, "records": records}
+        text = json.dumps(kept, ensure_ascii=False, separators=(",", ":")) + "\n"
+        try:
+            size = len(text.encode("utf-8"))
+        except UnicodeEncodeError:  # half a character in it: written as JSON writes those
+            text = json.dumps(kept, separators=(",", ":")) + "\n"
+            size = len(text)
+        if size > RECORDS_MOST:
+            raise ValueError(
+                f"A day's copy of the records is {RECORDS_MOST // 1_000_000} MB at most; "
+                f"these are {size // 1_000_000}."
+            )
+        ensure_app_dir(folder.parent)
+        try:
+            folder.mkdir(exist_ok=True)
+            _clear_half_written(profile)
+            _write_atomic(path, text)
+        except OSError as exc:
+            raise ConfigError(
+                f"Couldn't keep today's copy of what was watched: {exc.strerror or exc}. "
+                "The records themselves are as they were."
+            ) from exc
+        with suppress(OSError):  # today's is kept; an old one left over goes tomorrow
+            for old in list(_record_copies(profile).values())[:-RECORDS_KEPT]:
+                old.unlink(missing_ok=True)
+    return True, day
+
+
+def record_copies(profile: str) -> list[tuple[str, int]]:
+    """The days there's a copy for, and each one's size in bytes: the newest first."""
+    with _records_lock:
+        try:
+            found = [(day, one.stat().st_size) for day, one in _record_copies(profile).items()]
+        except OSError as exc:
+            raise ConfigError(
+                f"Couldn't look at the copies of what was watched: {exc.strerror or exc}."
+            ) from exc
+    return found[::-1]
+
+
+def read_records(profile: str, day: str) -> dict[str, str]:
+    """A day's copy, as it was given. ConfigError when there's none, or it can't be read."""
+    with _records_lock:
+        path = _record_copies(profile).get(day)
+        if path is None:
+            raise ConfigError("There's no copy of that day.")
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            kept = None
+    records = kept.get("records") if isinstance(kept, dict) else None
+    if not isinstance(records, dict):
+        raise ConfigError("That day's copy is damaged and can't be read. Try another day's.")
+    return {name: text for name, text in records.items() if isinstance(text, str)}
+
+
+def forget_records(profile: str) -> int:
+    """The profile was removed: its copies go with it. How many there were."""
+    with _records_lock:
+        try:
+            copies = _record_copies(profile)
+            for one in copies.values():
+                one.unlink(missing_ok=True)
+            _clear_half_written(profile)
+        except OSError as exc:
+            raise ConfigError(
+                f"Couldn't delete the copies of that profile's records: {exc.strerror or exc}."
+            ) from exc
+    return len(copies)
 
 
 # ---- the films on paired devices (2026-11-10) ---------------------------------------------------

@@ -4965,3 +4965,26 @@ is added beside what was there: an app or a device from before works as it did.
 - **Checked:** the engine's tests; each new one that has a rule in it fails on the engine as it was.
   Not tried with real devices, or with the app's side of `sharing.film_titles`,
   `sharing.forget_profile`, `media.stop_converting` and `unless`.
+
+### 2026-12-23, night: the engine's half of four of the owner's yeses (writer E2)
+
+The owner said yes to eighteen ideas from the second audit; these four need the engine.
+
+- **Hearts on films and series travel with the watching** (`hearts`, and `hearts` in `takenOff`),
+  checked, kept and given as thumbs downs are. A watching without them, from an app or a device from
+  before, leaves what's kept as it was.
+- **A child's ratings set on the Mac reach its devices:** `sharing.profiles` and `sharing.setup`
+  take `changed` for a profile, and `GET /sync/v1/plugins` answers `own`: whether the asking
+  device's own profile is a child's, its ratings, and when they were changed. No other profile's,
+  and no name. The answer's `revision` is each profile's own since. A child kept to ratings the
+  engine doesn't know has no `changed`, so a device never takes it for one with no limit.
+- **A film's Australian days** (`tmdb.facts`' `days`): the first in cinemas (limited or full
+  release) and the first at home (digital or disc), never another country's. They come with the
+  rating in one question, are kept in the same file, and are asked again after a week until both
+  have come: one still ahead may be moved.
+- **A copy of each day's records** (`records.copy`, `records.copies`, `records.read`):
+  `backups/records-<profile>-<day>.json` in the app's settings folder, never written over, the
+  newest seven of each profile, gone with a removed profile. On a lane of its own, since it's some
+  megabytes flushed to the disk as the app opens.
+- **Checked:** the engine's tests, each new rule's failing without it. Not tried with the owner's
+  TMDB key, with real devices, or with the app's side of any of the four.
