@@ -72,6 +72,22 @@ def test_a_picture_devices_cant_play_is_made_again(picture: dict[str, Any]) -> N
     assert "192k" in wanted.arguments and wanted.about.startswith("making the picture again")
 
 
+def test_h265_under_a_name_apples_players_dont_know_is_repacked() -> None:
+    """2026-12-23: an MP4 whose H.265 calls itself `hev1` was said to play already."""
+
+    def film(tag: str) -> dict[str, Any]:
+        return found(stream("video", "hevc", 0, codec_tag_string=tag), stream("audio", "aac", 1))
+
+    for name in ("Film.mp4", "Film.mov"):
+        wanted = convert.plan(name, film("hev1"))
+        assert wanted is not None and not wanted.remakes_picture
+        assert wanted.arguments[:6] == ("-map", "0:0", "-c:v", "copy", "-tag:v", "hvc1")
+        assert convert.plan(name, film("hvc1")) is None
+    # Another kind of picture has no such name to put right.
+    fine = found(stream("video", "h264", 0, codec_tag_string="avc3"), stream("audio", "aac", 1))
+    assert convert.plan("Film.mp4", fine) is None
+
+
 def test_a_file_with_no_picture_isnt_converted() -> None:
     with pytest.raises(convert.ConvertError):
         convert.plan("Sound.mka", found(stream("audio", "aac", 0)))
@@ -120,6 +136,33 @@ def test_an_mkv_is_repacked_with_its_picture_untouched(tmp_path: Path) -> None:
         ).stdout  # fmt: skip
 
     assert packets(made) == packets(film)  # the very same picture, bit for bit
+
+
+def test_hev1_becomes_hvc1_with_its_picture_untouched(tmp_path: Path) -> None:
+    listed = subprocess.run([str(tools.require("ffmpeg")), "-hide_banner", "-encoders"],
+                            capture_output=True, text=True, check=True).stdout  # fmt: skip
+    if "libx265" not in listed:
+        pytest.skip("this ffmpeg can't make H.265")
+    film = make(tmp_path / "film.mp4", ["-c:v", "libx265", "-x265-params", "log-level=none",
+                                        "-pix_fmt", "yuv420p", "-tag:v", "hev1"],
+                ["-c:a", "aac"])  # fmt: skip
+    wanted = convert.plan(film.name, convert.streams_of(film))
+    assert wanted is not None and not wanted.remakes_picture
+    made = tmp_path / "made.mp4"
+    convert.run(film, made, wanted)
+    pictures = [convert.streams_of(path)["streams"][0] for path in (film, made)]
+    assert [p["codec_tag_string"] for p in pictures] == ["hev1", "hvc1"]
+    assert pictures[0]["nb_frames"] == pictures[1]["nb_frames"]
+    assert convert.plan(made.name, convert.streams_of(made)) is None
+
+    def shown(path: Path) -> str:
+        return subprocess.run(
+            [str(tools.require("ffmpeg")), "-nostdin", "-v", "error", "-i", str(path),
+             "-map", "0:v:0", "-f", "md5", "-"],
+            capture_output=True, text=True, check=True,
+        ).stdout  # fmt: skip
+
+    assert shown(film) == shown(made)
 
 
 def test_an_old_avi_is_made_again_as_h264(tmp_path: Path) -> None:

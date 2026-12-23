@@ -9,9 +9,10 @@ made into that before it's put in the Movies folder.
 As little as possible is changed, because changing a picture costs time and quality:
 
 - **Already that kind of file:** nothing is done.
-- **Right picture, wrong box or sound** (most MKVs): the picture is copied exactly as it
-  is, into an MP4. Sound that's already AAC is copied too; other sound is made AAC.
-  This takes a minute or two and the picture loses nothing.
+- **Right picture, wrong box or sound** (most MKVs, and an MP4 whose H.265 goes by the name
+  Apple's players don't know): the picture is copied exactly as it is, into an MP4. Sound
+  that's already AAC is copied too; other sound is made AAC. This takes a minute or two and
+  the picture loses nothing.
 - **A picture those devices can't play** (an old AVI's Xvid, VP9, AV1, 10-bit H.264): it
   is made again as H.264. This is slow (it can take as long as the film) and loses a
   little quality, which can't be helped.
@@ -113,7 +114,11 @@ def plan(name: str, found: dict[str, Any]) -> Plan | None:
         codec != "h264" or str(picture.get("pix_fmt") or "yuv420p") in DEVICE_PIXELS
     )
     sound_fine = all(s.get("codec_name") in DEVICE_SOUND for s in sounds)
-    box_fine = Path(name).suffix.lower() in DEVICE_BOXES
+    # H.265 that calls itself `hev1` in an MP4 is the same picture, but Apple's own players
+    # know it only as `hvc1`: it's repacked under that name (2026-12-23).
+    box_fine = Path(name).suffix.lower() in DEVICE_BOXES and not (
+        codec == "hevc" and picture.get("codec_tag_string") == "hev1"
+    )
     if picture_fine and sound_fine and box_fine and len(text_subtitles) == len(subtitles):
         return None
 
