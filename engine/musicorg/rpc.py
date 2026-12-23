@@ -54,6 +54,7 @@ from musicorg import (
     artist,
     browse,
     convert,
+    costs,
     discover,
     fetch,
     fileops,
@@ -479,6 +480,7 @@ class Server:
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
         self._converter: convert.Converter | None = None  # a kept film being converted
+        self._day = costs.Day()  # since the last line about what the engine costs
         self._awake = tools.AwakeWhile(
             self._films_at_work, "A film is being downloaded or converted"
         )
@@ -797,6 +799,7 @@ class Server:
         for thread in (self._queue_thread, self._job.thread if self._job else None):
             if thread is not None and thread.is_alive():
                 thread.join(max(0.0, deadline - time.monotonic()))
+        self._say_costs()
         if self.lib is not None:
             self.lib.close()
             self.lib = None
@@ -1640,6 +1643,7 @@ class Server:
         repacked = pruned = 0
         pruned_at = vacuum_after = 0.0
         while not self.stopping.is_set():
+            self._say_costs()
             lib = self.lib
             if lib is None or not lib.writable:
                 self.stopping.wait(CARE_EVERY_S / 60)
@@ -1699,6 +1703,22 @@ class Server:
                 self.stopping.wait(CARE_EVERY_S)
                 continue
             self.stopping.wait(CARE_PAUSE_S)
+
+    def _say_costs(self) -> None:
+        """Once a day, a line in the log about what the engine (and the app that started it)
+        costs this computer (`costs`); and as the engine stops, if it's been an hour or more.
+        Then nothing is asked of macOS: stopping never waits for that."""
+        stopping, so_far = self.stopping.is_set(), self._day.so_far()
+        if so_far < (costs.STOPPING_S if stopping else costs.DAY_S):
+            return
+        engine, app = os.getpid(), os.getppid()
+        now = {} if stopping else tools.memory_of((engine, app))
+        lib, films = self.lib, self._films
+        self._day.say(
+            app=now.get(app), engine=now.get(engine),
+            index=lib.paths.index_file if lib is not None else None,
+            film_engine=films is not None and films.running(),
+        )  # fmt: skip
 
     def _tidy(self, index: Any) -> None:
         """VACUUM the index (`_care_for_index`), saying how it went."""

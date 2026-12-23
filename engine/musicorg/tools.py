@@ -368,6 +368,22 @@ def _same_file_key(path: Path) -> str:
         return os.path.normcase(str(path))
 
 
+def memory_of(processes: tuple[int, ...]) -> dict[int, int]:
+    """The memory each of these processes has now, in bytes, as macOS (or Linux) says it. One
+    that isn't running is left out; none at all on Windows, or when it can't be asked."""
+    if sys.platform == "win32":
+        return {}
+    try:
+        said = subprocess.run(
+            ["/bin/ps", "-o", "pid=,rss=", "-p", ",".join(str(one) for one in processes)],
+            capture_output=True, text=True, timeout=60, check=False,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    lines = [line.split() for line in said.splitlines()]
+    return {int(pid): int(kb) * 1024 for pid, kb in (one for one in lines if len(one) == 2)}
+
+
 # ---- keeping the computer awake --------------------------------------------------------
 
 CAFFEINATE = "/usr/bin/caffeinate"  # a macOS path, kept as text so it reads the same everywhere

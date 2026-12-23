@@ -125,7 +125,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from musicorg import browse, config, fileops, listening, naming, tags, tmdb, tools
+from musicorg import browse, config, costs, fileops, listening, naming, tags, tmdb, tools
 from musicorg import state as state_file
 from musicorg.errors import ConfigError, MusicOrgError, NotFoundError, UserError
 from musicorg.index import open_index
@@ -476,6 +476,7 @@ def _add_device(
 
 def _mark_synced(device_id: str, profile: str | None = None) -> None:
     whose = profile or config.current_profile()
+    costs.count(costs.SYNCS)
     with _devices_lock:
         _synced_at[(whose, device_id)] = _now()
         written = _synced_saved.get((whose, device_id))
@@ -3225,6 +3226,7 @@ class _Handler(BaseHTTPRequestHandler):
             ))  # fmt: skip
             return
         if unless and unless == found["revision"]:
+            costs.count(costs.NOTHING_NEW)
             self._unchanged()
             return
         self._answer(200, found)

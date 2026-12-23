@@ -21,6 +21,7 @@ from typing import Any
 
 import platformdirs
 
+from musicorg import costs
 from musicorg.errors import ConfigError
 from musicorg.state import _sync as _sync_file
 from musicorg.state import _sync_folder
@@ -520,10 +521,12 @@ def save_watching_text(text: str, *, path: Path | None = None) -> None:
     ensure_app_dir(path.parent)
     try:
         _write_atomic(path, text)
+        costs.count(costs.WRITTEN, path.stat().st_size)
     except OSError as exc:
         raise ConfigError(
             f"Couldn't save what was watched on this computer: {exc.strerror or exc}."
         ) from exc
+    costs.count(costs.WRITES)
 
 
 # ---- the films on paired devices (2026-11-10) ---------------------------------------------------
