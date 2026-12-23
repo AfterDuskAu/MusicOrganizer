@@ -104,6 +104,13 @@ public struct Finished: Equatable, Sendable {
         return true
     }
 
+    /// Which of `ids` marking them `watched` would change: what an undo of it puts back
+    /// (2026-12-23), and nothing else.
+    public func changed(by ids: [String], watched: Bool) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { contains($0) != watched && seen.insert($0).inserted }
+    }
+
     /// Only `most` are kept: the ones finished longest ago are forgotten, in one go (2026-11-13).
     /// One at a time, each new mark looked through every id for the oldest, so marking a series
     /// of five hundred episodes did that five hundred times.
@@ -368,6 +375,13 @@ public struct SeriesProgress: Equatable, Sendable {
         series[id]?.caughtUp = episodeId
     }
 
+    /// The latest episode the owner had caught up with, put back as it was by an undo
+    /// (2026-12-23): marking a series watched moves it on, and marking it not watched leaves it.
+    public mutating func putBack(caughtUp: String?, of id: String) {
+        guard series[id] != nil else { return }
+        series[id]?.caughtUp = caughtUp
+    }
+
     /// Episodes were marked watched from elsewhere (a sync): a series whose latest episode
     /// is among them is caught up.
     public mutating func notice(_ finished: Finished) {
@@ -447,7 +461,9 @@ public struct SeriesProgress: Equatable, Sendable {
     /// The series the owner had caught up with that have a new episode now: the Watchlist's
     /// NEW EPISODE, and what comes back to its To Watch. Never one in `quiet` (a thumbs down).
     public func withNewEpisodes(finished: Finished, quiet: Set<String> = []) -> [String] {
-        series.keys.filter { !quiet.contains($0) && hasNewEpisode($0, finished: finished) }.sorted()
+        // The newest first, as Home's New Episodes has them (2026-12-23: they were by their ids).
+        series.keys.filter { !quiet.contains($0) && hasNewEpisode($0, finished: finished) }
+            .sorted { (newSince($0) ?? .distantPast, $1) > (newSince($1) ?? .distantPast, $0) }
     }
 
     /// Whether a series' episodes are due to be read again: never read, not for a while,

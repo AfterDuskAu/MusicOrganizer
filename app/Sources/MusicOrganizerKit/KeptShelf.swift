@@ -257,6 +257,31 @@ public struct KeptShelf: Equatable, Sendable {
         all.first { $0.item?.id == item.id }
     }
 
+    /// One file here that plays a card of Home's.
+    public struct Here: Equatable, Sendable {
+        public let card: Card
+        public let file: KeptFile
+        /// Nil for a film.
+        public let episode: MediaDetails.Video?
+    }
+
+    /// The file here of what the history was at (2026-12-23): the film, or the episode of the
+    /// series. An episode is known by its id, so its season and number come from its series'
+    /// episodes when they've been read (`episodes`), else from what's kept of the title
+    /// (`titles`). Nil when it isn't here, or can't be told.
+    public func here(
+        _ entry: WatchHistory.Entry, episodes: [MediaDetails.Video]?, titles: KeptTitles
+    ) -> Here? {
+        guard entry.kind != .video, let item = entry.item, let card = card(for: item) else { return nil }
+        guard card.isShow else {
+            return entry.kind == .movie ? card.files.first.map { Here(card: card, file: $0, episode: nil) } : nil
+        }
+        guard entry.kind == .series, let id = entry.episodeId else { return nil }
+        let known = episodes?.first { $0.id == id } ?? card.offline(titles.title(card.key))?.videos.first { $0.id == id }
+        guard let known, let file = card.file(season: known.season, episode: known.episode) else { return nil }
+        return Here(card: card, file: file, episode: known)
+    }
+
     /// Episodes by season and number (specials last); a film's files by name, the
     /// shortest (the original, not "(2)") first.
     static func inOrder(_ first: KeptFile, _ second: KeptFile) -> Bool {

@@ -364,16 +364,19 @@ final class PasteJob {
             case .watchlist:
                 let added = model.addToWatchlist(pasted: items)
                 done = items.count
-                model.notice = added == items.count
-                    ? "\(added) added to your Watchlist."
-                    : "\(added) added to your Watchlist; \(items.count - added) were on it already."
+                model.info = AppModel.Info(
+                    title: "Added to Your Watchlist",
+                    text: added == items.count
+                        ? "\(added) added. Edit → Undo takes them off again."
+                        : "\(added) added; \(items.count - added) were on it already.")
             case .watched:
                 let missed = await model.markWatched(pasted: items) { [weak self] through in self?.done = through }
                 let marked = items.count - missed.count
-                model.notice = missed.isEmpty
-                    ? "Marked \(marked) as watched."
-                    : "Marked \(marked) as watched. These couldn't be marked, because their episodes couldn't be "
+                let text = missed.isEmpty
+                    ? "\(marked) marked. Edit → Undo puts them back as they were."
+                    : "\(marked) marked. These couldn't be, because their episodes couldn't be "
                         + "read: " + missed.prefix(3).joined(separator: ", ") + (missed.count > 3 ? "…" : "")
+                if marked > 0 { model.info = AppModel.Info(title: "Marked as Watched", text: text) } else { model.notice = text }
             }
             adding = false
             clear()

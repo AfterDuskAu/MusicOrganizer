@@ -105,6 +105,8 @@ public struct HomeSection: Identifiable, Hashable, Sendable {
                 .init(id: "\(key).popular", group: group, title: "Popular \(things) Now"),
                 .init(id: "\(key).new", group: group, title: "New \(things)"),
                 .init(id: "\(key).best", group: group, title: "Best Rated \(things)"),
+                // What's in the Movies folder (2026-12-23), as the iPad's Home offers.
+                .init(id: "\(key).downloaded", group: group, title: "Your Downloaded \(things)"),
             ]
             found += genres.map {
                 .init(id: "\(key).genre.\($0)", group: group, title: "\($0) \(things)", genre: $0)
@@ -118,6 +120,7 @@ public struct HomeSection: Identifiable, Hashable, Sendable {
         found += [
             .init(id: "anime.recommended", group: .anime, title: "Recommended Anime"),
             .init(id: "anime.popular", group: .anime, title: "Popular Anime Now"),
+            .init(id: "anime.downloaded", group: .anime, title: "Your Downloaded Anime"),
         ]
         return found
     }
@@ -260,6 +263,10 @@ public struct WatchHistory: Equatable, Sendable {
         /// anything else, and for one watched before this was remembered.
         public var episodeId: String?
         public var source: String?
+        /// How the series was last played on this Mac, kept when another device has gone on to
+        /// another episode of it (2026-12-23), so one begun there plays here at a click, by the
+        /// next-episode rule. This Mac's alone: a sync neither sends nor brings it.
+        public var lastPlayed: NextEpisode.Played?
 
         public init(
             id: String, kind: Kind, name: String, detail: String? = nil, picture: String? = nil,
@@ -320,8 +327,11 @@ public struct WatchHistory: Equatable, Sendable {
         /// How its episode was played (the add-on and the quality), for playing the next
         /// one the same way (`NextEpisode`). Nil when that isn't known: one watched before
         /// it was remembered, or one from a sync or an import.
+        /// Nor from a file on this Mac (2026-12-23): it has no plugin and no quality to match,
+        /// and the next one was looked for in "a quality nobody knows".
         public var played: NextEpisode.Played? {
-            guard kind == .series, let source, let stream else { return nil }
+            guard kind == .series else { return nil }
+            guard let source, let stream, !stream.isFile else { return lastPlayed }
             return NextEpisode.Played(addonId: source, quality: stream.quality)
         }
     }
@@ -348,6 +358,8 @@ public struct WatchHistory: Equatable, Sendable {
         {
             (fresh.seconds, fresh.length) = (old.seconds, old.length)
         }
+        // Played from its file now, it's still known how it was played before that.
+        if fresh.lastPlayed == nil { fresh.lastPlayed = entries.first { $0.id == entry.id }?.played }
         entries.removeAll { $0.id == entry.id }
         entries.insert(fresh, at: 0)
         if entries.count > Self.most { entries.removeLast(entries.count - Self.most) }

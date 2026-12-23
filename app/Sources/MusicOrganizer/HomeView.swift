@@ -43,6 +43,16 @@ final class HomeLists {
         if !found.isEmpty { newVideosAt = Date() }  // none could be had: looked for again next time
     }
 
+    /// Every row's list asked again (⌘R); what a row shows stays until the new one has come.
+    func askAgain() {
+        newVideosAt = .distantPast
+        for list in lists.values { list.askAgain() }
+    }
+
+    func internetIsBack() {
+        for list in lists.values { list.internetIsBack() }
+    }
+
     static let channelsAsked = 6
     static let videosEach = 4
 }
@@ -107,6 +117,9 @@ struct HomeView: View {
             }
         }
         .task(id: model.phase) { await model.media.load(model) }
+        // The rows asked again: what couldn't be had, when the internet is back; all of them by ⌘R.
+        .onChange(of: model.internetBack) { lists.internetIsBack() }
+        .onChange(of: model.homeRefresh) { lists.askAgain() }
         .sheet(isPresented: $editing) {
             HomeOverview(all: all).environment(model).dressed()
         }
@@ -345,6 +358,16 @@ private struct HomeRow: View {
         model.taste(of: section.group == .movies ? "movie" : "series", anime: isAnime)
     }
 
+    private func openKept(_ card: KeptShelf.Card) {
+        if !card.isShow, let file = card.files.first {
+            model.playKept(file, of: card)
+        } else if let item = card.item {
+            model.open(item)
+        } else {
+            model.openOver(.keptFolder(card.key))
+        }
+    }
+
     /// The list Recommended asks, and the owner's leading genres that it offers.
     private var recommending: (source: (addon: Addon, catalog: Addon.Catalog), genres: [String])? {
         guard let source = listSource(for: isAnime ? "popular" : "top") else { return nil }
@@ -447,12 +470,31 @@ private struct HomeRow: View {
                     }
                 }
             }
+        case "downloaded":
+            // What's in the Movies folder (2026-12-23): a click plays a film and opens a series'
+            // page, as in Videos → Movies/Series.
+            let shelf = model.keptShelf
+            let cards = isAnime ? shelf.anime : section.group == .series ? shelf.series : shelf.movies
+            Group {
+                if cards.isEmpty {
+                    note(model.keptShelfLooked ? "What you download shows up here." : "Looking…")
+                } else {
+                    PagedCards(items: cards, width: 122, height: 250, open: { openKept($0) }) { card in
+                        Button { openKept(card) } label: { KeptCard(card: card) }
+                            .buttonStyle(.plain)
+                            .help(card.isShow ? "Open its page" : "Play it")
+                    }
+                }
+            }
+            .task(id: "\(model.keptArrived) \(model.moviesFolder?.path ?? "")") { await model.lookAtKeptFilms() }
         case "newEpisodes":
             // Series with episodes out that haven't been watched, "+1, +2", the newest first
             // (the owner, 2026-10-18). A click plays the one to carry on with.
             let items = model.newEpisodeSeries
             if items.isEmpty {
-                note("A series you watch shows up here when an episode of it comes out that you haven't watched.")
+                note(
+                    "A series on your Watchlist shows up here when an episode of it comes out that you "
+                        + "haven't watched.")
             } else {
                 let marks = Dictionary(
                     items.map { ($0.id, model.marks(of: $0)) }, uniquingKeysWith: { was, _ in was })
@@ -580,7 +622,9 @@ private struct HomeRow: View {
     // MARK: what a row fetches
 
     /// What the row's fetching depends on: asked again when this changes.
-    private var taskKey: String {
+    private var taskKey: String { "\(wantedKey)|\(lists.list(section.id).askingsAgain)" }
+
+    private var wantedKey: String {
         switch (section.group, section.kind) {
         case (.songs, "recommended"): "\(model.phase)"
         case (.channels, "new"): model.followedChannels.map(\.channelId).joined(separator: ",")
@@ -619,6 +663,7 @@ private struct HomeRow: View {
             await lists.list(section.id).recommend(
                 model, addon: source.addon, catalog: source.catalog, genres: genres, taste: taste,
                 anime: isAnime)
+        case (.anime, "downloaded"): break  // the row looks at the folder itself
         case (.anime, _):
             guard let source = listSource(for: "popular") else { return }
             await lists.list(section.id).load(
@@ -628,7 +673,7 @@ private struct HomeRow: View {
             // six hours old.
             await model.readSeries(model.ownSeries)
         case (.movies, let kind), (.series, let kind):
-            guard !["continue", "recent", "favourites", "unwatched"].contains(kind) else { return }
+            guard !["continue", "recent", "favourites", "unwatched", "downloaded"].contains(kind) else { return }
             let wanted = ["new": "year", "best": "imdbRating"][kind] ?? "top"
             guard let source = media.catalogs(of: type).first(where: { $0.catalog.id == wanted })
             else { return }
@@ -657,6 +702,7 @@ private struct HomeRow: View {
         case (.songs, _): model.show(.downloads)
         case (.channels, "recommended"): model.show(.videoFinder)
         case (.channels, _): model.show(.channels)
+        case (_, "downloaded"): model.show(.movies)
         case (.anime, _):
             // Its lists, not a search left in its box (2026-10-17), as from the sidebar.
             model.clickedInSidebar(.animeFinder)

@@ -269,6 +269,8 @@ extension WatchHistory {
             if let here = byId[other.id], taken.stream == nil, here.episodeId == other.episodeId {
                 (taken.stream, taken.playName, taken.source) = (here.stream, here.playName, here.source)
             }
+            // Another episode of it: how it was last played here goes with the series.
+            if taken.lastPlayed == nil { taken.lastPlayed = byId[other.id]?.played }
             byId[other.id] = taken
         }
         self = WatchHistory(Array(byId.values.sorted { $0.at > $1.at }.prefix(Self.most)))

@@ -5,6 +5,7 @@ import MusicOrganizerKit
 import Observation
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The player for films and for any video file: libmpv, which plays nearly every kind
 /// (MKV, MP4, MOV, AVI…) with the Mac's graphics chip doing the decoding where it can.
@@ -72,12 +73,15 @@ final class FilmPlayer {
     func open(
         _ address: URL, title: String, key: String? = nil, fromStart: Bool = false,
         otherwiseAt: FilmPositions.Place? = nil,
-        remembering: Bool = true
+        remembering: Bool = true, sameSeries: Bool = false
     ) {
         close()
+        if !sameSeries { speed = 1 }
+        voices = nil
+        subtitlesLater = 0
         self.title = title
         remembered = remembering ? key ?? (address.isFileURL ? address.path : address.absoluteString) : nil
-        (tracks, looks, ended) = ([], 0, false)
+        (tracks, looks, ended, noted, carriedOn) = ([], 0, false, nil, nil)
         (paused, time, duration, buffering, problem) = (false, 0, 0, true, nil)
         guard let made = mpv_create() else {
             problem = "The film player couldn't start."
@@ -99,7 +103,7 @@ final class FilmPlayer {
             ("sub-use-margins", "no"), ("sub-ass-force-margins", "no"),
             // A film from a torrent may take a while to start arriving.
             ("network-timeout", "180"),
-        ] + FilmLanguage.playerOptions(for: Self.language) {
+        ] + FilmLanguage.playerOptions(for: Self.language) + Self.subtitleLook {
             mpv_set_option_string(made, name, value)
         }
         mpv_request_log_messages(made, "no")
@@ -120,6 +124,12 @@ final class FilmPlayer {
             return
         }
         set("volume", volume)
+        if speed != 1 { set("speed", speed) }
+        // Its subtitles where they were put by hand, when it's carried on with.
+        if !fromStart, let remembered, let later = FilmPositions.saved().placed(remembered)?.subtitlesLater {
+            subtitlesLater = later
+            set("sub-delay", later)
+        }
         // Where it was left this way, or where the history has it left (`otherwiseAt`: another
         // way, or on a paired device), whichever was later (`FilmPositions.start`).
         if !fromStart, remembering,
@@ -127,6 +137,7 @@ final class FilmPlayer {
                 own: remembered.flatMap(FilmPositions.saved().placed), history: otherwiseAt)
         {
             mpv_set_property_string(made, "start", String(Int(place)))
+            noted = place.rounded(.down)
         }
         let location = address.isFileURL ? address.path : address.absoluteString
         (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
@@ -140,6 +151,65 @@ final class FilmPlayer {
     /// so a change there holds from the next film or episode on.
     static var language: String {
         UserDefaults.standard.string(forKey: FilmLanguage.key) ?? FilmLanguage.standard
+    }
+
+    /// The subtitles' size and box (Settings → Player: `SubtitleLook`), read as each film opens.
+    private static var subtitleLook: [(String, String)] {
+        SubtitleLook.playerOptions(
+            size: UserDefaults.standard.string(forKey: SubtitleLook.sizeKey),
+            box: UserDefaults.standard.bool(forKey: SubtitleLook.boxKey))
+    }
+
+    /// How many seconds later the subtitles are than they came (`SubtitleTiming`).
+    private(set) var subtitlesLater = 0.0
+
+    /// The subtitles a click later (1) or earlier (-1), or as they came (0).
+    func moveSubtitles(_ clicks: Int) {
+        guard mpv != nil else { return }
+        subtitlesLater = clicks == 0 ? 0 : SubtitleTiming.moved(subtitlesLater, by: clicks)
+        set("sub-delay", subtitlesLater)
+        noted = nil  // kept with its place, which may not have moved
+        remember()
+    }
+
+    /// Subtitles from a file the owner chose, shown at once. The file is only read, and nothing
+    /// of it is kept: another time, it's chosen again.
+    func addSubtitles(_ file: URL) {
+        guard mpv != nil else { return }
+        command(["sub-add", file.path, "select", file.deletingPathExtension().lastPathComponent])
+        readTracks()
+    }
+
+    /// The mix put on for Clearer voices, if any (`ClearerVoices`).
+    @ObservationIgnored private var voices: String?
+
+    /// Clearer voices, on or off as Settings → Player has it, for the sound track that's playing:
+    /// looked at with the tracks, once a second, so a change of either is heard at once.
+    private func tuneVoices() {
+        let wanted = ClearerVoices.filter(
+            on: UserDefaults.standard.bool(forKey: ClearerVoices.key),
+            channels: text("audio-params/channel-count").flatMap(Int.init) ?? 0)
+        guard wanted != voices, let mpv else { return }
+        voices = wanted
+        mpv_set_property_string(mpv, "af", wanted ?? "")
+    }
+
+    /// The bar is being dragged: a film that's a file on this Mac shows the picture under it, the
+    /// nearest whole one, ten a second at most. One from the web or a torrent jumps once, when the
+    /// bar is let go.
+    func peek(at seconds: Double) {
+        guard streamed == nil, mpv != nil, Date().timeIntervalSince(peeked) > 0.1 else { return }
+        peeked = Date()
+        command(["seek", String(seconds), "absolute+keyframes"])
+    }
+    @ObservationIgnored private var peeked = Date.distantPast
+
+    /// How fast it plays (`FilmSpeed`).
+    private(set) var speed = 1.0
+
+    func play(atSpeed wanted: Double) {
+        speed = wanted
+        set("speed", wanted)
     }
 
     func close() {
@@ -170,13 +240,22 @@ final class FilmPlayer {
         readTracks()
     }
 
+    /// The place last noted: one that hasn't moved since is never noted again (2026-12-23). A film
+    /// left paused was noted every ten seconds, and as it was shut, each time as watched just now:
+    /// so what had been watched of it on another device since was lost here, and then everywhere.
+    @ObservationIgnored private var noted: Double?
+
     /// Note where the film has got to, for the next time it's opened.
     private func remember() {
-        guard let remembered, duration > 0 else { return }
+        guard let remembered, duration > 0, FilmPositions.hasMoved(time, since: noted) else { return }
+        noted = time
         onPlace?(time, duration)
         var places = FilmPositions.saved()
-        places.watched(remembered, to: time, of: duration)
+        places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
         places.save()
+        // Moved along the bar while it's paused: this is the newest word on where it is, and its own
+        // note isn't another device's (`togglePause`).
+        if paused { pausedAt = Date() }
     }
 
     private func text(_ name: String) -> String? {
@@ -199,9 +278,30 @@ final class FilmPlayer {
                     selected: text("\(at)/selected") == "yes"))
         }
         if found != tracks { tracks = found }
+        tuneVoices()
     }
 
+    /// Hears that a paused film is to play on: where to carry on from, if it has been watched further,
+    /// or gone back to, on another device since it was paused (`FilmPositions.elsewhere`).
+    @ObservationIgnored var onPlayingOn: ((_ time: Double, _ since: Date) -> Double?)?
+    @ObservationIgnored private var pausedAt = Date.distantPast
+    /// "Carried on from 1:20:00, where another device left it.", for a few seconds.
+    private(set) var carriedOn: String?
+
     func togglePause() {
+        if paused, let place = onPlayingOn?(time, pausedAt), place < duration {
+            seek(to: place)
+            noted = place
+            let words = FilmPositions.carriedOn(from: place)
+            carriedOn = words
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                if self?.carriedOn == words { self?.carriedOn = nil }
+            }
+        } else if !paused {
+            remember()  // where it's left, for the other devices, before anything moves on there
+            pausedAt = Date()
+        }
         paused.toggle()
         var flag: Int32 = paused ? 1 : 0
         if let mpv { mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &flag) }
@@ -209,12 +309,14 @@ final class FilmPlayer {
 
     func seek(to seconds: Double) {
         skipping = Skipping(from: time, to: seconds)
+        if paused { pausedAt = Date() }  // moved by hand: newer than any device's place
         time = seconds
         command(["seek", String(seconds), "absolute"])
     }
 
     func skip(_ seconds: Double) {
         skipping = Skipping(from: time, to: time + seconds)
+        if paused { pausedAt = Date() }
         command(["seek", String(seconds), "relative"])
     }
 
@@ -337,7 +439,23 @@ final class FilmPlayer {
 
     // MARK: talking to mpv
 
+    /// The Mac's screen stays on while a film plays, and not while it's paused, waits at its end or
+    /// couldn't be opened (2026-12-23: nothing held it, so a Mac set to turn its screen off did so in
+    /// the middle of a film).
+    @ObservationIgnored private var screenOn: NSObjectProtocol?
+
+    private func keepScreenOn(_ on: Bool) {
+        if on, screenOn == nil {
+            screenOn = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleDisplaySleepDisabled], reason: "A film is playing")
+        } else if !on, let held = screenOn {
+            ProcessInfo.processInfo.endActivity(held)
+            screenOn = nil
+        }
+    }
+
     private func shut() {
+        keepScreenOn(false)
         clock?.invalidate()
         clock = nil
         if let mpv {
@@ -352,6 +470,7 @@ final class FilmPlayer {
     /// Read where the film is. Asked four times a second, which is plenty for a slider.
     private func look() {
         guard let mpv else { return }
+        keepScreenOn(!paused && !ended && problem == nil)
         var seconds = 0.0
         if mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seconds) >= 0 { time = seconds }
         var length = 0.0
@@ -486,6 +605,18 @@ struct FilmPlayerView: View {
             // From 95% of an episode, on its own whether the controls show or not (the owner,
             // 2026-11-09: "At 95% of runtime, it offers the play next episode").
             NextEpisodeCorner()
+        }
+        .overlay(alignment: .top) {
+            // Played on after a pause from where another device left it: said for a few seconds.
+            if let words = film.carriedOn {
+                Text(words)
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(.top, 24)
+                    .allowsHitTesting(false)
+            }
         }
         .environment(\.colorScheme, .dark)
         .ignoresSafeArea()
@@ -685,6 +816,8 @@ struct FilmPlayerView: View {
                             Toggle(track.label, isOn: Binding(
                                 get: { track.selected }, set: { _ in film.chooseSubtitles(track) }))
                         }
+                        Divider()
+                        SubtitleItems(film: film)
                     } label: {
                         Label(FilmTrack.chosen(film.subtitleTracks, of: .subtitles), systemImage: "captions.bubble")
                     }
@@ -732,6 +865,33 @@ struct FilmPlayerView: View {
     }
 }
 
+/// What can be done with a film's subtitles beside choosing them (2026-12-23): in the player's
+/// subtitles menu, and in Controls in the menu bar, where they are for a film with none of its own.
+struct SubtitleItems: View {
+    let film: FilmPlayer
+
+    var body: some View {
+        if film.subtitleTracks.contains(where: \.selected) {
+            if let words = SubtitleTiming.words(film.subtitlesLater) { Text(words) }
+            Button("Half a Second Later") { film.moveSubtitles(1) }
+            Button("Half a Second Earlier") { film.moveSubtitles(-1) }
+            if film.subtitlesLater != 0 { Button("As They Came") { film.moveSubtitles(0) } }
+            Divider()
+        }
+        Button("Add a Subtitle File…") { choose() }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = ["srt", "ass", "ssa", "vtt", "sub"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsOtherFileTypes = true
+        panel.message = "Choose subtitles for “\(film.title ?? "this film")”. The file is only read."
+        if panel.runModal() == .OK, let file = panel.url, film.isOpen { film.addSubtitles(file) }
+    }
+}
+
 /// Where the film is, its bar and how long it is. A view of its own (2026-12-23), as Next
 /// Episode's corner is: the place changes four times a second, and until then the whole player,
 /// its menus and buttons too, was worked out again each time.
@@ -743,7 +903,12 @@ private struct FilmTimeBar: View {
         let film = model.film
         Text(FilmPlayerView.clock(dragging ?? film.time)).monospacedDigit()
         Slider(
-            value: Binding(get: { dragging ?? film.time }, set: { dragging = $0 }),
+            value: Binding(
+                get: { dragging ?? film.time },
+                set: {
+                    dragging = $0
+                    film.peek(at: $0)
+                }),
             in: 0...max(film.duration, 1)
         ) { editing in
             if !editing, let dragging {

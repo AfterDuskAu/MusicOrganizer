@@ -113,8 +113,14 @@ public struct FilmPositions: Equatable, Sendable {
     public struct Place: Codable, Equatable, Sendable {
         public let seconds: Double
         public let at: Date
+        /// How many seconds later (or earlier, under nothing) its subtitles were put by hand
+        /// (`SubtitleTiming`, 2026-12-23), so they're right when it's carried on with. Nil: as
+        /// they came.
+        public let subtitlesLater: Double?
 
-        public init(seconds: Double, at: Date) { (self.seconds, self.at) = (seconds, at) }
+        public init(seconds: Double, at: Date, subtitlesLater: Double? = nil) {
+            (self.seconds, self.at, self.subtitlesLater) = (seconds, at, subtitlesLater)
+        }
     }
 
     /// Films remembered at most: the one watched longest ago is forgotten first.
@@ -147,16 +153,42 @@ public struct FilmPositions: Equatable, Sendable {
         return history.at > own.at ? history.seconds : own.seconds
     }
 
+    /// Whether a film has moved since its place was last noted. One that hasn't isn't noted again
+    /// (2026-12-23): noted as watched just now, a film left paused put its old place over a newer
+    /// one from another device, and the sync gave that to every device.
+    public static func hasMoved(_ seconds: Double, since noted: Double?) -> Bool {
+        guard let noted else { return true }
+        return abs(seconds - noted) >= 1
+    }
+
+    /// Where to carry on from as a film paused at `seconds` is played on: where another device has
+    /// left it since (`entry`, the history's, after a sync), or nil to go on from where it stands.
+    /// One watched to its end there isn't jumped to: whoever presses play here means to see it.
+    public static func elsewhere(
+        _ entry: WatchHistory.Entry, playedTo seconds: Double, pausedAt: Date
+    ) -> Double? {
+        guard let place = entry.place, place.at > pausedAt, abs(place.seconds - seconds) > 5 else { return nil }
+        return place.seconds
+    }
+
+    /// Said for a few seconds then.
+    public static func carriedOn(from seconds: Double) -> String {
+        "Carried on from \(clockTime(seconds)), where another device left it."
+    }
+
     /// The film was at `seconds` of `length` when it was last looked at. One that's
     /// hardly begun, or has been watched (in its last minute and a half, or past nine
     /// tenths of it: `Finished.mark`), is forgotten, and starts again next time.
-    public mutating func watched(_ key: String, to seconds: Double, of length: Double, now: Date = Date()) {
+    public mutating func watched(
+        _ key: String, to seconds: Double, of length: Double, subtitlesLater: Double = 0, now: Date = Date()
+    ) {
         guard length > 0 else { return }
         if seconds < Self.startS || seconds > length - Self.endS || seconds >= length * Finished.mark {
             places[key] = nil
             return
         }
-        places[key] = Place(seconds: seconds, at: now)
+        places[key] = Place(
+            seconds: seconds, at: now, subtitlesLater: subtitlesLater == 0 ? nil : subtitlesLater)
         while places.count > Self.most, let oldest = places.min(by: { $0.value.at < $1.value.at }) {
             places[oldest.key] = nil
         }

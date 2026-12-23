@@ -255,7 +255,11 @@ struct MediaGrid: View {
     private func problemNote(_ problem: String) -> some View {
         VStack(spacing: 8) {
             Text(problem).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            if list.more { Button(list.further ? "Look Further" : "Try Again", action: showMore) }
+            if list.more {
+                Button(list.further ? "Look Further" : "Try Again", action: showMore)
+            } else if list.failed {
+                Button("Try Again") { list.askAgain() }
+            }
         }
     }
 
@@ -372,17 +376,33 @@ struct VideoExploreView: View {
                             genre: section.genre, adding: true)
                     }
                 }
-                .task(id: section) {
+                .task(id: "\(section.id)|\(media.channels.askingsAgain)") {
                     await media.channels.load(
                         model, addon: source.addon, catalog: source.catalog, genre: section.genre)
                 }
             } else {
-                Text(media.problem ?? "Loading…")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PluginsNote()
             }
         }
         .task(id: model.phase) { await media.load(model) }
+    }
+}
+
+/// A page with no list to show yet: the plugins' lists are being read, or couldn't be, with Try
+/// Again (2026-12-23: with no internet as the app opened, there was nothing to press). When the
+/// internet is back they're read by themselves (`AppModel.internetBack`).
+struct PluginsNote: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(model.media.problem ?? "Loading…").foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if model.media.problem != nil {
+                Button("Try Again") { Task { await model.media.load(model) } }
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -1092,7 +1112,9 @@ struct MovieFinderView: View {
                     // TMDB's lists are asked in the original language chosen (2026-11-11).
                     let language = listLanguage
                     filmGrid(list, chosen, genre: wanted, also: second)
-                    .task(id: "\(Self.key(chosen))|\(wanted ?? "")|\(search)|\(second)|\(everywhere)|\(language)") {
+                    .task(
+                        id: "\(Self.key(chosen))|\(wanted ?? "")|\(search)|\(second)|\(everywhere)|\(language)|\(list.askingsAgain)"
+                    ) {
                         if everywhere {
                             await list.search(model, type: chosen.catalog.type, words: search)
                         } else {
@@ -1121,9 +1143,7 @@ struct MovieFinderView: View {
                             })
                 }
             } else {
-                Text(media.problem ?? "Loading…")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PluginsNote()
             }
         }
         // Never wider than the room it's given, whatever is in it: what doesn't fit is
@@ -1313,6 +1333,11 @@ struct MovieView: View {
     @Environment(AppModel.self) private var model
     @State private var details: MediaDetails?
     @State private var streams: StreamsAnswer?
+    /// The plugins are being asked where it can be played from; or they couldn't be asked at all.
+    /// Both are said where the ways to play go (2026-12-23: the page said nothing while it waited,
+    /// and a question that failed read as "None of your plugins has it").
+    @State private var askingWays = false
+    @State private var waysFailed = false
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
     @State private var problem: String?
@@ -1417,7 +1442,7 @@ struct MovieView: View {
                         .buttonStyle(.plain)
                         .help(
                             listed
-                                ? "It's on your Watchlist (in the sidebar, under Videos). Click to take it off."
+                                ? "It's on your Watchlist, in the sidebar. Click to take it off."
                                 : "Put it on your Watchlist, to find it again and watch it later")
                     }
                     if let here { downloadedBadge(here) }
@@ -1504,6 +1529,9 @@ struct MovieView: View {
             async let fromTMDB: TMDBDetails? = asksTMDB
                 ? (try? await model.ask("tmdb.details", ["type": film.type, "id": film.id], as: TMDBDetails.self))
                 : nil
+            // A film's ways to play, asked at once with its details (2026-12-23: after them until
+            // then): the wait is the longer of the two, not both.
+            async let ways: Void = isSeries ? () : askWays(nil)
             let read: Result<MediaDetails, Error>
             do {
                 read = .success(try await model.ask("addon.details", asked, as: MediaDetails.self))
@@ -1555,9 +1583,8 @@ struct MovieView: View {
                 showAskedEpisode()
                 // Its latest episode, for whether it's been watched.
                 if !apart, let details { model.learn(film, episodes: details.videos) }
-            } else {
-                streams = try? await model.ask("addon.streams", asked, as: StreamsAnswer.self)
             }
+            await ways
             pageCame = true
         }
     }
@@ -1844,13 +1871,25 @@ struct MovieView: View {
     /// Show where an episode can be played from.
     private func choose(_ one: MediaDetails.Video) {
         guard episode != one else { return }
-        (episode, streams, showsAllWays) = (one, nil, false)
-        Task {
-            let found = try? await model.ask(
-                "addon.streams", ["type": film.type, "id": one.id, "adult": apart],
-                as: StreamsAnswer.self)
-            if episode == one { streams = found ?? StreamsAnswer(sources: [], problems: []) }
-        }
+        (episode, showsAllWays) = (one, false)
+        askForWays()
+    }
+
+    /// The ways to play what's chosen, asked for by a click: an episode's, or Try Again.
+    private func askForWays() {
+        let one = episode
+        (streams, waysFailed, askingWays) = (nil, false, true)
+        Task { await askWays(one) }
+    }
+
+    /// Ask the plugins where the film, or this episode, can be played from. An answer that comes
+    /// once another episode has been chosen is left unshown.
+    private func askWays(_ one: MediaDetails.Video?) async {
+        (streams, waysFailed, askingWays) = (nil, false, true)
+        let found = try? await model.ask(
+            "addon.streams", ["type": film.type, "id": one?.id ?? film.id, "adult": apart], as: StreamsAnswer.self)
+        guard !Task.isCancelled, episode == one else { return }
+        (streams, waysFailed, askingWays) = (found, found == nil, false)
     }
 
     /// Under the Watchlist button: that it's on this Mac, and for a series how much of it.
@@ -1906,9 +1945,27 @@ struct MovieView: View {
 
     @ViewBuilder
     private var sources: some View {
-        if let streams {
-            part(episode.flatMap(\.number).map { "Where to Play \($0)" } ?? "Where to Play It") {
-                if streams.sources.isEmpty {
+        let heading = episode.flatMap(\.number).map { "Where to Play \($0)" } ?? "Where to Play It"
+        if askingWays {
+            part(heading) {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Asking your plugins where to play it…").foregroundStyle(.secondary)
+                }
+            }
+        } else if waysFailed {
+            part(heading) {
+                Text("Your plugins couldn't be asked just now.").foregroundStyle(.secondary)
+                Button("Try Again", action: askForWays)
+            }
+        } else if let streams {
+            part(heading) {
+                if streams.couldNotAll {
+                    // Nothing to play it from, but not everybody answered: who didn't is under it.
+                    Text("No way to play it was found, and some of your plugins couldn't be asked just now.")
+                        .foregroundStyle(.secondary)
+                    Button("Try Again", action: askForWays)
+                } else if streams.ways.isEmpty {
                     Text(
                         isSeries
                             ? "None of your plugins has this episode to play. The ones the app "
@@ -2603,7 +2660,7 @@ struct WatchlistView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 22)], spacing: 22) {
                 ForEach(items) { item in
                     let mark = marks[item.id] ?? CardMarks()
-                    Button { model.open(item) } label: {
+                    Button { model.openFromWatchlist(item) } label: {
                         MediaCard(item: item, marks: mark)
                             .overlay(alignment: .top) {
                                 if mark.newEpisode {

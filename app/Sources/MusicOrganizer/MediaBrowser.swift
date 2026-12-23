@@ -15,6 +15,15 @@ final class MediaList {
     /// (`TwoGenresNote`, 2026-11-11): the list waits there, and its button looks further
     /// down (Look Further) rather than trying again.
     private(set) var further = false
+    /// The list couldn't be had (no internet, a plugin that didn't answer), rather than having
+    /// nothing in it: Try Again is under what's said (2026-12-23: a first page that failed had
+    /// nothing to press, and stayed so until another list was chosen).
+    private(set) var failed = false
+    /// Counts the times it's been asked for again by hand (`askAgain`), or because the internet is
+    /// back: the page showing it watches this and asks.
+    private(set) var askingsAgain = 0
+    /// Asked for again though what's on show answers it already (⌘R).
+    @ObservationIgnored private var wantsFresh = false
     /// What the items on show were asked with, so the same thing isn't asked twice.
     private(set) var shownFor: String?
     /// Where the next page begins, as the engine said.
@@ -35,7 +44,20 @@ final class MediaList {
     func reset() {
         (items, more, working, problem, shownFor, cursor) = ([], false, false, nil, nil, 0)
         (further, reading, shownAt) = (false, nil, .distantPast)
+        (failed, wantsFresh) = (false, false)
         askings = Askings()
+    }
+
+    /// Ask for the list again, from its first page: what's on show stays until the new one has come.
+    func askAgain() {
+        wantsFresh = true
+        askingsAgain += 1
+    }
+
+    /// The internet is back: a list with nothing to show, because it couldn't be had, is asked for
+    /// again by itself. One with something on show waits for its own Try Again.
+    func internetIsBack() {
+        if failed, items.isEmpty { askAgain() }
     }
 
     /// A new asking for `wanted`, or nil when there's no need: the same is on its way,
@@ -45,13 +67,14 @@ final class MediaList {
         if adding {
             guard !working else { return nil }
         } else if askings.asking == wanted
-            || (!askings.isAsking && wanted == shownFor && problem == nil && !(whenOld && isOld))
+            || (!askings.isAsking && wanted == shownFor && problem == nil && !wantsFresh && !(whenOld && isOld))
         {
             return nil
         }
         working = true
         problem = nil
-        further = false
+        (further, failed) = (false, false)
+        if !adding { wantsFresh = false }
         return askings.begin(wanted)
     }
 
@@ -82,7 +105,7 @@ final class MediaList {
         let tmdb = TMDB.isTMDB(addon)
         let wanted =
             "\(addon.id)|\(catalog.type)|\(catalog.id)|\(genre ?? "")|\(search)|\(also)|\(tmdb ? language : "")"
-        let again = whenOld && !adding && readsAgain(wanted)
+        let again = (whenOld || wantsFresh) && !adding && readsAgain(wanted)
         guard let ticket = begin(wanted, adding: adding, whenOld: whenOld) else { return }
         if !adding, !again { (items, cursor, more, reading) = ([], 0, false, nil) }
         let skip = again ? 0 : cursor
@@ -144,7 +167,7 @@ final class MediaList {
                 problem = "Nothing was found."
             }
         case .failure(let error):
-            problem = error.localizedDescription
+            (problem, failed) = (error.localizedDescription, true)
         }
     }
 
@@ -167,7 +190,7 @@ final class MediaList {
             anime: anime)
     }
 
-    /// The lists asked, one after another, put together closest to the taste first (`Recommending.rank`),
+    /// The lists asked, all at once (one after another until 2026-12-23), put together closest to the taste first (`Recommending.rank`),
     /// without anything the owner has seen, listed or hearted, or given a thumbs down
     /// (`AppModel.isLeftOutOfRecommended`, 2026-11-17). Recommended From Your Favourites asks the
     /// films' list and the series' list both.
@@ -176,15 +199,20 @@ final class MediaList {
             .joined(separator: ";")
         let again = readsAgain(wanted)
         guard let ticket = begin(wanted, whenOld: true) else { return }
-        var found: [[MediaItem]] = []
-        for ask in asking {
-            let asked: [String: Any] = [
-                "addon_id": ask.addon.id, "type": ask.catalog.type, "id": ask.catalog.id, "genre": ask.genre,
-            ]
-            if let answer = try? await model.ask("addon.catalog", asked, as: CatalogAnswer.self) {
-                found.append(answer.items)
+        // Each list keeps its place, whichever comes first: the taste's leading genre leads.
+        let lists = asking.map { ask in
+            Task { @MainActor in
+                try? await model.ask(
+                    "addon.catalog",
+                    [
+                        "addon_id": ask.addon.id, "type": ask.catalog.type, "id": ask.catalog.id,
+                        "genre": ask.genre,
+                    ], as: CatalogAnswer.self
+                ).items
             }
         }
+        var found: [[MediaItem]] = []
+        for list in lists { if let items = await list.value { found.append(items) } }
         guard end(ticket, showing: wanted) else { return }
         if again, found.isEmpty { return }  // the plugins couldn't be reached: what's here stays
         if !found.isEmpty { shownAt = Date() }
@@ -192,6 +220,7 @@ final class MediaList {
         items = anime ? ranked.map(\.asAnime) : ranked
         (more, cursor, reading) = (false, items.count, nil)
         if items.isEmpty {
+            failed = found.isEmpty
             problem = found.isEmpty ? "The plugins couldn't be reached just now." : "Nothing new to suggest just now."
         }
     }
@@ -222,13 +251,14 @@ final class MediaList {
         case .success(let found):
             items = first + found.items.filter { !known.contains($0.id) }
             if items.isEmpty {
+                failed = !found.problems.isEmpty
                 problem = found.problems.first.map { "\($0.addon): \($0.message)" }
                     ?? "Nothing was found for “\(words)”."
             }
         case .failure(let error):
             // The plugins couldn't be asked: what TMDB found, if anything.
             items = first
-            if items.isEmpty { problem = error.localizedDescription }
+            if items.isEmpty { (problem, failed) = (error.localizedDescription, true) }
         }
     }
 }
@@ -259,8 +289,11 @@ final class MediaBrowser {
     /// isn't given the ones for adults only), and nothing the last one had open stays.
     func forget() {
         (addons, problem, loaded) = ([], nil, false)
-        for list in [channels, films, series, anime, adult] { list.reset() }
+        for list in lists { list.reset() }
     }
+
+    /// The Finders' and Explore's lists.
+    var lists: [MediaList] { [channels, films, series, anime, adult] }
 
     func load(_ model: AppModel) async {
         if !loaded {

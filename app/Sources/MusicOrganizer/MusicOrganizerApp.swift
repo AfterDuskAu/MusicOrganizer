@@ -55,7 +55,7 @@ struct MusicOrganizerApp: App {
                 Button("New Playlist…") { model.newPlaylist() }
                     .keyboardShortcut("n")
                     .disabled(model.phase != .ready)
-                Button("Reload Library") { Task { await model.reload() } }
+                Button("Refresh") { model.refresh() }
                     .keyboardShortcut("r")
                     .disabled(model.phase != .ready)
             }
@@ -97,6 +97,16 @@ struct MusicOrganizerApp: App {
                 Button("Repeat: \(model.player.queue.repeatMode.label)") {
                     model.player.cycleRepeat()
                 }
+                // The film that's open (2026-12-23): how fast it plays, and its subtitles.
+                Divider()
+                Picker("Film Speed", selection: Binding(
+                    get: { model.film.speed }, set: { model.film.play(atSpeed: $0) })
+                ) {
+                    ForEach(FilmSpeed.all, id: \.self) { Text(FilmSpeed.name($0)).tag($0) }
+                }
+                .disabled(!model.film.isOpen)
+                Menu("Film Subtitles") { SubtitleItems(film: model.film) }
+                    .disabled(!model.film.isOpen)
             }
         }
         // The bear (2026-11-30): never from the unseen copy, which mustn't show in the owner's

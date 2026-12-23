@@ -68,6 +68,13 @@ final class BrowserWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
+    /// Shut without asking: another profile is being switched to, which was the click, and the
+    /// engine what's being saved is handed to stops with it.
+    func shutNow() {
+        browser.stopAll()
+        window.close()
+    }
+
     func windowWillClose(_ notification: Notification) {
         browser.close()
         closed?()

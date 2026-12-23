@@ -20,6 +20,14 @@ public struct SharingStatus: Decodable, Equatable, Sendable {
             self.lastSynced = lastSynced
         }
 
+        /// The picture of what kind of device it says it is (2026-12-23: a TV and a tablet had a
+        /// phone's).
+        public var symbol: String {
+            let kind = device.lowercased()
+            if kind.contains("tv") || kind.contains("chromecast") { return "tv" }
+            return kind.contains("ipad") || kind.contains("tablet") ? "ipad" : "iphone"
+        }
+
         /// "Paired 4 Oct 2026. Last synced 4 Oct 2026 at 12:31." or "Not synced yet."
         public func about(
             calendar: Calendar = .current, locale: Locale = .current

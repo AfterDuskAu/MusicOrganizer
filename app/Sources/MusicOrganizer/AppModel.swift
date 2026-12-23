@@ -1,5 +1,6 @@
 import AppKit
 import MusicOrganizerKit
+import Network
 import Observation
 import UniformTypeIdentifiers
 import os
@@ -192,6 +193,10 @@ final class AppModel {
     /// downloaded from. A download from an address is shown as a torrent's keep is.
     private(set) var filmKeeps: [String: TorrentStatus] = [:]
     private var filmKeepTasks: [String: Task<Void, Never>] = [:]
+    /// Which following of each download is the newest (`follow`): one that was stopped, or left with
+    /// its profile, and begun again must not be written over or let go of by the old one as it ends
+    /// (2026-12-23).
+    @ObservationIgnored private var keepTickets: [String: Int] = [:]
     /// The films being kept, or just kept, that Downloads lists: what each was asked
     /// for as, in the order asked. Not the ones kept from the Finder for adults.
     private(set) var listedKeeps: [PendingKeeps.Keep] = []
@@ -543,6 +548,21 @@ final class AppModel {
     private(set) var watchlist = Watchlist.saved()
 
     func toggleWatchlist(_ item: MediaItem) {
+        let was = watchlist.contains(item)
+        canUndo(was ? "Take Off Watchlist" : "Add to Watchlist") { $0.toggleBack([item], on: was) }
+        changeWatchlist(item)
+    }
+
+    /// Edit → Undo of the Watchlist's own changes (2026-12-23): each back on it, or off it, as the
+    /// owner's word now, which is the newest on every device.
+    private func toggleBack(_ items: [MediaItem], on: Bool) {
+        let changing = items.filter { watchlist.contains($0) != on }
+        guard !changing.isEmpty else { return }
+        canUndo("Watchlist") { $0.toggleBack(changing, on: !on) }
+        for item in changing { changeWatchlist(item) }
+    }
+
+    private func changeWatchlist(_ item: MediaItem) {
         watchlist.toggle(item)
         keepWatchlist()
         // Its new episodes go by whether it's on the Watchlist (2026-11-10): worked out again
@@ -761,6 +781,24 @@ final class AppModel {
     /// A film or episodes marked watched, or not, by the owner (an episode's menu, a
     /// card's). Episodes say their series, which may be caught up by it.
     func markWatched(_ ids: [String], _ watched: Bool, of series: MediaItem? = nil) {
+        if let made = mark(ids, watched, of: series) {
+            canUndo(watched ? "Mark as Watched" : "Mark as Not Watched") { $0.takeBack([made]) }
+        }
+    }
+
+    /// What one mark changed, for Edit → Undo: the films or episodes it changed and no others, and
+    /// where their series had been caught up to.
+    private struct MarkMade {
+        let ids: [String]
+        let watched: Bool
+        let series: MediaItem?
+        let caughtUp: String?
+    }
+
+    /// The mark itself. Returns what it changed, nil when everything was so already.
+    private func mark(_ ids: [String], _ watched: Bool, of series: MediaItem?) -> MarkMade? {
+        let changed = finished.changed(by: ids, watched: watched)
+        let caughtUp = series.flatMap { seriesProgress.series[$0.id]?.caughtUp }
         Bench.time("markWatched") {
             // Changed on copies and put back whole (`@Observable`'s properties aren't changed in place).
             var (done, progress) = (finished, seriesProgress)
@@ -770,6 +808,49 @@ final class AppModel {
             keepProgress()
             recountWatched()
         }
+        return changed.isEmpty
+            ? nil : MarkMade(ids: changed, watched: watched, series: series, caughtUp: caughtUp)
+    }
+
+    /// Edit → Undo of marks (2026-12-23: marking a series not watched took every episode's day off,
+    /// went to every device, and nothing could bring it back). They're marked the other way **now**,
+    /// not at the times they had: the newer word wins on every device (`Finished.take`), and a mark
+    /// put back at its old time would lose to the take-off that has gone to them already. So a
+    /// series put back is first in the Watchlist's Watched. Itself undone by Redo.
+    private func takeBack(_ marks: [MarkMade]) {
+        var again: [MarkMade] = []
+        for one in marks {
+            if let made = mark(one.ids, !one.watched, of: one.series) { again.append(made) }
+            guard let series = one.series else { continue }
+            var progress = seriesProgress
+            progress.putBack(caughtUp: one.caughtUp, of: series.id)
+            seriesProgress = progress
+            keepProgress()
+            recountWatched()
+        }
+        // Their latest episodes and their new ones, worked out again with the marks as they are now.
+        learn(marks.compactMap { one in
+            guard let series = one.series, let episodes = seriesEpisodes[series.id] else { return nil }
+            return (series: series, episodes: episodes)
+        })
+        if !again.isEmpty { canUndo("Mark as Watched") { $0.takeBack(again) } }
+        Task { await giveWatching(all: false) }
+    }
+
+    /// Something the owner did that Edit → Undo (⌘Z) can take back, kept with the window's own
+    /// undoing, so it takes its turn with what's typed. The last thirty, until another profile is
+    /// chosen (`forgetUndos`) or the app quits.
+    private func canUndo(_ name: String, _ back: @escaping @MainActor (AppModel) -> Void) {
+        guard let undo = (window ?? mainWindow)?.undoManager else { return }
+        if undo.levelsOfUndo == 0 { undo.levelsOfUndo = 30 }
+        undo.registerUndo(withTarget: self) { model in MainActor.assumeIsolated { back(model) } }
+        // While undoing, the menu's Redo keeps the name of what it was.
+        if !undo.isUndoing, !undo.isRedoing { undo.setActionName(name) }
+    }
+
+    /// What the last profile did isn't undone in the next one's records.
+    private func forgetUndos() {
+        (window ?? mainWindow)?.undoManager?.removeAllActions(withTarget: self)
     }
 
     /// The series whose episodes are being found for Mark as Watched on its card.
@@ -800,9 +881,10 @@ final class AppModel {
             markWatched(SeriesProgress.everyOut(in: episodes), watched, of: series)
             // Its latest episode and its new ones, worked out again with these marks.
             learn(series, episodes: episodes)
-            notice = watched
-                ? "Marked every episode of \(series.name) as watched."
-                : "Marked every episode of \(series.name) as not watched."
+            // Said as what it is (2026-12-23: it was under "That didn't work").
+            info = Info(
+                title: watched ? "Marked as Watched" : "Marked as Not Watched",
+                text: "Every episode of \(series.name) that's out. Edit → Undo puts it back as it was.")
         }
     }
 
@@ -924,9 +1006,11 @@ final class AppModel {
     func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [String] {
         var missed: [String] = []
         var done = 0
+        // The whole list is one thing to undo, not a mark at a time.
+        var made: [MarkMade] = []
         let films = items.filter { $0.type != "series" }
         if !films.isEmpty {
-            markWatched(films.map(\.id), true)
+            if let changed = mark(films.map(\.id), true, of: nil) { made.append(changed) }
             done = films.count
         }
         told(done)
@@ -953,7 +1037,7 @@ final class AppModel {
                 if let episodes, !episodes.isEmpty {
                     read.append((one, episodes))
                     if read.count >= Self.learnTogether {
-                        markWatched(read)
+                        made += markWatched(read)
                         read = []
                     }
                 } else {
@@ -964,9 +1048,10 @@ final class AppModel {
                 next()
             }
             guard profiles.currentId == profile else { return }
-            markWatched(read)
+            made += markWatched(read)
         }
         guard profiles.currentId == profile else { return missed }
+        if !made.isEmpty { canUndo("Mark Pasted List as Watched") { [made] in $0.takeBack(made) } }
         noteMarked(items)
         // Given to the paired devices now, rather than at the ten-second round.
         await giveWatching(all: false)
@@ -984,8 +1069,17 @@ final class AppModel {
     /// it's working out, so the other marks in the helping can't reach it. Keep both and a
     /// helping of any size is safe; swap the two lines and a series would be worked out as
     /// though nothing of it had been watched.
-    private func markWatched(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) {
-        guard !read.isEmpty else { return }
+    /// Returns what it changed, for the list's own undo.
+    private func markWatched(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) -> [MarkMade] {
+        guard !read.isEmpty else { return [] }
+        let made = read.compactMap { one in
+            let changed = finished.changed(by: SeriesProgress.everyOut(in: one.episodes), watched: true)
+            return changed.isEmpty
+                ? nil
+                : MarkMade(
+                    ids: changed, watched: true, series: one.series,
+                    caughtUp: seriesProgress.series[one.series.id]?.caughtUp)
+        }
         Bench.time("markWatched") {
             var (done, progress) = (finished, seriesProgress)
             var episodes = seriesEpisodes
@@ -1004,6 +1098,7 @@ final class AppModel {
             seriesRead += 1
             recountWatched()
         }
+        return made
     }
 
     /// Titles the owner pasted into Settings and ticked, put on the Watchlist: those not on it go
@@ -1011,8 +1106,10 @@ final class AppModel {
     /// is taken off. Returns how many went on.
     @discardableResult
     func addToWatchlist(pasted items: [MediaItem]) -> Int {
+        let fresh = items.filter { !watchlist.contains($0) }
         let added = watchlist.put(items)
         keepWatchlist()
+        if !fresh.isEmpty { canUndo("Add Pasted List to Watchlist") { $0.toggleBack(fresh, on: false) } }
         // Whether each is in New Episodes goes by its being on the list, so this follows the
         // titles going on and not the other way about: `learned` asks the list whether each
         // series is listed. Worked out from the episodes already read, in one pass and not one
@@ -1043,6 +1140,18 @@ final class AppModel {
     func openEpisode(_ episodeId: String, of series: MediaItem) {
         episodeToChoose = EpisodeAsk(series: series.id, episode: episodeId)
         open(series)
+    }
+
+    /// A title from the Watchlist: a series with episodes out that haven't been watched, at the
+    /// first of them (2026-12-23, as the iPad has it); any other, its page.
+    func openFromWatchlist(_ item: MediaItem) {
+        if item.type == "series", newEpisodeCount(item.id) > 0,
+            let first = seriesProgress.newEpisodes(item.id, finished: finished).first
+        {
+            openEpisode(first, of: item)
+        } else {
+            open(item)
+        }
     }
 
     // MARK: the calendar's videos
@@ -1599,7 +1708,16 @@ final class AppModel {
             return
         }
         if entry.kind != .video {
-            if let stream = entry.stream, stream.canPlay {
+            // It's on this Mac (2026-12-23): played from its file, by whatever way it was played
+            // before, where the history has it left. Until then an episode downloaded since it was
+            // left was fetched again, and one left on another device opened its page.
+            if let here = keptShelf.here(entry, episodes: seriesEpisodes[entry.id], titles: keptTitles),
+                FileManager.default.fileExists(atPath: here.file.file.url.path)
+            {
+                playKept(
+                    here.file, of: here.card, episode: here.episode, episodes: seriesEpisodes[entry.id],
+                    next: entry.played)
+            } else if let stream = entry.stream, stream.canPlay, !isGone(stream) {
                 // An episode played again leads on to the one after it, as from its page.
                 var episode: EpisodeNow?
                 if entry.kind == .series, let item = entry.item, let id = entry.episodeId, let source = entry.source {
@@ -1609,7 +1727,19 @@ final class AppModel {
                 }
                 play(stream, title: entry.playName ?? entry.name, watching: entry, episode: episode)
             } else if let item = entry.item {
-                open(item)
+                // Its way isn't known here (it was left on another device), or its file has gone. An
+                // episode of a series that has been played on this Mac: by the next-episode rule, from
+                // where it was left (2026-12-23). Else its page, at that episode (the page alone
+                // until then).
+                if entry.kind == .series, let id = entry.episodeId {
+                    if let played = entry.played {
+                        carryOn(id, of: item, like: played)
+                    } else {
+                        openEpisode(id, of: item)
+                    }
+                } else {
+                    open(item)
+                }
             }
             return
         }
@@ -1629,6 +1759,38 @@ final class AppModel {
                 }
             }
         }
+    }
+
+    /// An episode begun on another device, played here from where it was left there, like the series
+    /// was last played on this Mac (`NextEpisode.way`); its page, at that episode, when it can't be.
+    private func carryOn(_ id: String, of series: MediaItem, like played: NextEpisode.Played) {
+        guard startingEpisode != series.id else { return }
+        startingEpisode = series.id
+        let (opened, profile) = (filmsOpened, profiles.currentId)
+        Task {
+            defer { if startingEpisode == series.id { startingEpisode = nil } }
+            var episodes = seriesEpisodes[series.id]
+            if episodes == nil {
+                episodes = (try? await ask(
+                    "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
+                    .videos
+            }
+            guard profiles.currentId == profile, isStillWanted(series.id, opened: opened) else { return }
+            guard let episodes, let one = episodes.first(where: { $0.id == id }) else {
+                openEpisode(id, of: series)
+                return
+            }
+            _ = await playEpisode(
+                one, of: series, like: played, apart: false, episodes: episodes, afresh: false,
+                while: { self.isStillWanted(series.id, opened: opened) })
+        }
+    }
+
+    /// A way to play that was a file on this Mac, and isn't there any more: moved to another
+    /// folder, converted and its original deleted, or put in the Trash.
+    private func isGone(_ stream: MediaStream) -> Bool {
+        guard stream.isFile, let url = stream.url.flatMap(URL.init(string:)) else { return false }
+        return !FileManager.default.fileExists(atPath: url.path)
     }
 
     /// The series whose next episode is being found, after a click on its card in Home's
@@ -1716,7 +1878,10 @@ final class AppModel {
                 open(series)
                 return
             }
-            guard let played = entry?.played else {
+            // Its file is here (2026-12-23): played from it, though how the last one was played
+            // isn't known (it was watched on another device).
+            let isHere = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode) != nil
+            guard let played = entry?.played ?? (isHere ? Self.playedFromFile : nil) else {
                 openEpisode(next.id, of: series)
                 return
             }
@@ -1930,6 +2095,15 @@ final class AppModel {
             self.history.place(id, seconds: seconds, length: length)
             self.keepHistory()
         }
+        // Played on after a pause: from the newer place, when another device has gone on with the
+        // same film or episode meanwhile (2026-12-23).
+        film.onPlayingOn = { [weak self] time, since in
+            guard let self, let id = self.watchingFilm,
+                let entry = self.history.entries.first(where: { $0.id == id }),
+                entry.episodeId == self.episodeNow?.episodeId
+            else { return nil }
+            return FilmPositions.elsewhere(entry, playedTo: time, pausedAt: since)
+        }
         film.onEnded = { [weak self] in self?.filmEnded() }
         film.onLost = { [weak self] words in self?.giveUp(words) }
         let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
@@ -2112,6 +2286,7 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.tidyFullScreenTopBar() }
         }
+        watchInternet()
         await connect()
     }
 
@@ -2197,7 +2372,8 @@ final class AppModel {
         announcer.stop()
         (sharing, pairingCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
-        phase = .failed("The engine stopped unexpectedly." + (detail.map { "\n\($0)" } ?? ""))
+        let again = startEngineAgain() ? " Starting it again…" : ""
+        phase = .failed("The engine stopped unexpectedly.\(again)" + (detail.map { "\n\($0)" } ?? ""))
         bearMayGo()
     }
 
@@ -2245,6 +2421,91 @@ final class AppModel {
             guard self.inMenuBar, self.syncingStopped else { return }
             self.retry()
         }
+    }
+
+    // MARK: the internet back, and ⌘R (2026-12-23)
+
+    /// Counts the times the internet has come back while the app was open. Lists that couldn't be
+    /// had are asked for again by themselves, and so are film downloads that failed for want of it:
+    /// until now a Finder opened with no internet said so until another list was chosen.
+    private(set) var internetBack = 0
+    @ObservationIgnored private var internet: NWPathMonitor?
+    @ObservationIgnored private var online = BackOnline()
+
+    private func watchInternet() {
+        guard internet == nil else { return }
+        let watch = NWPathMonitor()
+        watch.pathUpdateHandler = { [weak self] path in
+            let reachable = path.status == .satisfied
+            Task { @MainActor in
+                guard let self, self.online.now(reachable) else { return }
+                // A moment for the network to settle: names aren't answered in its first second.
+                try? await Task.sleep(for: .seconds(3))
+                self.internetIsBack()
+            }
+        }
+        watch.start(queue: DispatchQueue(label: "org.musicorganizer.internet"))
+        internet = watch
+    }
+
+    private func internetIsBack() {
+        guard phase == .ready else { return }
+        if Bench.isOn { Bench.say("BENCH internet: back") }
+        internetBack += 1
+        for list in media.lists { list.internetIsBack() }
+        Task { await media.load(self) }
+        carryOnKeeps()
+        readAgain()
+    }
+
+    /// File → Refresh (⌘R): the songs, as it always read, and what the page showing has from
+    /// elsewhere. A list by its first page, which stays until the new one has come.
+    private(set) var refreshAsked = 0
+    private(set) var homeRefresh = 0
+
+    func refresh() { refreshAsked += 1 }
+
+    func refresh(_ page: SidebarItem) {
+        Task { await reload() }
+        switch page {
+        case .videoFinder: media.channels.askAgain()
+        case .movieFinder: media.films.askAgain()
+        case .seriesFinder: media.series.askAgain()
+        case .animeFinder: media.anime.askAgain()
+        case .adultFinder: media.adult.askAgain()
+        case .home:
+            homeRefresh += 1
+            Task { await readSeries(ownSeries, force: true) }
+        case .watchlist, .calendar:
+            uploadsRead = nil
+            Task {
+                await readSeries(ownSeries, force: true)
+                if page == .calendar { await readUploads() }
+            }
+        case .movies: Task { await lookAtKeptFilms() }
+        default: break
+        }
+    }
+
+    /// The engine stopped by itself while the window shows: it's started again twice, after 2 and
+    /// 10 seconds, and only then waits for Try Again (2026-12-23; put away in the menu bar it has
+    /// started again by itself since 2026-12-01). Ten quiet minutes, and it has both tries again.
+    @ObservationIgnored private var engineStops = 0
+    @ObservationIgnored private var engineStoppedAt = Date.distantPast
+
+    private func startEngineAgain() -> Bool {
+        if Date().timeIntervalSince(engineStoppedAt) > 600 { engineStops = 0 }
+        engineStoppedAt = Date()
+        guard !inMenuBar, engineStops < 2 else { return false }
+        let wait = engineStops == 0 ? 2 : 10
+        engineStops += 1
+        Task {
+            try? await Task.sleep(for: .seconds(wait))
+            // Tried by hand meanwhile, or put away in the menu bar, which tries by itself.
+            guard engine == nil, syncingStopped, !inMenuBar else { return }
+            retry()
+        }
+        return true
     }
 
     /// Series read again where they're due (every six hours), and the calendar's videos where
@@ -2420,7 +2681,8 @@ final class AppModel {
         film.open(
             address, title: title, key: key, fromStart: startsAfresh,
             otherwiseAt: startsAfresh || !remembering ? nil : leftAt(episode: episodeToBe?.episodeId),
-            remembering: remembering)
+            remembering: remembering,
+            sameSeries: episodeNow != nil && episodeNow?.series.id == episodeToBe?.series.id)
         // A film opened: one that didn't start before it is over with. Its start is watched
         // by `watchStart`, for one from the web or a torrent.
         (stuck, startingSince, startingWaited) = (nil, nil, 0)
@@ -2665,17 +2927,19 @@ final class AppModel {
     /// choose how.
     private func playEpisode(
         _ next: MediaDetails.Video, of series: MediaItem, like played: NextEpisode.Played, apart: Bool,
-        episodes: [MediaDetails.Video], while wanted: () -> Bool
+        episodes: [MediaDetails.Video], afresh: Bool = true, while wanted: () -> Bool
     ) async -> Bool {
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
-        if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode) {
+        if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode),
+            FileManager.default.fileExists(atPath: here.file.url.path)
+        {
             guard wanted() else { return false }
             if let old = filmTorrent {
                 (filmTorrent, filmStatus) = (nil, nil)
                 _ = try? await ask("torrent.stop", ["info_hash": old], as: Empty.self)
             }
-            startsAfresh = true
+            startsAfresh = afresh
             play(
                 .file(here.file.url), title: next.name(in: series.name), watching: .watching(series, episode: next),
                 episode: EpisodeNow(series: series, episodeId: next.id, played: played, episodes: episodes))
@@ -2699,7 +2963,7 @@ final class AppModel {
             (filmTorrent, filmStatus) = (nil, nil)
             _ = try? await ask("torrent.stop", ["info_hash": old], as: Empty.self)
         }
-        startsAfresh = true
+        startsAfresh = afresh
         play(
             way.stream, title: next.name(in: series.name),
             watching: apart ? nil : .watching(series, episode: next),
@@ -3052,7 +3316,10 @@ final class AppModel {
             }
         case "youtube":
             if let id = stream.videoId {
-                playVideos([SearchResult(videoId: id, title: title, artists: [])], startAt: 0)
+                // From the Finder kept apart, nothing of it is remembered (2026-12-23: this way
+                // to play was the one that went into Home's history).
+                playVideos(
+                    [SearchResult(videoId: id, title: title, artists: [])], startAt: 0, remember: remembering)
             }
         case "torrent":
             guard let hash = stream.infoHash else { return }
@@ -3371,10 +3638,11 @@ final class AppModel {
 
     /// Play a film or an episode that's on this Mac, from its file: as its title when
     /// that's known (so it counts as watched, and Continue Watching has it), otherwise as
-    /// a plain file. An episode leads on to the next as from its page.
+    /// a plain file. An episode leads on to the next as from its page: played as `next` says
+    /// (how this one was played before it was downloaded) when the next one isn't here too.
     func playKept(
         _ file: KeptFile, of card: KeptShelf.Card, episode: MediaDetails.Video? = nil,
-        episodes: [MediaDetails.Video]? = nil
+        episodes: [MediaDetails.Video]? = nil, next: NextEpisode.Played? = nil
     ) {
         guard let item = card.item else {
             playFilm(file.file.url, title: file.file.name)
@@ -3396,7 +3664,8 @@ final class AppModel {
         }
         play(
             stream, title: video.name(in: item.name), watching: .watching(item, episode: video),
-            episode: EpisodeNow(series: item, episodeId: video.id, played: Self.playedFromFile, episodes: episodes))
+            episode: EpisodeNow(
+                series: item, episodeId: video.id, played: next ?? Self.playedFromFile, episodes: episodes))
     }
 
     /// A card's files to the Trash, after the owner's yes: a film and any copy of it, or
@@ -3454,6 +3723,7 @@ final class AppModel {
                 notice = error.localizedDescription
             }
             keptArrived += 1
+            await lookAtKeptFilms()  // Home's cards play it from where it is now
         }
     }
 
@@ -3578,7 +3848,39 @@ final class AppModel {
             let keep = PendingKeeps.Keep(
                 stream, convert: convert, apart: apart, of: film, part: episode, year: year)
         else { return }
+        // Here already: asked first (2026-12-23: a second one arrived beside it as "… (2)").
+        if !apart, let kept = keptFile(of: film, episode: episode) {
+            anotherCopy = AnotherCopy(keep: keep, file: kept)
+            return
+        }
         startKeep(keep)
+    }
+
+    /// The film's file on this Mac, or the episode's, if it has one.
+    func keptFile(of film: MediaItem, episode: MediaDetails.Video?) -> KeptFile? {
+        guard let card = keptShelf.card(for: film) else { return nil }
+        if film.type == "series" { return episode.flatMap { card.file(season: $0.season, episode: $0.episode) } }
+        return card.files.first
+    }
+
+    /// Download clicked on something that's on this Mac already: asked about first.
+    struct AnotherCopy {
+        let keep: PendingKeeps.Keep
+        let file: KeptFile
+
+        var question: String { "“\(keep.name)” is on this Mac already" }
+        var words: String {
+            let size = ByteCountFormatter.string(fromByteCount: file.file.bytes, countStyle: .file)
+            return "It's in your Movies folder (\(file.file.kind), \(size)). Downloading it again puts "
+                + "another copy beside it; the one that's here stays as it is."
+        }
+    }
+    var anotherCopy: AnotherCopy?
+
+    func downloadAnotherCopy() {
+        guard let asked = anotherCopy else { return }
+        anotherCopy = nil
+        startKeep(asked.keep)
     }
 
     /// A keep asked for: remembered until it's in the Movies folder, so it carries on if
@@ -3631,6 +3933,7 @@ final class AppModel {
         seasonFinding[key] = SeasonFinding(done: 0, of: episodes.count)
         // Settings → Downloads: made into a file phones and tablets play, unless switched off.
         let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
+        let profile = profiles.currentId
         Task {
             var (started, waiting, missing) = (0, 0, [MediaDetails.Video]())
             for (place, one) in episodes.enumerated() {
@@ -3639,6 +3942,9 @@ final class AppModel {
                     ways = try? await ask(
                         "addon.streams", ["type": series.type, "id": one.id, "adult": false], as: StreamsAnswer.self)
                 }
+                // Another profile was chosen part way: the season was the first one's, and what's
+                // begun of it is remembered there (2026-12-23).
+                guard profiles.currentId == profile else { return }
                 if let ways, let way = SeasonDownload.way(in: ways, like: chosen),
                     let keep = PendingKeeps.Keep(way.stream, convert: convert, of: series, part: one, year: year)
                 {
@@ -3711,14 +4017,20 @@ final class AppModel {
         } else if !listedKeeps.contains(where: { $0.id == id }) {
             listedKeeps.append(keep)
         }
+        let ticket = keepTickets[id, default: 0] + 1
+        keepTickets[id] = ticket
         filmKeepTasks[id] = Task {
-            defer { filmKeepTasks[id] = nil }
+            defer { if keepTickets[id] == ticket { filmKeepTasks[id] = nil } }
             do {
-                filmKeeps[id] = try await keepStatus(keep.keepMethod, keep.asked, of: keep)
-                while filmKeeps[id]?.isKeeping == true {
+                var status = try await keepStatus(keep.keepMethod, keep.asked, of: keep)
+                guard keepTickets[id] == ticket else { return }
+                filmKeeps[id] = status
+                while status.isKeeping {
                     try? await Task.sleep(for: .seconds(2))
-                    if Task.isCancelled { return }
-                    filmKeeps[id] = try await keepStatus(keep.statusMethod, keep.which, of: keep)
+                    guard !Task.isCancelled, keepTickets[id] == ticket else { return }
+                    status = try await keepStatus(keep.statusMethod, keep.which, of: keep)
+                    guard keepTickets[id] == ticket else { return }
+                    filmKeeps[id] = status
                 }
                 // It's in the Movies folder now (or couldn't be put there): done with.
                 var pending = PendingKeeps.load()
@@ -3732,9 +4044,44 @@ final class AppModel {
                 // asked for once this follow-up has ended and the torrent is free.
                 if !keep.isAddress { Task { keepNextWaiting(of: keep.infoHash) } }
             } catch {
-                if !quietly, !Task.isCancelled { notice = error.localizedDescription }
+                // Stopped, or another profile's now; or the engine has gone, and the download
+                // carries on when it's back (`carryOnKeeps`).
+                guard !Task.isCancelled, keepTickets[id] == ticket,
+                    (error as? RPCError)?.code != RPCError.closed
+                else { return }
+                // Said in its row, with Try Again. Still remembered: it's asked for again when the
+                // internet is back, and as the app opens.
+                filmKeeps[id] = TorrentStatus(
+                    state: "failed", peers: 0, bytesPerSecond: 0, progress: 0,
+                    keepError: error.localizedDescription)
+                if !quietly { notice = error.localizedDescription }
             }
         }
+    }
+
+    /// Try Again beside a film's download that failed (2026-12-23, as a song's has had).
+    func tryKeepAgain(_ keep: PendingKeeps.Keep) {
+        guard filmKeepTasks[keep.id] == nil, filmKeeps[keep.id]?.isKeeping != true else { return }
+        filmKeeps[keep.id] = nil
+        startKeep(keep)
+    }
+
+    /// The last profile's film downloads are let go of here as another is chosen (2026-12-23): they
+    /// were still listed in the next one's Downloads, and followed there until each ended in "That
+    /// didn't work". Nothing is forgotten: they're remembered with their own profile's settings
+    /// (`PendingKeeps`), and carry on when it's switched back to. The browser windows are that
+    /// profile's too; what they were saving stops with the engine it was handed to.
+    private func leaveKeeps() {
+        for (id, task) in filmKeepTasks {
+            keepTickets[id, default: 0] += 1
+            task.cancel()
+        }
+        filmKeepTasks = [:]
+        (filmKeeps, listedKeeps, adultKeeps, seasonFinding) = ([:], [], [], [:])
+        for window in browserWindows { window.shutNow() }
+        (browserWindows, browserSaves, browserStops) = ([], [], [:])
+        // The next profile's own, read from its settings.
+        seasonWaiting = SeasonQueue.load().waiting
     }
 
     /// How a keep is going, as the engine says it: a torrent's status, or a download from
@@ -3760,6 +4107,7 @@ final class AppModel {
         keepingChanged()
         filmKeepTasks[key]?.cancel()
         filmKeepTasks[key] = nil
+        keepTickets[key, default: 0] += 1
         filmKeeps[key] = nil
         listedKeeps.removeAll { $0.id == key }
         adultKeeps.removeAll { $0.id == key }
@@ -4222,6 +4570,7 @@ final class AppModel {
         putAwaySettings(of: profiles.currentId)
         profiles.switchTo(id)
         saveProfiles()
+        forgetUndos()
         bringBackSettings(of: id)
         clearForAnotherLibrary()
         retry()  // an engine serves one library and one profile: a new one starts
@@ -4270,6 +4619,7 @@ final class AppModel {
         artistCameFrom = nil
         stremio.reset()
         (watchingGiven, watchingLook) = ([:], nil)  // the next engine is given everything afresh
+        leaveKeeps()
         for key in Array(pageChanges.keys) { forgetPageChange(key) }
         keepDownloadsSeparate =
             UserDefaults.standard.object(forKey: "keepDownloadsSeparate") as? Bool ?? true
@@ -4370,6 +4720,9 @@ final class AppModel {
             await receiveShares()
             await giveWatching(all: true)
             Bench.mark("every profile's watching was given")
+            // What's downloaded, so Home's cards play what's here (2026-12-23: known only once
+            // Movies/Series or a title's page had been opened). Last, behind everything else.
+            if !keptShelfLooked { await lookAtKeptFilms() }
         } catch {
             phase = .failed(error.localizedDescription)
         }

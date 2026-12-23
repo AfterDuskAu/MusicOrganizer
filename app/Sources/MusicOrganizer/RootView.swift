@@ -401,6 +401,7 @@ struct MainView: View {
                 .toolbarBackground(
                     Theme.current.look.seeThroughTitleBar ? .hidden : .automatic, for: .windowToolbar)
                 .onChange(of: item, initial: true) { opened(current) }
+                .onChange(of: model.refreshAsked) { model.refresh(current) }
                 // (The library's lists were built ahead here, one by one, just after the
                 // app opened, when a list took a second to build. With AppKit's table a
                 // long list opens in under half a second, and building six pages ahead
@@ -505,6 +506,7 @@ struct MainView: View {
             Text(model.info?.text ?? "")
         }
         .modifier(AddingAgainQuestion())
+        .modifier(AnotherCopyQuestion())
         .modifier(DeletingQuestions())
         // Several downloads at once are a batch: the plan is shown before anything is queued.
         .alert(
@@ -2068,6 +2070,23 @@ private struct DeletingQuestions: ViewModifier {
             return "Delete “\(only.title)”\(only.isVideo ? " (the video)" : "")\(whence)?"
         }
         return "Delete \(tracks.count) downloads\(whence)?"
+    }
+}
+
+/// Download clicked on a film or an episode that's on this Mac already (2026-12-23).
+private struct AnotherCopyQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.alert(
+            model.anotherCopy?.question ?? "",
+            isPresented: Binding(get: { model.anotherCopy != nil }, set: { if !$0 { model.anotherCopy = nil } })
+        ) {
+            Button("Download Another Copy") { model.downloadAnotherCopy() }
+            Button("Cancel", role: .cancel) { model.anotherCopy = nil }
+        } message: {
+            Text(model.anotherCopy?.words ?? "")
+        }
     }
 }
 

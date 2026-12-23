@@ -567,6 +567,9 @@ private struct PlaySettings: View {
     @AppStorage(NextEpisode.key) private var playsNextEpisode = false
     @AppStorage(FilmLanguage.key) private var filmLanguage = FilmLanguage.standard
     @AppStorage(MostCount.key) private var most = MostCount.standard
+    @AppStorage(SubtitleLook.sizeKey) private var subtitleSize = SubtitleLook.standard
+    @AppStorage(SubtitleLook.boxKey) private var subtitleBox = false
+    @AppStorage(ClearerVoices.key) private var clearerVoices = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -592,6 +595,21 @@ private struct PlaySettings: View {
                         + "subtitles menus beside the volume still change either, for that film. "
                         + "Each film's own: the sound the film marks as its own, with its first "
                         + "subtitles.")
+            }
+            Section("Subtitles") {
+                Picker("Size", selection: $subtitleSize) {
+                    ForEach(SubtitleLook.sizes, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                Toggle("In a black box", isOn: $subtitleBox)
+                SideNote(
+                    "For every movie and episode, from the next one opened. Subtitles that come too "
+                        + "early or too late are moved in the player's subtitles menu, for that film; "
+                        + "a subtitle file of your own is added there too, or from Controls → Film "
+                        + "Subtitles in the menu bar, where Film Speed is as well.")
+            }
+            Section("Sound") {
+                Toggle("Clearer voices", isOn: $clearerVoices)
+                SideNote("Turns the voices up against the rest, in films with surround sound.")
             }
             Section("Series") {
                 Toggle("Play the next episode when one ends", isOn: $playsNextEpisode)
@@ -972,11 +990,18 @@ private struct ProfileSettingsTab: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { profile in
-            Text(
-                "Nothing is deleted. Its music stays where it is"
-                    + (profile.libraryRoot.map { ", in \($0)" } ?? "")
-                    + ", and the profile can be made again from that folder.")
+            Text(Self.removing(profile))
         }
+    }
+
+    /// What goes and what stays, before a profile is removed: what's only in the app's settings
+    /// does go (2026-12-23: it said nothing did).
+    private static func removing(_ profile: Profile) -> String {
+        let place = profile.libraryRoot.map { ", in \($0)" } ?? ""
+        return "Its music stays where it is\(place), with its playlists, and the profile can be made again "
+            + "from that folder. What only Bear Media keeps goes for good: its Watchlist, what it has "
+            + "watched, its hearts for movies and series, and its settings. To keep those, switch to it and "
+            + "export them first (Settings → Profile)."
     }
 
     private func row(_ profile: Profile, inUse: Bool) -> some View {
@@ -1199,11 +1224,6 @@ private struct AccountSettings: View {
                         + "aren't built yet.")
             }
             account("Spotify", symbol: "music.note.list", state: spotifyState) { spotify }
-            account("Apple Music", symbol: "applelogo", state: comingWords) {
-                SideNote(
-                    "Will read your playlists from the Music app on this Mac. The songs are then "
-                        + "found and downloaded from the service. Not built yet.")
-            }
             account("Deezer", symbol: "link", state: "No sign-in needed") {
                 SideNote(
                     "A public Deezer playlist or album is read from its link, with nothing to "
@@ -1217,9 +1237,6 @@ private struct AccountSettings: View {
                         + "Amazon Music.")
             }
             account("Last.fm", symbol: "waveform", state: lastfmState) { lastfm }
-            account("SoundCloud", symbol: "cloud", state: comingWords) {
-                SideNote("Not built yet.")
-            }
         }
         .onAppear {
             model.loadAccounts()
@@ -1302,8 +1319,6 @@ private struct AccountSettings: View {
                     + "your profile there has to be public to be read.")
         }
     }
-
-    private var comingWords: String { "Coming" }
 
     private var spotifyState: String {
         guard let status = model.accounts?.spotify else { return "" }

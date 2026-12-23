@@ -293,6 +293,10 @@ public struct StreamsAnswer: Decodable, Sendable {
         self.problems = problems
     }
 
+    /// No way to play it, and some of the plugins couldn't be asked: it isn't that nobody has it
+    /// (2026-12-23), so the page says so, with Try Again.
+    public var couldNotAll: Bool { !sources.contains { !$0.streams.isEmpty } && !problems.isEmpty }
+
     /// One way to play, with the add-on it's from: a line of the film's page.
     public struct Way: Identifiable, Sendable {
         /// Its place among all the ways to play, in the order the engine gave them.

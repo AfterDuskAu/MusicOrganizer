@@ -54,7 +54,8 @@ struct SharingSettings: View {
                         + "a playlist made, changed or deleted, a heart, a play counted, "
                         + "and time spent listening. A video app on a phone or tablet syncs what's "
                         + "been watched both ways: the Watchlist, every episode and movie watched, and "
-                        + "where you got to; it only ever adds. Off: nothing is listening.")
+                        + "where you got to. What you take off your Watchlist, mark as not watched or "
+                        + "take a thumbs down off goes with it too. Off: nothing is listening.")
                 if wanted {
                     SideNote(
                         "The menu bar: on, closing Bear Media (its red button, ⌘W or ⌘Q) leaves a bear "
@@ -183,7 +184,7 @@ struct SharingSettings: View {
         LabeledContent {
             Button("Remove…") { removing = device }
         } label: {
-            Label(device.device, systemImage: device.device == "iPad" ? "ipad" : "iphone")
+            Label(device.device, systemImage: device.symbol)
             Text(device.about())
         }
     }

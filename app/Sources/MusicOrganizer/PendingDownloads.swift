@@ -199,6 +199,7 @@ struct FilmKeeps: View {
 
     private func row(_ keep: PendingKeeps.Keep, _ status: TorrentStatus?) -> some View {
         let keeping = status?.isKeeping ?? true  // not heard from yet: it's being asked for
+        let failed = status?.keepError != nil
         return HStack(spacing: 12) {
             Image(systemName: "popcorn").foregroundStyle(.secondary).frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
@@ -215,13 +216,23 @@ struct FilmKeeps: View {
                         ProgressView().progressViewStyle(.linear)
                     }
                 }
-                Text(status?.keepLine ?? "Finding the movie…")
+                Text(status?.keepLine ?? "Finding it…")
                     .font(keeping ? .caption : .callout)
                     .monospacedDigit()
-                    .foregroundStyle(status?.keepError != nil ? .red : .secondary)
+                    .foregroundStyle(failed ? .red : .secondary)
                     .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // One that failed can be tried again from here, as a song can (2026-12-23), or another
+            // way chosen on its page.
+            if failed {
+                if let film = keep.film {
+                    Button("Open Its Page") { model.open(film) }
+                        .help("Choose another way to download it")
+                }
+                Button("Try Again") { model.tryKeepAgain(keep) }
+                    .help("Ask for the same one again")
+            }
             Button {
                 if keeping { model.stopKeepingFilm(keep.id) } else { model.dismissKeep(keep.id) }
             } label: {
@@ -229,7 +240,7 @@ struct FilmKeeps: View {
             }
             .buttonStyle(.plain)
             .takesFirstClick(false)
-            .help(keeping ? "Stop downloading this movie" : "Take this off the list")
+            .help(keeping ? "Stop downloading it" : "Take this off the list")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
