@@ -4867,3 +4867,4 @@ before it was changed.
   three hours, they waited three hours more. The time waited is measured too, capped at the longest
   each can be, and whichever comes first ends it; the clock still counts, so a Mac that was asleep
   starts the queue as it wakes.
+- **Another way to play an episode that was to start at its beginning does too** (Try Another Way in the film player): Next Episode's or Play All's episode that wouldn't start opened, by another way, where it had been left once before. Found by a second reader of a paired video app's code, which had the same fault.

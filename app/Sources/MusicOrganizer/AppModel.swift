@@ -261,6 +261,8 @@ final class AppModel {
         let apart: Bool
         /// The film or series, when its page said.
         let item: MediaItem?
+        /// From its beginning (an episode that follows on, 2026-12-23): another way to play it is too.
+        let afresh: Bool
     }
 
     @ObservationIgnored private var started: Started?
@@ -3412,7 +3414,8 @@ final class AppModel {
             if tried.what != what { tried = (what, []) }
             tried.keys.insert(stream.key)
             started = Started(
-                stream: stream, title: title, entry: entry, episode: episode, apart: !remembering, item: item)
+                stream: stream, title: title, entry: entry, episode: episode, apart: !remembering, item: item,
+                afresh: afresh)
             // Where the history has it left, and when, before being watched now changes when
             // (`leftAt`).
             placeBefore = entry.flatMap { asked in history.entries.first { $0.id == asked.id } }
@@ -3641,7 +3644,7 @@ final class AppModel {
         }
         play(
             way.stream, title: started.title, watching: started.entry, episode: episode, apart: started.apart,
-            item: started.item)
+            item: started.item, afresh: started.afresh)
     }
 
     /// Keep a film in the Movies folder: the engine fetches all of it, then saves it.
