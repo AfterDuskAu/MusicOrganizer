@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from musicorg import lyrics, youtube
+from musicorg.errors import YouTubeError
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -90,8 +91,37 @@ def test_synced_lyrics_from_lrclib(replay: Path) -> None:
 
 def test_plain_only(replay: Path) -> None:
     record(replay, "lrclib", get_key(), lrclib_record(syncedLyrics=None))
+    searched(replay, [lrclib_record(syncedLyrics=None)])
     found = lyrics.find(QUERY)
     assert (found.status, found.plain, found.synced) == ("plain", PLAIN, None)
+
+
+def test_a_record_with_no_times_doesnt_hide_one_that_has_them(
+    replay: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: LRCLIB's first answer had the words and no times, and its others for the
+    very same song were never asked for."""
+    untimed = lrclib_record(syncedLyrics=None)
+    record(replay, "lrclib", get_key(), untimed)
+    searched(replay, [
+        untimed,
+        lrclib_record(id=2, duration=240.0, syncedLyrics="[00:09.00]Another cut's line\n"),
+        lrclib_record(id=3, duration=201.0),
+    ])  # fmt: skip
+    found = lyrics.find(QUERY)
+    assert (found.status, found.synced, found.source) == ("synced", SYNCED, "LRCLIB")
+
+    # The others can't be asked for just now: the words are shown meanwhile, and what's said
+    # isn't taken for all there is.
+    def unreachable(*_: Any) -> Any:
+        raise YouTubeError("LRCLIB couldn't be reached")
+
+    monkeypatch.setattr(lyrics, "_search", unreachable)
+    found = lyrics.find(QUERY)
+    assert (found.status, found.plain, found.complete) == ("plain", PLAIN, False)
+    record(replay, "lrclib", get_key(), lrclib_record())
+    with pytest.raises(YouTubeError):  # a timing nothing could be checked against, as before
+        lyrics.find(QUERY)
 
 
 def test_instrumental(replay: Path) -> None:
@@ -197,6 +227,7 @@ def test_the_timings_of_other_cuts_are_named_for_heard(replay: Path) -> None:
 
 def test_a_malformed_synced_text_is_rejected(replay: Path) -> None:
     record(replay, "lrclib", get_key(), lrclib_record(syncedLyrics="[00:05.00]b\n[00:01.00]a"))
+    searched(replay, [])
     found = lyrics.find(QUERY)
     assert (found.status, found.synced) == ("plain", None)
 
@@ -599,13 +630,25 @@ def test_valid_lrc(text: str) -> None:
         "just words",
         "[00:05.00]b\n[00:01.00]a\n",  # backwards
         "[00:61.00]a\n",  # no 61st second
-        "[al:Test Album]\n[00:01.00]a\n",  # a header that isn't allowed
+        "[Chorus]\n[00:01.00]a\n",  # not a heading of that form
+        "[al:Test Album] words\n[00:01.00]a\n",  # nor is this
+        "[al:Test Album]\n",  # nothing timed
         "[ar:Test Band]\n",  # nothing timed
         None,
     ],
 )
 def test_invalid_lrc(text: str | None) -> None:
     assert lyrics.check_lrc(text) is None
+
+
+def test_a_heading_that_says_nothing_of_the_times_is_left_out() -> None:
+    """2026-12-23: one of them refused the whole set."""
+    text = "[ar:Test Band]\n[al:Test Album]\n[length: 03:20]\n[by:someone]\n\n[00:01.00]a\n"
+    assert lyrics.check_lrc(text) == "[ar:Test Band]\n\n[00:01.00]a\n"
+    assert lyrics.check_lrc("[00:01.00]a\n[Chorus: Band]\n[00:02.00]b") == (
+        "[00:01.00]a\n[00:02.00]b"
+    )
+    assert lyrics.shifted("[re:x]\n[00:03.00]a\n", 1.0) == "[00:02.00]a\n"
 
 
 def test_to_lrc() -> None:

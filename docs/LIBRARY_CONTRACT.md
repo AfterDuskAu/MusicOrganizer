@@ -182,7 +182,7 @@ MusicBrainz IDs use Picard's standard names and are optional in v0.1. Leave room
 ### Lyrics
 
 - Plain lyrics are embedded in the file.
-- Synced lyrics go in a `.lrc` sidecar with the same base name, UTF-8, `[mm:ss.xx]` timestamps (non-decreasing; `[ar:]`, `[ti:]` and `[offset:]` header tags are allowed).
+- Synced lyrics go in a `.lrc` sidecar with the same base name, UTF-8, `[mm:ss.xx]` timestamps (non-decreasing; `[ar:]`, `[ti:]` and `[offset:]` header tags are allowed; any other, such as `[al:]` or `[by:]`, is left out as the lyrics are taken).
 - No lyrics found means no sidecar. Never write an empty or fake one.
 - Synced lyrics are written only when the file is within 2 s of the length they were timed for (step 10). A file with a longer intro gets plain lyrics only, never lines at the wrong moment.
 - The length they were timed for is the one they were really made for, not only the one an LRCLIB record states (2026-12-07): the same timing found under other lengths, lines that run past the song's end, or timing that is the official track's while the file isn't, mean they aren't written as they are (`lyrics` module docstring).

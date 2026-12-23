@@ -5265,6 +5265,13 @@ def test_lyrics_put_in_by_hand(lib: Library, index: Index, adopted: Path) -> Non
     assert lrc.read_text(encoding="utf-8") == "[00:01.00]First made-up line\n[00:05.50]Second"
     assert tags.read_tags(adopted).lyrics == "First made-up line\nSecond"
 
+    # As they're copied from elsewhere, with a heading that says nothing of the times: still
+    # timed (2026-12-23: they were kept as words with the times in them).
+    pasted = "[al:Album]\n[by:someone]\n[00:01.00]First made-up line\n[00:05.50]Second"
+    edit(lib, index, rel, lyrics_text=pasted)
+    assert lrc.read_text(encoding="utf-8") == "[00:01.00]First made-up line\n[00:05.50]Second"
+    assert tags.read_tags(adopted).lyrics == "First made-up line\nSecond"
+
     # Plain words replace them, and the timed file (the wrong lyrics) is set aside.
     edit(lib, index, rel, lyrics_text="Just the words\nof the song")
     assert not lrc.exists()
