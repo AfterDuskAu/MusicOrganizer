@@ -603,7 +603,9 @@ final class AppModel {
     private(set) var markedTitles = MarkedTitles.saved()
     /// Series' episodes read while the app is open, by the series' id: the calendar's.
     private(set) var seriesEpisodes: [String: [MediaDetails.Video]] = [:]
-    private(set) var readingSeries = false
+    var readingSeries: Bool { readingSeriesFor != nil && readingSeriesFor == profiles.currentId }
+    /// The profile whose series are being read (`readSeries`).
+    private var readingSeriesFor: String?
     /// Counts the series' episodes read, so the calendar knows to lay out its days again.
     private(set) var seriesRead = 0
 
@@ -866,6 +868,7 @@ final class AppModel {
     private func learnAway(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) async {
         let wanted = read.filter { $0.series.type == "series" && !$0.episodes.isEmpty }
         guard !wanted.isEmpty else { return }
+        let profile = profiles.currentId
         let (progress, done, listed) = (seriesProgress, finished, watchlist)
         let asked = wanted.map {
             (id: $0.series.id, episodes: $0.episodes, listed: listed.contains($0.series))
@@ -877,6 +880,7 @@ final class AppModel {
         let worked = await Task.detached(priority: .userInitiated) {
             progress.learning(asked, finished: done, since: following)
         }.value
+        guard profiles.currentId == profile else { return }  // another profile's records are here now
         Bench.time("learn") {
             // Only the series read are put with what's here now (2026-12-21, found by a review):
             // whatever else changed meanwhile is kept, and one read whose footing changed (put on
@@ -1504,6 +1508,11 @@ final class AppModel {
     /// time: their latest episodes, and the calendar's. Each is one question to the
     /// plugins, not through the gate to YouTube. What comes in is noted every two
     /// seconds, not series by series: each noting is every page's to draw again.
+    ///
+    /// **A reading is one profile's** (2026-12-23, found reviewing the video app): with another
+    /// chosen part way, it asks nothing more and takes nothing in, and doesn't hold up the new
+    /// profile's own. Until then the new profile's waited for the old one's to end, and what was
+    /// read of the old one's series went into the new one's records.
     func readSeries(_ items: [MediaItem], force: Bool = false, episodes: Bool = false) async {
         guard !readingSeries else { return }
         let due = items.filter {
@@ -1512,8 +1521,9 @@ final class AppModel {
                     || seriesProgress.isDue($0.id, every: 6 * 3600))
         }
         guard !due.isEmpty else { return }
-        readingSeries = true
-        defer { readingSeries = false }
+        let profile = profiles.currentId
+        readingSeriesFor = profile
+        defer { if readingSeriesFor == profile { readingSeriesFor = nil } }
         var waiting = due[...]
         await withTaskGroup(of: (MediaItem, MediaDetails?).self) { group in
             func next() {
@@ -1530,6 +1540,7 @@ final class AppModel {
             // hundred and fifty redrew the Watchlist eight times while they scrolled it.
             var read: [(series: MediaItem, episodes: [MediaDetails.Video])] = []
             for await (series, details) in group {
+                guard profiles.currentId == profile else { return }
                 if let details, !details.videos.isEmpty { read.append((series, details.videos)) }
                 if read.count >= Self.learnTogether {
                     await learnAway(read)
@@ -1537,6 +1548,7 @@ final class AppModel {
                 }
                 next()
             }
+            guard profiles.currentId == profile else { return }
             await learnAway(read)
         }
     }
