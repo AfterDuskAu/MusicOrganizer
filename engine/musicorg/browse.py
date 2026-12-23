@@ -68,7 +68,7 @@ def there(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     2026-12-23 a song seen within the hour was believed, so the first look-up of most
     sittings waited still. A song deleted in the app has left the index already; one deleted
     by hand is only not suggested again until the next `check`."""
-    return [row for row in rows if (_parsed(row) or {}).get(GONE) is not True]
+    return [row for row in rows if (kept_details(row) or {}).get(GONE) is not True]
 
 
 # What was read from the journal, with the state of it that it was read from: reading all
@@ -157,7 +157,9 @@ def check(lib: Library, index: Index, stop: Callable[[], bool]) -> int | None:
     return len(differ & stored)
 
 
-def _parsed(row: dict[str, Any]) -> dict[str, Any] | None:
+def kept_details(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The details kept with a row of the index's library table, whatever has become of its
+    file since. None when nothing's kept yet."""
     try:
         details = json.loads(row.get("details_json") or "null")
     except ValueError:
@@ -168,7 +170,7 @@ def _parsed(row: dict[str, Any]) -> dict[str, Any] | None:
 def _kept(row: dict[str, Any]) -> dict[str, Any] | None:
     """What the index says of a song, when that's all the list needs: its details with what
     was seen beside it, or that its file has gone. None if the song must be looked at."""
-    details = _parsed(row)
+    details = kept_details(row)
     if details is None or details.get(GONE) is True:
         return details
     whole = details.get("v") == DETAILS_VERSION and all(
@@ -194,7 +196,7 @@ def _seen(
             now = {"size": info.st_size, "mtime_ns": info.st_mtime_ns,
                    **{name: details[name] for name in ("title", "artist", "album")}}  # fmt: skip
     except (FileNotFoundError, NotADirectoryError, NotFoundError):
-        details = {**(_parsed(row) or {}), GONE: True}
+        details = {**(kept_details(row) or {}), GONE: True}
     except OSError as exc:
         log.info("browse: a song couldn't be looked at: %s", exc)
         return None
@@ -426,7 +428,7 @@ def row_match(row: dict[str, Any]) -> str | None:
     off the file's own tags when the row has them, else from its `match` column. The
     column was added on 2026-10-01 and is empty on rows written before that, whatever
     their tags say; the details hold what the tags said."""
-    details = _parsed(row) or {}
+    details = kept_details(row) or {}
     found = details["match"] if "match" in details else row.get("match")
     return found if isinstance(found, str) and found else None
 
@@ -497,7 +499,7 @@ def _measured(data: bytes, kind: str) -> dict[str, Any]:
 def _stored(row: dict[str, Any], size: int, mtime_ns: int) -> dict[str, Any] | None:
     if (row["size"], row["mtime_ns"]) != (size, mtime_ns):
         return None
-    details = _parsed(row)
+    details = kept_details(row)
     return details if details is not None and details.get("v") == DETAILS_VERSION else None
 
 

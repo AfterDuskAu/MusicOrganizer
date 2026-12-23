@@ -3403,7 +3403,9 @@ def lyrics_job(ctx: JobContext) -> Outcome:
                 index,
                 heard.Song(query.title, query.artist, duration, plain, path,
                            query.video_id if current.source == "youtube_music" else None,
-                           heard.called(current.origin_path), found.other_cuts),
+                           heard.called(current.origin_path), found.other_cuts,
+                           heard.filed_as(current.musicorg_id, duration, current.source_format,
+                                          path.name)),
                 ctx.spend_download,
             )  # fmt: skip
             if listened.synced:

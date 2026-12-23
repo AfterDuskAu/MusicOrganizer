@@ -1190,7 +1190,17 @@ class Server:
                 self._look_first.clear()
 
     def library_lyrics(self, params: dict[str, Any]) -> dict[str, Any]:
-        return browse.lyrics(self._library(), need(params, "path", str))
+        """A song's lyrics. One with no timed lyrics of its own is given the timing worked
+        out for it before by what's heard (`lyrics.time`), with how it was timed."""
+        lib, path = self._library(), need(params, "path", str)
+        found: dict[str, Any] = browse.lyrics(lib, path)
+        if found["synced"] is None:
+            with self._index() as index:
+                timed = heard.kept(lib, index, path, found["plain"])
+            if timed is not None:
+                found |= {"synced": timed.synced, "how": timed.how, "source": timed.source,
+                          "note": timed.note}  # fmt: skip
+        return found
 
     # -- listening: favourites, play counts, playlists (v0.2) --
 
@@ -1741,6 +1751,7 @@ class Server:
         after: str | None = ""  # where the repacking got to; None once it's done
         expired: list[str] | None = None  # what's left to let go this hour; None between
         look_for_room = False  # whether it's time to see if a VACUUM is worth it
+        refile = True  # timings kept by a file's name are still to be kept by the song's
         repacked = pruned = 0
         pruned_at = vacuum_after = 0.0
         while not self.stopping.is_set():
@@ -1749,14 +1760,14 @@ class Server:
                 self.stopping.wait(CARE_EVERY_S / 60)
                 continue
             if lib.root != root:  # another library: started again
-                root, after, expired, look_for_room, repacked, pruned = (
-                    lib.root, "", None, False, 0, 0
+                root, after, expired, look_for_room, repacked, pruned, refile = (
+                    lib.root, "", None, False, 0, 0, True
                 )  # fmt: skip
                 pruned_at = vacuum_after = 0.0
             now = time.monotonic()
             prune_due = expired is None and (not pruned_at or now - pruned_at >= CARE_EVERY_S)
             room_due = look_for_room and now >= vacuum_after
-            if not (prune_due or expired is not None or after is not None or room_due):
+            if not (prune_due or expired is not None or refile or after is not None or room_due):
                 self.stopping.wait(CARE_EVERY_S / 60)  # nothing to do: the index isn't opened
                 continue
             if not self._quiet_for(CARE_QUIET_S):
@@ -1774,6 +1785,12 @@ class Server:
                             if pruned:
                                 log.info("index: %d answers past their time let go", pruned)
                             expired, pruned, pruned_at, look_for_room = None, 0, now, True
+                        elif refile:
+                            refiled = heard.file_by_song(index)
+                            refile = False
+                            if refiled:
+                                log.info("index: %d songs' timed lyrics kept by the song, not "
+                                         "by its file", refiled)  # fmt: skip
                         elif after is not None:
                             prefix, slim = lyrics.CACHE_PREFIX, lyrics.slim_kept
                             done, after = index.repack(prefix, slim, after=after, most=CARE_BATCH)

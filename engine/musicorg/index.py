@@ -577,6 +577,14 @@ class Index:
             return None
         return _answer(rows[0])
 
+    def search_keys(self, prefix: str) -> list[str]:
+        """The keys beginning `prefix` that an answer is kept under."""
+        rows = self._rows(
+            "SELECT query_key FROM search_cache WHERE query_key >= ? AND query_key < ?",
+            (prefix, prefix + "\U0010ffff"),
+        )
+        return [row["query_key"] for row in rows]
+
     def put_search(self, key: str, response: Any, *, packed: bool = False) -> None:
         """Keep a response under `key`. `packed` (2026-12-23): kept compressed, for a big
         answer that's often asked for again (LRCLIB's lyrics). An engine from before reads
@@ -736,6 +744,11 @@ class Index:
 
     def library_tracks(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._rows("SELECT * FROM library_tracks ORDER BY rel_path")]
+
+    def library_track(self, rel_path: str) -> dict[str, Any] | None:
+        """The library track at this path, if there's one."""
+        rows = self._rows("SELECT * FROM library_tracks WHERE rel_path = ?", (rel_path,))
+        return dict(rows[0]) if rows else None
 
     def library_tracks_from(self, source: str, source_id: str) -> list[dict[str, Any]]:
         """Library tracks with this MUSICORG_SOURCE and MUSICORG_SOURCE_ID (step 09b: is

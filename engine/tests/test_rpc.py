@@ -239,9 +239,14 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     with open_index(paths, write=True) as index, index.transaction() as conn:
         rows = [(f"lrclib get {n}", recent, json.dumps({"body": record})) for n in range(30)]
         rows += [("album gone", old, "[]"), ("heard 1 kept", old, '{"synced": null}')]
+        rows += [("heard 1 Song.mp3 1 2", old, '{"synced": "[00:01.00]a"}')]
         conn.executemany(
             "INSERT INTO search_cache (query_key, fetched_at, response_json) VALUES (?, ?, ?)",
             rows,
+        )
+        conn.execute(
+            "INSERT INTO library_tracks (rel_path, musicorg_id, size, mtime_ns, duration_s, "
+            "details_json) VALUES ('Music/A/Song.mp3', 'one', 1, 2, 9.0, '{\"format\": \"mp3\"}')"
         )
 
     def packed() -> int:
@@ -269,6 +274,9 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     with open_index(paths, write=False) as reader:
         assert reader.cached_search("album gone", max_age_days=100) is None
         assert reader.cached_search("heard 1 kept", max_age_days=100) == {"synced": None}
+        assert reader.cached_search("heard 2 one 9 mp3", max_age_days=100) == {
+            "synced": "[00:01.00]a"
+        }
         body = reader.cached_search("lrclib get 3", max_age_days=10)["body"]
     assert body == {"id": 1, "trackName": "T"}
     worked = events[: events.index("idle")]
