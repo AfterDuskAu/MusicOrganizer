@@ -564,7 +564,10 @@ class _Runner:
                 self._end(job, "needs_review", reason=exc.reason, error=exc.message)
             else:
                 self._retry(job, attempts, exc.message)
-            self._failed_alike(job, kind, exc.message)
+            if exc.reason != "format_256_unavailable":
+                # A song not offered at 256 kbps has the swap's own rule (five in a row hold
+                # the swap, not every download: 2026-12-23).
+                self._failed_alike(job, kind, exc.message)
         except DownloadError as exc:
             if exc.network:
                 self._refused(job, attempts, exc)

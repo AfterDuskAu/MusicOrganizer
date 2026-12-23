@@ -878,11 +878,20 @@ def test_songs_in_a_row_not_offered_at_256_hold_the_swap(lib: Library) -> None:
          "payload": {"n": n}} for n in range(8)
     ])  # fmt: skip
     now = [datetime.now(UTC)]
-    clock = queue.Clock(now=lambda: now[0], sleep=lambda s: None, uniform=lambda a, b: a)
+
+    def sleep(seconds: float) -> None:
+        now[0] += timedelta(seconds=seconds)
+
+    clock = queue.Clock(now=lambda: now[0], sleep=sleep, uniform=lambda a, b: a)
+    # A network kind, as the real one is (2026-12-23, a second reading: registered here as
+    # not, the third miss was never seen to hold every download for an hour as songs
+    # failing alike, before the swap's own rule of five).
     ran = queue.run(lib, clock=clock, config=settings(),
-                    kinds={"swap": queue.Kind(not_offered, network=False)},
+                    kinds={"swap": queue.Kind(not_offered, network=True)},
                     ended=lambda job, job_state: ended.append((job["id"], job_state)))  # fmt: skip
     assert ran.stopped == "held" and "5 songs in a row" in ran.message
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.HELD_UNTIL) is None  # the downloads aren't held: only the swap
     states = [j["state"] for j in jobs(lib)]
     assert states.count("queued") == 8 - len(ended)  # the fifth miss went back to wait
     assert queue.status(lib.paths)["sign_in_problem"] == queue.NOT_AT_256
