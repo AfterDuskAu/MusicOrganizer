@@ -1139,11 +1139,12 @@ class Server:
                 INVALID_PARAMS, f"video_ids should be a list of at most {MAX_ARRIVING} ids."
             )
         lib = self._library()
-        if not any(found["id"] == playlist_id for found in listening.get(lib)["playlists"]):
-            raise NotFoundError("That playlist doesn't exist any more.")
+        # The waits first, then what's here already: a song that arrives in between is
+        # then either taken by the queue's own `arrived` or found here, never missed.
+        listening.wait_for(lib, playlist_id, video_ids)  # checks the ids and the playlist
         here: dict[str, str] = {}
         with self._index() as index:
-            for video_id in video_ids:
+            for video_id in dict.fromkeys(video_ids):
                 rows = [
                     row
                     for row in index.library_tracks_with_source_id(video_id)
@@ -1152,10 +1153,8 @@ class Server:
                 ]
                 if rows:
                     here[video_id] = rows[0]["musicorg_id"]
-        for track_id in here.values():
-            listening.add_to_playlist(lib, playlist_id, track_id)
-        coming = [v for v in video_ids if v not in here]
-        waiting = listening.wait_for(lib, playlist_id, coming) if coming else 0
+        listening.arrived_all(lib, here)  # one save, however many
+        waiting = listening.waiting_for(lib, playlist_id)
         return {
             "added": len(here),
             "waiting": waiting,

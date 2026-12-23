@@ -293,6 +293,55 @@ def test_a_soundcloud_playlist_is_read_track_by_track() -> None:
     assert locked == ["World On Fire (Re-Mastered)", "Goldrushed (Re-Mastered)", "In The End"]
 
 
+def test_one_track_soundcloud_wont_give_leaves_only_that_one_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal or a timeout on one track (found by a second reader: it ended the whole
+    import); every track refused is still said."""
+    listed = youtube._soundcloud_listed
+
+    def flaky(number: str, address: str | None = None) -> Any:
+        if number == "30510138":
+            raise DownloadError("SoundCloud couldn't be reached just now.")
+        return listed(number, address)
+
+    monkeypatch.setattr(youtube, "_soundcloud_listed", flaky)
+    _, tracks, _ = youtube.soundcloud_playlist(EP)
+    assert len(tracks) == 5 and "D-D-Dance" not in [t["title"] for t in tracks]
+
+    def refused(number: str, address: str | None = None) -> Any:
+        raise DownloadError("SoundCloud couldn't be reached just now.")
+
+    monkeypatch.setattr(youtube, "_soundcloud_listed", refused)
+    with pytest.raises(DownloadError, match="couldn't be reached"):
+        youtube.soundcloud_playlist(EP)
+
+
+def test_a_private_playlists_private_track_is_read_by_its_secret_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    part = "_".join(("secret", "token"))  # a made-up one, built as the test runs
+    tokened = f"https://api.soundcloud.com/tracks/47127625?{part}=s-" + "Ab1" * 2
+    monkeypatch.setattr(youtube, "_flat", lambda *a, **k: {"title": "Mine", "entries": [
+        {"id": "47127625", "url": tokened},
+        {"id": "30510138", "url": "https://soundcloud.com/the-concept-band/d-d-dance"},
+        {"id": "47127631", "url": "https://elsewhere.example/x?secret_token=s-1"},
+    ]})  # fmt: skip
+    asked: list[str | None] = []
+    listed = youtube._soundcloud_listed
+
+    def noted(number: str, address: str | None = None) -> Any:
+        asked.append(address)
+        return listed(number)
+
+    monkeypatch.setattr(youtube, "_soundcloud_listed", noted)
+    _, tracks, _ = youtube.soundcloud_playlist(EP)
+    assert asked == [tokened, None, None]  # only SoundCloud's own address is followed
+    # Read by the playlist's secret part, which a download wouldn't have: looked for by name.
+    assert "candidate" not in tracks[0]
+    assert tracks[1]["candidate"]["video_id"] == "sc:30510138"
+
+
 def test_a_soundcloud_playlist_soundcloud_wont_show(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: Any, **kw: Any) -> Any:
         raise YouTubeError("no")

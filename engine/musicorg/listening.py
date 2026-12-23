@@ -621,25 +621,41 @@ def arrived(lib: Library, video_id: str, track_id: str) -> int:
     """A song has arrived in the library: it joins every playlist that was waiting for
     it, at the end, unless it's in it already. How many it joined. Nothing is written
     when nothing waits for it."""
-    if not any(w["video_id"] == video_id for w in _waits(lib.load_state().data)):
+    return arrived_all(lib, {video_id: track_id})
+
+
+def arrived_all(lib: Library, here: dict[str, str]) -> int:
+    """Songs that are in the library (each video id's track id): each joins every
+    playlist waiting for it, in one save. How many joins were made or found made
+    already. Nothing is written when nothing waits for any of them."""
+    if not here or not any(w["video_id"] in here for w in _waits(lib.load_state().data)):
         return 0
-    _check_id(track_id)
+    for track_id in here.values():
+        _check_id(track_id)
     joined = 0
     with state.edit(lib.paths.state_file) as st:
         waits = _waits(st.data)
-        wanted = {w["playlist_id"] for w in waits if w["video_id"] == video_id}
+        wanted: dict[str, list[str]] = {}
+        for w in waits:
+            if w["video_id"] in here:
+                wanted.setdefault(w["playlist_id"], []).append(here[w["video_id"]])
         if not wanted:
             return 0
         data = _read(st.data)
         for found in data["playlists"]:
-            if found["id"] in wanted:
+            for track_id in dict.fromkeys(wanted.get(found["id"], [])):
                 joined += 1
                 if track_id not in found["track_ids"]:
                     found["track_ids"].append(track_id)
                     found["changed_at"] = _now()
         st.data[KEY] = data
-        st.data[WAITS_KEY] = [w for w in waits if w["video_id"] != video_id]
+        st.data[WAITS_KEY] = [w for w in waits if w["video_id"] not in here]
     return joined
+
+
+def waiting_for(lib: Library, playlist_id: str) -> int:
+    """How many songs are waiting to join this playlist."""
+    return sum(1 for w in _waits(lib.load_state().data) if w["playlist_id"] == playlist_id)
 
 
 def _waits(data: dict[str, Any]) -> list[dict[str, str]]:

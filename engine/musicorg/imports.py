@@ -165,10 +165,15 @@ def from_youtube(link: str) -> dict[str, Any]:
         found = youtube.playlist(playlist_id)
     except (YouTubePausedError, OfflineError):
         raise
-    except YouTubeError:
+    except YouTubeError as public:
         if browser is None:
             raise
-        return from_youtube_account(playlist_id)  # private: the owner's own, perhaps
+        try:
+            return from_youtube_account(playlist_id)  # private: the owner's own, perhaps
+        except (YouTubePausedError, OfflineError, SignInError):
+            raise  # the sign-in itself can't be used: that's what to put right
+        except YouTubeError:
+            raise public from None  # not the owner's either: the first reason is the real one
     return {
         "source": "youtube",
         "name": found.title,

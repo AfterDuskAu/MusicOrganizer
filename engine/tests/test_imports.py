@@ -295,6 +295,7 @@ def test_liked_music_is_read_with_the_sign_in(signed_in: Path) -> None:
     assert (tune["title"], tune["artists"], tune["duration_s"]) == ("Tune", ["Band"], 202)
     assert tune["candidate"]["video_id"] == "songAAAAAAA"
     assert hit["artists"] == ["Other Band"] and hit["title"].startswith("Hit")
+    assert hit["duration_s"] is None  # a music video's length isn't its song's
     road = imports.from_youtube_account(MINE)
     assert (road["name"], len(road["tracks"])) == ("Road trip", 1)
 
@@ -308,6 +309,26 @@ def test_a_private_playlist_is_read_with_the_sign_in(
     monkeypatch.setattr(youtube, "playlist", private)
     found = imports.from_youtube(f"https://www.youtube.com/playlist?list={MINE}")
     assert found["name"] == "Road trip"
+
+
+def test_a_playlist_neither_way_shows_says_the_first_reason(
+    signed_in: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the owner's either: what the public read said is the real reason, not a word
+    about the sign-in (found by a second reader)."""
+
+    def gone(playlist_id: str) -> Any:
+        raise YouTubeError("That playlist doesn't exist.")
+
+    def not_mine(browser: str, playlist_id: str) -> Any:
+        raise YouTubeError("YouTube wouldn't show that list with your sign-in.")
+
+    monkeypatch.setattr(youtube, "playlist", gone)
+    monkeypatch.setattr(youtube, "account_playlist", not_mine)
+    with pytest.raises(YouTubeError, match="doesn't exist"):
+        imports.from_youtube(
+            "https://www.youtube.com/playlist?list=PLnotthereAAAAAAAAAAAAAAAAAAAAAAAA"
+        )
 
 
 def test_without_the_sign_in_the_owners_own_lists_say_how(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,6 +433,50 @@ def test_songs_on_their_way_join_the_playlist_when_they_arrive(
     assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_new"]
     with pytest.raises(UserError):
         listening.wait_for(lib, listed["id"], ["not a video"])
+
+
+def test_a_download_plan_made_before_songs_could_wait_still_joins_its_playlist(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plans written before 2026-12-23 (the owner's of 21 Dec, waiting to be applied) are
+    saved as they were then: a song's op names its video and, for an import, its playlist.
+    Applied now, the song joins that playlist as it did, and nothing else changes."""
+    new = candidate("newBBBBBBBB", "New", ("Band",))
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: new)
+    (listed,) = listening.create_playlist(lib, "Imported")
+    with open_index(lib.paths, write=True) as index:
+        plan = pipeline.plan_download(lib, index, ["newBBBBBBBB"], playlist_id=listed["id"])
+    # The plan as it lies on the disk, read back as an old one is.
+    saved = json.loads((lib.paths.plans / f"{plan.plan_id}.json").read_text(encoding="utf-8"))
+    (op,) = saved["operations"]
+    assert {"video_id", "playlist_id"} <= set(op["params"])
+    old = pipeline.fileops.load_plan(lib, plan.plan_id)
+    with open_index(lib.paths, write=True) as index:
+        pipeline.apply(lib, index, plan.plan_id)
+    before = lib.paths.state_file.read_bytes()
+    pipeline._join_playlist(lib, old.operations[0], "t_new")
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_new"]
+    assert "playlist_waits" not in lib.load_state().data  # nothing waited: nothing written
+    # An op with neither (an adopt's, a share's) and a song with no id change nothing.
+    after = lib.paths.state_file.read_bytes()
+    assert after != before
+    bare = pipeline.fileops.PlanOp(action=op["action"])
+    pipeline._join_playlist(lib, bare, "t_new")
+    pipeline._join_playlist(lib, old.operations[0], None)
+    assert lib.paths.state_file.read_bytes() == after
+
+
+def test_songs_already_here_join_every_playlist_waiting_in_one_save(lib: Library) -> None:
+    one = listening.create_playlist(lib, "One")[0]
+    two = next(p for p in listening.create_playlist(lib, "Two") if p["name"] == "Two")
+    listening.wait_for(lib, one["id"], ["newBBBBBBBB", "newCCCCCCCC"])
+    listening.wait_for(lib, two["id"], ["newBBBBBBBB"])
+    assert listening.waiting_for(lib, one["id"]) == 2
+    assert listening.arrived_all(lib, {"newBBBBBBBB": "t_b", "newDDDDDDDD": "t_d"}) == 2
+    lists = {p["name"]: p["track_ids"] for p in listening.get(lib)["playlists"]}
+    assert lists == {"One": ["t_b"], "Two": ["t_b"]}
+    assert (listening.waiting_for(lib, one["id"]), listening.waiting_for(lib, two["id"])) == (1, 0)
+    assert listening.arrived_all(lib, {}) == 0
 
 
 def test_a_wait_older_than_two_months_is_let_go(lib: Library) -> None:

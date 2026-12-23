@@ -2296,19 +2296,31 @@ def soundcloud_playlist(
             "SoundCloud wouldn't show that playlist. It has to be public, or shared by its "
             "private link (Share → Copy link)."
         ) from None
-    numbers = [
-        str(entry.get("id"))
-        for entry in _entries(raw)
-        if isinstance(entry, dict) and str(entry.get("id") or "").isdigit()
-    ]
-    more = len(numbers) > SOUNDCLOUD_PLAYLIST_MOST
-    numbers = list(dict.fromkeys(numbers))[:SOUNDCLOUD_PLAYLIST_MOST]
+    # Each track by its number, with the address SoundCloud's list gave it: a private
+    # track of a private playlist may be named with the playlist's own secret part.
+    listed: dict[str, str | None] = {}
+    for entry in _entries(raw):
+        if isinstance(entry, dict) and str(entry.get("id") or "").isdigit():
+            url = entry.get("url")
+            listed.setdefault(str(entry["id"]), url if _secret_address(url) else None)
+    more = len(listed) > SOUNDCLOUD_PLAYLIST_MOST
+    numbers = list(listed)[:SOUNDCLOUD_PLAYLIST_MOST]
     is_album = isinstance(raw, dict) and raw.get("album_type") in ("album", "ep", "compilation")
     title = raw.get("title") if isinstance(raw, dict) else None
     name = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Playlist"
     tracks: list[dict[str, Any]] = []
+    missed: YouTubeError | DownloadError | None = None
     for done, number in enumerate(numbers):
-        found = _soundcloud_listed(number)
+        secret = listed[number]
+        try:
+            found = _soundcloud_listed(number, secret)
+        except (YouTubePausedError, OfflineError, ReplayMissError):
+            raise
+        except (YouTubeError, DownloadError) as exc:
+            # One track SoundCloud wouldn't give just now (it asked us to slow down, or
+            # timed out) leaves that one out, not the rest.
+            log.warning("SoundCloud: track %s of a playlist couldn't be read: %s", number, exc)
+            missed, found = missed or exc, None
         if found is not None:
             # "The Royal Concept - Gimme Twice", uploaded by The Royal Concept: named as an
             # upload is, so the song is looked for by its own title.
@@ -2320,24 +2332,37 @@ def soundcloud_playlist(
                 "duration_s": found.duration_s,
                 "is_explicit": None,
             }
-            if found.video_type != SOUNDCLOUD_LOCKED:
+            # A private track is only read through the playlist's secret part, which a
+            # download doesn't have: it's looked for by its name, as a locked one is.
+            if found.video_type != SOUNDCLOUD_LOCKED and secret is None:
                 track["candidate"] = found.to_dict()
             tracks.append(track)
         if progress is not None:
             progress(done + 1, len(numbers))
+    if not tracks and missed is not None:
+        raise missed
     return name, tracks, more
+
+
+def _secret_address(url: object) -> bool:
+    """A SoundCloud track's address carrying a private playlist's secret part."""
+    if not isinstance(url, str) or "secret_token=" not in url:
+        return False
+    host = (urlsplit(url).hostname or "").lower()
+    return host == "soundcloud.com" or host.endswith(".soundcloud.com")
 
 
 SOUNDCLOUD_LOCKED = "SOUNDCLOUD_DRM"  # a track SoundCloud only plays locked (DRM)
 
 
-def _soundcloud_listed(number: str) -> Candidate | None:
+def _soundcloud_listed(number: str, address: str | None = None) -> Candidate | None:
     """One track of a SoundCloud playlist, named. A label's release is often only played
     locked (DRM), or only as a 30-second preview, which `soundcloud_track` can't take:
     its names are still read (formats aren't chosen), and it's marked
     `SOUNDCLOUD_LOCKED`, to be looked for by name and never downloaded from SoundCloud.
-    None for a track SoundCloud doesn't have any more. Recorded for replay as
-    `soundcloud-track`."""
+    None for a track SoundCloud doesn't have any more, or won't show. `address` is the
+    one the playlist gave a private track, with its secret part. Recorded for replay as
+    `soundcloud-track`, by its number."""
     video_id = f"{SOUNDCLOUD_PREFIX}{number}"
     replay = os.environ.get(REPLAY_ENV)
     if replay:
@@ -2349,7 +2374,7 @@ def _soundcloud_listed(number: str) -> Candidate | None:
         def run() -> Any:
             with _make_ydl(opts) as ydl:
                 return ydl.sanitize_info(
-                    ydl.extract_info(_address(video_id), download=False, process=False)
+                    ydl.extract_info(address or _address(video_id), download=False, process=False)
                 )
 
         try:
@@ -2441,6 +2466,8 @@ def _account_track(entry: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(duration, int | float) and not isinstance(duration, bool) and duration > 0
         else None
     )
+    if not channel.endswith(TOPIC):
+        seconds = None  # a music video's length isn't its song's (an intro, an ending)
     return {
         "title": named,
         "artists": [name for name in artists if name],

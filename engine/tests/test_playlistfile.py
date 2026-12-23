@@ -401,6 +401,30 @@ def test_spotifys_download_your_data_zip(tmp_path: Path) -> None:
     assert "someone" not in str(read)
 
 
+def test_most_played_keeps_songs_apart_in_any_script(tmp_path: Path) -> None:
+    """Names in Japanese, Russian and the like are told apart (found by a second reader:
+    they were all one song, their letters being none of a to z)."""
+
+    def play(artist: str, title: str, ms: int) -> dict[str, object]:
+        return {"endTime": "2026-01-01 10:00", "artistName": artist, "trackName": title,
+                "msPlayed": ms}  # fmt: skip
+
+    history = [
+        play("米津玄師", "Lemon", 500000), play("YOASOBI", "夜に駆ける", 400000),
+        play("YOASOBI", "群青", 300000), play("Кино", "Группа крови", 200000),
+        play("米津玄師", "感電", 100000), play("кино", "группа  крови", 50000),
+    ]  # fmt: skip
+    path = saved(tmp_path, "StreamingHistory_music_0.json", json.dumps(history))
+    most = playlistfile.read(path)["tracks"]
+    assert [(t["title"], t["artists"]) for t in most] == [
+        ("Lemon", ["米津玄師"]),
+        ("夜に駆ける", ["YOASOBI"]),
+        ("群青", ["YOASOBI"]),
+        ("Группа крови", ["Кино"]),  # the same song written two ways: added together
+        ("感電", ["米津玄師"]),
+    ]
+
+
 def test_one_file_from_spotifys_data(tmp_path: Path) -> None:
     path = saved(tmp_path, "Playlist1.json", json.dumps(SPOTIFY_PLAYLISTS))
     assert playlistfile.read(path)["name"] == "Gym"

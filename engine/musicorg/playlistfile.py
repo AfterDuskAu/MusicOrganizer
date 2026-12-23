@@ -53,6 +53,7 @@ import json
 import plistlib
 import re
 import threading
+import unicodedata
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -239,6 +240,13 @@ def _column(name: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", name.lower()).split())
 
 
+def _name(name: str) -> str:
+    """A song's or an artist's name as it's compared: case and punctuation aside, in any
+    script ("米津玄師" stays itself; `_column` keeps only a to z and digits)."""
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    return " ".join("".join(ch if ch.isalnum() else " " for ch in folded).split())
+
+
 def _pick(header: list[str], wanted: tuple[str, ...]) -> int | None:
     for name in wanted:
         if name in header:
@@ -364,9 +372,9 @@ def _named(
 def _title_first(first: str, last: str, file: PurePosixPath | PureWindowsPath) -> bool:
     """Whether "first - last" is a title and then its artist, by the song's file: the
     Music app keeps a song as `<Artist>/<Album>/<01 Title>.m4a`."""
-    folders = {_column(part) for part in file.parts[:-1]}
-    name = _column(TRACK_NUMBER.sub("", file.stem))
-    one, other = _column(first), _column(last)
+    folders = {_name(part) for part in file.parts[:-1]}
+    name = _name(TRACK_NUMBER.sub("", file.stem))
+    one, other = _name(first), _name(last)
     if not one or not other or one == other:
         return False
     if other in folders and one not in folders:
@@ -496,7 +504,7 @@ def _from_spotify(files: list[tuple[str, bytes]]) -> dict[str, list[dict[str, An
     made: list[tuple[str, list[dict[str, Any]]]] = []
     heard: dict[tuple[str, str], list[Any]] = {}  # song → [ms heard, title, artist, album]
     any_known = False
-    for _name, data in files:
+    for _file, data in files:
         try:
             parsed = json.loads(_decoded(data))
         except ValueError:
@@ -522,9 +530,7 @@ def _from_spotify(files: list[tuple[str, bytes]]) -> dict[str, list[dict[str, An
                 if play is None:
                     continue
                 ms, title, artist, album = play
-                tally = heard.setdefault(
-                    (_column(artist), _column(title)), [0, title, artist, album]
-                )
+                tally = heard.setdefault((_name(artist), _name(title)), [0, title, artist, album])
                 tally[0] += ms
     if not any_known:
         raise UserError(
