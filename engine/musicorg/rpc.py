@@ -175,9 +175,13 @@ FILM_LANE = frozenset(
     {"torrent.play", "torrent.status", "torrent.keep", "torrent.keeping", "torrent.stop",
      "torrent.stop_keeping"}
 )  # fmt: skip
+# How the queue stands, read only (2026-12-23): the app asks every minute, and on the busy disk
+# `queue.status` held up the main line 228 times in a fortnight, 563 s in all, 20 s at worst.
+QUEUE_READ_LANE = frozenset({"queue.status", "queue.downloads", "queue.tally"})
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
+    **dict.fromkeys(QUEUE_READ_LANE, "queue"),
 }
 FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
 # How many files, connections included, the engine may have open at once (`_allow_more_files`).

@@ -157,6 +157,33 @@ def test_a_slow_request_is_logged_by_its_name_alone(
     assert "song" not in caplog.text and seen == ["ran", "ran"]
 
 
+def test_the_queues_reads_have_a_lane_of_their_own(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: the app asks how the queue stands every minute, and on the busy disk that
+    held up the main line for up to 20 s. Now it waits for nothing on the main line, nor the
+    main line for it."""
+    result(server, "engine.hello", client="pytest")
+    let_go = threading.Event()
+    assert set(rpc.QUEUE_READ_LANE) == {"queue.status", "queue.downloads", "queue.tally"}
+    for method in rpc.QUEUE_READ_LANE:
+        monkeypatch.setitem(server.methods, method, lambda _: let_go.wait(10) and {"state": "idle"})
+    monkeypatch.setitem(server.methods, "engine.ping", lambda _: {"pong": True})
+    for number, method in enumerate(("queue.status", "queue.downloads", "engine.ping"), start=1):
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": {}}
+        threading.Thread(target=server.handle_line, args=(json.dumps(line).encode(),)).start()
+    until = time.monotonic() + 5
+    while not [m for m in out.lines() if m.get("id") == 3]:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3)] == [3]
+    let_go.set()
+    until = time.monotonic() + 10
+    while len([m for m in out.lines() if m.get("id") in (1, 2)]) < 2:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+
+
 def test_the_watching_has_a_lane_of_its_own(
     server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

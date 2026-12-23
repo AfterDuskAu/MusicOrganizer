@@ -4560,3 +4560,8 @@ again. A device waiting for a change still hears of it at once. devicefilms.json
 a device's list changes, and when a device last synced at most every ten minutes (shown as it is all
 the same). A routine part of a sync is logged at debug when it's what that device said or was told
 last time: those lines were nine tenths of the log, which reached back only five weeks.
+
+2026-12-23. **How the queue stands is asked on a lane of its own.** The app asks every minute
+(`queue.status`), and on the busy disk it held up every other request of the app's 228 times in a
+fortnight, 563 s in all and 20 s at worst. `queue.status`, `queue.downloads` and `queue.tally`, which
+only read, are now answered in turn on their own thread, as the watching's and the films' are.
