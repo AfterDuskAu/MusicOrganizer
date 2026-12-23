@@ -4822,3 +4822,48 @@ before it was changed.
 - **Downloads says why the queue holds them** (`held`), with Resume; Try All Again asks for every one that failed, and Try Again now goes by the job itself, so a song of an imported playlist still joins it. **Settings → Downloads has Rebuild** for the library's index (`library.rebuild`), and a library that won't open because its index is damaged offers it there and then: until now nothing in the app could mend it.
 - **Two second readers of the new code found 22 more faults, all put right**, among them: a failed film download taken off the list was still remembered, and its torrent joined again later; holding the bar of a film past nine tenths marked it watched; an episode that couldn't be opened made the next film start at 0 and lose its place (older than this work); the last song from the service played again from its start, and couldn't be paused (older too); a trailer from the Finder kept apart was named in Control Centre; listening time was lost when the engine stopped by itself; a reading of the library that came late could wipe the next profile's kept queue.
 - Not built, and why: opening a film from the Finder (it can't be tried here without touching the owner's own app), the trailer in the film player, and the calendar's episodes kept on disk.
+
+2026-12-23, evening. **What a second reader found in the engine's part of the audit, put right.** Each was proved on the code first, by a test that failed.
+
+- **A swap stopped after the song made way puts it back first** (`pipeline.swap_job`). The engine
+  stopped after an M4A song went to `_Replaced/` and before its new file of the same name was in:
+  the next try carried on from `_Replaced/`, and when it ended any way but in the new file (not
+  offered at 256 by then, the sign-in, the fingerprints, five failures) nothing put the song back.
+  Now that try puts it back first (journaled, as undo's `restore`), so however it ends the song is
+  in the library; one whose place has another file in it now goes to review, saying where the song
+  is. That also covers a put-back that failed itself (its own journal line, on a truly full disk).
+  And a new file that went in, whose commit failed only after (its last journal line), is no
+  longer joined by the old song as "(2)": the next try finds the new file and ends the job.
+- **A rebuild reads the songs before it empties the index** (`scan.read_library`,
+  `Index.reset(library_tracks=)`). Emptied first, then minutes of reading, a rebuild stopped in
+  between left a valid index with no songs: no error, nothing to refill it, and "already in the
+  library" missed, so songs downloaded again. The songs are read first, and put in within the
+  transaction that empties the index; `library.tracks` and a paired device's list keep every song
+  throughout (docs/ENGINE_API.md corrected: it said they'd have fewer). The sources' files are
+  still read after, as a scan reads them. `serve` doesn't start one while the engine is stopping.
+- **Tries that meet no internet don't use the day's limit, and end** (`JobContext.download`,
+  `download_video`, `queue._reached_since_offline`, `RateLimiter.reached`). A download was counted
+  before its request and only a sign-in problem took it back: offline, each minute's try used one
+  of the day's 250, all of them in about five and a half hours. Now it's taken back, for songs and
+  videos. And a song whose own address never resolved was tried every minute for ever: once a
+  request has got through since that song first met no internet (another download, a search), it's
+  its own address, and its tries count, ending `failed` after five, with nothing paused.
+- **Songs not offered at 256 kbps hold only the swap, at five.** The third in a row was taken for
+  songs failing alike and held every download for an hour, before the swap's own rule. The test
+  that should have shown it ran the swap as a kind that isn't the network's; it's as the real one
+  now.
+- **An index damaged further in is set aside, and a busy one never** (`Index.reset`,
+  `index._is_damage`). One that opens but is damaged further in failed every rebuild at its first
+  DROP TABLE ("malformed"); now it's set aside and made anew. Only SQLite's own word that a file is
+  damaged or isn't a database (SQLITE_CORRUPT, SQLITE_NOTADB) sets one aside: "database is locked"
+  did too, and a healthy index was moved away. And an index that fails to open closes its
+  connection first, so on Windows its file can be set aside.
+- **A queue file that can't be read holds the worker and says so.** The worker said how the queue
+  stood before its run, outside what catches a stop, so a queue file that couldn't be read ended
+  the worker with no `held` and no restart, though the entry for that change said it was covered.
+- **A clock put back while the engine runs doesn't lengthen the queue's waits**
+  (`_sleep_until`'s `longest`, `queue.longest_wait`). The pause between downloads, a retry within a
+  run and `serve`'s time to start the queue again were dates looked at against the clock: put back
+  three hours, they waited three hours more. The time waited is measured too, capped at the longest
+  each can be, and whichever comes first ends it; the clock still counts, so a Mac that was asleep
+  starts the queue as it wakes.

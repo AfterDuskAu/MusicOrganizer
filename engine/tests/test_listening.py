@@ -581,7 +581,6 @@ def test_a_song_heard_to_the_end_from_youtube_is_remembered(lib: Library) -> Non
     assert listening.get(lib)["heard"] == ["DuQGokwsWF8", "abc-def_123"]
 
 
-
 def test_a_soundcloud_track_heard_to_the_end_is_remembered_too(lib: Library) -> None:
     """2026-12-23 (the audit): a SoundCloud track's id ("sc:" and its number) was refused, and
     every one heard to its end put "That didn't work" over the page."""
