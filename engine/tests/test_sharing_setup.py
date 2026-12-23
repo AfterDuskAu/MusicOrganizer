@@ -14,6 +14,7 @@ test runs. The plugins are made up, at addresses that are never asked.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import Iterator
@@ -332,9 +333,11 @@ def test_hello_says_a_device_can_be_set_up(share: sharing.Share) -> None:
 @pytest.fixture(autouse=True)
 def no_profiles_known() -> Iterator[None]:
     """Every test starts with the app having given no profiles (they're kept in memory)."""
-    sharing._profile_names = None
+    sharing._profile_names, sharing._profile_own = None, {}
+    sharing._changed_ahead.clear()
     yield
-    sharing._profile_names = None
+    sharing._profile_names, sharing._profile_own = None, {}
+    sharing._changed_ahead.clear()
 
 
 def test_a_paired_device_of_any_profile_is_given_the_plugins(
@@ -370,6 +373,121 @@ def test_the_revision_follows_the_plugins_and_the_profiles(share: sharing.Share)
     assert third["profiles"] == [sharing.profile_name(p) for p in (OWNER, OTHER, KID)]
     assert third["revision"] != second["revision"]
     assert "Made-up Kid" not in str(third) and OWNER not in str(third["profiles"])
+
+
+def test_a_device_is_told_its_own_profiles_ratings_and_no_others(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's yes of 2026-12-23: a child's age ratings set on the Mac also apply on the
+    devices. Each account's device hears of its own profile, and of no other's anything."""
+    config.save_addons([PLAIN])
+    changed = "2026-12-20T08:00:00Z"
+    profiles = [
+        {"id": OWNER, "name": "The Owner's Name", "changed": "2026-12-01T18:00:00+10:00"},
+        {"id": OTHER, "name": "Another Child", "child": True, "ratings": ["M"], "changed": changed},
+        {"id": KID, "name": "Made-up Kid", "child": True, "ratings": ["PG", "G"],
+         "changed": changed},
+    ]  # fmt: skip
+    answer = set_up(share, code_for(share))[1]
+    keys = {
+        profile: by_pass(share, answer["setup"], sharing.profile_name(profile))[1]["key"]
+        for profile in (OWNER, KID)
+    }
+    before = {who: ask(share, "/sync/v1/plugins", key=key)[1] for who, key in keys.items()}
+    assert all("own" not in one for one in before.values())  # the app hasn't said yet
+    sharing.set_profiles(sharing.setup_profiles(profiles))
+    kids = ask(share, "/sync/v1/plugins", key=keys[KID])[1]
+    owners = ask(share, "/sync/v1/plugins", key=keys[OWNER])[1]
+    assert kids["own"] == {"child": True, "ratings": ["G", "PG"], "changed": changed}
+    assert owners["own"] == {"child": False, "changed": "2026-12-01T08:00:00Z"}
+    assert kids["revision"] != before[KID]["revision"]
+    # Nothing of another's anywhere in it, and no name, its own included.
+    for given in (kids, owners):
+        assert set(given) == {"format", "revision", "plugins", "profiles", "own"}
+        for one in profiles:
+            assert one["name"] not in json.dumps(given) and one["id"] not in json.dumps(given)
+    assert '"M"' not in json.dumps(kids) and "ratings" not in json.dumps(owners)
+    # Changed on the computer: that profile's devices see another revision, the others don't.
+    profiles[2] = {"id": KID, "name": "Made-up Kid", "changed": "2026-12-21T08:00:00Z"}
+    sharing.set_profiles(sharing.setup_profiles(profiles))
+    later = ask(share, "/sync/v1/plugins", key=keys[KID])[1]
+    assert later["own"] == {"child": False, "changed": "2026-12-21T08:00:00Z"}
+    assert later["revision"] != kids["revision"]
+    assert ask(share, "/sync/v1/plugins", key=keys[OWNER])[1] == owners
+    # A profile that isn't on the computer any more is told nothing of itself.
+    sharing.set_profiles(sharing.setup_profiles(profiles[:1]))
+    assert "own" not in ask(share, "/sync/v1/plugins", key=keys[KID])[1]
+
+
+def test_when_a_profiles_ratings_were_changed_is_a_time_or_nothing() -> None:
+    given = [{"id": f"p{n}", "name": "D", "changed": changed} for n, changed in enumerate(
+        ["2026-12-20T18:00:00+10:00", "yesterday", 5, None, "9999-01-01T00:00:00Z"])]  # fmt: skip
+    told = [one.get("changed") for _, one in sharing.setup_profiles(given)]
+    assert told[:4] == ["2026-12-20T08:00:00Z", None, None, None]
+    assert told[4] is not None and told[4] < "9999"  # later than now counts as now
+
+
+def test_a_change_that_is_ahead_is_told_as_the_same_moment_each_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: it was counted as now at every telling, so later each time: the device took
+    the Mac's ratings again at every sync, over a choice made on it."""
+    now = ["2026-12-24T00:00:00Z"]
+    monkeypatch.setattr(sharing, "_now", lambda: now[0])
+
+    def told(moment: str, changed: str, **more: Any) -> tuple[str, str]:
+        now[0] = moment
+        kid = {"id": KID, "name": "Made-up Kid", "child": True, "changed": changed, **more}
+        sharing.set_profiles(sharing.setup_profiles([kid]))
+        said = sharing.plugins_now(KID)
+        return said["own"]["changed"], said["revision"]
+
+    ahead = "2026-12-26T00:00:00Z"
+    first = told("2026-12-24T00:00:00Z", ahead)
+    assert first[0] == "2026-12-24T00:00:00Z"
+    for later in ("2026-12-24T00:02:00Z", "2026-12-25T00:00:00Z", "2027-01-01T00:00:00Z"):
+        assert told(later, ahead) == first  # once its day has come and gone too
+    # Changed again on the computer: another moment, ahead or not.
+    assert told("2027-01-02T00:00:00Z", "2027-03-01T00:00:00Z")[0] == "2027-01-02T00:00:00Z"
+    assert told("2027-01-03T00:00:00Z", "2027-01-03T00:00:00Z")[0] == "2027-01-03T00:00:00Z"
+    assert told("2027-01-04T00:00:00Z", "2027-01-03T12:00:00Z")[0] == "2027-01-03T12:00:00Z"
+
+
+def test_a_child_whose_ratings_arent_known_here_is_never_told_as_one_with_no_limit() -> None:
+    """A device given `child` with no ratings takes every limit off. So with none of the
+    ratings known (a word from an app newer than this engine), it's given nothing to take."""
+    child = {"id": KID, "name": "Made-up Kid", "child": True, "changed": "2026-12-20T08:00:00Z"}
+    for odd in (["TV-Q"], [], "PG", 7, [["PG"]]):  # (or none told: `[]`; or not a list)
+        ((_, unknown),) = sharing.setup_profiles([{**child, "ratings": odd}])
+        assert "ratings" not in unknown and "changed" not in unknown, odd
+    ((_, some),) = sharing.setup_profiles([{**child, "ratings": ["TV-Q", "PG"]}])
+    assert some["ratings"] == ["PG"] and some["changed"] == child["changed"]
+    for none in (child, {**child, "ratings": None}):
+        ((_, limitless),) = sharing.setup_profiles([none])
+        assert "ratings" not in limitless and limitless["changed"] == child["changed"]
+
+
+def test_no_device_is_set_up_with_a_child_whose_ratings_cant_be_told(
+    opened: rpc.Server,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """2026-12-24: a set-up's answer is taken as it is, `changed` or none, so the child's
+    account on the new device would have had no limit."""
+    result(opened, "sharing.set", on=True)
+    kid = {"id": KID, "name": "Made-up Kid", "child": True}
+    for odd in (["TV-Q"], []):
+        given = [*PROFILES[:2], {**kid, "ratings": odd}]
+        with caplog.at_level(logging.DEBUG):
+            answer = code(opened, "sharing.setup", profiles=given)
+        assert answer == rpc.USER_ERROR
+        assert result(opened, "sharing.status")["setting_up"] is False
+        with pytest.raises(sharing.UserError, match="“Made-up Kid”.*Settings → Profile"):
+            sharing.setup_profiles(given, for_code=True)
+        assert result(opened, "sharing.profiles", profiles=given) == {"profiles": 3}
+    assert "Made-up Kid" not in caplog.text  # said to the app, never to the log
+    # A child's with no limit, or some known, is set up as ever.
+    for fine in ({}, {"ratings": ["TV-Q", "G"]}):
+        assert result(opened, "sharing.setup", profiles=[{**kid, **fine}])["code"]
 
 
 def test_the_app_gives_the_profiles(

@@ -13,6 +13,7 @@ made while the test runs.
 
 from __future__ import annotations
 
+import gzip
 import http.client
 import json
 import socket
@@ -233,3 +234,119 @@ def test_only_a_paired_device_may_wait(share: sharing.Share) -> None:
     assert status == 401
     assert given["error"] == "not_paired"
     assert took < 2
+
+
+def test_a_wait_ends_when_its_profile_is_removed_or_its_device_unpaired(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: it's told it isn't paired, not given what changed after it was."""
+    monkeypatch.setattr(sharing, "WATCHING_WAIT_S", 8.0)
+    key = paired_with(share, monkeypatch, KID)
+    revision = sharing.set_watching(KID, WATCHING)
+    later(0.5, lambda: sharing.forget_profile(KID))
+    status, given, took = waiting(share, key, revision)
+    assert (status, given["error"]) == (401, "not_paired") and took < 7
+
+    config.profiles_there([KID])
+    key = paired_with(share, monkeypatch, KID)
+    revision = sharing.set_watching(KID, WATCHING)
+    (device,) = config.load_devices(KID)
+
+    def unpaired_then_changed() -> None:
+        sharing.forget(device["id"], profile=KID)
+        sharing.set_watching(KID, {**WATCHING, "watched": []})
+
+    later(0.5, unpaired_then_changed)
+    status, given, _ = waiting(share, key, revision)
+    assert (status, given["error"]) == (401, "not_paired")
+
+
+# ---- a sync that already has it, and answers squeezed on the way (2026-12-23) ---------------
+
+
+def answered(
+    share: sharing.Share, key: str, path: str, **headers: str
+) -> tuple[int, dict[str, str], bytes]:
+    """One request, with its headers named with `_` for `-`: (status, the answer's headers,
+    its bytes as they came)."""
+    assert share.port is not None
+    conn = http.client.HTTPConnection(LOOPBACK, share.port, timeout=10)
+    sent = {name.replace("_", "-"): value for name, value in headers.items()}
+    conn.request("GET", path, headers={"Authorization": "Bearer " + key, **sent})
+    response = conn.getresponse()
+    data = response.read()
+    conn.close()
+    return response.status, dict(response.getheaders()), data
+
+
+def test_a_sync_that_has_this_revision_already_is_told_so(share: sharing.Share) -> None:
+    """Every sync was given the whole watching, changed or not: hundreds of megabytes a
+    day read, sent and added up again."""
+    key, profile = paired(share, "iPad"), config.current_profile()
+    asked = "/sync/v1/watching?unless="
+    # None given yet: said, as without it.
+    assert answered(share, key, asked + "anything")[0] == 500
+    revision = sharing.set_watching(profile, WATCHING)
+    told: list[bool] = []
+    share._changed = lambda: told.append(True)
+    sharing._synced_at.clear()
+
+    status, headers, data = answered(share, key, asked + revision)
+    assert (status, data) == (304, b"") and "Content-Length" not in headers
+    # It's a sync all the same: the app's list says so, and the computer stays awake.
+    assert told == [True] and [one["last_synced"] for one in sharing.devices()] != [None]
+    assert share._awake is not None
+
+    for other in ("", "an-older-one", revision[:-1], revision + "x"):
+        status, _, data = answered(share, key, asked + other)
+        assert status == 200 and json.loads(data)["revision"] == revision, other
+    newer = sharing.set_watching(profile, {**WATCHING, "watched": []})
+    status, _, data = answered(share, key, asked + revision)
+    assert status == 200 and json.loads(data)["revision"] == newer
+    # Nobody without a key is told even that much.
+    assert answered(share, "not-a-key", asked + newer)[0] == 401
+
+
+def test_waiting_for_a_change_goes_before_having_it_already(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sharing, "WATCHING_WAIT_S", 0.5)
+    key = paired(share, "iPad")
+    revision = sharing.set_watching(config.current_profile(), WATCHING)
+    path = f"/sync/v1/watching?unless={revision}&after="
+    started = time.monotonic()
+    assert answered(share, key, path + revision)[0] == 304
+    assert time.monotonic() - started >= 0.4  # it waited
+    assert answered(share, key, path + "an-older-one")[0] == 200
+
+
+def test_a_long_answer_is_squeezed_for_a_device_that_reads_that(share: sharing.Share) -> None:
+    key, path = paired(share, "iPad"), "/sync/v1/watching"
+    sharing.set_watching(config.current_profile(), {"watchlist": [title(n) for n in range(300)]})
+    status, headers, plain = answered(share, key, path)
+    assert status == 200 and "Content-Encoding" not in headers
+    assert len(plain) > sharing.SQUEEZE_OVER
+
+    for reads in ("gzip", "gzip, deflate", "br;q=1.0, GZIP;q=0.8"):
+        _, headers, data = answered(share, key, path, Accept_Encoding=reads)
+        assert headers["Content-Encoding"] == "gzip", reads
+        assert int(headers["Content-Length"]) == len(data) < len(plain) / 4
+        assert gzip.decompress(data) == plain
+    for doesnt in ("identity", "gzip;q=0", "deflate, gzip; q=0.0", "x-gzipped", ""):
+        _, headers, data = answered(share, key, path, Accept_Encoding=doesnt)
+        assert "Content-Encoding" not in headers and data == plain, doesnt
+    # A short one isn't worth it, and a film's own bytes are always as they are.
+    _, headers, _ = answered(share, key, "/sync/v1/hello", Accept_Encoding="gzip")
+    assert "Content-Encoding" not in headers
+    share.films = True
+    film = config.media_folders()["movies"] / "A Film (2020).mp4"
+    film.parent.mkdir(parents=True, exist_ok=True)
+    film.write_bytes(b"a" * 20_000)
+    listed = json.loads(answered(share, key, "/sync/v1/films")[2])["movies"][0]["video"]["id"]
+    _, headers, data = answered(share, key, "/sync/v1/files/" + listed, Accept_Encoding="gzip")
+    assert "Content-Encoding" not in headers and data == film.read_bytes()
+    # A request that can't be read at all is still answered.
+    assert share.port is not None
+    with socket.create_connection((LOOPBACK, share.port), timeout=10) as line:
+        line.sendall(b"nonsense\r\n\r\n")
+        assert b"bad_request" in line.recv(4096)

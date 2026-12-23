@@ -36,6 +36,13 @@ class ConfigError(UserError):
     """config.json can't be read or saved."""
 
 
+class ProfileRemovedError(UserError):
+    """A profile that was taken out of the app's list: nothing is kept for it any more."""
+
+    def __init__(self) -> None:
+        super().__init__("That profile was removed from this computer.")
+
+
 class StateError(UserError):
     """The library's state.json can't be read or saved."""
 

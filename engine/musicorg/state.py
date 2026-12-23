@@ -53,7 +53,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -66,7 +66,7 @@ log = logging.getLogger(__name__)
 STATE_SCHEMA = 1
 BACKUPS = "backups"  # the folder beside state.json for a copy of each day's first version
 BACKUPS_KEPT = 7  # the newest are kept; an older one is deleted
-_BACKUP_NAME = re.compile(r"state-\d{4}-\d{2}-\d{2}\.json")
+_BACKUP_NAME = re.compile(r"state-([0-9]{4}-[0-9]{2}-[0-9]{2})\.json")
 
 
 def default_data() -> dict[str, Any]:
@@ -180,14 +180,25 @@ _backed_up: dict[Path, date] = {}  # the day each state.json was last seen to ha
 _warned: dict[Path, date] = {}  # ...and the day a copy that couldn't be made was last said
 
 
+def copies_to_let_go(days: Iterable[str], today: str, most: int) -> list[str]:
+    """Which days' copies go ("2026-10-11") for `most` to be left: never today's, the one just
+    made. First those of days still to come: the clock was once ahead, and they'd be the
+    newest until it got there, while each day's own copy was deleted as soon as it was made
+    (2026-12-24). Then the oldest."""
+    there = set(days)
+    order = sorted(day for day in there if day > today)
+    order += sorted(day for day in there if day < today)
+    return order[: max(0, len(there) - most)]
+
+
 def _back_up(path: Path) -> None:
     """Before the day's first save, keep the file as it is: `backups/state-<day>.json`.
 
     - The copy is the file's own bytes, written the way state.json is (a temp file,
       fsync, a rename), so a crash never leaves half a copy under a backup's name.
     - A day that has its copy is left alone: a backup is never written over.
-    - The newest `BACKUPS_KEPT` are kept. An older one is deleted, not sent to the
-      Trash: it's the engine's own copy of its own records, as old as a week.
+    - The newest `BACKUPS_KEPT` are kept (`copies_to_let_go`). An older one is deleted, not
+      sent to the Trash: it's the engine's own copy of its own records, as old as a week.
     - **A copy that can't be made never stops the save.** What the owner just did
       matters more than the copy of what was there before; the log says so, once a day.
     """
@@ -206,9 +217,10 @@ def _back_up(path: Path) -> None:
             _write_atomic(target, before)
             log.info("Kept a copy of the library's records as they were: %s", target.name)
         _backed_up[path] = today
-        kept = sorted(p for p in folder.iterdir() if _BACKUP_NAME.fullmatch(p.name))
-        for old in kept[:-BACKUPS_KEPT]:
-            old.unlink(missing_ok=True)
+        found = (_BACKUP_NAME.fullmatch(one.name) for one in folder.iterdir())
+        kept = [name.group(1) for name in found if name]
+        for day in copies_to_let_go(kept, today.isoformat(), BACKUPS_KEPT):
+            (folder / f"state-{day}.json").unlink(missing_ok=True)
     except OSError as exc:
         if _warned.get(path) != today:
             _warned[path] = today

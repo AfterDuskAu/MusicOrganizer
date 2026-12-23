@@ -20,7 +20,9 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
+import unicodedata
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,7 +36,7 @@ from test_sharing import Awake, ask, before_long, fetch, filled, keep, kept, pai
 from test_sharing import share as share  # noqa: F401  (a fixture)
 
 from musicorg import config, fileops, naming, rpc, sharing, tools
-from musicorg.errors import FileOperationError, OutsideLibraryError, UserError
+from musicorg.errors import ConfigError, FileOperationError, OutsideLibraryError, UserError
 from musicorg.library import Library
 
 _ = filled  # a fixture, used by `share`
@@ -308,7 +310,7 @@ def test_a_device_sends_its_watching_and_the_app_takes_it(
     (sent,) = sharing.sent_watching()
     (device,) = config.load_devices(KID)
     assert (sent["profile"], sent["device"], sent["kind"]) == (KID, device["id"], "iPad")
-    assert sent["watching"] == sharing.check_watching(WATCHING)
+    assert sent["watching"] == {**sharing.check_watching(WATCHING), "hearts": []}
     assert sent["id"].startswith("w_") and sent["at"]
 
     # A newer sending replaces the one the app hasn't taken; another device's stays.
@@ -337,7 +339,8 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
     for too_many in ({"watchlist": [title(1)] * (sharing.MOST_TITLES + 1)},
                      {"progress": [{}] * (sharing.MOST_PROGRESS + 1)},
                      {"watched": [{}] * (sharing.MOST_WATCHED + 1)},
-                     {"thumbsDown": [title(1)] * (sharing.MOST_TITLES + 1)}):  # fmt: skip
+                     {"thumbsDown": [title(1)] * (sharing.MOST_TITLES + 1)},
+                     {"hearts": [title(1)] * (sharing.MOST_TITLES + 1)}):  # fmt: skip
         status, answer = send_watching(share, theirs, too_many)
         assert (status, answer["error"]) == (413, "bad_request")
         assert "at most" in answer["message"]
@@ -356,6 +359,7 @@ def test_a_devices_watching_is_checked_before_any_is_kept(
         "watched": [],
         "progress": [],
         "thumbsDown": [],
+        "hearts": [],
         "hidden": [],
         "takenOff": [],
     }
@@ -370,7 +374,8 @@ def test_a_profiles_watching_is_given_as_the_app_last_gave_it(
     revision = sharing.set_watching(KID, WATCHING)
     status, given = ask(share, "/sync/v1/watching", key=theirs)
     assert status == 200
-    assert given == {"format": 1, "revision": revision, **sharing.check_watching(WATCHING)}
+    checked = {**sharing.check_watching(WATCHING), "hearts": []}
+    assert given == {"format": 1, "revision": revision, **checked}
     assert (config.load_devices(KID)[0]["last_synced"] or "") != ""
     # Its revision changes when it does, and only then.
     assert sharing.set_watching(KID, WATCHING) == revision
@@ -634,6 +639,24 @@ def test_removals_from_homes_rows_travel_with_the_watching(
     assert sharing.sent_watching()[0]["watching"]["hidden"] == []
 
 
+def test_a_removal_from_recently_watched_travels_too(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A third row a title can be taken out of (2026-12-23): kept beside the same title's
+    removals from the other two, given and taken as they are."""
+    theirs = paired_with(share, monkeypatch, KID)
+    sent = [
+        {"id": "tt0000007", "list": "recentlyWatched", "at": "2026-12-11T08:00:00Z"},
+        {"id": "tt0000007", "list": "continueWatching", "at": "2026-12-10T08:00:00Z"},
+        {"id": "tt0000007", "list": "recentlyWatched", "at": "2026-12-01T08:00:00Z"},
+    ]
+    sharing.set_watching(KID, {**WATCHING, "hidden": sent})
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["hidden"] == sent[:2]
+    assert send_watching(share, theirs, {"hidden": sent[:1]})[0] == 200
+    (one,) = sharing.sent_watching()
+    assert one["watching"]["hidden"] == sent[:1]
+
+
 def test_thumbs_downs_travel_with_the_watching(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -682,6 +705,106 @@ def test_thumbs_downs_travel_with_the_watching(
     rewritten_watching(kept)
     assert ask(share, "/sync/v1/watching", key=theirs)[1]["thumbsDown"] == []
     assert sharing.sent_watching()[0]["watching"]["thumbsDown"] == []
+
+
+def test_hearts_travel_with_the_watching(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The films and series given a heart (2026-12-23, the owner's yes) are a seventh list,
+    checked as the thumbs downs are, given and taken both ways; and a heart taken off is a
+    take-off like the others."""
+    theirs = paired_with(share, monkeypatch, KID)
+    given = [
+        {**title(7, poster="https://pictures.example/7.jpg"), "at": "2026-12-19T08:00:00Z"},
+        {"id": "kitsu:12", "type": "anime", "name": "A Made-up Anime"},
+        title(7),  # a title once: the one that says when
+        {"id": "UC123", "type": "channel", "name": "A Channel"},  # channels don't travel
+        {"type": "movie", "name": "No id"},
+    ]
+    checked = sharing.check_watching({**WATCHING, "hearts": given})
+    assert checked["hearts"] == [
+        given[0], {"id": "kitsu:12", "type": "series", "name": "A Made-up Anime", "anime": True},
+    ]  # fmt: skip
+    assert {k: v for k, v in checked.items() if k != "hearts"} == sharing.check_watching(WATCHING)
+    with pytest.raises(sharing.WatchingError):
+        sharing.check_watching({"hearts": {"id": "tt0000007"}})
+
+    # Before any: an empty list, for a device and for the app alike.
+    revision = sharing.set_watching(KID, WATCHING)
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["hearts"] == []
+    # Given by the app, a device has them; changed, the revision changes.
+    heart = {**title(7), "at": "2026-12-19T08:00:00Z"}
+    off = {"id": "tt0000009", "list": "hearts", "at": "2026-12-20T08:00:00Z"}
+    hearted = sharing.set_watching(KID, {**WATCHING, "hearts": [heart], "takenOff": [off]})
+    assert hearted != revision
+    status, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert status == 200 and answer["revision"] == hearted
+    assert answer["hearts"] == [heart] and answer["takenOff"] == [off]
+    # Sent by a device, the app is handed them.
+    assert send_watching(share, theirs, {"hearts": [title(8)], "takenOff": [off]})[0] == 200
+    (sent,) = sharing.sent_watching()
+    assert sent["watching"]["hearts"] == [title(8)] and sent["watching"]["takenOff"] == [off]
+
+
+def test_an_app_that_says_nothing_of_hearts_empties_none(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a take-off takes a heart away: a watching without the list is an app's from before
+    hearts travelled, and what's kept of them stays, the ones taken off as well."""
+    theirs = paired_with(share, monkeypatch, KID)
+    heart = {**title(7), "at": "2026-12-19T08:00:00Z"}
+    off = {"id": "tt0000009", "list": "hearts", "at": "2026-12-20T08:00:00Z"}
+    listed = {"id": "tt0000009", "list": "watchlist", "at": "2026-12-21T08:00:00Z"}
+    with_hearts = {**WATCHING, "hearts": [heart], "takenOff": [off]}
+    older = {**WATCHING, "takenOff": [listed]}
+    sharing.set_watching(KID, with_hearts)
+    revision = sharing.set_watching(KID, older)
+    _, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert answer["hearts"] == [heart] and answer["takenOff"] == [listed, off]
+    assert sharing.set_watching(KID, older) == revision == answer["revision"]  # the same again
+    # An app that knows of them and has none says so: an empty list is one.
+    sharing.set_watching(KID, {**older, "hearts": []})
+    _, answer = ask(share, "/sync/v1/watching", key=theirs)
+    assert answer["hearts"] == [] and answer["takenOff"] == [listed]
+    # A device's too, while the app hasn't taken what it sent before.
+    assert send_watching(share, theirs, with_hearts)[0] == 200
+    assert send_watching(share, theirs, older)[0] == 200
+    (sent,) = sharing.sent_watching()
+    assert sent["watching"]["hearts"] == [heart] and sent["watching"]["takenOff"] == [listed, off]
+    # Another profile's are never touched by it.
+    sharing.set_watching("pmusic", WATCHING)
+    given = sharing.given_watching("pmusic")
+    assert given is not None and given["hearts"] == []
+
+
+def test_a_series_marked_not_watched_never_pushes_out_what_else_was_taken_off(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: each episode is a line, and a few dozen series' of them pushed out an older
+    heart taken off, or a title off the Watchlist: the next device brought it back."""
+    monkeypatch.setattr(sharing, "MOST_TAKEN_OFF", 50)
+
+    def off(item: str, kind: str, day: int) -> dict[str, str]:
+        return {"id": item, "list": kind, "at": f"2026-11-{day:02d}T00:00:00Z"}
+
+    others = [off("tt-h", "hearts", 1), off("tt-w", "watchlist", 2), off("tt-t", "thumbsDown", 3)]
+    episodes = [off(f"tt9:{season}:{n}", "watched", 10 + season)
+                for season in (1, 2, 3) for n in range(20)]  # fmt: skip
+    cut = sharing.check_watching({"takenOff": [*episodes, *others]})["takenOff"]
+    assert len(cut) == 50 and [one for one in cut if one["list"] != "watched"] == others[::-1]
+    assert [line["at"] for line in cut] == sorted((line["at"] for line in cut), reverse=True)
+    gone = {one["id"] for one in episodes} - {one["id"] for one in cut}
+    assert len(gone) == 13 and all(one.startswith("tt9:1:") for one in gone)  # the oldest
+    # With no more of them to let go of, the oldest of the rest.
+    many = [off(f"tt{n:03}", "watchlist", 1 + n % 28) for n in range(60)]
+    left = sharing.check_watching({"takenOff": [*many, *episodes]})["takenOff"]
+    assert len(left) == 50 and all(one["list"] == "watchlist" for one in left)
+    # Kept so too where an app from before gives a watching with no hearts in it.
+    sharing.set_watching(KID, {"hearts": [], "takenOff": others})
+    sharing.set_watching(KID, {"takenOff": episodes})
+    kept = sharing.given_watching(KID)
+    assert kept is not None and len(kept["takenOff"]) == 50
+    assert others[0] in kept["takenOff"]
 
 
 def test_what_was_taken_off_travels_with_the_watching(
@@ -776,7 +899,7 @@ def test_a_watchlist_title_and_a_thumbs_down_may_say_when(
         {**title(5), "at": "2026-12-01T08:00:00Z"},  # earlier: no
         title(5),  # no time: older than any
     ]
-    for field in ("watchlist", "thumbsDown"):
+    for field in ("watchlist", "thumbsDown", "hearts"):
         checked = sharing.check_watching({field: listed}, now=now)[field]
         assert checked == [
             title(1),
@@ -840,6 +963,7 @@ def test_the_app_gives_and_takes_watching(
         "watched": [],
         "progress": [],
         "thumbsDown": [],
+        "hearts": [],
         "hidden": [],
         "takenOff": [],
     }
@@ -892,6 +1016,33 @@ def test_the_films_are_listed_only_while_shared(
     film = films["movies"][0]["video"]
     status, _ = ask(share, "/sync/v1/files/" + quote(film["id"], safe=""), key=theirs)
     assert status == 404
+
+
+def test_a_video_apps_list_has_every_kind_of_film_a_device_may_send(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: an MKV a device had sent, or one kept without converting, was in the
+    Movies folder and in no list. A phone player's list stays as it was: it can't play one."""
+    share.films = True
+    folders = config.media_folders()
+    for ending in (*sharing.UPLOAD_TYPES, "txt", "part"):
+        keep(folders["movies"], f"A {ending} Film.{ending}", FILM)
+    keep(folders["movies"], "In Capitals.MKV", FILM)
+    keep(folders["movies"], "18+/Not Listed (2020).mkv")
+    keep(folders["media"], "A Clip.mkv")
+    theirs, mine = paired_with(share, monkeypatch, KID), paired(share)
+    films = ask(share, "/sync/v1/films", key=theirs)[1]["movies"]
+    assert {(m["title"], m["video"]["type"]) for m in films} == {
+        *((f"A {ending} Film", ending) for ending in sharing.UPLOAD_TYPES),
+        ("In Capitals", "mkv"),
+    }  # nothing for adults, nothing of the videos folder's, nothing that isn't a film
+    mkv = next(m for m in films if m["title"] == "A mkv Film")
+    assert fetch(share, theirs, mkv["video"]) == FILM
+
+    everything = the_list(share, mine)["movies"]
+    assert {m["video"]["type"] for m in everything} == {"mp4", "m4v", "mov"}
+    status, asked = ask(share, "/sync/v1/library?adult=1", key=mine)
+    assert status == 200 and all(m["video"]["type"] != "mkv" for m in asked["movies"])
 
 
 # ---- a film sent from a device -------------------------------------------------------------
@@ -1092,6 +1243,201 @@ def test_the_app_asks_for_a_devices_film(
     # Kept by `config`, beside the other settings: nothing of a key in it.
     text = config.device_films_path().read_text(encoding="utf-8")
     assert key not in text
+
+
+def test_a_film_on_the_list_says_which_title_it_is(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-23: the app knows which title most films are, and now a device does too."""
+    folders = config.media_folders()
+    film = keep(folders["movies"], "A Film (2020).mkv")
+    accented = keep(folders["movies"], unicodedata.normalize("NFD", "Café (2021).mp4"))
+    episode = kept("series", "Pilot", show="A Made-up Show", season=1, episode=1)
+    adult = keep(folders["movies"], "18+/Not Said (2020).mp4")
+    said = [
+        {"path": str(film), "item": "tt0000001"},
+        {"path": unicodedata.normalize("NFC", str(accented)), "item": "tt0000002"},
+        {"path": str(episode), "item": "tt0000003"},
+        {"path": str(adult), "item": "tt0000004"},  # never one for adults
+        {"path": str(config.app_dirs().config / "A Film.mp4"), "item": "tt0000005"},  # elsewhere
+        {"path": str(film.with_name("Gone.mp4"))}, {"item": "tt0000006"}, "not a line", None,
+        {"path": str(film.with_name("Too Long.mp4")), "item": "t" * 101},
+    ]  # fmt: skip
+    # Before sharing is on, too: the app says it as the engine starts.
+    assert result(opened, "sharing.film_titles", titles=said) == {"count": 3}
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    mine = paired(share, "iPad")
+
+    def items() -> dict[str, str | None]:
+        found = ask(share, "/sync/v1/films", key=mine)[1]["movies"]
+        return {unicodedata.normalize("NFC", m["title"]): m.get("item") for m in found}
+
+    assert items() == {
+        "A Film (2020)": "tt0000001", "Café (2021)": "tt0000002", "Pilot": "tt0000003",
+    }  # fmt: skip
+    # A phone player's list is as it was, and nothing of it is kept on the disk.
+    everything = ask(share, "/sync/v1/library?adult=1", key=mine)[1]
+    assert everything["movies"] and "tt00000" not in json.dumps(everything)
+    for path in config.app_dirs().config.rglob("*"):
+        assert path.is_dir() or b"tt00000" not in path.read_bytes(), path.name
+
+    # The whole set each time, and a device sees that it changed.
+    before = ask(share, "/sync/v1/films", key=mine)[1]["revision"]
+    assert result(opened, "sharing.film_titles", titles=said[:1]) == {"count": 1}
+    assert items() == {"A Film (2020)": "tt0000001", "Café (2021)": None, "Pilot": None}
+    assert ask(share, "/sync/v1/films", key=mine)[1]["revision"] != before
+    for wrong in ({}, {"titles": "tt0000001"}, {"titles": None}):
+        assert code(opened, "sharing.film_titles", **wrong) == rpc.INVALID_PARAMS
+    assert items()["A Film (2020)"] == "tt0000001"  # a call that's refused changes nothing
+
+
+def test_a_film_deleted_here_isnt_taken_back_from_a_device(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: a device sends the films it downloaded that the computer hasn't got, so
+    one the owner had deleted came back from the next device or account that had it."""
+    share.films = True
+    theirs, other = paired_with(share, monkeypatch, KID), paired_with(share, monkeypatch, "p_two")
+    upload = start(share, theirs)[1]["upload"]
+    assert put(share, theirs, upload, 0, FILM)[1] == {"have": len(FILM), "kept": True}
+    film = movies() / "A Made-up Film (2021).mkv"
+    film.unlink()
+    for key in (theirs, other):
+        assert start(share, key) == (200, {"upload": start(share, key)[1]["upload"],
+                                           "have": 0, "already": True})  # fmt: skip
+    assert start(share, other, type="mp4", size=5)[1]["already"] is True  # another copy of it
+    assert start(share, theirs, year=1999)[1]["already"] is False  # another film
+    assert not film.exists()
+
+    # Clicked Get It on the computer: it's sent again, under whichever account is open.
+    films = [device_film("dl-1")]
+    its_films(share, theirs, films)
+    (one,) = config.load_devices(KID)
+    assert sharing.want_device_film(KID, one["id"], "dl-1")
+    began = start(share, other)[1]
+    assert began["already"] is False
+    assert put(share, other, began["upload"], 0, FILM)[1]["kept"] is True
+    assert film.read_bytes() == FILM
+
+    # Deleted again: having asked for it that once doesn't bring it back.
+    film.unlink()
+    assert its_films(share, other, films)[1]["wanted"] == []
+    assert its_films(share, theirs, films)[1]["wanted"] == []
+    assert start(share, other)[1]["already"] is True
+    # A newly started engine remembers.
+    monkeypatch.setattr(sharing, "_places", None)
+    assert start(share, theirs)[1]["already"] is True
+
+
+def test_a_film_asked_for_that_came_another_way_isnt_asked_for_under_any_account(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share.films = True
+    theirs, other = paired_with(share, monkeypatch, KID), paired_with(share, monkeypatch, "p_two")
+    films = [device_film("dl-1")]
+    its_films(share, theirs, films)
+    (one,) = config.load_devices(KID)
+    assert sharing.want_device_film(KID, one["id"], "dl-1")
+    film = keep(movies(), "A Made-up Film (2021).mp4")  # downloaded on the computer meanwhile
+    assert its_films(share, other, films)[1]["wanted"] == []
+    film.unlink()
+    assert its_films(share, other, films)[1]["wanted"] == []
+    assert its_films(share, theirs, films)[1]["wanted"] == []
+
+
+def test_a_film_moved_or_put_in_the_trash_isnt_taken_back(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Moved to another folder, or to the Trash, from the app: remembered though no device
+    had synced since it was kept. Moved to the folder for adults too."""
+    names = ("Moved to Series", "Moved to 18+", "In the Trash")
+    kept_here = [keep(movies(), f"{name} (2021).mp4") for name in names]
+    keep(movies(), "Never Here Before (1990).txt")
+    result(opened, "kids.set", on=False)
+    result(opened, "media.move", path=str(kept_here[0]), to="series")
+    result(opened, "media.move", path=str(kept_here[1]), to="adult")
+    result(opened, "media.trash", path=str(kept_here[2]))
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    theirs = paired_with(share, monkeypatch, KID)
+    for name in names:
+        assert start(share, theirs, title=name)[1]["already"] is True, name
+    assert start(share, theirs, title="Never Here Before", year=1990)[1]["already"] is False
+
+
+def test_a_place_that_couldnt_be_written_is_written_at_the_next_look(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: after a full disk it was taken as written, so the next start of the engine
+    knew nothing of it, and the deleted film came back from a device."""
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+    film = keep(movies(), "A Made-up Film (2021).mkv")
+    real, tries = config.save_device_films, []
+
+    def full(*_: Any, **__: Any) -> None:
+        tries.append(1)
+        raise ConfigError("Couldn't save the films on your devices: No space left on device.")
+
+    monkeypatch.setattr(config, "save_device_films", full)
+    for _ in range(2):  # the sync goes on all the same, and each one tries again
+        assert ask(share, "/sync/v1/films", key=theirs)[0] == 200
+    assert len(tries) == 2 and config.load_film_places() == []
+    monkeypatch.setattr(config, "save_device_films", real)
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(config.load_film_places()) == 1
+    monkeypatch.setattr(config, "save_device_films", full)
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(tries) == 2  # written: nothing more to write
+    film.unlink()
+    monkeypatch.setattr(sharing, "_places", None)  # the engine started again
+    assert start(share, theirs)[1]["already"] is True
+
+
+def test_the_places_films_were_in_are_kept_as_hashes_whatever_the_folder_does(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+    keep(movies(), "A Made-up Film (2021).mkv")
+    episode = kept("series", "Secret Pilot", show="A Made-up Show", season=1, episode=2)
+    pilot = dict(kind="series", title="Secret Pilot", show="A MADE-UP SHOW", season=1, episode=2,
+                 year=None)  # fmt: skip
+    ask(share, "/sync/v1/films", key=theirs)
+    text = config.device_films_path().read_text(encoding="utf-8")
+    assert len(json.loads(text)["places"]) == 2
+    assert "Made-up" not in text and "Secret" not in text and "Season" not in text
+
+    # The disk they're on is away: nothing is forgotten, and nothing is sent again.
+    away = movies().with_name("Unplugged")
+    movies().rename(away)
+    assert ask(share, "/sync/v1/films", key=theirs)[1]["movies"] == []
+    for film in ({}, pilot):
+        assert start(share, theirs, **film)[1]["already"] is True
+    away.rename(movies())
+    assert len(ask(share, "/sync/v1/films", key=theirs)[1]["movies"]) == 2
+    episode.unlink()
+    assert start(share, theirs, **pilot)[1]["already"] is True
+
+    # The devices' own lists are kept beside them, each without losing the other; and a
+    # sync with nothing new in the folder writes nothing.
+    its_films(share, theirs, [device_film("dl-1")])
+    assert len(config.load_film_places()) == 2 and len(config.load_device_films()) == 1
+    before = config.device_films_path().stat().st_mtime_ns
+    ask(share, "/sync/v1/films", key=theirs)
+    start(share, theirs)
+    assert config.device_films_path().stat().st_mtime_ns == before
+
+    # The oldest go once there are more than are kept.
+    monkeypatch.setattr(sharing, "MOST_PLACES", 2)
+    keep(movies(), "Another Film (2000).mp4")
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(config.load_film_places()) == 2
 
 
 def test_an_empty_file_of_the_films_name_isnt_the_film(
@@ -1302,6 +1648,209 @@ def test_nothing_private_is_logged_or_said(
         assert private not in said, private
     home = str(config.app_dirs().cache.parent)
     assert home not in said  # nothing of where anything is kept is said to a device
+
+
+# ---- a profile that's removed (2026-12-23) --------------------------------------------------
+
+
+def test_a_removed_profiles_devices_and_records_go(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until then its devices stayed paired, were given its old watching for ever, and what
+    they sent was thrown away."""
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    mine, theirs = paired(share, "iPad"), paired_with(share, monkeypatch, KID)
+    again = paired_with(share, monkeypatch, KID)
+    profile = config.current_profile()
+    result(opened, "watching.set", profile=KID, watching=WATCHING)
+    result(opened, "watching.set", profile=profile, watching={"watchlist": [title(9)]})
+    for key in (mine, theirs):
+        assert send_watching(share, key, {"watchlist": [title(5)]})[0] == 200
+        assert its_films(share, key, [device_film("dl-1")])[0] == 200
+        assert put(share, key, start(share, key)[1]["upload"], 0, FILM[:100])[0] == 200
+    codes = result(opened, "sharing.setup", profiles=[{"id": KID, "name": "Kid"},
+                                                      {"id": profile, "name": "Me"}])  # fmt: skip
+    setup = ask(share, "/sync/v1/setup", body={"code": codes["code"], "device": "iPad"})[1]
+    writes = counted_watching_writes(monkeypatch)
+
+    assert result(opened, "sharing.forget_profile", profile=KID) == {"devices": 2}
+    assert len(writes) == 1
+    for key in (theirs, again):
+        for path in ("/sync/v1/watching", "/sync/v1/films", "/sync/v1/plugins"):
+            status, answer = ask(share, path, key=key)
+            assert (status, answer["error"]) == (401, "not_paired")
+        assert ask(share, "/sync/v1/hello", key=key)[1]["known"] is False
+    assert config.load_all_devices().keys() == {profile}
+    for text in (config.devices_path().read_text(encoding="utf-8"),
+                 json.dumps(written_watching()),
+                 config.device_films_path().read_text(encoding="utf-8")):  # fmt: skip
+        assert KID not in text and profile in text
+    assert [one["profile"] for one in sharing.sent_watching()] == [profile]
+    notes = [json.loads(note.read_text(encoding="utf-8")) for note in uploads().glob("*.json")]
+    assert [note["profile"] for note in notes] == [profile]
+    assert len(list(uploads().glob("*.part"))) == 1
+    # A set-up under way can't pair with it any more; with the others it still can.
+    for asked, status in ((KID, 403), (profile, 200)):
+        said = {"setup": setup["setup"], "profile": sharing.profile_name(asked), "device": "iPad"}
+        assert ask(share, "/sync/v1/pair", body=said)[0] == status, asked
+
+    # Mine goes on as before.
+    assert ask(share, "/sync/v1/watching", key=mine)[1]["watchlist"][0]["id"] == "tt0000009"
+    # Again, or one that never had any: nothing to do, and no mistake.
+    assert result(opened, "sharing.forget_profile", profile=KID) == {"devices": 0}
+    result(opened, "sharing.set", on=False)
+    assert result(opened, "sharing.forget_profile", profile="p_never") == {"devices": 0}
+    for wrong in ({}, {"profile": ""}, {"profile": None}, {"profile": "../x"}, {"profile": 7}):
+        assert code(opened, "sharing.forget_profile", **wrong) == rpc.INVALID_PARAMS
+    assert len(config.load_devices()) == 2  # mine, and the one the set-up paired
+
+
+def kept_of(profile: str) -> dict[str, bool]:
+    """What there still is of a profile's, on the disk."""
+    given = written_watching()
+    return {
+        "devices": bool(config.load_all_devices().get(profile)),
+        "films": any(one["profile"] == profile for one in config.load_device_films()),
+        "watching": profile in given["given"]
+        or any(one["profile"] == profile for one in given["sent"]),
+        "uploads": any(profile in note.read_text("utf-8") for note in uploads().glob("*.json")),
+        "copies": bool(config.record_copies(profile)),
+    }
+
+
+@pytest.mark.parametrize("part", ["devices", "films", "watching", "copies"])
+def test_every_part_of_a_removal_is_done_whatever_one_fails_at(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+) -> None:
+    """2026-12-24: a full disk at one part left the ones after it for good; and copies that
+    couldn't be deleted were answered as gone."""
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    theirs = paired_with(share, monkeypatch, KID)
+    result(opened, "watching.set", profile=KID, watching=WATCHING)
+    result(opened, "records.copy", profile=KID, records={"watchlist": "[]"})
+    assert send_watching(share, theirs, {"watchlist": [title(5)]})[0] == 200
+    assert its_films(share, theirs, [device_film("dl-1")])[0] == 200
+    assert put(share, theirs, start(share, theirs)[1]["upload"], 0, FILM[:100])[0] == 200
+    sharing.flush()
+    assert all(kept_of(KID).values())
+
+    def full(*_: Any, **__: Any) -> None:
+        raise ConfigError("Couldn't save it: No space left on device.")
+
+    unlink = Path.unlink
+
+    def held(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith("records-"):
+            raise PermissionError(1, "Operation not permitted")
+        unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        if part == "copies":
+            patched.setattr(Path, "unlink", held)
+        else:
+            its = {"devices": "save_devices", "films": "save_device_films",
+                   "watching": "save_watching_text"}  # fmt: skip
+            patched.setattr(config, its[part], full)
+        for _ in range(2):  # asked again while it's still so: still not told it's all gone
+            assert code(opened, "sharing.forget_profile", profile=KID) == rpc.USER_ERROR
+            assert kept_of(KID) == {one: one == part for one in kept_of(KID)}
+        # Its devices aren't paired any more, even while their keys are still in the file.
+        assert ask(share, "/sync/v1/watching", key=theirs)[0] == 401
+    result(opened, "sharing.forget_profile", profile=KID)  # there's room again
+    assert not any(kept_of(KID).values())
+
+
+def test_nothing_under_way_brings_a_removed_profile_back(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a request past its key check as the profile was removed was kept after it:
+    its watching for ever, never taken by an app that has no such profile."""
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+
+    def meanwhile(name: str) -> None:
+        """The profile's removed as `name` is under way."""
+        real = getattr(sharing, name)
+
+        def then(*given: Any, **more: Any) -> Any:
+            monkeypatch.setattr(sharing, name, real)
+            answer = real(*given, **more)
+            sharing.forget_profile(KID)
+            return answer
+
+        monkeypatch.setattr(sharing, name, then)
+
+    def again() -> str:
+        config.profiles_there([KID])
+        return paired_with(share, monkeypatch, KID)
+
+    meanwhile("check_watching")
+    status, answer = send_watching(share, theirs, WATCHING)
+    assert (status, answer["error"]) == (401, "not_paired") and sharing.sent_watching() == []
+    theirs = again()
+    meanwhile("check_device_films")
+    status, answer = its_films(share, theirs, [device_film("dl-1")])
+    assert (status, answer["error"]) == (401, "not_paired") and config.load_device_films() == []
+    config.profiles_there([KID])
+    shown = share.new_setup_code(sharing.setup_profiles([{"id": KID, "name": "Kid"}]))["code"]
+    setup = ask(share, "/sync/v1/setup", body={"code": shown, "device": "iPad"})[1]
+    meanwhile("_device_kind")
+    said = {"setup": setup["setup"], "profile": sharing.profile_name(KID), "device": "iPad"}
+    assert ask(share, "/sync/v1/pair", body=said)[0] == 403
+    assert config.load_all_devices() == {}
+
+
+def test_a_removed_profile_is_kept_nothing_until_the_app_names_it_again(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    begun, go, real = threading.Event(), threading.Event(), sharing.check_watching
+
+    def slowly(*given: Any, **more: Any) -> Any:
+        begun.set()
+        assert go.wait(10)
+        return real(*given, **more)
+
+    # Its watching is on the way when it's removed: the removal waits its turn behind it, and
+    # the app's other requests don't wait behind the removal.
+    monkeypatch.setattr(sharing, "check_watching", slowly)
+    for number, method, more in ((901, "watching.set", {"watching": WATCHING}),
+                                 (902, "sharing.forget_profile", {})):  # fmt: skip
+        line = {
+            "jsonrpc": "2.0",
+            "id": number,
+            "method": method,
+            "params": {"profile": KID, **more},
+        }
+        opened.handle_line(json.dumps(line).encode("utf-8"))
+    assert begun.wait(5)
+    line = {"jsonrpc": "2.0", "id": 903, "method": "sharing.status"}
+    opened.handle_line(json.dumps(line).encode("utf-8"))
+
+    def answered() -> list[int]:
+        return [one["id"] for one in out.lines() if one.get("id") in (901, 902, 903)]
+
+    assert before_long(lambda: answered() == [903])
+    go.set()
+    assert before_long(lambda: answered() == [903, 901, 902])
+    asked = {"watching": WATCHING, "records": {"watchlist": "[]"}}
+    for method in ("watching.set", "records.copy"):
+        assert code(opened, method, profile=KID, **asked) == rpc.USER_ERROR
+    assert sharing.given_watching(KID) is None and config.record_copies(KID) == []
+    result(opened, "sharing.profiles", profiles=[{"id": "p_other", "name": "Other"}])
+    assert code(opened, "watching.set", profile=KID, **asked) == rpc.USER_ERROR
+    result(opened, "sharing.profiles", profiles=[{"id": KID, "name": "Kid"}])
+    result(opened, "watching.set", profile=KID, **asked)
+    assert result(opened, "records.copy", profile=KID, **asked)["kept"] is True
+    assert sharing.given_watching(KID) is not None
 
 
 # ---- the writer: fileops (2026-10-16) ------------------------------------------------------

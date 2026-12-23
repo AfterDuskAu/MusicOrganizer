@@ -201,6 +201,25 @@ def test_a_film_is_fetched_whole_and_kept_in_the_movies_folder(
     assert len(served.asked) == 1 and sorted(p.name for p in movies().iterdir()) == [kept.name]
 
 
+def test_a_film_kept_in_one_folder_can_be_downloaded_into_another(
+    site: tuple[Site, str], mp4: bytes
+) -> None:
+    """2026-12-23: within its two days it was said to be kept, and nothing was done."""
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    url, fetching = address + "/a.mp4", fetcher()
+    fetching.keep(url, "A Film (2001)")
+    loose = movies() / "A Film (2001).mp4"
+    assert waited(fetching, url)["kept_path"] == str(loose)
+    # The same place again: kept already.
+    assert fetching.keep(url, "A Film (2001)")["keeping"] is False
+    # Another: it's fetched for that one, and the first stays.
+    assert fetching.keep(url, "A Film (2001)", folder=("Anime",))["keeping"] is True
+    assert waited(fetching, url)["kept_path"] == str(movies() / "Anime" / loose.name)
+    assert loose.read_bytes() == (movies() / "Anime" / loose.name).read_bytes() == mp4
+    assert len(served.asked) == 2
+
+
 def test_a_film_for_adults_is_kept_in_the_18_folder(
     opened: rpc.Server,  # noqa: F811
     site: tuple[Site, str],
@@ -507,6 +526,23 @@ def test_the_engine_stopping_stops_every_download(
     opened._fetcher = Fetching()  # type: ignore[assignment]
     opened.shutdown()
     assert stopped == [True]
+
+
+def test_a_download_under_way_counts_as_work() -> None:
+    fetching = fetcher()
+    assert fetching.busy() is None
+    job = fetch._Fetch("ab" * 20, "https://films.example/a.mp4", "A Film", (), False, None)
+    fetching._jobs[job.id] = job
+    assert fetching.busy() is True
+    # From the browser window: only while it's sending, then while it's put together.
+    job.browser = True
+    assert fetching.busy() is True
+    job.sent_at -= fetch.BROWSER_QUIET_S + 1
+    assert fetching.busy() is None
+    job.received = True
+    assert fetching.busy() is True
+    job.ended = True
+    assert fetching.busy() is None
 
 
 def test_nothing_of_the_address_is_logged(

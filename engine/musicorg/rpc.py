@@ -54,6 +54,7 @@ from musicorg import (
     artist,
     browse,
     convert,
+    costs,
     discover,
     fetch,
     fileops,
@@ -92,9 +93,12 @@ from musicorg.config import (
     TORRENT_UPLOADS,
     Config,
     app_dirs,
+    copy_records,
     default_media_folders,
     is_profile_id,
     media_folders,
+    read_records,
+    record_copies,
     save_account,
     save_daily_cap,
     save_media_folder,
@@ -178,7 +182,11 @@ SLOW_CALL_LOG_S = 1.0  # a request that takes this long is logged (`_note_if_slo
 # (a megabyte, for the owner), and while a film plays the app gives it every ten seconds; on
 # the busy disk each took from ten seconds to over a minute, and the film's own requests
 # waited behind them: a black screen, the film showing two minutes and more later.
-WATCHING_LANE = frozenset({"watching.set", "watching.sent", "watching.done"})
+# A profile's removal is answered in turn with them (2026-12-24): after a watching that's on
+# its way, never before it, and the library's requests don't wait behind what it writes.
+WATCHING_LANE = frozenset(
+    {"watching.set", "watching.sent", "watching.done", "sharing.forget_profile"}
+)
 # The film player's and its downloads' own requests, in the order they came, on a lane of their
 # own too (2026-12-21): Play, and how the film is doing, waited behind whatever the main line
 # was at. In the four days before, `queue.status` had held it for 1 to 20 s sixty-six times,
@@ -195,10 +203,14 @@ FILM_LANE = frozenset(
 QUEUE_LANE = frozenset(
     {"queue.status", "queue.downloads", "queue.tally", "queue.dismiss", "queue.retry"}
 )
+# The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
+# as the app opens, when everything else is being asked for, what devices sent included.
+RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
+    **dict.fromkeys(RECORDS_LANE, "records"),
 }
 # The library's index tidied (2026-12-23, `_care_for_index`): never in the engine's first ten
 # minutes, nor until no request has been answered for half a minute and no job is running;
@@ -385,6 +397,13 @@ def need(params: dict[str, Any], name: str, kind: type | tuple[type, ...]) -> An
     return want(params, name, kind)
 
 
+def _profile_of(params: dict[str, Any]) -> str:
+    profile = need(params, "profile", str)
+    if not is_profile_id(profile):
+        raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+    return profile
+
+
 def want(
     params: dict[str, Any], name: str, kind: type | tuple[type, ...], default: Any = None
 ) -> Any:
@@ -433,6 +452,13 @@ WAITED_ON = frozenset({
     "artist.search", "artist.info", "artist.songs", "artist.album",
 })  # fmt: skip
 
+# What begins (or goes on with) downloading or converting a film: the computer is kept awake
+# from then until it's done (2026-12-23), as it is while the queue downloads songs.
+AWAKE_AFTER = frozenset({
+    "torrent.keep", "stream.keep", "page.keep", "browser.start", "browser.part",
+    "browser.done", "media.convert",
+})  # fmt: skip
+
 
 class Server:
     """Handles requests; `run()` reads them until stdin closes."""
@@ -472,6 +498,10 @@ class Server:
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
         self._converter: convert.Converter | None = None  # a kept film being converted
+        self._day = costs.Day()  # since the last line about what the engine costs
+        self._awake = tools.AwakeWhile(
+            self._films_at_work, "A film is being downloaded or converted"
+        )
         self._transfer = transfer.Runner()  # a profile's export or import under way
         self._relay: relay.Relay | None = None  # long videos' playlists, if any were asked for
         # The watching's and the films' own lanes (`LANE_OF`), by name: each one's requests,
@@ -586,6 +616,7 @@ class Server:
             "profile.transfer": self.profile_transfer,
             "media.convert": self.media_convert,
             "media.converting": self.media_converting,
+            "media.stop_converting": self.media_stop_converting,
             "media.trash": self.media_trash,
             "media.move": self.media_move,
             "torrent.stop": self.torrent_stop,
@@ -596,11 +627,16 @@ class Server:
             "sharing.profiles": self.sharing_profiles,
             "sharing.stop_pairing": self.sharing_stop_pairing,
             "sharing.forget": self.sharing_forget,
+            "sharing.forget_profile": self.sharing_forget_profile,
             "sharing.device_films": self.sharing_device_films,
+            "sharing.film_titles": self.sharing_film_titles,
             "sharing.want": self.sharing_want,
             "watching.set": self.watching_set,
             "watching.sent": self.watching_sent,
             "watching.done": self.watching_done,
+            "records.copy": self.records_copy,
+            "records.copies": self.records_copies,
+            "records.read": self.records_read,
             "tmdb.status": self.tmdb_status,
             "tmdb.connect": self.tmdb_connect,
             "tmdb.forget": self.tmdb_forget,
@@ -731,6 +767,8 @@ class Server:
                         result = handler(params)
                 else:
                     result = handler(params)
+                if method in AWAKE_AFTER:
+                    self._awake.look()
             finally:
                 ended = time.monotonic()
                 _note_if_slow(method, ended - began)
@@ -761,12 +799,14 @@ class Server:
         if not self.stopping.is_set():
             # (Once stopping, a request is refused.)
             self._drain("film", FILM_DRAIN_S)
+            self._drain("records", FILM_DRAIN_S)
             self._drain("watching", SHUTDOWN_GRACE_S)
         self.stopping.set()
         if self.on_stopping is not None:
             self.on_stopping()
         spotify.cancel_sign_in()  # stop listening for a sign-in nobody finished
         self._stop_sharing()  # first of all: nothing is shared once the app has gone
+        self._awake.stop()
         self._stop_films()  # and no torrent is left joined (what arrived stays its day)
         if self._fetcher is not None:
             self._fetcher.stop_all()  # nor any download from an address (what came is noted)
@@ -781,6 +821,7 @@ class Server:
         for thread in (self._queue_thread, self._job.thread if self._job else None):
             if thread is not None and thread.is_alive():
                 thread.join(max(0.0, deadline - time.monotonic()))
+        self._say_costs()
         if self.lib is not None:
             self.lib.close()
             self.lib = None
@@ -1624,6 +1665,7 @@ class Server:
         repacked = pruned = 0
         pruned_at = vacuum_after = 0.0
         while not self.stopping.is_set():
+            self._say_costs()
             lib = self.lib
             if lib is None or not lib.writable:
                 self.stopping.wait(CARE_EVERY_S / 60)
@@ -1684,6 +1726,22 @@ class Server:
                 continue
             self.stopping.wait(CARE_PAUSE_S)
 
+    def _say_costs(self) -> None:
+        """Once a day, a line in the log about what the engine (and the app that started it)
+        costs this computer (`costs`); and as the engine stops, if it's been an hour or more.
+        Then nothing is asked of macOS: stopping never waits for that."""
+        stopping, so_far = self.stopping.is_set(), self._day.so_far()
+        if so_far < (costs.STOPPING_S if stopping else costs.DAY_S):
+            return
+        engine, app = os.getpid(), os.getppid()
+        now = {} if stopping else tools.memory_of((engine, app))
+        lib, films = self.lib, self._films
+        self._day.say(
+            app=now.get(app), engine=now.get(engine),
+            index=lib.paths.index_file if lib is not None else None,
+            film_engine=films is not None and films.running(),
+        )  # fmt: skip
+
     def _tidy(self, index: Any) -> None:
         """VACUUM the index (`_care_for_index`), saying how it went."""
         began = time.monotonic()
@@ -1714,6 +1772,17 @@ class Server:
             threading.Thread(target=self.sweep_caches, daemon=True, name="film-cache").start()
         return {}
 
+    def _films_at_work(self) -> bool | None:
+        """Whether a film is being downloaded or converted, for keeping the computer awake
+        (`tools.AwakeWhile`). A film that's only playing isn't asked about here."""
+        films, fetcher, converter = self._films, self._fetcher, self._converter
+        said = [
+            films.keeping_busy() if films is not None else None,
+            fetcher.busy() if fetcher is not None else None,
+            True if converter is not None and converter.busy() else None,
+        ]
+        return True if True in said else (False if False in said else None)
+
     def _film_player(self) -> torrents.Player:
         if self._films is None:
             self._films = torrents.Player(
@@ -1742,8 +1811,17 @@ class Server:
 
     def media_converting(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._converter is None:
-            return {"converting": None, "last": None}
+            return {"converting": None, "waiting": [], "last": None}
         return self._converter.status()
+
+    def media_stop_converting(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The owner doesn't want a film converted after all: one under way is stopped, one
+        waiting leaves the list. The film itself was only ever read. Answers as
+        `media.converting` does; `media.converted` says it was stopped."""
+        film = Path(need(params, "path", str))
+        if self._converter is not None:
+            self._converter.stop_converting(film)
+        return self.media_converting({})
 
     def media_trash(self, params: dict[str, Any]) -> dict[str, Any]:
         """Move one film or video in the Movies or the videos folder to the system Trash,
@@ -1756,6 +1834,7 @@ class Server:
         gone = fileops.trash_media(
             film, folders["movies"], folders["media"], forbidden=self._not_kept_media()
         )
+        self._film_left(film)  # so no device brings it back
         return {"path": str(gone)}
 
     def media_move(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1785,6 +1864,7 @@ class Server:
             folders["media"],
             forbidden=self._not_kept_media(),
         )
+        self._film_left(film)  # so no device leaves a second copy where it was
         return {"path": str(moved)}
 
     @staticmethod
@@ -1797,13 +1877,20 @@ class Server:
 
     def _not_converting(self, film: Path) -> None:
         """Refuse a film that's being converted just now (`media.convert`)."""
+        if self._converter is not None and self._converter.is_converting(film):
+            raise RpcError(
+                USER_ERROR,
+                f"{film.name} is being converted just now. Try again when that has finished.",
+            )
+
+    def _film_left(self, film: Path) -> None:
+        """A film has been moved, or put in the Trash: where it was is remembered
+        (`sharing.film_left`), and it isn't waiting to be converted any more, nor converted
+        if its turn came meanwhile. Only once it has gone (2026-12-24): done before, a move
+        that was refused had lost it its turn, and a film still there was noted as gone."""
+        sharing.film_left(film)
         if self._converter is not None:
-            now = self._converter.status()["converting"]
-            if now is not None and Path(now["path"]) == film:
-                raise RpcError(
-                    USER_ERROR,
-                    f"{film.name} is being converted just now. Try again when that has finished.",
-                )
+            self._converter.stop_converting(film)
 
     def _not_kept_media(self) -> list[Path]:
         """What's never touched as a kept film, even inside the Movies folder: the open
@@ -2256,7 +2343,7 @@ class Server:
         (2026-11-06), and the app's profiles it's for (section 3)."""
         self._library()
         try:
-            profiles = sharing.setup_profiles(params.get("profiles"))
+            profiles = sharing.setup_profiles(params.get("profiles"), for_code=True)
         except ValueError as exc:
             raise RpcError(INVALID_PARAMS, str(exc)) from None
         if self._share is None:
@@ -2283,11 +2370,31 @@ class Server:
         sharing.forget(need(params, "device_id", str))
         return self.sharing_status({})
 
+    def sharing_forget_profile(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A profile was taken out of the app's list (2026-12-23): its devices' keys, its
+        watching, its devices' films and the copies of its records go. Works with sharing off
+        too, and needs no open library; one that never had any is no mistake. When some of it
+        couldn't go, the rest has, and it's an error: the app asks again."""
+        profile = _profile_of(params)
+        try:
+            return {"devices": sharing.forget_profile(profile, self._share)}
+        finally:
+            self.writer.notify("sharing.changed", {})
+
     def sharing_device_films(self, params: dict[str, Any]) -> dict[str, Any]:
         """The films each paired video app said it has downloaded (2026-11-10, section 3),
         with whether each is here already, asked for, or arriving. Read from what the
         devices said: works with sharing off too."""
         return {"devices": sharing.device_films()}
+
+    def sharing_film_titles(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Which title each film in the Movies folder is, from the app (2026-12-23), for a
+        paired video app's list of films. The whole set each time; kept in memory only,
+        and works with sharing off too."""
+        titles = need(params, "titles", list)
+        if titles is None:
+            raise RpcError(INVALID_PARAMS, "titles should be a list.")
+        return {"count": sharing.set_film_titles(titles)}
 
     def sharing_want(self, params: dict[str, Any]) -> dict[str, Any]:
         """Ask for a film a paired video app has (or no longer want it): the device sends
@@ -2305,9 +2412,7 @@ class Server:
     def watching_set(self, params: dict[str, Any]) -> dict[str, Any]:
         """A profile's watching, for its paired devices to have (section 3). Checked as a
         device's is; kept in watching.json, never in the library."""
-        profile = need(params, "profile", str)
-        if not is_profile_id(profile):
-            raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+        profile = _profile_of(params)
         try:
             revision = sharing.set_watching(profile, need(params, "watching", dict))
         except sharing.WatchingError as exc:
@@ -2324,6 +2429,29 @@ class Server:
         if not all(isinstance(one, str) for one in ids):
             raise RpcError(INVALID_PARAMS, "ids should be the ids watching.sent gave.")
         return {"left": sharing.done_watching(ids)}
+
+    def records_copy(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The app's own records of a profile (its Watchlist, what's watched and the rest) as
+        they stand, kept as the day's copy (2026-12-23), once a day; never the library's."""
+        profile, records = _profile_of(params), need(params, "records", dict) or {}
+        if not all(isinstance(text, str) for text in records.values()):
+            raise RpcError(INVALID_PARAMS, "records should be texts, each by its name.")
+        if not records:
+            raise RpcError(INVALID_PARAMS, "records has nothing in it to keep a copy of.")
+        try:
+            kept, day = copy_records(profile, records)
+        except ValueError as exc:
+            raise RpcError(INVALID_PARAMS, str(exc)) from None
+        if kept:
+            log.info("records: the day's copy is kept (%d records)", len(records))
+        return {"kept": kept, "day": day}
+
+    def records_copies(self, params: dict[str, Any]) -> dict[str, Any]:
+        copies = record_copies(_profile_of(params))
+        return {"copies": [{"day": day, "size": size} for day, size in copies]}
+
+    def records_read(self, params: dict[str, Any]) -> dict[str, Any]:
+        return {"records": read_records(_profile_of(params), need(params, "day", str) or "")}
 
     def youtube_stream(self, params: dict[str, Any]) -> dict[str, Any]:
         # `fresh`: the address given before has stopped working, so YouTube is asked

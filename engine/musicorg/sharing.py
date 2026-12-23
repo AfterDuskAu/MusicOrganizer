@@ -49,8 +49,9 @@ What the owner was promised, and where each promise is kept:
 - **What's watched, and films, for a video app** (2026-10-16, the owner's words in
   docs/ENGINE_API.md section 3). A paired device of **any** profile on this computer
   may hand over its own watching (its Watchlist, what it watched, where it got to,
-  since 2026-11-17 the titles it gave a thumbs down, and since 2026-12-12 the titles it
-  took out of Continue Watching or New Episodes) and ask for its profile's
+  since 2026-11-17 the titles it gave a thumbs down, since 2026-12-12 the titles it took out
+  of Continue Watching, New Episodes or Recently Watched, and since 2026-12-23 the films and
+  series it gave a heart) and ask for its profile's
   (`watching.json`, through `config`: never the library or `state.json`; the app adds
   what came to its own records, and nothing is ever taken away); list the films in the
   Movies folder and fetch one; and send a film of its own, which arrives a part at a
@@ -84,8 +85,11 @@ What the owner was promised, and where each promise is kept:
 - **The plugins at every sync** (the same day, later; the owner: "you can do all the worth
   fixing or adding"): a device paired with any profile may ask for the same plugins
   whenever it syncs (`GET /sync/v1/plugins`), with the hashes of the computer's profiles
-  (`set_profiles`, from the app; never a name, mark or rating), so it keeps its plugins in
-  step and can say when the computer has a profile it hasn't been set up with.
+  (`set_profiles`, from the app; never a name), so it keeps its plugins in step and can say
+  when the computer has a profile it hasn't been set up with; and (2026-12-23, the owner's
+  yes: "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs") the
+  child mark and ratings of **its own** profile, with when they were changed, never
+  another's.
 
 **Privacy.** No address, computer name, pairing code or key is ever logged or put in an
 error, and no key is given out over RPC (the TMDB key goes to a paired device only, as
@@ -101,6 +105,7 @@ the means without a new dependency, and an announcement made by the app ends wit
 from __future__ import annotations
 
 import errno
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -124,9 +129,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from musicorg import browse, config, fileops, listening, naming, tags, tmdb, tools
+from musicorg import browse, config, costs, fileops, listening, naming, tags, tmdb, tools
 from musicorg import state as state_file
-from musicorg.errors import ConfigError, MusicOrgError, NotFoundError, UserError
+from musicorg.errors import (
+    ConfigError,
+    MusicOrgError,
+    NotFoundError,
+    ProfileRemovedError,
+    UserError,
+)
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.normalize import compare_key
@@ -216,6 +227,12 @@ FILMS = "films"
 # others that are open within moments. Said in `hello` as `watching_wait`, after `watching`.
 WATCHING_WAIT = "watching_wait"
 WAIT_QUERY = "after"
+# An ordinary sync that already has this revision (2026-12-23, `?unless=<it>`) is answered
+# 304 with nothing else: every sync was given all of it, some 350 MB a day read, sent and
+# added up again, nearly all of it the same as last time. A device that doesn't say is given
+# all of it, as before; one that says it to a computer from before this is too.
+UNLESS_QUERY = "unless"
+SQUEEZE_OVER = 4096  # an answer longer than this is gzipped, for a device that says it reads that
 WATCHING_WAIT_S = 50.0
 MOST_WAITING = 8  # requests waiting at once; one more is answered at once, with 304
 WAIT_CHECK_S = 1.0  # how often a waiting request looks whether its device is still there
@@ -228,16 +245,16 @@ MAX_DEVICE_FILMS_BODY = 2 * 1024 * 1024  # 2 MB: a device's whole list of films
 MOST_TITLES = 5000  # on a Watchlist
 MOST_WATCHED = 75_000  # films and episodes watched (the owner, 2026-11-14)
 MOST_PROGRESS = 5000  # places got to
-# Titles taken out of Continue Watching or New Episodes (2026-12-12): one line a title and a row,
-# so twice a Watchlist's. More is cut to the newest, not refused.
+# Titles taken out of Continue Watching, New Episodes or (2026-12-23) Recently Watched: one
+# line a title and a row. More is cut to the newest, not refused.
 MOST_HIDDEN = 2 * MOST_TITLES
 # The rows a title can be taken out of (`hidden`'s `list`).
-HIDDEN_ROWS = ("continueWatching", "newEpisodes")
+HIDDEN_ROWS = ("continueWatching", "newEpisodes", "recentlyWatched")
 # What was taken off a list (2026-12-20, the owner: "yes, taking things off watchlist affect
 # other devices", and of Not Watched and a thumbs down taken off, "Yes, all three"): one line a
 # title (or a film or episode watched) and a list, with when. Cut to the newest, never refused.
 MOST_TAKEN_OFF = 20_000
-TAKEN_OFF_LISTS = ("watchlist", "watched", "thumbsDown")
+TAKEN_OFF_LISTS = ("watchlist", "watched", "thumbsDown", "hearts")
 MOST_ID = 100  # characters of a plugin's id for a title or an episode
 MOST_NAME = 300  # characters of a title's name (and of an episode's `detail`)
 MOST_POSTER = 1000  # characters of a poster's address
@@ -251,6 +268,10 @@ _POSTER_SHAPE = re.compile(r"[A-Za-z]{1,20}")
 # A film a device sends to be copied into the Movies folder: never into its 18+ folder.
 UPLOAD_KINDS = ("movie", "series", "anime")
 UPLOAD_TYPES = ("mp4", "m4v", "mov", "mkv", "avi", "webm")
+# What a video app's list of films has (2026-12-23): every kind of film a device may send,
+# since it plays them all. Until then an MKV it had sent, or one the owner chose not to have
+# converted, was in the Movies folder and in no list. A phone player's stays MOVIE_TYPES.
+FILM_TYPES = {f".{ending}": ending for ending in UPLOAD_TYPES}
 MOST_UPLOAD = 200 * 1024**3  # 200 GB
 MOST_PART = 256 * 1024 * 1024  # 256 MB in one request
 # A part refused unread is read and thrown away first (so the device gets the answer, not
@@ -411,7 +432,8 @@ def _any_device_with(header: str | None) -> tuple[str, dict[str, Any]] | None:
         for device in listed:  # every one is compared, however early a match comes
             if _whole(device) and hmac.compare_digest(given, device[KEY_FIELD]):
                 found = (profile, device)
-    return found
+    # (A removed profile's, whose key couldn't be deleted yet, is paired no more.)
+    return None if found is not None and config.is_removed(found[0]) else found
 
 
 def _add_device(
@@ -436,6 +458,8 @@ def _add_device(
     key = secrets.token_urlsafe(32)
     mark = _digest(its_id) if isinstance(its_id, str) and 0 < len(its_id) <= MAX_ITS_ID else None
     with _devices_lock:
+        if profile is not None:
+            config.not_removed(profile)
         saved = _saved(profile)
         holder = _device_with(header, profile)
         before = [
@@ -465,6 +489,7 @@ def _add_device(
 
 def _mark_synced(device_id: str, profile: str | None = None) -> None:
     whose = profile or config.current_profile()
+    costs.count(costs.SYNCS)
     with _devices_lock:
         _synced_at[(whose, device_id)] = _now()
         written = _synced_saved.get((whose, device_id))
@@ -559,7 +584,9 @@ def library_info(lib: Library) -> dict[str, str]:
     return {"id": _name("lib", key), "name": lib.root.name}
 
 
-def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFile]]:
+def kept_media(
+    folders: dict[str, Path], types: dict[str, str] = MOVIE_TYPES
+) -> list[tuple[dict[str, Any], SharedFile]]:
     """The films and videos the owner keeps outside the library (`config.media_folders`),
     as the list names them: `video` for what's in the videos folder, and for what's in
     the Movies folder `series` or `anime` inside its `Series` or `Anime` folder, `adult`
@@ -570,7 +597,8 @@ def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFil
     `episode`), read from its folder and its name (`naming.kept_details`): nothing
     else records what a kept file is. Nothing more of where a file is kept is sent.
 
-    Only real files of a kind a phone plays are listed. A link to somewhere else isn't
+    Only real files of a kind a phone plays are listed (`types`: or of another set of
+    kinds, by their endings, as a video app's list has). A link to somewhere else isn't
     followed, so nothing outside these two folders can be given out; hidden files and
     other programs' own folders (a Final Cut or TV library) are left alone."""
     found: list[tuple[dict[str, Any], SharedFile]] = []
@@ -592,7 +620,7 @@ def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFil
             )  # fmt: skip
             for file_name in sorted(names):
                 path = Path(folder) / file_name
-                ending = MOVIE_TYPES.get(path.suffix.lower())
+                ending = types.get(path.suffix.lower())
                 if ending is None or file_name.startswith("."):
                     continue
                 try:
@@ -939,7 +967,7 @@ def _mark(kind: str, key: str) -> str:
 
 # ---- what's watched, for a video app (2026-10-16) -------------------------------------------
 #
-# A profile's watching is five lists (docs/ENGINE_API.md section 3): the titles on its
+# A profile's watching is seven lists (docs/ENGINE_API.md section 3): the titles on its
 # Watchlist, what has been watched, where each title was got to, (2026-11-17, the owner's
 # yes: "Should thumbs downs travel with the sync ... ?" "yes") the titles given a thumbs
 # down, and (2026-12-12, the owner: "maybe we just add an option on holding down, to remove
@@ -947,15 +975,19 @@ def _mark(kind: str, key: str) -> str:
 # sync it") the titles taken out of Home's Continue Watching or New Episodes, each with when;
 # and (2026-12-20, the owner: "yes, taking things off watchlist affect other devices ... Yes,
 # all three") what was taken off the Watchlist, marked Not Watched or had its thumbs down
-# taken off, each with when (`takenOff`). A title on the Watchlist or given a thumbs down may
-# say when (`at`), so the newer word wins on every side; the app does that reckoning.
+# taken off, each with when (`takenOff`); and (2026-12-23, the owner's yes: "Hearts on films
+# and series sync, as the Watchlist does") the films and series given a heart. A title on the
+# Watchlist, or given a thumbs down or a heart, may say when (`at`), so the newer word wins on
+# every side; the app does that reckoning.
 # The app gives the engine each profile's (`watching.set`) for a paired
 # device to have; a device sends its own, which waits here until the app takes it
 # (`watching.sent`, `watching.done`) and adds it to the profile's records. Both are kept in
 # watching.json, by `config`. The engine never merges them itself, and never touches the
 # library or state.json for them.
 
-WATCHING_LISTS = ("watchlist", "watched", "progress", "thumbsDown", "hidden", "takenOff")
+WATCHING_LISTS = (
+    "watchlist", "watched", "progress", "thumbsDown", "hearts", "hidden", "takenOff",
+)  # fmt: skip
 _watching_lock = threading.Lock()
 # Told whenever a profile's watching is given afresh, or sharing is switched off: a
 # request waiting for a change (`wait_for_watching`) looks again.
@@ -998,8 +1030,8 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
     checked and cut to its length. An entry that can't be read is left out (a title with
     no id or name, a time that isn't one); a field that can't be is left off its entry
     (a poster that isn't an `https` address, a Watchlist title's `at` that isn't a time). A
-    title is on the Watchlist (or has a thumbs down) once, the one that says the later `at`
-    (one that says none is older; of two alike, the first), and an id watched once (the
+    title is on the Watchlist (or has a thumbs down, or a heart) once, the one that says the
+    later `at` (one that says none is older; of two alike, the first), and an id watched once (the
     first); of two places for one title the later is kept, and so is the later of two
     removals of one title from one row (`hidden`), and of two take-offs of one id from one
     list (`takenOff`). A time later than `now` counts as now, so a device whose clock is
@@ -1007,14 +1039,18 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
 
     WatchingError when it isn't a watching at all (400), or has more in a list than is
     taken at once (413): then nothing of it is kept. The removals and the take-offs are the
-    lists that are cut instead (to the newest MOST_HIDDEN and MOST_TAKEN_OFF), so a device
-    that has taken a great many titles off still syncs."""
+    lists that are cut instead (to MOST_HIDDEN and MOST_TAKEN_OFF: `_cut_taken_off`), so a device
+    that has taken a great many titles off still syncs.
+
+    `hearts` is in the answer only when it was sent: a watching without it is an older app's,
+    which says nothing of hearts at all (`_hearts_kept`)."""
     if not isinstance(sent, dict):
         raise WatchingError(400, "That isn't a list of what's been watched.")
     most = {"watchlist": (MOST_TITLES, "titles on a Watchlist"),
             "watched": (MOST_WATCHED, "films and episodes watched"),
             "progress": (MOST_PROGRESS, "places got to"),
-            "thumbsDown": (MOST_TITLES, "titles given a thumbs down")}  # fmt: skip
+            "thumbsDown": (MOST_TITLES, "titles given a thumbs down"),
+            "hearts": (MOST_TITLES, "titles given a heart")}  # fmt: skip
     lists: dict[str, list[Any]] = {}
     for field in WATCHING_LISTS:
         given = sent.get(field)
@@ -1035,6 +1071,7 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
 
     watchlist = _listed(lists["watchlist"], moment)
     thumbs_down = _listed(lists["thumbsDown"], moment)
+    hearts = _listed(lists["hearts"], moment)
     watched: dict[str, dict[str, Any]] = {}
     for one in lists["watched"]:
         if isinstance(one, dict):
@@ -1062,14 +1099,32 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
             key = (line["id"], line["list"])
             if key not in taken_off or line["at"] > taken_off[key]["at"]:
                 taken_off[key] = line
-    return {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
-            "progress": list(progress.values()),
-            "thumbsDown": list(thumbs_down.values()),
-            "hidden": _newest(hidden.values(), MOST_HIDDEN),
-            "takenOff": _newest(taken_off.values(), MOST_TAKEN_OFF)}  # fmt: skip
+    checked = {"watchlist": list(watchlist.values()), "watched": list(watched.values()),
+               "progress": list(progress.values()),
+               "thumbsDown": list(thumbs_down.values()),
+               "hidden": _newest(hidden.values(), MOST_HIDDEN),
+               "takenOff": _cut_taken_off(taken_off.values())}  # fmt: skip
+    if sent.get("hearts") is not None:
+        checked["hearts"] = list(hearts.values())
+    return checked
 
 
-def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
+def _hearts_kept(
+    checked: dict[str, list[dict[str, Any]]], before: object
+) -> dict[str, list[dict[str, Any]]]:
+    """`checked`, which takes the place of `before`: from an app that says nothing of hearts
+    (one from before they travelled), the hearts kept already stay, and so do the ones taken
+    off. Only a take-off ever takes a heart away."""
+    if "hearts" in checked or not isinstance(before, dict) or "hearts" not in before:
+        return checked
+    was, said = _lists(before), {(one["id"], one["list"]) for one in checked["takenOff"]}
+    off = [one for one in was["takenOff"]
+           if one.get("list") == "hearts" and (one["id"], one["list"]) not in said]  # fmt: skip
+    return {**checked, "hearts": was["hearts"],
+            "takenOff": _cut_taken_off([*checked["takenOff"], *off])}  # fmt: skip
+
+
+def _newest(lines: Iterable[dict[str, Any]], most: int | None) -> list[dict[str, Any]]:
     """Lines with a list and a time (`hidden`, `takenOff`), the newest first (two at one moment
     by list, then id), so the same lines are always kept in the same order and give the same
     revision; past `most`, the oldest go."""
@@ -1078,10 +1133,24 @@ def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
     return newest[:most]
 
 
+def _cut_taken_off(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The take-offs, the newest first, cut to `MOST_TAKEN_OFF`: the oldest of what was marked
+    Not Watched go first, then the oldest of the rest. One series marked Not Watched is a line
+    for each episode of it, and a few dozen of them pushed out a heart taken off, or a title
+    off the Watchlist, which the next device then brought back (2026-12-24)."""
+    kept = _newest(lines, None)
+    over = len(kept) - MOST_TAKEN_OFF
+    if over <= 0:
+        return kept
+    watched = [n for n, line in enumerate(kept) if line["list"] == "watched"]
+    go = set(watched[-over:])
+    return [line for n, line in enumerate(kept) if n not in go][:MOST_TAKEN_OFF]
+
+
 def _listed(given: list[Any], moment: str) -> dict[str, dict[str, Any]]:
-    """The titles of a Watchlist (or given a thumbs down), by id, each with when it was put
-    there (`at`) if it says and that's a time. One a title: the one that says the later
-    `at`, one that says none being older; of two alike, the first."""
+    """The titles of a Watchlist (or given a thumbs down, or a heart), by id, each with when
+    it was put there (`at`) if it says and that's a time. One a title: the one that says the
+    later `at`, one that says none being older; of two alike, the first."""
     titles: dict[str, dict[str, Any]] = {}
     for one in given:
         title = _title(one)
@@ -1259,12 +1328,14 @@ def set_watching(profile: str, sent: object) -> str:
     """The app gives the engine a profile's watching (`watching.set`), for that profile's
     paired devices to have. It's checked as a device's is. Returns its revision. The same
     watching given again changes nothing (2026-12-23): nothing is written and no waiting
-    device is told."""
+    device is told. ProfileRemovedError for a removed profile's."""
     checked = check_watching(sent)
-    revision = _revision(checked)
     with _watching_lock:
+        config.not_removed(profile)
         kept = _watching_kept()
         was = kept["given"].get(profile)
+        checked = _hearts_kept(checked, was)
+        revision = _revision(checked)
         if isinstance(was, dict) and was.get("revision") == revision:
             return revision
         kept["given"][profile] = {"revision": revision, **checked}
@@ -1425,9 +1496,11 @@ def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> 
 
     None, and nothing kept (2026-12-23), when it's the very sending the app took last
     from this device, and the app hasn't given this profile anything new since: the app
-    has had it. (A device sends all it has at every sync, the same every two minutes.)"""
+    has had it. (A device sends all it has at every sync, the same every two minutes.)
+    ProfileRemovedError when the profile was removed meanwhile."""
     revision = _revision(checked)
     with _watching_lock:
+        config.not_removed(profile)
         kept = _watching_kept()
         waiting = [
             one for one in kept["sent"]
@@ -1441,9 +1514,11 @@ def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> 
             return None
         entry = {"id": "w_" + secrets.token_hex(8), "profile": profile, "device": device["id"],
                  "kind": device["device"], "at": _now(), "watching": checked}  # fmt: skip
+        for one in waiting:
+            entry["watching"] = _hearts_kept(entry["watching"], one.get("watching"))
         kept["sent"] = [one for one in kept["sent"] if not any(one is w for w in waiting)]
         kept["sent"].append(entry)
-        _sent_revisions[entry["id"]] = revision
+        _sent_revisions[entry["id"]] = _revision(entry["watching"]) if waiting else revision
         for one in waiting:
             _sent_revisions.pop(str(one.get("id")), None)
         snapshot = _watching_snapshot()
@@ -1498,9 +1573,9 @@ def done_watching(ids: Iterable[str]) -> int:
 
 
 def _lists(found: object) -> dict[str, list[dict[str, Any]]]:
-    """The six lists of a kept watching, each always a list (one kept before the thumbs
-    downs travelled, before the removals from Home's rows did, or before the take-offs did,
-    has none: an empty list)."""
+    """The seven lists of a kept watching, each always a list (one kept before the thumbs
+    downs travelled, or before the removals from Home's rows, the take-offs or the hearts
+    did, has none: an empty list)."""
     found = found if isinstance(found, dict) else {}
     return {
         field: [one for one in found.get(field) or [] if isinstance(one, dict)]
@@ -1675,14 +1750,20 @@ def profile_name(profile_id: str) -> str:
     return f"pr-{digest[:16]}"
 
 
-def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
+def setup_profiles(given: object, *, for_code: bool = False) -> list[tuple[str, dict[str, Any]]]:
     """The profiles the app gives with a set-up code (`sharing.setup`), checked: each
-    profile's id, and what a device is told of it (`profile`, `name`, `child`, and for a
-    child's kept to them, `ratings`). ValueError, saying what's wrong, for a list that
-    can't be read."""
+    profile's id, and what a device is told of it (`profile`, `name`, `child`, for a child's
+    kept to them, `ratings`, and `changed`, when those two were last changed on the computer,
+    if the app says and it's a time: 2026-12-23). A child's given with ratings of which none is
+    known here (or none at all: `[]`) is never told as one with no limit, which is what a
+    device reads in a child's with no ratings. It has no `changed`, without which a device
+    takes nothing; and `for_code` (a set-up, whose answer a device takes as it is), it's a
+    UserError saying which profile to look at (2026-12-24). ValueError, saying what's wrong,
+    for a list that can't be read."""
     if not isinstance(given, list) or not 0 < len(given) <= MOST_PROFILES:
         raise ValueError(f"profiles should be a list of 1 to {MOST_PROFILES} profiles.")
     checked: list[tuple[str, dict[str, Any]]] = []
+    moment = _now()
     for one in given:
         if not isinstance(one, dict):
             raise ValueError("Each profile should be an object with its id and name.")
@@ -1700,11 +1781,22 @@ def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
             "name": " ".join(name.split()),
             "child": child is True,
         }
-        ratings = one.get("ratings")
-        if child is True and isinstance(ratings, list):
-            kept = [rating for rating in RATINGS if rating in ratings]
+        ratings, untold = one.get("ratings"), False
+        if child is True and ratings is not None:
+            known = isinstance(ratings, list)
+            kept = [rating for rating in RATINGS if known and rating in ratings]
             if kept:
                 told["ratings"] = kept
+            untold = not kept
+        if untold and for_code:
+            raise UserError(
+                f"The ratings “{told['name']}” is kept to can't be read, so no device can be set "
+                "up: it would show that profile everything. Choose them again under Films and "
+                "Series Rated, in that profile's menu in Settings → Profile."
+            )
+        changed = _changed_at(profile_id, one.get("changed"), moment)
+        if changed is not None and not untold:
+            told["changed"] = changed
         checked.append((profile_id, told))
     return checked
 
@@ -1730,26 +1822,61 @@ def setup_plugins() -> list[dict[str, str]]:
 # as the app last gave them (`sharing.profiles`); None until it has. In memory only.
 _profiles_lock = threading.Lock()
 _profile_names: list[str] | None = None
+# And of each, by its id, whether it's a child's, its ratings, and when they were changed
+# (2026-12-23): told to a device of that very profile and to no other.
+_profile_own: dict[str, dict[str, Any]] = {}
+OWN_FIELDS = ("child", "ratings", "changed")
+# A `changed` later than now, as the app gave it, and the moment it was first counted as: the
+# same each time it's given (`_changed_at`), by the profile's id.
+_changed_ahead: dict[str, tuple[object, str]] = {}
+
+
+def _changed_at(profile_id: str, given: object, moment: str) -> str | None:
+    """When a profile's ratings were changed, never later than now. One that's ahead (the
+    computer's clock was, that day) is the moment it was first given for good (2026-12-24):
+    counted as now each time, it was later at every telling, so a device took the ratings
+    again at every sync, over what had been chosen on it."""
+    at = _moment(given, moment)
+    with _profiles_lock:
+        said, first = _changed_ahead.get(profile_id, (None, ""))
+        if at is not None and said == given:
+            return first
+        if at == moment:
+            _changed_ahead[profile_id] = (given, moment)
+        else:
+            _changed_ahead.pop(profile_id, None)
+    return at
 
 
 def set_profiles(profiles: list[tuple[str, dict[str, Any]]]) -> int:
     """Every profile on the computer (`setup_profiles`), from the app (2026-11-06, later).
-    Only what a device is called them by is kept: their hashes."""
-    global _profile_names
+    Only what a device is called them by is kept, their hashes, and of each its child mark and
+    ratings with when they were changed; never a name. One that was removed and is named
+    again is there again (`forget_profile`)."""
+    global _profile_names, _profile_own
+    config.profiles_there(profile for profile, _ in profiles)
     with _profiles_lock:
         _profile_names = [told["profile"] for _, told in profiles]
+        _profile_own = {
+            profile: {field: told[field] for field in OWN_FIELDS if field in told}
+            for profile, told in profiles
+        }
         return len(_profile_names)
 
 
-def plugins_now() -> dict[str, Any]:
-    """`GET /sync/v1/plugins`' answer: the plugins a set-up gives, and the hashes of the
-    computer's profiles (left out until the app has given them), with a revision that
-    changes whenever either does."""
+def plugins_now(profile: str) -> dict[str, Any]:
+    """`GET /sync/v1/plugins`' answer to a device of `profile`: the plugins a set-up gives,
+    the hashes of the computer's profiles and that one profile's own child mark and ratings
+    (both left out until the app has given them), with a revision that changes whenever any
+    of them does."""
     with _profiles_lock:
         names = None if _profile_names is None else list(_profile_names)
+        own = _profile_own.get(profile)
     answer: dict[str, Any] = {"format": FORMAT, "plugins": setup_plugins()}
     if names is not None:
         answer["profiles"] = names
+        if own is not None:
+            answer["own"] = dict(own)
     body = json.dumps(answer, sort_keys=True, ensure_ascii=False)
     answer["revision"] = hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return answer
@@ -1799,6 +1926,174 @@ def check_device_films(asked: object) -> list[dict[str, Any]]:
             film["item"] = item
         kept[film_id] = film
     return list(kept.values())
+
+
+# ---- which title each film on the computer is (2026-12-23) -------------------------------------
+#
+# The app knows which title most films in the Movies folder are (it notes it as they're
+# kept, or finds it by name); a device had only a file's name to go by. The app gives them
+# (`sharing.film_titles`) when the engine starts and whenever they change, and the films
+# list then has a film's `item`: the plugin's id for its title, a series' own for an
+# episode. In memory only, never on the disk and never in a phone player's list.
+
+MOST_FILM_TITLES = 20_000
+_film_titles_lock = threading.Lock()
+_film_titles: dict[str, str] = {}  # a film's path, as compared (`_title_key`) → its title's id
+
+
+def set_film_titles(titles: list[Any]) -> int:
+    """Which title each film the app is sure of is: `[{"path", "item"}]`, in place of all it
+    said before. How many were kept: a line that can't be read is left out, and so is
+    anything that isn't in the Movies folder, or is in its folder for adults."""
+    movies = config.media_folders()["movies"]
+    kept: dict[str, str] = {}
+    for one in titles[:MOST_FILM_TITLES]:
+        path = one.get("path") if isinstance(one, dict) else None
+        item = _an_id(one.get("item")) if isinstance(one, dict) else None
+        if item is None or not isinstance(path, str) or "\0" in path:
+            continue
+        try:
+            rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(movies))
+        except ValueError:
+            continue
+        if naming.kept_details(rel).get("kind") != naming.KEPT_ADULT:
+            kept[_title_key(Path(path))] = item
+    global _film_titles
+    with _film_titles_lock:
+        _film_titles = kept
+    return len(kept)
+
+
+def _title_key(path: Path) -> str:
+    """A film's path as two of them are compared: an accent written either way is one."""
+    return unicodedata.normalize("NFC", _folder_key(path))
+
+
+# ---- the places films have been in (2026-12-23) -------------------------------------------------
+#
+# A video app sends the films it downloaded itself that aren't on the computer. So a film
+# the owner deleted here came back, gigabytes of it, from the next device or account that
+# had it, and one they moved came back as a second copy where it had been. Every place a
+# film has been listed or kept in is remembered, in devicefilms.json: only as hashes, never
+# a name. A device offering a film that was there and isn't now is told it's here already
+# (`Share.start_upload`), unless the owner clicked Get It for it. Nothing is ever forgotten
+# because the folder is empty: its disk may only be unplugged.
+
+MOST_PLACES = 20_000  # the newest are kept
+# What was last read or noted of them, by the file it's in, so a sync reads no file; and
+# whether some of it is still to be written there.
+_places: tuple[Path, dict[str, None], bool] | None = None
+
+
+def _place_key(folder: tuple[str, ...], name: str) -> str:
+    """A place in the Movies folder, from there down and without the film's ending, as a
+    hash: capitals and how an accent is written don't count, as in `_named_already`."""
+    place = "\n".join((*folder, name))
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFC", place).casefold())
+    return hashlib.sha256(folded.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def _places_known() -> dict[str, None]:
+    """The places remembered, the oldest first (called holding `_device_films_lock`)."""
+    global _places
+    path = config.device_films_path()
+    if _places is None or _places[0] != path:
+        _places = (path, dict.fromkeys(config.load_film_places()), False)
+    return _places[1]
+
+
+def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
+    """Remember these places (called holding `_device_films_lock`). The file is written
+    only when one of them is new, or one before couldn't be written (2026-12-24: after a full
+    disk it was never tried again, and a film deleted here came back once the engine had
+    been started again). One that can't be written is only logged: a sync, or the owner's
+    own delete, never fails for it."""
+    global _places
+    known = _places_known()
+    new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
+    if not new and _places is not None and not _places[2]:
+        return
+    kept = [*known, *new][-MOST_PLACES:]
+    _places = (config.device_films_path(), dict.fromkeys(kept), True)
+    try:
+        config.save_device_films(config.load_device_films(), places=kept)
+        _places = (*_places[:2], False)
+    except MusicOrgError as exc:
+        log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
+
+
+def film_left(film: Path) -> None:
+    """The owner moved a film to the Trash, or into another folder (`media.trash`,
+    `media.move`): where it was is remembered, so no device brings it back there."""
+    place = _place_of(film, config.media_folders()["movies"])
+    if place is not None:
+        with _device_films_lock:
+            _note_places([place])
+
+
+def _place_of(film: Path, movies: Path) -> tuple[tuple[str, ...], str] | None:
+    """Where a film is in the Movies folder, from there down: its folders, and its name
+    without the ending. None when it isn't there, or is for adults (no device sends one)."""
+    try:
+        rel = Path(os.path.abspath(film)).relative_to(os.path.abspath(movies))
+    except ValueError:
+        return None
+    if not rel.parts or naming.kept_details(rel).get("kind") == naming.KEPT_ADULT:
+        return None
+    return rel.parts[:-1], rel.stem
+
+
+def _wanted_places(entry: dict[str, Any], movies: Path) -> dict[str, str]:
+    """The films the owner clicked Get It for in this device's list: each one's id, and the
+    place it goes in (`_place_key`)."""
+    wanted, found = entry.get("wanted"), {}
+    if not isinstance(wanted, list) or not wanted:
+        return {}
+    for film in entry.get("films") or []:
+        if isinstance(film, dict) and film.get("id") in wanted:
+            try:
+                found[film["id"]] = _place_key(*_film_place(film, movies))
+            except (KeyError, TypeError, ValueError):
+                continue  # a damaged line: the device says its films again
+    return found
+
+
+def _of_this_device(entry: dict[str, Any], owner: tuple[str, dict[str, Any]]) -> bool:
+    """Whether what's kept of a device's films is this device's, under this account or
+    another of the same device (each account is paired on its own)."""
+    profile, device = owner
+    return _same_device(entry, profile, device["id"]) or entry.get("kind") == device["device"]
+
+
+def _not_wanted_back(
+    place: tuple[tuple[str, ...], str], owner: tuple[str, dict[str, Any]], movies: Path
+) -> bool:
+    """Whether a film a device offers was in this place once, and the owner hasn't clicked
+    Get It for it: it isn't there now because they deleted or moved it."""
+    key = _place_key(*place)
+    with _device_films_lock:
+        if key not in _places_known():
+            return False
+        return not any(
+            key in _wanted_places(entry, movies).values()
+            for entry in config.load_device_films() if _of_this_device(entry, owner)
+        )  # fmt: skip
+
+
+def _film_arrived(place: tuple[tuple[str, ...], str], movies: Path) -> None:
+    """A film from a device was kept in this place: it's remembered, and it isn't asked for
+    any more under any account (left asked for, it came back once it was deleted)."""
+    key = _place_key(*place)
+    with _device_films_lock:
+        _note_places([place])
+        kept, changed = config.load_device_films(), False
+        for entry in kept:
+            got = {one for one, where in _wanted_places(entry, movies).items() if where == key}
+            if got:
+                entry["wanted"] = [w for w in entry["wanted"] if w not in got]
+                changed = True
+        if changed:
+            config.save_device_films(kept)
 
 
 def _film_place(film: dict[str, Any], movies: Path) -> tuple[tuple[str, ...], str]:
@@ -1878,6 +2173,118 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
         entry["wanted"] = [*wanted, film_id] if want else wanted
         config.save_device_films(kept)
     return True
+
+
+# ---- a profile that's removed (2026-12-23) ------------------------------------------------------
+
+
+def forget_profile(profile: str, share: Share | None = None) -> int:
+    """The owner took a profile out of the app's list: its devices' keys go first, then the
+    films they said they have, its watching (given, and sent and not taken yet), what had
+    arrived of films they were sending, and the daily copies of its records. Until then they
+    stayed paired, were given its old watching for ever, and what they sent was thrown away.
+    How many devices it had; a device of its is told it isn't paired, as when it's removed
+    by hand. Nothing of its library is touched, and nothing of another profile's.
+
+    **Every part is done, whatever another one failed at** (2026-12-24: a full disk at the
+    second left the rest for good, and the app was told all was well). Then a UserError says
+    what couldn't be, and the app asks again. Nothing of its comes back meanwhile: it's a
+    removed profile (`config.not_removed`) until the app names it again (`set_profiles`).
+
+    `share`: the library being shared, if it is."""
+    config.profile_removed(profile)
+    with _devices_lock:
+        many = len(_saved(profile))
+    parts: tuple[Callable[[], object], ...] = (
+        lambda: _forget_its_devices(profile),
+        lambda: _forget_its_films(profile),
+        lambda: _forget_its_watching(profile),
+        lambda: forget_uploads_of(profile, skip=share.leave_out(profile) if share else ()),
+        lambda: config.forget_records(profile),
+    )
+    problems: list[str] = []
+    for part in parts:
+        try:
+            part()
+        except MusicOrgError as exc:
+            log.warning("sharing: as a profile was removed: %s", exc.message)
+            problems.append(exc.message)
+        except Exception as exc:  # noqa: BLE001 - the rest goes all the same
+            log.exception("sharing: as a profile was removed")
+            problems.append(f"Something unexpected went wrong ({type(exc).__name__}).")
+    with _routine_lock:
+        for line in [one for one in _routine_said if one[0] == profile]:
+            del _routine_said[line]
+    if problems:
+        raise UserError(
+            "Some of what was kept for that profile and its devices couldn't be deleted. "
+            + " ".join(dict.fromkeys(problems))
+        )
+    log.info("sharing: a profile was removed, and its %d paired devices with it", many)
+    return many
+
+
+def _forget_its_devices(profile: str) -> None:
+    with _devices_lock:
+        for memory in (_synced_at, _synced_saved):
+            for its in [one for one in memory if one[0] == profile]:
+                del memory[its]
+        if config.load_devices(profile):
+            config.save_devices([], profile=profile)
+
+
+def _forget_its_films(profile: str) -> None:
+    with _device_films_lock:
+        said = config.load_device_films()
+        left = [entry for entry in said if entry.get("profile") != profile]
+        if len(left) != len(said):
+            config.save_device_films(left)
+
+
+def _forget_its_watching(profile: str) -> None:
+    """Its watching, given and sent. ConfigError when that couldn't be written: it's gone from
+    what's kept in memory, and is tried again within the minute, and by the app's next asking
+    (so it's never told all's gone while the file still has it)."""
+    with _watching_lock:
+        kept = _watching_kept()
+        gone = [one for one in kept["sent"] if one.get("profile") == profile]
+        for one in gone:
+            _sent_revisions.pop(str(one.get("id")), None)
+        for its in [one for one in _watching_taken if one[0] == profile]:
+            del _watching_taken[its]
+        if kept["given"].pop(profile, None) is not None or gone:
+            kept["sent"] = [one for one in kept["sent"] if one.get("profile") != profile]
+            _watching_file["dirty"] = True
+            _watching_news[0] += 1  # a device of its that's waiting for a change stops waiting
+            _watching_changed.notify_all()
+        snapshot = _watching_snapshot() if _watching_file["dirty"] else None
+    if snapshot is not None:
+        _watching_writer.submit(snapshot)
+
+
+def _uploads_of(profile: str) -> list[str]:
+    """The films this profile's devices were sending that haven't all arrived."""
+    uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
+    try:
+        notes = [path.stem for path in uploads.glob("u-*.json")]
+    except OSError:
+        return []
+    found = ((one, _read_note(uploads, one)) for one in notes)
+    return [one for one, note in found if note is not None and note["profile"] == profile]
+
+
+def forget_uploads_of(profile: str, skip: Iterable[str] = ()) -> None:
+    """Let go of what had arrived of them, but for the ones in use (`skip`: their ids)."""
+    busy = set(skip)
+    cache = config.app_dirs().cache
+    for upload_id in _uploads_of(profile):
+        if upload_id not in busy:
+            _forget_arrived(upload_id, cache)
+
+
+def _forget_arrived(upload_id: str, cache: Path) -> None:
+    for ending in (".part", ".json"):
+        fileops.forget_cached(cache / fileops.UPLOADS_DIR / f"{upload_id}{ending}", cache=cache)
 
 
 def refusal(error: str, message: str) -> dict[str, str]:
@@ -2055,6 +2462,16 @@ class Share:
             self._setup_profiles = list(profiles)
             return {"code": self._setup_code, "seconds": CODE_LIFE_S}
 
+    def leave_out(self, profile: str) -> list[str]:
+        """A profile that was removed isn't one a set-up under way can pair with any more.
+        Returns the uploads being worked on this moment, not to be cleared."""
+        with self._lock:
+            self._setup_profiles = [one for one in self._setup_profiles if one[0] != profile]
+            self._pass_left = {
+                told: whose for told, whose in self._pass_left.items() if whose != profile
+            }
+            return list(self._uploading)
+
     def _end_setup(self) -> None:
         """No set-up code showing, and no pass working. Called holding `_lock`."""
         self._setup_code, self._setup_profiles = None, []
@@ -2148,7 +2565,10 @@ class Share:
                 return 403, wrong
             self._wrong = 0
         kind = _device_kind(device)
-        key, again = _add_device(kind, header=header, its_id=its_id, profile=profile_id)
+        try:
+            key, again = _add_device(kind, header=header, its_id=its_id, profile=profile_id)
+        except ProfileRemovedError:  # this very moment
+            return 403, wrong
         log.info("sharing: a device was paired by a set-up%s (%s)", " again" if again else "", kind)
         self._tell()
         return 200, {"key": key}
@@ -2346,18 +2766,25 @@ class Share:
         profile, device = owner
         movies = config.media_folders()["movies"]
         with _device_films_lock:
+            config.not_removed(profile)
             kept = config.load_device_films()
             by_id = {film["id"]: film for film in films}
             # Asked for under any account of this device (each account is paired on its own,
             # and only the one open there says its films): the one saying now sends it.
+            its = [entry for entry in kept if _of_this_device(entry, owner)]
             asked: list[str] = []
-            for entry in kept:
-                if (
-                    _same_device(entry, profile, device["id"])
-                    or entry.get("kind") == device["device"]
-                ):
-                    asked += [w for w in entry.get("wanted") or [] if w not in asked]
-            wanted = [w for w in asked if w in by_id and not _film_here(by_id[w], movies)]
+            for entry in its:
+                asked += [w for w in entry.get("wanted") or [] if w not in asked]
+            arrived = {w for w in asked if w in by_id and _film_here(by_id[w], movies)}
+            wanted = [w for w in asked if w in by_id and w not in arrived]
+            # One that's here now isn't asked for under any of its accounts: left asked for
+            # under another, it came back once the owner deleted it (2026-12-23).
+            settled = False
+            for entry in its:
+                if not _same_device(entry, profile, device["id"]):
+                    left = [w for w in entry.get("wanted") or [] if w not in arrived]
+                    settled = settled or left != (entry.get("wanted") or [])
+                    entry["wanted"] = left
             entry = {"device": device["id"], "profile": profile, "kind": device["device"],
                      "at": _now(), "films": films, "wanted": wanted}  # fmt: skip
             before = next((e for e in kept if _same_device(e, profile, device["id"])), None)
@@ -2371,7 +2798,7 @@ class Share:
                 and all(before.get(f) == entry[f] for f in ("kind", "films", "wanted"))
                 and (before.get("at") or "") >= max(others, default="")
             )
-            if not same:  # (2026-12-23: the same list was written at every sync)
+            if settled or not same:  # (2026-12-23: the same list was written at every sync)
                 kept = [e for e in kept if not _same_device(e, profile, device["id"])]
                 config.save_device_films([*kept, entry])
         said = (device["device"], films, wanted)
@@ -2387,13 +2814,25 @@ class Share:
         # Never the videos folder's, and never a film for adults (2026-10-17): the 18+
         # folder is for a phone player that asks for it, not for a video app.
         found = [
-            (entry, main) for entry, main in kept_media(config.media_folders())
+            (entry, main) for entry, main in kept_media(config.media_folders(), FILM_TYPES)
             if entry["kind"] != "video" and not main.adult
         ]  # fmt: skip
+        # The title each one is, where the app has said (2026-12-23: `set_film_titles`).
+        with _film_titles_lock:
+            titles = _film_titles
+        for entry, main in found:
+            item = titles.get(_title_key(main.path)) if titles else None
+            if item is not None:
+                entry["item"] = item
         movies = [entry for entry, _ in found]
         with self._lock:
             self._film_files = {main.id: main for _, main in found}
             self._films_built_at = self._clock()
+        # Where each one is, remembered: one that goes isn't taken back from a device.
+        top = config.media_folders()["movies"]
+        places = [_place_of(main.path, top) for _, main in found]
+        with _device_films_lock:
+            _note_places(place for place in places if place is not None)
         body = json.dumps(movies, sort_keys=True, ensure_ascii=False)
         revision = hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:16]
         return {"format": FORMAT, "revision": revision, "movies": movies}
@@ -2444,7 +2883,15 @@ class Share:
         try:
             sweep_uploads(cache, skip=others)
             note = _read_note(uploads, upload_id)
-            if _named_already(movies.joinpath(*folder), name):
+            here = _named_already(movies.joinpath(*folder), name)
+            if here:
+                with _device_films_lock:
+                    _note_places([(folder, name)])
+            elif _not_wanted_back((folder, name), owner, movies):
+                here = True
+                log.info("sharing: a film a device has was deleted or moved on this computer, "
+                         "so it isn't taken again")  # fmt: skip
+            if here:
                 # Nothing more is sent; what had arrived of it isn't needed.
                 if note is not None:
                     self._forget_upload(upload_id)
@@ -2576,12 +3023,15 @@ class Share:
         if why is None:
             self._forget_upload(note["upload"])
             log.info("sharing: a film sent from a device was kept in the Movies folder")
+            try:
+                _film_arrived((tuple(note["folder"]), note["name"]), movies)
+            except MusicOrgError as exc:  # it's kept all the same
+                log.warning("sharing: a film that arrived is still asked for: %s", exc.message)
         return why
 
-    def _forget_upload(self, upload_id: str) -> None:
-        cache = config.app_dirs().cache
-        for ending in (".part", ".json"):
-            fileops.forget_cached(cache / fileops.UPLOADS_DIR / f"{upload_id}{ending}", cache=cache)
+    @staticmethod
+    def _forget_upload(upload_id: str) -> None:
+        _forget_arrived(upload_id, config.app_dirs().cache)
 
     def sweep(self) -> int:
         """What has arrived of films devices stopped sending two days ago goes (`sweep_uploads`);
@@ -2748,20 +3198,21 @@ class _Handler(BaseHTTPRequestHandler):
         if owner is None or (device is None and not _for_any_profile(path)):
             self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
             return
-        after = parse_qs(asked.query).get(WAIT_QUERY) if path == PREFIX + "watching" else None
+        query = parse_qs(asked.query) if path == PREFIX + "watching" else {}
+        after = query.get(WAIT_QUERY)
         if after:
             # Waiting for a change isn't syncing: it doesn't keep the computer awake.
             self._watching_waited(owner, after[0])
             return
         share.busy()  # a paired device is syncing: the computer stays awake for it
         if path == PREFIX + "watching":
-            self._watching_given(owner)
+            self._watching_given(owner, unless=(query.get(UNLESS_QUERY) or [None])[0])
             return
         if path == PREFIX + "films":
             self._films(owner)
             return
         if path == PREFIX + "plugins":
-            given = plugins_now()
+            given = plugins_now(owner[0])
             _routine_line(owner, "plugins", given, "sharing: a device asked for the plugins (%d)",
                           len(given["plugins"]))  # fmt: skip
             self._answer(200, given)
@@ -2921,7 +3372,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- what's watched, and films, for a video app (2026-10-16) --
 
-    def _watching_given(self, owner: tuple[str, dict[str, Any]]) -> None:
+    def _watching_given(self, owner: tuple[str, dict[str, Any]], unless: str | None = None) -> None:
+        """A profile's watching; or, when it's still at the revision the device says it has
+        (`unless`), 304 and nothing else. Either is a sync."""
         try:
             found = self.server.share.watching_for(owner)
         except (MusicOrgError, OSError) as exc:
@@ -2931,6 +3384,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(500, refusal(
                 "unavailable", "The computer doesn't have that yet. Try again at the next sync."
             ))  # fmt: skip
+            return
+        if unless and unless == found["revision"]:
+            costs.count(costs.NOTHING_NEW)
+            self._unchanged()
             return
         self._answer(200, found)
 
@@ -2958,6 +3415,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not changed:
             self._unchanged()
+            return
+        # Unpaired while it waited (`forget`, `forget_profile`): it's told so, and nothing more.
+        if _any_device_with(self.headers.get("Authorization")) is None:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
             return
         share.busy()
         self._watching_given(owner)
@@ -2998,6 +3459,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             share.take_watching(owner, sent)
+        except ProfileRemovedError:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
+            return
         except WatchingError as exc:
             self._answer(exc.status, refusal("bad_request", exc.message))
             return
@@ -3053,6 +3517,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             status, answer = share.take_device_films(owner, asked)
+        except ProfileRemovedError:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
+            return
         except WatchingError as exc:
             self._answer(exc.status, refusal("bad_request", exc.message))
             return
@@ -3168,12 +3635,26 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        squeezed = len(data) > SQUEEZE_OVER and self._reads_gzip()
+        if squeezed:  # text like this goes to about an eighth; the quickest setting is enough
+            data = gzip.compress(data, compresslevel=1, mtime=0)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if squeezed:
+            self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def _reads_gzip(self) -> bool:
+        """Whether the device says it can read a gzipped answer (`Accept-Encoding`)."""
+        headers = getattr(self, "headers", None)  # none when the request couldn't be read
+        for one in ((headers.get("Accept-Encoding") if headers else None) or "").split(","):
+            name, _, more = one.partition(";")
+            if name.strip().lower() == "gzip":
+                return re.fullmatch(r"\s*q\s*=\s*0(\.0*)?\s*", more.lower()) is None
+        return False
 
     def _send(self, shared: SharedFile) -> bool:
         """Send a file's bytes. False (and nothing sent) if it isn't what the list said

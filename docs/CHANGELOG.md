@@ -4992,3 +4992,95 @@ past a child's profile unchecked; these are the edges:
   explicit (Spotify, Deezer, Apple Music, a YouTube Music playlist's own song): it took the
   explicit one and then said there was no clean version.
 
+### 2026-12-23, night: the engine's side for devices, films and what it costs (writer E2)
+
+From the second audit's reports on the apps together, resources and the Mac's films. Everything
+is added beside what was there: an app or a device from before works as it did.
+
+- **A film deleted or moved on the Mac isn't taken back from a device.** The places films were
+  kept at are remembered in `devicefilms.json` (`places`: pieces of SHA-256, never a name; the
+  newest 20,000), and a device sending one the owner deleted is told the Mac has it. Get It still
+  brings it back.
+- **A video app's list has every kind of film** a device may send (MKV, AVI and WebM as well), and
+  says **which title each is** (`item`), once the app has said so (`sharing.film_titles`; kept in
+  memory only). Films for adults are in it as little as ever.
+- **A sync with nothing new is one line:** `GET /sync/v1/watching?unless=<revision>` is 304, and an
+  answer over 4 KB is gzipped for a device that says it reads that.
+- **A removed profile takes its devices with it** (`sharing.forget_profile`): their keys stop
+  working, and its watching, their film lists and what was arriving from them go.
+- **`hidden` has a third list, `recentlyWatched`.**
+- **Converting:** films wait their turn instead of being refused, any can be stopped
+  (`media.stop_converting`, `media.converted` with `stopped`), and ffmpeg runs at a low priority. An
+  MP4 whose H.265 is marked `hev1`, which Apple's players don't open, is repacked as `hvc1`, its
+  picture untouched.
+- **A video downloaded into one folder can be downloaded into another:** the one kept before only
+  counts in the folder that was asked for.
+- **The Mac stays awake while a film is downloaded or converted** (`tools.AwakeWhile`), and not for
+  a torrent nothing more has come of for ten minutes.
+- **The film engine rests:** with nothing open, being kept or being left for thirty minutes,
+  libtorrent and the address films play at are ended until the next film. Run against Blender's
+  Sintel in a scratch cache at 1.5 MB/s: 494 parts, none wrong; played again as it was being ended
+  (answered in 0.5 s) and after it had rested, the same bytes, from its file at once. Resting: no
+  thread or connection of libtorrent's left.
+- **One line a day in the log about what the engine costs** (`costs`): its memory and the app's,
+  processor time, syncs, what was written of the watching, questions to plugins, the index's size.
+  A warning when the app is over 1 GB or the index over 200 MB. Only numbers.
+- **Checked:** the engine's tests; each new one that has a rule in it fails on the engine as it was.
+  Not tried with real devices, or with the app's side of `sharing.film_titles`,
+  `sharing.forget_profile`, `media.stop_converting` and `unless`.
+
+### 2026-12-23, night: the engine's half of four of the owner's yeses (writer E2)
+
+The owner said yes to eighteen ideas from the second audit; these four need the engine.
+
+- **Hearts on films and series travel with the watching** (`hearts`, and `hearts` in `takenOff`),
+  checked, kept and given as thumbs downs are. A watching without them, from an app or a device from
+  before, leaves what's kept as it was.
+- **A child's ratings set on the Mac reach its devices:** `sharing.profiles` and `sharing.setup`
+  take `changed` for a profile, and `GET /sync/v1/plugins` answers `own`: whether the asking
+  device's own profile is a child's, its ratings, and when they were changed. No other profile's,
+  and no name. The answer's `revision` is each profile's own since. A child kept to ratings the
+  engine doesn't know has no `changed`, so a device never takes it for one with no limit.
+- **A film's Australian days** (`tmdb.facts`' `days`): the first in cinemas (limited or full
+  release) and the first at home (digital or disc), never another country's. They come with the
+  rating in one question, are kept in the same file, and are asked again after a week until both
+  have come: one still ahead may be moved.
+- **A copy of each day's records** (`records.copy`, `records.copies`, `records.read`):
+  `backups/records-<profile>-<day>.json` in the app's settings folder, never written over, the
+  newest seven of each profile, gone with a removed profile. On a lane of its own, since it's some
+  megabytes flushed to the disk as the app opens.
+- **Checked:** the engine's tests, each new rule's failing without it. Not tried with the owner's
+  TMDB key, with real devices, or with the app's side of any of the four.
+
+### 2026-12-24: what a second reader found in the engine's side of both, put right (writer E2)
+
+- **A removed profile is gone whole, and stays gone.** A part of its removal that failed (a full
+  disk) left the parts after it for good, and a request on its way at that moment, the app's or a
+  device's, brought its watching, a device's films or a copy of its records back. Every part is
+  done, then `sharing.forget_profile` says what couldn't be, so the app asks again; nothing is kept
+  for that profile until the app names it again; and it waits behind the watching, not in front of
+  the library's requests.
+- **A child's profile whose ratings the engine can't tell** (`[]`, or words it doesn't know) gets no
+  set-up code, and the app is told which profile to look at: a set-up's answer is taken as it is, so
+  that child's account would have had no limit.
+- **A film's known rating and language are given though TMDB can't be asked for its days again.**
+  The whole film was left out, so one known to be G went from a child's lists while TMDB was away.
+  One whose rating isn't known is still never given as one a child may see. With no days ever said,
+  `days` is left out.
+- **A change of ratings dated ahead** (the Mac's clock was wrong that day) is one moment, not a later
+  one at every sync, which took the Mac's ratings again over a choice made on the device.
+- **A deleted film doesn't come back after a full disk:** where it was is written again at the next
+  look, not taken as written.
+- **Daily copies, of the library's records and the profiles', survive a clock that was once ahead.**
+  Copies of days to come counted as the newest, so each day's own was deleted as it was made. They
+  go first now, and never the one just made.
+- **Take-offs past their limit:** what was marked Not Watched makes way first. A few dozen series
+  marked so pushed out a heart or a title taken off, which the next device brought back.
+- **A refused Trash or move changes nothing:** the film keeps its turn to be converted, and isn't
+  noted as gone. Both are done once it has gone.
+- **A conversion stopped while its copy goes into the Movies folder stops there,** and leaves nothing
+  (`fileops.keep_media`'s `should_stop`).
+- **One failed look never ends the keeping awake for good** (`tools.AwakeWhile`).
+- **Left as they are:** more than 5,000 hearts are refused, as the Watchlist is; and where films were
+  is remembered relative to the Movies folder, so a folder changed in Settings is taken for the same.
+- **Checked:** the engine's tests; each new one fails on the engine as it was.

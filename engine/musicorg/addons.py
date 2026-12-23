@@ -69,6 +69,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from musicorg import costs
 from musicorg.errors import ReplayMissError, UserError
 
 log = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ def _http(url: str) -> Any:
     # Named for what it is: some add-ons turn away a program that doesn't say
     # (Anime Kitsu answered 403 to the library's own name, 2026-10-08).
     headers = {"User-Agent": USER_AGENT}
+    costs.count(costs.QUESTIONS)
     try:
         try:
             response = _session().get(url, timeout=TIMEOUT_S, headers=headers)

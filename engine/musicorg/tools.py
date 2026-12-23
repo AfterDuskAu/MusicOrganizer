@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -368,6 +368,22 @@ def _same_file_key(path: Path) -> str:
         return os.path.normcase(str(path))
 
 
+def memory_of(processes: tuple[int, ...]) -> dict[int, int]:
+    """The memory each of these processes has now, in bytes, as macOS (or Linux) says it. One
+    that isn't running is left out; none at all on Windows, or when it can't be asked."""
+    if sys.platform == "win32":
+        return {}
+    try:
+        said = subprocess.run(
+            ["/bin/ps", "-o", "pid=,rss=", "-p", ",".join(str(one) for one in processes)],
+            capture_output=True, text=True, timeout=60, check=False,
+        ).stdout  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    lines = [line.split() for line in said.splitlines()]
+    return {int(pid): int(kb) * 1024 for pid, kb in (one for one in lines if len(one) == 2)}
+
+
 # ---- keeping the computer awake --------------------------------------------------------
 
 CAFFEINATE = "/usr/bin/caffeinate"  # a macOS path, kept as text so it reads the same everywhere
@@ -394,6 +410,87 @@ def keep_awake(platform: str | None = None) -> Iterator[None]:
             yield
     else:
         yield
+
+
+class AwakeWhile:
+    """Keeps the computer awake (`keep_awake`) for as long as there's work going on that
+    isn't the queue's (2026-12-23: a film being downloaded or converted). `at_work` says:
+
+    - True: something is getting on. The computer is kept awake.
+    - False: there's work, but none of it is getting anywhere (a torrent nobody is sharing).
+      The computer may sleep; it's kept awake again if the work gets on.
+    - None: there's none.
+
+    `look` is called whenever work may have begun. It's all done on one thread of its own
+    (Windows ties being kept awake to the thread that asked), which ends with the work."""
+
+    LOOK_S = 15.0  # how often the work is asked about
+    LINGER_S = 60.0  # let go of this long after it ends: the next of a season is asked for then
+
+    def __init__(self, at_work: Callable[[], bool | None], what: str) -> None:
+        self._at_work = at_work
+        self._what = what  # for the log: "a film is being downloaded"
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._asked = False  # work may have begun since the thread last looked
+        self._failed = False  # the last look at the work failed: said once, not every time
+        self._over = threading.Event()
+
+    def look(self) -> None:
+        with self._lock:
+            self._asked = True
+            if self._thread is None and not self._over.is_set():
+                self._thread = threading.Thread(target=self._stay, name="films-awake", daemon=True)
+                self._thread.start()
+
+    def stop(self) -> None:
+        """The engine is stopping: the computer is let go of at once."""
+        self._over.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(6)
+
+    def _working(self) -> bool | None:
+        """`at_work`, asked. A look that fails is no answer: it's asked again, as of work
+        that isn't getting on (2026-12-24: it ended the thread, and nothing kept the
+        computer awake again until the engine was next started)."""
+        try:
+            working = self._at_work()
+        except Exception:
+            if not self._failed:
+                log.exception("Whether films keep the computer awake wasn't found out; asked again")
+            self._failed = True
+            return False
+        self._failed = False
+        return working
+
+    def _stay(self) -> None:
+        while not self._over.is_set():
+            with self._lock:
+                self._asked = False
+            working = self._working()
+            if working:
+                try:
+                    self._hold()
+                except Exception:
+                    log.exception("The computer couldn't be kept awake; it's tried again")
+                    self._over.wait(self.LOOK_S)
+            elif working is False:
+                self._over.wait(self.LOOK_S)
+            else:
+                with self._lock:
+                    if not self._asked:
+                        self._thread = None
+                        return
+
+    def _hold(self) -> None:
+        log.info("%s, so the computer is kept awake", self._what)
+        with keep_awake():
+            last = time.monotonic()
+            while time.monotonic() - last < self.LINGER_S and not self._over.wait(self.LOOK_S):
+                if self._working():
+                    last = time.monotonic()
+        log.info("The computer is no longer kept awake for films")
 
 
 @contextmanager

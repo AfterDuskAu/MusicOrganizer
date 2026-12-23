@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import config, fileops, library, queue, rpc, scan, youtube
+from musicorg import config, fileops, library, queue, rpc, scan, tools, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -1328,13 +1328,13 @@ def test_where_kept_movies_and_videos_go_can_be_chosen(
 def test_converting_a_kept_film_is_asked_for_by_its_path(
     opened: rpc.Server, tmp_path: Path
 ) -> None:
-    assert result(opened, "media.converting") == {"converting": None, "last": None}
+    assert result(opened, "media.converting") == {"converting": None, "waiting": [], "last": None}
     assert code(opened, "media.convert") == rpc.INVALID_PARAMS
     # Not a film in the Movies or Videos folder: refused, in plain words.
     stray = tmp_path / "stray.mkv"
     stray.write_bytes(b"not in a kept folder")
     assert code(opened, "media.convert", path=str(stray)) == rpc.USER_ERROR
-    assert result(opened, "media.converting") == {"converting": None, "last": None}
+    assert result(opened, "media.converting") == {"converting": None, "waiting": [], "last": None}
 
 
 def test_how_fast_torrents_send_on_can_be_limited(opened: rpc.Server) -> None:
@@ -1568,3 +1568,52 @@ def test_the_queue_waits_while_the_index_is_made_again(
     wait_job(opened)
     wait_queue(opened)
     assert calls == ["rebuild", "queue"]
+
+
+def test_the_computer_stays_awake_while_a_film_is_downloaded(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An hour's download, or a film converted overnight, stopped where it was when the
+    computer went to sleep (2026-12-23)."""
+    kept: list[str] = []
+
+    @contextmanager
+    def awake() -> Iterator[None]:
+        kept.append("awake")
+        yield
+        kept.append("let go")
+
+    def soon(wanted: list[str]) -> bool:
+        until = time.monotonic() + 5
+        while kept != wanted and time.monotonic() < until:
+            time.sleep(0.005)
+        return kept == wanted
+
+    class Fetching:
+        movies = None
+        at_work: bool | None = True
+
+        def keep(self, *args: Any, **how: Any) -> dict[str, Any]:
+            return {}
+
+        def busy(self) -> bool | None:
+            return self.at_work
+
+        def status(self, which: str) -> dict[str, Any]:
+            return {}
+
+        def stop_all(self) -> None:
+            pass
+
+    monkeypatch.setattr(tools, "keep_awake", awake)
+    monkeypatch.setattr(tools.AwakeWhile, "LOOK_S", 0.01)
+    monkeypatch.setattr(tools.AwakeWhile, "LINGER_S", 0.02)
+    fetching = opened._fetcher = Fetching()  # type: ignore[assignment]
+    address = "https://films.example/a.mp4"
+    result(opened, "stream.status", url=address)
+    time.sleep(0.05)
+    assert kept == []  # only asked about
+    result(opened, "stream.keep", url=address, title="A Film", year="1922")
+    assert soon(["awake"])
+    fetching.at_work = None
+    assert soon(["awake", "let go"])

@@ -4,12 +4,19 @@ file, and ffmpeg really doing it on small films made here."""
 from __future__ import annotations
 
 import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import FakeTrash
+from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import convert, tools, torrents
+from musicorg import config, convert, fileops, rpc, tools, torrents
+from musicorg.errors import UserError
 
 
 def stream(kind: str, codec: str, index: int, **more: Any) -> dict[str, Any]:
@@ -72,6 +79,22 @@ def test_a_picture_devices_cant_play_is_made_again(picture: dict[str, Any]) -> N
     assert "192k" in wanted.arguments and wanted.about.startswith("making the picture again")
 
 
+def test_h265_under_a_name_apples_players_dont_know_is_repacked() -> None:
+    """2026-12-23: an MP4 whose H.265 calls itself `hev1` was said to play already."""
+
+    def film(tag: str) -> dict[str, Any]:
+        return found(stream("video", "hevc", 0, codec_tag_string=tag), stream("audio", "aac", 1))
+
+    for name in ("Film.mp4", "Film.mov"):
+        wanted = convert.plan(name, film("hev1"))
+        assert wanted is not None and not wanted.remakes_picture
+        assert wanted.arguments[:6] == ("-map", "0:0", "-c:v", "copy", "-tag:v", "hvc1")
+        assert convert.plan(name, film("hvc1")) is None
+    # Another kind of picture has no such name to put right.
+    fine = found(stream("video", "h264", 0, codec_tag_string="avc3"), stream("audio", "aac", 1))
+    assert convert.plan("Film.mp4", fine) is None
+
+
 def test_a_file_with_no_picture_isnt_converted() -> None:
     with pytest.raises(convert.ConvertError):
         convert.plan("Sound.mka", found(stream("audio", "aac", 0)))
@@ -120,6 +143,33 @@ def test_an_mkv_is_repacked_with_its_picture_untouched(tmp_path: Path) -> None:
         ).stdout  # fmt: skip
 
     assert packets(made) == packets(film)  # the very same picture, bit for bit
+
+
+def test_hev1_becomes_hvc1_with_its_picture_untouched(tmp_path: Path) -> None:
+    listed = subprocess.run([str(tools.require("ffmpeg")), "-hide_banner", "-encoders"],
+                            capture_output=True, text=True, check=True).stdout  # fmt: skip
+    if "libx265" not in listed:
+        pytest.skip("this ffmpeg can't make H.265")
+    film = make(tmp_path / "film.mp4", ["-c:v", "libx265", "-x265-params", "log-level=none",
+                                        "-pix_fmt", "yuv420p", "-tag:v", "hev1"],
+                ["-c:a", "aac"])  # fmt: skip
+    wanted = convert.plan(film.name, convert.streams_of(film))
+    assert wanted is not None and not wanted.remakes_picture
+    made = tmp_path / "made.mp4"
+    convert.run(film, made, wanted)
+    pictures = [convert.streams_of(path)["streams"][0] for path in (film, made)]
+    assert [p["codec_tag_string"] for p in pictures] == ["hev1", "hvc1"]
+    assert pictures[0]["nb_frames"] == pictures[1]["nb_frames"]
+    assert convert.plan(made.name, convert.streams_of(made)) is None
+
+    def shown(path: Path) -> str:
+        return subprocess.run(
+            [str(tools.require("ffmpeg")), "-nostdin", "-v", "error", "-i", str(path),
+             "-map", "0:v:0", "-f", "md5", "-"],
+            capture_output=True, text=True, check=True,
+        ).stdout  # fmt: skip
+
+    assert shown(film) == shown(made)
 
 
 def test_an_old_avi_is_made_again_as_h264(tmp_path: Path) -> None:
@@ -200,6 +250,13 @@ def test_a_film_that_cant_be_converted_is_kept_as_it_arrived(tmp_path: Path) -> 
 # ---- a film that's already kept (2026-10-08) ------------------------------------------------
 
 
+def until(done: Callable[[], Any], most: float = 120) -> None:
+    ends = time.monotonic() + most
+    while not done():
+        assert time.monotonic() < ends, "it didn't happen"
+        time.sleep(0.02)
+
+
 def converted(converter: convert.Converter, film: Path, folders: list[Path], **more: Any) -> Any:
     """Start a conversion and wait for it to end: (what start said, how it ended)."""
     ended: list[dict[str, Any]] = []
@@ -207,8 +264,7 @@ def converted(converter: convert.Converter, film: Path, folders: list[Path], **m
         film, folders, forbidden=more.get("forbidden", []), finished=ended.append
     )
     if said["needed"]:
-        assert converter._thread is not None
-        converter._thread.join(120)
+        until(lambda: ended)
         assert converter.status()["converting"] is None
     return said, (ended[0] if ended else None)
 
@@ -267,3 +323,258 @@ def test_a_film_that_cant_be_converted_says_why_and_leaves_nothing(tmp_path: Pat
     assert said["needed"] and "saved" not in ended and ended["error"]
     assert sorted(p.name for p in movies.iterdir()) == ["film.mkv"]
     assert list((tmp_path / "cache" / "torrents").iterdir()) == []
+
+
+# ---- one at a time, the rest in turn (2026-12-23) -------------------------------------------
+
+MKV = {"streams": [stream("video", "vp9", 0), stream("audio", "aac", 1)],
+       "format": {"duration": "100.0"}}  # fmt: skip
+
+
+class Ffmpeg:
+    """Stands in for `convert.run`: each film is "converted" when the test says so."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.started: list[str] = []
+        self.go = threading.Semaphore(0)
+        monkeypatch.setattr(convert, "run", self.run)
+        monkeypatch.setattr(convert, "streams_of", lambda path: MKV)
+
+    def run(self, source: Path, target: Path, wanted: convert.Plan, *,
+            progress: Any, should_stop: Callable[[], bool]) -> None:  # fmt: skip
+        self.started.append(source.name)
+        progress(0.25)
+        while not self.go.acquire(timeout=0.02):
+            if should_stop():
+                raise convert.ConvertError("Converting was stopped.")
+        target.write_bytes(b"converted")
+
+
+@pytest.fixture
+def films(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    folder = config.media_folders()["movies"]
+    folder.mkdir(parents=True, exist_ok=True)
+    made = [folder / f"Film {n}.mkv" for n in range(1, 5)]
+    for film in made:
+        film.write_bytes(b"a made-up film")
+    return made
+
+
+def test_films_are_converted_in_the_order_they_were_asked_for(
+    films: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second film was refused until the first had ended: five films were five visits."""
+    ffmpeg, ended = Ffmpeg(monkeypatch), []
+    converter = convert.Converter(config.app_dirs().cache)
+
+    def ask(film: Path) -> dict[str, Any]:
+        return converter.start(film, [film.parent], forbidden=[], finished=ended.append)
+
+    first, second, third, _ = films
+    assert not converter.busy()
+    assert ask(first) == {"needed": True, "remakes_picture": True}
+    until(lambda: ffmpeg.started == [first.name])
+    assert ask(second) == {"needed": True, "remakes_picture": True, "waiting": True}
+    assert ask(third)["waiting"] is True
+    # Asked for again: the same one, not a second.
+    assert ask(first) == {"needed": True, "remakes_picture": True}
+    assert ask(second)["waiting"] is True
+    until(lambda: converter.status()["converting"]["progress"] == 0.25)
+    assert converter.status() == {
+        "converting": {"path": str(first), "progress": 0.25, "remakes_picture": True},
+        "waiting": [str(second), str(third)], "last": None,
+    }  # fmt: skip
+    assert converter.busy()
+
+    second.unlink()  # gone by its turn: said, and the next one goes on
+    ffmpeg.go.release()
+    until(lambda: ffmpeg.started == [first.name, third.name])
+    assert [(Path(one["path"]).name, one.get("error")) for one in ended] == [
+        (first.name, None), (second.name, "It isn't there any more, so it wasn't converted."),
+    ]  # fmt: skip
+    assert converter.status()["last"] == ended[-1]
+    ffmpeg.go.release()
+    until(lambda: len(ended) == 3)
+    assert ended[-1] == {"path": str(third), "saved": str(third.with_suffix(".mp4"))}
+    assert converter.status() == {"converting": None, "waiting": [], "last": ended[-1]}
+    assert not converter.busy()
+    # And once it's all done, another begins at once.
+    assert "waiting" not in ask(films[3])
+    ffmpeg.go.release()
+    until(lambda: len(ended) == 4)
+
+
+def test_a_conversion_can_be_stopped(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    fake_trash: FakeTrash,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ffmpeg = Ffmpeg(monkeypatch)
+    folder = films[0].parent
+
+    def told() -> list[dict[str, Any]]:
+        return out.notes("media.converted")
+
+    nothing = {"converting": None, "waiting": [], "last": None}
+    assert result(opened, "media.stop_converting", path=str(films[0])) == nothing
+    for film in films:
+        result(opened, "media.convert", path=str(film))
+    until(lambda: ffmpeg.started == [films[0].name])
+    # One that's waiting leaves the list, and the one under way goes on.
+    said = result(opened, "media.stop_converting", path=str(films[1]))
+    assert said["waiting"] == [str(films[2]), str(films[3])]
+    assert said["converting"]["path"] == str(films[0])
+    assert told() == [{"path": str(films[1]), "stopped": True}]
+    # The one under way: stopped, nothing half-made kept, and the next one's turn.
+    result(opened, "media.stop_converting", path=str(films[0]))
+    until(lambda: ffmpeg.started == [films[0].name, films[2].name])
+    assert told()[1:] == [{"path": str(films[0]), "stopped": True}]
+    assert sorted(p.name for p in folder.iterdir()) == [film.name for film in films]
+    assert result(opened, "media.converting")["last"] == told()[-1]
+
+    # Under way, a film can't be moved or put in the Trash; waiting, it can, and isn't
+    # converted any more.
+    for method, more in (("media.trash", {}), ("media.move", {"to": "series"})):
+        assert code(opened, method, path=str(films[2]), **more) == rpc.USER_ERROR
+    result(opened, "media.trash", path=str(films[3]))
+    assert result(opened, "media.converting")["waiting"] == []
+    assert told()[-1] == {"path": str(films[3]), "stopped": True}
+    # One that's neither: nothing happens.
+    result(opened, "media.stop_converting", path=str(films[3]))
+    ffmpeg.go.release()
+    until(lambda: len(told()) == 4)
+    assert told()[-1] == {"path": str(films[2]), "saved": str(films[2].with_suffix(".mp4"))}
+    assert code(opened, "media.stop_converting") == rpc.INVALID_PARAMS
+
+
+def test_a_refused_move_or_trash_changes_nothing(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: the film lost its turn, and was noted as gone, before the move was tried."""
+    ffmpeg = Ffmpeg(monkeypatch)
+    for film in films[:2]:
+        result(opened, "media.convert", path=str(film))
+    until(lambda: ffmpeg.started == [films[0].name])
+
+    def refused(*_: Any, **__: Any) -> Path:
+        raise UserError("The Trash can't be used just now.")
+
+    monkeypatch.setattr(fileops, "trash_media", refused)
+    monkeypatch.setattr(fileops, "move_media", refused)
+    for method, more in (("media.trash", {}), ("media.move", {"to": "series"})):
+        for film in (films[1], films[0].with_name("Never Was (1999).mkv")):
+            assert code(opened, method, path=str(film), **more) == rpc.USER_ERROR
+    assert result(opened, "media.converting")["waiting"] == [str(films[1])]
+    assert out.notes("media.converted") == [] and config.load_film_places() == []
+    ffmpeg.go.release(2)
+    until(lambda: len(out.notes("media.converted")) == 2)
+
+
+def test_a_film_whose_turn_comes_as_it_is_moved_isnt_converted(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ffmpeg, real = Ffmpeg(monkeypatch), fileops.move_media
+    for film in films[:2]:
+        result(opened, "media.convert", path=str(film))
+    until(lambda: ffmpeg.started == [films[0].name])
+
+    def slowly(*given: Any, **more: Any) -> Path:
+        ffmpeg.go.release()  # the one before it ends while this one's on its way
+        until(lambda: ffmpeg.started == [films[0].name, films[1].name])
+        return real(*given, **more)
+
+    monkeypatch.setattr(fileops, "move_media", slowly)
+    result(opened, "media.move", path=str(films[1]), to="series")
+    until(lambda: len(out.notes("media.converted")) == 2)
+    assert out.notes("media.converted")[-1] == {"path": str(films[1]), "stopped": True}
+    assert not films[1].with_suffix(".mp4").exists()
+
+
+def test_a_conversion_stopped_as_its_copy_is_kept_leaves_nothing(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: the last step, a big film copied into the Movies folder for minutes, went on
+    to its end though the owner had stopped it."""
+    ffmpeg, real = Ffmpeg(monkeypatch), fileops.keep_media
+    folder = films[0].parent
+
+    def stopped_at_the_start(*given: Any, **more: Any) -> Path:
+        result(opened, "media.stop_converting", path=str(films[0]))
+        return real(*given, **more)
+
+    monkeypatch.setattr(fileops, "keep_media", stopped_at_the_start)
+    result(opened, "media.convert", path=str(films[0]))
+    ffmpeg.go.release()
+    until(lambda: len(out.notes("media.converted")) == 1)
+    assert out.notes("media.converted") == [{"path": str(films[0]), "stopped": True}]
+    assert sorted(p.name for p in folder.iterdir()) == [film.name for film in films]
+
+
+def test_the_engine_stopping_lets_the_waiting_go_and_says_nothing(
+    films: list[Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ffmpeg, ended = Ffmpeg(monkeypatch), []
+    converter = convert.Converter(config.app_dirs().cache)
+    for film in films[:2]:
+        converter.start(film, [film.parent], forbidden=[], finished=ended.append)
+    until(lambda: ffmpeg.started == [films[0].name])
+    converter.stop()
+    assert ffmpeg.started == [films[0].name] and ended == [] and not converter.busy()
+    with pytest.raises(convert.ConvertError):
+        converter.start(films[2], [films[2].parent], forbidden=[])
+
+
+def test_the_real_converter_stops_when_asked(tmp_path: Path) -> None:
+    movies = tmp_path / "Movies"
+    movies.mkdir()
+    # Two minutes of picture to make again: far longer than the test waits.
+    film = movies / "long.avi"
+    subprocess.run([str(tools.require("ffmpeg")), "-nostdin", "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "testsrc=duration=120:size=640x480:rate=25", "-c:v", "mpeg4",
+                    "-q:v", "9", str(film)], check=True, stdin=subprocess.DEVNULL)  # fmt: skip
+    converter, ended = convert.Converter(tmp_path / "cache"), []
+    assert converter.start(film, [movies], forbidden=[], finished=ended.append)["remakes_picture"]
+    until(lambda: (converter.status()["converting"] or {}).get("progress", 0) > 0)
+    assert converter.stop_converting(film)
+    until(lambda: ended, most=30)
+    assert ended == [{"path": str(film), "stopped": True}]
+    assert [p.name for p in movies.iterdir()] == [film.name]
+    assert list((tmp_path / "cache" / "torrents").iterdir()) == []
+
+
+def test_ffmpeg_runs_at_a_low_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-23: making a picture again took the whole processor from the film being
+    watched."""
+    started: list[tuple[list[str], dict[str, Any]]] = []
+    real = subprocess.Popen
+
+    def popen(command: list[str], **more: Any) -> Any:
+        started.append((command, more))
+        return real(command, **more)
+
+    film = make(tmp_path / "film.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"], ["-c:a", "ac3"])
+    wanted = convert.plan(film.name, convert.streams_of(film))
+    assert wanted is not None
+    monkeypatch.setattr(convert.subprocess, "Popen", popen)
+    convert.run(film, tmp_path / "made.mp4", wanted)
+    ((command, more),) = started
+    if sys.platform == "win32":
+        assert more["creationflags"] == subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    else:
+        assert command[:3] == [convert.NICE, "-n", "10"] and "ffmpeg" in Path(command[3]).name
+        # One without it still converts.
+        monkeypatch.setattr(convert, "NICE", str(tmp_path / "no-such-program"))
+        convert.run(film, tmp_path / "again.mp4", wanted)
+        assert "ffmpeg" in Path(started[1][0][0]).name
+    assert kinds(tmp_path / "made.mp4") == [("video", "h264"), ("audio", "aac")]
