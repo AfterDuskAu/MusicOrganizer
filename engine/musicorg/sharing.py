@@ -1937,8 +1937,9 @@ def _title_key(path: Path) -> str:
 # because the folder is empty: its disk may only be unplugged.
 
 MOST_PLACES = 20_000  # the newest are kept
-# What was last read or written of them, by the file it's in, so a sync reads no file.
-_places: tuple[Path, dict[str, None]] | None = None
+# What was last read or noted of them, by the file it's in, so a sync reads no file; and
+# whether some of it is still to be written there.
+_places: tuple[Path, dict[str, None], bool] | None = None
 
 
 def _place_key(folder: tuple[str, ...], name: str) -> str:
@@ -1954,23 +1955,26 @@ def _places_known() -> dict[str, None]:
     global _places
     path = config.device_films_path()
     if _places is None or _places[0] != path:
-        _places = (path, dict.fromkeys(config.load_film_places()))
+        _places = (path, dict.fromkeys(config.load_film_places()), False)
     return _places[1]
 
 
 def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
     """Remember these places (called holding `_device_films_lock`). The file is written
-    only when one of them is new; one that can't be written is only logged: a sync, or
-    the owner's own delete, never fails for it."""
+    only when one of them is new, or one before couldn't be written (2026-12-24: after a full
+    disk it was never tried again, and a film deleted here came back once the engine had
+    been started again). One that can't be written is only logged: a sync, or the owner's
+    own delete, never fails for it."""
     global _places
     known = _places_known()
     new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
-    if not new:
+    if not new and _places is not None and not _places[2]:
         return
     kept = [*known, *new][-MOST_PLACES:]
-    _places = (config.device_films_path(), dict.fromkeys(kept))
+    _places = (config.device_films_path(), dict.fromkeys(kept), True)
     try:
         config.save_device_films(config.load_device_films(), places=kept)
+        _places = (*_places[:2], False)
     except MusicOrgError as exc:
         log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
 

@@ -35,7 +35,7 @@ from test_sharing import Awake, ask, before_long, fetch, filled, keep, kept, pai
 from test_sharing import share as share  # noqa: F401  (a fixture)
 
 from musicorg import config, fileops, naming, rpc, sharing, tools
-from musicorg.errors import FileOperationError, OutsideLibraryError, UserError
+from musicorg.errors import ConfigError, FileOperationError, OutsideLibraryError, UserError
 from musicorg.library import Library
 
 _ = filled  # a fixture, used by `share`
@@ -1367,6 +1367,35 @@ def test_a_film_moved_or_put_in_the_trash_isnt_taken_back(
     for name in names:
         assert start(share, theirs, title=name)[1]["already"] is True, name
     assert start(share, theirs, title="Never Here Before", year=1990)[1]["already"] is False
+
+
+def test_a_place_that_couldnt_be_written_is_written_at_the_next_look(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: after a full disk it was taken as written, so the next start of the engine
+    knew nothing of it, and the deleted film came back from a device."""
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+    film = keep(movies(), "A Made-up Film (2021).mkv")
+    real, tries = config.save_device_films, []
+
+    def full(*_: Any, **__: Any) -> None:
+        tries.append(1)
+        raise ConfigError("Couldn't save the films on your devices: No space left on device.")
+
+    monkeypatch.setattr(config, "save_device_films", full)
+    for _ in range(2):  # the sync goes on all the same, and each one tries again
+        assert ask(share, "/sync/v1/films", key=theirs)[0] == 200
+    assert len(tries) == 2 and config.load_film_places() == []
+    monkeypatch.setattr(config, "save_device_films", real)
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(config.load_film_places()) == 1
+    monkeypatch.setattr(config, "save_device_films", full)
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(tries) == 2  # written: nothing more to write
+    film.unlink()
+    monkeypatch.setattr(sharing, "_places", None)  # the engine started again
+    assert start(share, theirs)[1]["already"] is True
 
 
 def test_the_places_films_were_in_are_kept_as_hashes_whatever_the_folder_does(
