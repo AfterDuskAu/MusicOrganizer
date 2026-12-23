@@ -5424,3 +5424,41 @@ def test_a_video_to_keep_is_checked_before_anything_is_planned(
 ) -> None:
     with pytest.raises(UserError):
         pipeline.plan_download(lib, index, [], media=[wrong])  # type: ignore[list-item]
+
+
+def test_a_download_tried_again_keeps_the_playlist_it_was_for(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the audit): Try Again asked for the video id alone, so a song of an
+    imported playlist, tried again, arrived in no playlist. Now it's a new job made from the
+    old one's own operation."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    monkeypatch.setattr(queue, "MAX_ATTEMPTS", 1)  # its one try fails, and it's `failed`
+    (mix,) = listening.create_playlist(lib, "Imported")
+    kept = downloads.files.pop(VIDEO_A)
+    plan = pipeline.plan_download(lib, index, [VIDEO_A], playlist_id=mix["id"])
+    first = pipeline.apply(lib, index, plan.plan_id).batch_id
+    run_queue(lib)
+    (failed,) = queue.downloads(lib.paths)
+    assert failed["state"] == "failed"
+
+    downloads.files[VIDEO_A] = kept
+    with pytest.raises(NotFoundError):
+        queue.retry_downloads(lib, job_id=failed["job_id"] + 100)
+    (new,) = queue.retry_downloads(lib, job_id=failed["job_id"])
+    (waiting,) = queue.downloads(lib.paths)
+    assert (waiting["job_id"], waiting["state"], waiting["video_id"]) == (new, "queued", VIDEO_A)
+    by_id = {job["id"]: job for job in jobs(lib)}
+    assert by_id[failed["job_id"]]["state"] == "cancelled"
+    assert by_id[new]["payload"] == by_id[failed["job_id"]]["payload"]
+    assert by_id[new]["batch_id"] != first
+    assert fileops.read_journal(lib)[first].status == "closed"
+
+    run_queue(lib)
+    (row,) = index.library_tracks_with_source_id(VIDEO_A)
+    assert listening.get(lib)["playlists"][0]["track_ids"] == [row["musicorg_id"]]
+    assert queue.downloads(lib.paths) == []
+    assert queue.retry_downloads(lib) == []  # nothing failed: nothing to do
+    with pytest.raises(NotFoundError):  # done: not on the list
+        queue.retry_downloads(lib, job_id=new)

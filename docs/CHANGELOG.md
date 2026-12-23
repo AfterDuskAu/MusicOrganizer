@@ -4764,3 +4764,11 @@ before it was changed.
   gives it five more) or the engine starts again. A run that ends as it should starts the count
   again. Proved first: a worker whose run raised `No space left on device` ran once and said
   `idle`, and was never started again.
+- **A download can be tried again from its own job** (`queue.retry`, `queue.retry_downloads`). The
+  app's Try Again asked for a new download by the video id alone, so a song of an imported
+  playlist, tried again, came into no playlist, and one found by its own names lost them. Now
+  `queue.retry` with `job_id` tries that one again, and with `failed: true` every download that
+  ended `failed` (one that needs review stays as it is): each is a new job made from the old
+  job's own operation, in one new batch, the old ones cancelled (taken off the list, as
+  `queue.dismiss` does) once the new ones are in, and the queue started. It answers as
+  `queue.downloads` does. Proved first: there was no way to try one again but asking anew.

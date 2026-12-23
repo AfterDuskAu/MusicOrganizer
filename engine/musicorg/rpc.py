@@ -185,7 +185,9 @@ FILM_LANE = frozenset(
 # `queue.status` held up the main line 228 times in a fortnight, 563 s in all, 20 s at worst.
 # Taking a download off the list is answered in turn with them, so a list asked for before it
 # never arrives after it, putting the row back for a moment.
-QUEUE_LANE = frozenset({"queue.status", "queue.downloads", "queue.tally", "queue.dismiss"})
+QUEUE_LANE = frozenset(
+    {"queue.status", "queue.downloads", "queue.tally", "queue.dismiss", "queue.retry"}
+)
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
@@ -532,6 +534,7 @@ class Server:
             "queue.tally": self.queue_tally,
             "queue.downloads": self.queue_downloads,
             "queue.dismiss": self.queue_dismiss,
+            "queue.retry": self.queue_retry,
             "settings.get": self.settings_get,
             "settings.set": self.settings_set,
             "kids.set": self.kids_set,
@@ -2345,6 +2348,18 @@ class Server:
             queue.dismiss_waiting(lib)  # every download that hasn't started
         else:
             queue.dismiss_download(lib, need(params, "job_id", int))
+        return {"downloads": queue.downloads(lib.paths)}
+
+    def queue_retry(self, params: dict[str, Any]) -> dict[str, Any]:
+        """One of the owner's downloads tried again, or every failed one (2026-12-23), each
+        from the old job's own operation."""
+        lib = self._library()
+        if want(params, "failed", bool, False):
+            new = queue.retry_downloads(lib)
+        else:
+            new = queue.retry_downloads(lib, job_id=need(params, "job_id", int))
+        if new:
+            self.start_queue()
         return {"downloads": queue.downloads(lib.paths)}
 
     def lyrics_for_video(self, params: dict[str, Any]) -> dict[str, Any]:

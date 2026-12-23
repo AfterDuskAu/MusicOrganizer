@@ -26,9 +26,9 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import config, library, queue, rpc, youtube
+from musicorg import config, fileops, library, queue, rpc, youtube
 from musicorg.errors import OfflineError
-from musicorg.index import Index, open_index
+from musicorg.index import Index, open_index, open_queue
 
 ENGINE = Path(__file__).resolve().parents[1]
 MODULES = ENGINE / "musicorg"
@@ -170,7 +170,7 @@ def test_the_queues_requests_have_a_lane_of_their_own(
     result(server, "engine.hello", client="pytest")
     let_go, order = threading.Event(), []
     assert set(rpc.QUEUE_LANE) == {"queue.status", "queue.downloads", "queue.tally",
-                                   "queue.dismiss"}  # fmt: skip
+                                   "queue.dismiss", "queue.retry"}  # fmt: skip
     for method in rpc.QUEUE_LANE:
         said = lambda _, method=method: let_go.wait(10) and order.append(method) or {}  # noqa: E731
         monkeypatch.setitem(server.methods, method, said)
@@ -1441,3 +1441,29 @@ def test_the_films_cache_waits_for_the_app_to_name_the_downloads_under_way(
     assert ("films", (kept.lower(),)) in swept
     server.stopping.set()
     hourly.join(5)
+
+
+def test_every_failed_download_can_be_tried_again_at_once(
+    opened: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`queue.retry` with `failed`: each from its own job, in one new batch, and the queue
+    is started. Ones that need review stay as they are."""
+    started: list[int] = []
+    monkeypatch.setattr(opened, "start_queue", lambda: started.append(1))
+    lib = opened._library()
+    b = fileops.open_batch(lib, "download")
+    payloads = [{"ops": [{"action": "download", "params": {"video_id": f"vid{n:08d}",
+                                                           "playlist_id": "pl_1"}}]}
+                for n in range(3)]  # fmt: skip
+    ids = queue.add_jobs(lib, [{"batch_id": b.batch_id, "plan_id": "p_1", "kind": "download",
+                                "item_id": None, "payload": p} for p in payloads])  # fmt: skip
+    with open_queue(lib.paths, write=True) as store:
+        for job_id, state in zip(ids, ("failed", "failed", "needs_review"), strict=True):
+            store.update_job(job_id, "2026-12-23T00:00:00Z", state=state)
+    answer = result(opened, "queue.retry", failed=True)
+    states = sorted((d["state"], d["video_id"]) for d in answer["downloads"])
+    assert states == [("needs_review", "vid00000002"), ("queued", "vid00000000"),
+                      ("queued", "vid00000001")]  # fmt: skip
+    assert started == [1]
+    assert code(opened, "queue.retry", job_id=ids[0]) == rpc.NOT_FOUND  # cancelled now
+    assert "queue.retry" in rpc.QUEUE_LANE
