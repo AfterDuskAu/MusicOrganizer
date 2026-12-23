@@ -950,6 +950,20 @@ public struct Album: Identifiable, Hashable, Sendable {
     public func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
+/// The owner's songs by one artist: those on the artist's own albums, then the others that credit
+/// them (2026-12-23: an artist who only features on songs had none, by the Artists page's left
+/// side, and seven by its right).
+public struct ArtistsOwn: Sendable {
+    /// Nil for one who has no album of their own here.
+    public let artist: Artist?
+    public let alsoOn: [Track]
+
+    public var tracks: [Track] { (artist?.albums.flatMap(\.tracks) ?? []) + alsoOn }
+
+    /// "You have 7 of their songs". Nil for none.
+    public var words: String? { ArtistInfo.words(owned: (artist?.trackCount ?? 0) + alsoOn.count) }
+}
+
 public struct Artist: Identifiable, Hashable, Sendable {
     public let id: String  // the name, folded: "JAY Z" and "Jay Z" are one artist
     public let name: String
@@ -965,6 +979,8 @@ public struct Library: Sendable {
     public let tracks: [Track]  // by title
     public let albums: [Album]  // by artist, then year, then title
     public let artists: [Artist]  // by name
+    private let artistsByKey: [String: Artist]  // `ArtistNames.key` of the name
+    private let creditsByKey: [String: [Track]]  // songs crediting an artist, their own albums' left out
     private let searchText: [String: String]  // track path → folded "title artist album genre year"
     private let byID: [String: Track]
     /// The YouTube videos the library's songs came from: "is this one mine already?"
@@ -1003,6 +1019,9 @@ public struct Library: Sendable {
         }.sorted(keyed: { (sortKey($0.name), $0.id) }) { $0 < $1 }
         self.tracks = tracks.sorted(
             keyed: { (sortKey($0.title), sortKey($0.artistName), $0.path) }) { $0 < $1 }
+        let byKey = Dictionary(artists.map { (ArtistNames.key($0.name), $0) }, uniquingKeysWith: { one, _ in one })
+        artistsByKey = byKey
+        creditsByKey = Self.credits(self.tracks, artists: byKey)
         var text: [String: String] = [:]
         text.reserveCapacity(tracks.count)
         for track in tracks {
@@ -1041,6 +1060,56 @@ public struct Library: Sendable {
     public func now(_ album: Album) -> Album? {
         albums.first { $0.id == album.id }
             ?? album.tracks.lazy.compactMap { self.now($0) }.first.flatMap { self.album(of: $0) }
+    }
+
+    /// The songs each artist is credited on beside those on their own albums: a guest on somebody
+    /// else's, one of several, one song of a collection. Saved videos aren't among them.
+    private static func credits(_ tracks: [Track], artists: [String: Artist]) -> [String: [Track]] {
+        var owner: [String: String] = [:]  // an album's folder → its artist
+        for (key, artist) in artists {
+            for album in artist.albums { owner[album.id] = key }
+        }
+        var names: [String: [String]] = [:]  // a credit is on many songs: taken apart once
+        var found: [String: [Track]] = [:]
+        for track in tracks where !track.isVideo {
+            guard let line = track.artist ?? track.albumArtist else { continue }
+            let keys: [String]
+            if let known = names[line] {
+                keys = known
+            } else {
+                var seen = Set<String>()
+                let whole = ArtistNames.credited(line) { artists[$0] != nil }
+                keys = (whole + parts(of: whole, artists: artists)).map(ArtistNames.key)
+                    .filter { !$0.isEmpty && seen.insert($0).inserted }
+                names[line] = keys
+            }
+            let own = owner[track.folder]
+            for key in keys where key != own { found[key, default: []].append(track) }
+        }
+        return found
+    }
+
+    /// An album by "A & B" makes them an artist as they stand, as a band's name does; they're also
+    /// A and B when either is an artist here alone.
+    private static func parts(of names: [String], artists: [String: Artist]) -> [String] {
+        names.flatMap { name in
+            let parts = ArtistNames.credited(name)
+            let known = parts.count > 1 && parts.contains { artists[ArtistNames.key($0)] != nil }
+            return known ? parts : [name]
+        }
+    }
+
+    /// Each name a song credits, for Artist Info.
+    public func names(on track: Track) -> [String] {
+        guard let line = track.artist ?? track.albumArtist else { return [] }
+        return Self.parts(
+            of: ArtistNames.credited(line) { artistsByKey[$0] != nil }, artists: artistsByKey)
+    }
+
+    /// What's here of an artist, however their name is spelled (the Artists page).
+    public func songs(of name: String) -> ArtistsOwn {
+        let key = ArtistNames.key(name)
+        return ArtistsOwn(artist: artistsByKey[key], alsoOn: key.isEmpty ? [] : creditsByKey[key] ?? [])
     }
 
     /// Newest first: what came into the library most recently.

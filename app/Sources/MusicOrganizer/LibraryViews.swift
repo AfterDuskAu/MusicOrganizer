@@ -407,9 +407,7 @@ struct SongActions: View {
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
             // The Artists page on this artist: the owner's side, and their page on YouTube Music.
-            if let artist = only.artist ?? only.albumArtist {
-                ArtistInfoItems(artists: [artist])
-            }
+            ArtistInfoItems(artists: model.everything.names(on: only))
             // Its album, opened over this page: Back returns to it.
             if let album = Library.album(for: only, main: model.library, everything: model.everything),
                 album.id != on
