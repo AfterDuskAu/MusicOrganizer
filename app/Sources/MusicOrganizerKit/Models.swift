@@ -800,7 +800,10 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
                 + "They carry on by themselves after that."
         }
         // The queue's own hold (2026-12-23): it says why, and when it looks again.
-        if state == "held" { return reason ?? "Downloads are waiting." }
+        if state == "held" {
+            let why = reason ?? "Downloads are waiting."
+            return engineDate(resumeAt).map { "\(why) Downloads carry on by themselves from \(clock($0))." } ?? why
+        }
         if state == "paused" { return "Downloads are paused." }
         guard let next = engineDate(dailyResumeAt) else { return nil }
         return "That's \(dailyCap) downloads in 24 hours, your daily limit. The rest carry on "

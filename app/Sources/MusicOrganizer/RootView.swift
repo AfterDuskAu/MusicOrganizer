@@ -58,13 +58,52 @@ struct RootView: View {
             // would (the other steps wait for a library, so this one can't).
             .task { if Bench.steps.first?.name == "makelibrary" { model.makeLibrary() } }
         case .failed(let message):
-            Message(symbol: "exclamationmark.triangle", title: "Something's not right", text: message) {
-                Button("Try Again") { model.retry() }
-                    .buttonStyle(.borderedProminent)
-                Button("Choose Library Folder…") { model.chooseLibrary() }
+            if let rebuilding = model.rebuilding {
+                Message(
+                    symbol: "hammer", title: "Rebuilding the Library's Index",
+                    text: "Your songs are being read, one at a time. This takes some minutes."
+                ) {
+                    IndexRebuildLine(rebuilding: rebuilding).frame(width: 420)
+                }
+            } else if IndexRebuild.mends(message) {
+                Message(
+                    symbol: "exclamationmark.triangle", title: "Something's not right", text: IndexRebuild.problem
+                ) {
+                    Button("Rebuild the Index") { model.rebuildIndex() }
+                        .buttonStyle(.borderedProminent)
+                    Button("Try Again") { model.retry() }
+                }
+                // MUSICORG_BENCH starting with `rebuild`: pressed, as `makelibrary` is above.
+                .task { if Bench.steps.first?.name == "rebuild" { model.rebuildIndex() } }
+            } else {
+                Message(symbol: "exclamationmark.triangle", title: "Something's not right", text: message) {
+                    Button("Try Again") { model.retry() }
+                        .buttonStyle(.borderedProminent)
+                    Button("Choose Library Folder…") { model.chooseLibrary() }
+                }
             }
         case .ready:
             MainView()
+        }
+    }
+}
+
+/// How far making the index again has got: its bar, and what's being read.
+struct IndexRebuildLine: View {
+    let rebuilding: IndexRebuild
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let share = rebuilding.share {
+                ProgressView(value: share).levelTint()
+            } else {
+                ProgressView().progressViewStyle(.linear)
+            }
+            Text(rebuilding.message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 }

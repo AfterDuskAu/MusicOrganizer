@@ -1391,7 +1391,8 @@ final class AppModel {
                         merged = WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
                             ? (list, done, places) : nil
                     }
-                    if var (list, done, places) = merged {
+                    if let (merged, done, places) = merged {
+                        var list = merged
                         // Put on there with no time: first seen here now (2026-12-20, `Watchlist.since`).
                         list.seeFirst()
                         // On or off the Watchlist now (taking off travels, 2026-12-20): its new
@@ -2399,6 +2400,12 @@ final class AppModel {
                         Task { @MainActor in self?.discoverSaid(page, done: done, of: of) }
                         return
                     }
+                    if method == "job.progress" || method == "job.finished" {
+                        let said = IndexRebuild(heard: params)
+                        let ended = method == "job.finished" ? IndexRebuild.ended(params) : nil
+                        Task { @MainActor in self?.rebuildSaid(said, ended: ended) }
+                        return
+                    }
                     Task { @MainActor in await self?.engineSaid(method) }
                 },
                 onClose: { [weak self, weak engine] in
@@ -2430,6 +2437,7 @@ final class AppModel {
     }
 
     private func stopEngine() {
+        rebuilding = nil
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
         stopping = true
@@ -2440,6 +2448,7 @@ final class AppModel {
     private func engineClosed(_ closed: EngineProcess?) {
         guard !stopping, let closed, closed === engine else { return }
         engine = nil
+        rebuilding = nil
         announcer.stop()
         (sharing, pairingCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
@@ -2452,6 +2461,46 @@ final class AppModel {
         Task {
             stopEngine()
             await connect()
+        }
+    }
+
+    // MARK: the library's index made again (2026-12-23)
+
+    /// The index being made again, and how the last time ended (Settings → Downloads).
+    private(set) var rebuilding: IndexRebuild?
+    private(set) var rebuilt: String?
+
+    /// Rebuild, in Settings, or on the page of a library that won't open for its index. Songs go on
+    /// playing; the lists stay as they are until it's done, since until then the engine knows of
+    /// fewer songs, or none (`reload`).
+    func rebuildIndex() {
+        guard rebuilding == nil, engine != nil else { return }
+        (rebuilding, rebuilt) = (IndexRebuild(), nil)
+        Task {
+            do {
+                _ = try await ask("library.rebuild", [:], as: Empty.self)
+            } catch {
+                rebuilding = nil
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func rebuildSaid(_ said: IndexRebuild, ended: (worked: Bool, words: String)?) {
+        guard rebuilding != nil else { return }  // another long piece of the engine's work
+        guard let ended else {
+            rebuilding = said
+            return
+        }
+        rebuilding = nil
+        rebuilt = ended.worked ? ended.words : nil
+        if !ended.worked { notice = ended.words }
+        Task {
+            if phase == .ready {
+                await reload()
+            } else if ended.worked, let root = libraryToOpen {
+                await open(URL(fileURLWithPath: root))
+            }
         }
     }
 
@@ -2489,7 +2538,7 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(wait))
             guard let self, !Task.isCancelled else { return }
             self.awayRetry = nil
-            guard self.inMenuBar, self.syncingStopped else { return }
+            guard self.inMenuBar, self.syncingStopped, self.rebuilding == nil else { return }
             self.retry()
         }
     }
@@ -4716,7 +4765,7 @@ final class AppModel {
         (pending, starting, startProblems) = ([], [], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
-        (sharing, sharingNote, pairingCode, justPaired) = (nil, nil, nil, nil)
+        (sharing, sharingNote, pairingCode, justPaired, rebuilt) = (nil, nil, nil, nil, nil)
         (setupCode, justSetUp) = (nil, false)
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (removedLog, puttingBack, removedAsked) = ([], [], false)
@@ -4846,7 +4895,7 @@ final class AppModel {
     /// more (`Rereading`); then it's said once, until a reading works, or each time when the
     /// owner `asked` for it (File → Refresh).
     func reload(asked: Bool = false) async {
-        guard phase == .ready else { return }
+        guard phase == .ready, rebuilding == nil else { return }  // it's read again when that's done
         readings += 1
         await read(mine: readings, serving: engine, asked: asked, waits: Rereading.waits)
     }

@@ -861,6 +861,20 @@ private struct DownloadSettings: View {
                 SideNote(
                     "This profile's library. Songs are kept in its Music folder by artist and "
                         + "album, and music videos in Music/Videos.")
+                if let rebuilding = model.rebuilding {
+                    IndexRebuildLine(rebuilding: rebuilding)
+                } else {
+                    LabeledContent("Library index") {
+                        HStack(spacing: 10) {
+                            if let rebuilt = model.rebuilt { Text(rebuilt).foregroundStyle(.secondary) }
+                            Button("Rebuild") { model.rebuildIndex() }
+                        }
+                    }
+                }
+                SideNote(
+                    "The list Bear Media makes from your songs. Rebuild it if songs are missing or wrong "
+                        + "in the app though their files are there. Songs keep playing, and downloads "
+                        + "wait till it's done. It takes some minutes, and changes no music file.")
                 mediaFolder(
                     "Videos folder", settings?.videosFolder, usual: settings?.videosFolderDefault,
                     setting: "videos_folder", named: "videos")

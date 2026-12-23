@@ -1045,6 +1045,10 @@ final class SongVideoTests: XCTestCase {
         let held = QueueStatus(state: "held", reason: "The drive that holds the library is full.")
         XCTAssertEqual(held.holdUp(clock: clock), "The drive that holds the library is full.")
         XCTAssertNotNil(QueueStatus(state: "held").holdUp(clock: clock))
+        XCTAssertEqual(
+            QueueStatus(state: "held", reason: "Three songs failed alike.", resumeAt: "2026-10-03T05:10:00Z")
+                .holdUp(clock: clock),
+            "Three songs failed alike. Downloads carry on by themselves from 3:10 pm.")
         XCTAssertTrue(held.canResume)
         XCTAssertTrue(QueueStatus(state: "paused").canResume)
         XCTAssertFalse(refused.canResume)

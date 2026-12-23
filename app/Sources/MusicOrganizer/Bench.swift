@@ -60,6 +60,8 @@ import os
 /// - `makelibrary`, as the first step: Make a New Library pressed on a first start with none
 ///   (only with a scratch home: `HOME` and `CFFIXED_USER_HOME` set, so it's made in that
 ///   Music folder), and once it's open, where it is written out
+/// - `rebuild`, as the first step: Rebuild the Index pressed on the page of a library that won't
+///   open for its index (only with a scratch library whose `index.sqlite` was spoiled for it)
 /// - `sound=<n>`, `subs=<n>`, `subs=off`: the film's nth sound track or subtitles chosen (from
 ///   1, in the menu's order), or none, as its menus do
 /// - `picture`: the video or the visualizer given the whole screen, or brought back, as
