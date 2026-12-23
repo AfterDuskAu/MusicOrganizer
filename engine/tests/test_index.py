@@ -105,6 +105,74 @@ def test_a_damaged_index_says_how_to_fix_it(lib: Library) -> None:
         reader.counts_by_state()
 
 
+def damaged_further_in(lib: Library) -> None:
+    """An index that opens (its first page is whole) but whose pages further in aren't."""
+    with open_index(lib.paths, write=True) as index:
+        index.put_library_tracks([{
+            "rel_path": f"Music/A/{n:05d} {'x' * 200}.m4a", "musicorg_id": f"id{n}", "size": 1,
+            "mtime_ns": 1, "title": "t" * 100, "artist": "a", "album": "b", "duration_s": 1.0,
+            "source": None, "source_id": None, "only_copy": 0, "origin_path": None,
+            "match": None,
+        } for n in range(3000)])  # fmt: skip
+        assert index.conn is not None
+        index.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    data = bytearray(lib.paths.index_file.read_bytes())
+    page, middle = 4096, len(data) // 4096 // 2
+    data[middle * page : (middle + 20) * page] = b"\xde\xad" * (10 * page)
+    lib.paths.index_file.write_bytes(bytes(data))
+
+
+def test_a_rebuild_sets_aside_an_index_damaged_further_in(lib: Library) -> None:
+    """2026-12-23 (a second reading): an index that opens but is damaged further in failed
+    every rebuild at its first DROP TABLE ("malformed"). Now it's set aside and made again."""
+    damaged_further_in(lib)
+    rows = [{"rel_path": "Music/A/Song.m4a", "musicorg_id": "one", "size": 1, "mtime_ns": 1,
+             "title": "Song", "artist": "A", "album": None, "duration_s": 1.0, "source": None,
+             "source_id": None, "only_copy": 0, "origin_path": None, "match": None}]  # fmt: skip
+    with index_module.open_for_rebuild(lib.paths) as index:
+        index.reset(library_tracks=rows)
+        assert [t["musicorg_id"] for t in index.library_tracks()] == ["one"]
+    aside = [p for p in lib.paths.index_file.parent.glob("index.sqlite.damaged-*")
+             if not p.name.endswith(("-wal", "-shm"))]  # fmt: skip
+    assert len(aside) == 1
+
+
+def test_a_busy_index_is_never_set_aside(lib: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a file SQLite itself calls damaged is set aside: never one that's busy."""
+    with open_index(lib.paths, write=True) as index:
+        index.put_source("s_000000000001", "/rips", "2026-09-29T00:00:00Z")
+        index.put_items([an_item()])
+    real = Index._prepare
+
+    def busy(self: Index) -> None:
+        raise index_module._damaged(self.path, sqlite3.OperationalError("database is locked"))
+
+    monkeypatch.setattr(Index, "_prepare", busy)
+    with pytest.raises(LibraryIndexError):
+        index_module.open_for_rebuild(lib.paths)
+    monkeypatch.setattr(Index, "_prepare", real)
+    assert not list(lib.paths.index_file.parent.glob("index.sqlite.damaged-*"))
+    with open_index(lib.paths, write=False) as index:
+        assert len(index.items()) == 1
+
+
+def test_an_index_that_wont_open_leaves_no_connection_open(lib: Library) -> None:
+    """On Windows a file still open can't be renamed: a failed open closes what it opened."""
+    lib.paths.index_file.write_bytes(b"this is not a database" * 100)
+    opened: list[Index] = []
+    real = Index.__init__
+
+    def kept(self: Index, *args: Any, **kwargs: Any) -> None:
+        opened.append(self)
+        real(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Index, "__init__", kept)
+        with pytest.raises(LibraryIndexError):
+            Index(lib.paths, write=True)
+    assert opened and opened[0]._connections == []
+
+
 def test_reset_empties_only_the_index(lib: Library) -> None:
     lib.paths.queue_file.write_bytes(b"queue")
     with open_index(lib.paths, write=True) as index:

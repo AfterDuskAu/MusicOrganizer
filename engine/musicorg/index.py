@@ -156,7 +156,11 @@ class Index:
         self._connections: list[sqlite3.Connection] = []
         self._lock = threading.Lock()
         if write:
-            self._prepare()
+            try:
+                self._prepare()
+            except BaseException:
+                self.close()  # on Windows a file still open can't be set aside (2026-12-23)
+                raise
 
     # ---- connections -------------------------------------------------------------------
 
@@ -310,8 +314,25 @@ class Index:
         """Empty the index and recreate its tables (the start of a rebuild), with
         `library_tracks` put in in the same transaction (2026-12-23). Only index.sqlite is
         touched; queue.sqlite never is. The answers kept for good (`KEPT_FOR_GOOD`) are kept
-        through it (2026-12-23)."""
+        through it (2026-12-23).
+
+        An index SQLite finds damaged as it's emptied (one that opens, but is damaged
+        further in) is set aside beside it and made anew (2026-12-23: every rebuild failed
+        on it the same way). Needs the library's lock, as a rebuild does."""
         songs = list(library_tracks)
+        try:
+            self._reset(songs)
+        except sqlite3.DatabaseError as exc:
+            if not _is_damage(exc):
+                raise
+            self.close()
+            aside = _set_aside(self.path)
+            log.warning("The index is damaged (%s): set aside as %s, and made again", exc,
+                        aside.name)  # fmt: skip
+            self._prepare()
+            self._reset(songs)
+
+    def _reset(self, songs: list[dict[str, Any]]) -> None:
         conn = self._writable()
         conn.execute("PRAGMA foreign_keys = OFF")  # (it can't be changed within a transaction)
         try:
@@ -865,10 +886,24 @@ def open_for_rebuild(paths: LibraryPaths) -> Index:
     try:
         return Index(paths, write=True)
     except LibraryIndexError as exc:
+        if not _is_damage(exc.__cause__):
+            raise  # busy, or another engine's: never set aside (2026-12-23)
         aside = _set_aside(paths.index_file)
         log.warning("The index couldn't be opened (%s): set aside as %s, and made again",
                     exc.message, aside.name)  # fmt: skip
         return Index(paths, write=True)
+
+
+def _is_damage(exc: BaseException | None) -> bool:
+    """SQLite's own word that the file is damaged or isn't a database (SQLITE_CORRUPT,
+    SQLITE_NOTADB), as opposed to one that's busy ("database is locked"), which is never set
+    aside. An error without SQLite's code is taken as damage only if it's no `OperationalError`."""
+    if not isinstance(exc, sqlite3.DatabaseError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)
+    if isinstance(code, int):
+        return code & 0xFF in (11, 26)
+    return not isinstance(exc, sqlite3.OperationalError)
 
 
 def _set_aside(path: Path) -> Path:
