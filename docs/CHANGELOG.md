@@ -5342,3 +5342,16 @@ nothing with an engine from before.
     files of their own (where the film playing has got to) go apart.
   - The green checks are counted again after a profile's import. The switch for the next way to play
     travels with an export. The daily copy's limit fits the engine's.
+
+2026-12-24, morning. **The joined Mac app looked at in an unseen copy** (`audit-2-2026-12-23/mac-unseen-look.md`
+in the main chat's notes). One fault found and put right:
+  - **Switching profiles quickly stopped the app.** A request asked of the engine just before a switch
+    stopped it went on to be written, on another thread, while the engine's input was being closed under
+    it: Foundation answers that with an exception no `try` catches. As old as the connection (1 Oct).
+    `RPCConnection` now closes our end only under its write lock: a write after it says it couldn't be
+    sent, and one under way is finished first and closes it, so `close()` never waits. Three tests, the
+    third crashing the old code.
+  - Settings → Sync's note says hearts and thumbs downs go with a video app's sync, as they do.
+  - The bench carries on after a step that switched profiles (it began again from the first, for ever),
+    and has steps for what no click can do in an unseen copy (`switches=`, `rebuildnow`, `library`,
+    `playkept=`, `bigplayer`, the moon, Clearer Voices and others; `Bench.swift` lists them).
