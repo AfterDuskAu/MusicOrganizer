@@ -1728,8 +1728,10 @@ def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
     """The profiles the app gives with a set-up code (`sharing.setup`), checked: each
     profile's id, and what a device is told of it (`profile`, `name`, `child`, for a child's
     kept to them, `ratings`, and `changed`, when those two were last changed on the computer,
-    if the app says and it's a time: 2026-12-23). ValueError, saying what's wrong, for a list
-    that can't be read."""
+    if the app says and it's a time: 2026-12-23). A child's kept to ratings of which none is
+    known here has no `changed`: without its ratings it reads as a child's with no limit, and a
+    device takes nothing without a `changed`. ValueError, saying what's wrong, for a list that
+    can't be read."""
     if not isinstance(given, list) or not 0 < len(given) <= MOST_PROFILES:
         raise ValueError(f"profiles should be a list of 1 to {MOST_PROFILES} profiles.")
     checked: list[tuple[str, dict[str, Any]]] = []
@@ -1751,13 +1753,14 @@ def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
             "name": " ".join(name.split()),
             "child": child is True,
         }
-        ratings = one.get("ratings")
+        ratings, untold = one.get("ratings"), False
         if child is True and isinstance(ratings, list):
             kept = [rating for rating in RATINGS if rating in ratings]
+            untold = bool(ratings) and not kept
             if kept:
                 told["ratings"] = kept
         changed = _moment(one.get("changed"), moment)
-        if changed is not None:
+        if changed is not None and not untold:
             told["changed"] = changed
         checked.append((profile_id, told))
     return checked
