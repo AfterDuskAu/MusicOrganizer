@@ -592,6 +592,13 @@ public struct Playlist: Decodable, Identifiable, Hashable, Sendable {
         return (kept, at)
     }
 
+    /// Said under a playlist's name when some of its songs' files aren't in the library any
+    /// more. Nil when they all are.
+    public static func missingNote(_ missing: Int) -> String? {
+        guard missing > 0 else { return nil }
+        return missing == 1 ? "1 song's file is missing." : "\(missing.formatted()) songs' files are missing."
+    }
+
     /// Songs about to be added, sorted into the ones the playlist doesn't have and the
     /// ones it has already (each counted once, in the order given). A song given twice
     /// in one go is there once.
@@ -1054,6 +1061,12 @@ public struct Library: Sendable {
     /// The songs with these ids, in that order; ids no longer in the library are left out.
     public func tracks(withIDs ids: [String]) -> [Track] {
         ids.compactMap { byID[$0] }
+    }
+
+    /// The songs with these ids, each with its place among them: an id whose song has gone
+    /// leaves a gap, so a line of a playlist is still known by its place in the playlist.
+    public func lines(withIDs ids: [String]) -> [(place: Int, track: Track)] {
+        ids.enumerated().compactMap { place, id in byID[id].map { (place, $0) } }
     }
 
     /// A song as the library has it now: found by its id, which an edit, a move or a swap of

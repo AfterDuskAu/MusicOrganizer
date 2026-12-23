@@ -279,7 +279,25 @@ struct SongTable: NSViewRepresentable {
             guard !settingUp, let first = tableView.sortDescriptors.first, let key = first.key,
                 let comparator = SongColumns.comparator(for: key, ascending: first.ascending)
             else { return }
+            let before = oldDescriptors.first.flatMap { old in
+                old.key.map { ColumnSort(column: $0, ascending: old.ascending) }
+            }
+            let now = ColumnSort(column: key, ascending: first.ascending)
+            guard ColumnSort.clicked(from: before, to: now) != nil else { return unsort() }
             list.sortOrder = [comparator]
+        }
+
+        /// The third click on a heading: the list's own order again, and no arrow on a heading.
+        private func unsort() {
+            list.sortOrder = []
+            // Once the click is done with: the table is still in the middle of taking it.
+            Task { @MainActor [weak self] in
+                guard let self, let table, list.sortOrder.isEmpty else { return }
+                let was = settingUp
+                settingUp = true
+                table.sortDescriptors = []
+                settingUp = was
+            }
         }
 
         @objc func doubleClicked(_ sender: Any?) {
