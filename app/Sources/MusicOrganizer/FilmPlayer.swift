@@ -968,7 +968,7 @@ private struct NextEpisodeCorner: View {
 }
 
 /// The ✕ in the top left corner of a picture that has the window or the whole screen: a
-/// film, a video, the visualizer (the owner, 2026-10-12: "the X appears in the top left,
+/// film, a video (the owner, 2026-10-12: "the X appears in the top left,
 /// not the bottom left"). It's a little way down from the corner: in a window, clear of
 /// the window's own red, yellow and green buttons; in full screen, clear of the edge
 /// where macOS brings its menu bar down when the pointer touches it.

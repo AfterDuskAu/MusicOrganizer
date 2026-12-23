@@ -49,19 +49,6 @@ enum SoundOutput {
             device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value) == noErr
     }
 
-    /// Calls `changed` on the main thread whenever the Mac's sound goes to a different
-    /// output. It's asked for once, and kept for as long as the app runs.
-    static func onChange(_ changed: @escaping @MainActor () -> Void) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main
-        ) { _, _ in
-            MainActor.assumeIsolated { changed() }
-        }
-    }
-
     /// One plain value of an audio object (a number, or another object's id).
     private static func value<Value>(
         of object: AudioObjectID, _ selector: AudioObjectPropertySelector,

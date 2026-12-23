@@ -2,8 +2,8 @@ import MusicOrganizerKit
 import SwiftUI
 
 struct PlayerBar: View {
-    /// The lyrics switch for the page that's showing: beside the library, or (on the
-    /// Local Visualizer and the big now-playing page) beside the cover or video.
+    /// The lyrics switch for the page that's showing: beside the library, or (in the big
+    /// player) beside the cover or video.
     @Binding var showLyrics: Bool
     /// The switch is the player page's own: its tip says so.
     var lyricsForPlayerPage = false
@@ -114,7 +114,7 @@ struct PlayerBar: View {
     private var lyricsHelp: String {
         if lyricsForPlayerPage {
             let state = showLyrics ? "on" : "off"
-            if model.pageChanges[Player.visualizerLyricsKey] != nil {
+            if model.pageChanges[Player.bigPlayerLyricsKey] != nil {
                 let minutes =
                     UserDefaults.standard.object(forKey: PageChanges.key) as? Int
                     ?? PageChanges.standard
@@ -133,7 +133,7 @@ struct PlayerBar: View {
     private func extras(_ player: Player) -> some View {
         @Bindable var player = player
         return HStack(spacing: 12) {
-            AirPlayButton(player: player.screen) { model.visualizerSound.choosingADevice($0) }
+            AirPlayButton(player: player.screen)
                 .frame(width: 22, height: 22)
                 .help(
                     "AirPlay: send what's playing to an Apple TV or speaker from the app itself. "

@@ -134,8 +134,7 @@ public struct TransferSummary: Decodable, Sendable {
 public enum SettingsCarrier {
     /// Choices made in Settings and on the pages.
     public static let settings = [
-        "appLook", "pageChangesLastMinutes", "customVisualizer", "useCustomVisualizer",
-        "customVisualizerQuality", "playSongWhileVideoLoads", "alwaysBestVideo", "playOpensVisualizer",
+        "appLook", "pageChangesLastMinutes", "playSongWhileVideoLoads", "alwaysBestVideo", "playOpensVisualizer",
         "visualizerLyrics", "fullScreenLyrics", "alwaysBestVideoDownload", "convertKeptFilms",
         "torrentUploadSpeed", NextEpisode.key, MusicSearchSource.key, "musicFinderTab", "sidebarHidden",
         SidebarLayout.key,

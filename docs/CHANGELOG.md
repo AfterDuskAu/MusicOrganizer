@@ -4922,3 +4922,9 @@ YouTube playlists, and SoundCloud playlist links.
   listing's shape is yt-dlp's as read in its code), a real Spotify data zip (the shape is
   Spotify's documented one), Apple's pages beyond the two recorded (Apple can change them: then
   the import says so and names the other ways in). The app's page hasn't been looked at running.
+
+### 2026-12-23, night: no visualizer
+
+- **The visualizer is gone from the Mac app** (the owner: "Remove visualizer from bear media mac, and all that comes along with it. things in settings, the visualizers themselves, etc"): the three moving visuals, Settings → Player → Custom Visualizer (which one, in place of the cover, quality), the listener that heard the music for them, the Particle Accelerator package they came from, and the Visualizer button in the top bar with its page. Music plays with nothing listening to it, and the app is one package smaller.
+- **What else that page did is kept, in the big player:** the song that's playing with its cover or its video, its lyrics, the heart, Karaoke and the downloads, opened by a click on the cover in the bar at the bottom, as before. Its switch is now Song | Video, and a video can still have the whole screen. Its options are under Settings → Player → Big Player, and what was chosen there still counts.
+- The plan for it (`docs/roadmap/0.2-visualizer.md`) went with it; git and the Particle Accelerator project have it.

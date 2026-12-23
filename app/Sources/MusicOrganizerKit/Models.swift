@@ -224,73 +224,10 @@ public enum PageChanges {
     public static func shown(_ change: Bool?, setting: Bool) -> Bool { change ?? setting }
 }
 
-/// The custom visualizers the app offers (owner, 2026-10-04): three of the visuals made
-/// in their own project, Particle Accelerator, by the numbers that project gives them.
-/// One of them moves to the music on the Local Visualizer, where the song's cover would
-/// be. Both choices are made in Settings → Play Options.
-public enum CustomVisualizer {
-    public static let offered = [5, 7, 8]
-    /// The one that shows until another is chosen.
-    public static let standard = 7
-    /// The key the chosen one is saved under: its number.
-    public static let whichKey = "customVisualizer"
-    /// The key for "use the custom visualizer instead of the song or album cover".
-    public static let useKey = "useCustomVisualizer"
-
-    /// The one to show for what was saved: that one while it's still offered, or else
-    /// the standard.
-    public static func chosen(_ saved: Int?) -> Int {
-        guard let saved, offered.contains(saved) else { return standard }
-        return saved
-    }
-
-    /// What a menu calls one: "Visualizer 7".
-    public static func title(_ number: Int) -> String { "Visualizer \(number)" }
-
-    /// How much the visualizer draws: how many sparks, and how sharp a picture (owner,
-    /// 2026-10-05: "offer the choices"). These are Particle Accelerator's own names for
-    /// its qualities, in its menu's order.
-    public static let qualities = ["auto", "low", "medium", "high", "ultra"]
-    /// The quality the owner tuned the three at, and the one the 2019 iMac holds at 60
-    /// frames a second for all of them.
-    public static let standardQuality = "medium"
-    /// The key the chosen quality is saved under: its name.
-    public static let qualityKey = "customVisualizerQuality"
-
-    /// The quality to draw at for what was saved: that one while it's still offered, or
-    /// else the standard.
-    public static func quality(_ saved: String?) -> String {
-        guard let saved, qualities.contains(saved) else { return standardQuality }
-        return saved
-    }
-
-    /// What a menu calls a quality: "Medium".
-    public static func qualityTitle(_ name: String) -> String { name.capitalized }
-
-    /// Whether the visualizer may listen to the player, for the delay of the output the
-    /// sound is going to: not on one with a long delay (`LongDelayOutput`). With no delay
-    /// known, it listens as it always has.
-    ///
-    /// Measured on 2026-10-05: on a two-second output the system tops the player's
-    /// sound queue up with a tenth of a second to spare, and listening takes that
-    /// tenth away, so the queue runs dry every six seconds and the song skips.
-    public static func mayListen(outputDelay: Double?) -> Bool {
-        !LongDelayOutput.isOne(delay: outputDelay)
-    }
-
-    /// What the page says where the visualizer would move, while it isn't listening.
-    public static func notListening(to output: String) -> String {
-        "The visualizer can't follow the music while the sound is going to \(output). "
-            + "Listening there makes the song skip, so it's off until the sound is back on "
-            + "the Mac's speakers, headphones or a wired output."
-    }
-}
-
 /// A sound output that holds sound for a long time before it's heard. An AirPlay device
 /// holds two seconds; the Mac's speakers, headphones and wired outputs hold a fraction
-/// of one. Two things in the app go by it: the visualizer doesn't listen on one
-/// (`CustomVisualizer.mayListen`), and Pause mutes one for a moment so the song stops
-/// at once (the app's `PauseSilence`).
+/// of one. Pause goes by it: it mutes one for a moment so the song stops at once (the app's
+/// `PauseSilence`).
 public enum LongDelayOutput {
     /// An output counts as one from this many seconds of delay.
     public static let threshold = 1.0
@@ -306,35 +243,23 @@ public enum LongDelayOutput {
     public static func silenceAfterPause(delay: Double) -> Double { delay + 0.2 }
 }
 
-/// What the Local Visualizer's switch says: the song with its cover, its video, or the
-/// song with the custom visualizer where the cover would be.
+/// What the big player's switch says: the song with its cover, or its video.
 public enum PagePicture: String, CaseIterable, Sendable {
-    case song, video, visualizer
+    case song, video
 
     public var label: String {
         switch self {
         case .song: "Song"
         case .video: "Video"
-        case .visualizer: "Visualizer"
         }
     }
 
-    /// The video comes first: the visualizer only ever stands in for the cover.
-    public static func chosen(videoWanted: Bool, visualizerOn: Bool) -> PagePicture {
-        videoWanted ? .video : visualizerOn ? .visualizer : .song
-    }
+    /// What's drawn where the cover would be, on the page and on the whole screen alike: a
+    /// video once its picture is ready (until then, the cover).
+    public static func showing(videoReady: Bool) -> PagePicture { videoReady ? .video : .song }
 
-    /// What's drawn where the cover would be, on the page and on the whole screen alike:
-    /// a video once its picture is ready (until then, whatever the song has), the
-    /// visualizer for a song that's playing, or else the cover.
-    public static func showing(
-        videoReady: Bool, visualizerOn: Bool, songPlaying: Bool
-    ) -> PagePicture {
-        videoReady ? .video : visualizerOn && songPlaying ? .visualizer : .song
-    }
-
-    /// A video and the visualizer can be given the whole screen. A cover can't.
-    public var canFillTheScreen: Bool { self != .song }
+    /// A video can be given the whole screen. A cover can't.
+    public var canFillTheScreen: Bool { self == .video }
 }
 
 /// A big count as YouTube writes them: 950, 5.2K, 900K, 1.3M, 2.1B.

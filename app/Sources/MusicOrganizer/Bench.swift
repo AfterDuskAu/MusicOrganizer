@@ -64,7 +64,7 @@ import os
 ///   open for its index (only with a scratch library whose `index.sqlite` was spoiled for it)
 /// - `sound=<n>`, `subs=<n>`, `subs=off`: the film's nth sound track or subtitles chosen (from
 ///   1, in the menu's order), or none, as its menus do
-/// - `picture`: the video or the visualizer given the whole screen, or brought back, as
+/// - `picture`: a song's video given the whole screen, or brought back, as
 ///   its Full Screen button does it
 /// - `bear`, `nobear`: the loading screen put back over the page that's showing, as while the
 ///   app gets ready, or taken away (what a click or a key does then)

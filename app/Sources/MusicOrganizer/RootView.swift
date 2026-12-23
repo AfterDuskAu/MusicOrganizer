@@ -186,7 +186,7 @@ enum SidebarItem: Hashable {
     case favourites, recentlyAdded, mostPlayed, unconfirmed
     /// The songs listened to longest, by time (the owner's choice, 2026-10-11).
     case mostListened
-    case visualizer, importPlaylists, youtube, youtubeQueue, downloads
+    case importPlaylists, youtube, youtubeQueue, downloads
     /// The owner's drawing of 2026-10-07: videos and movies beside the music.
     case channels, movies, videoFinder, movieFinder
     /// The owner's drawing of 2026-10-08: Home at the top of Media Discovery, and series
@@ -214,7 +214,6 @@ enum SidebarItem: Hashable {
     var key: String {
         switch self {
         case .playlist(let id): "playlist:\(id)"
-        case .visualizer: "visualizer"
         case .settings: "settings"
         case .channels: "channels"
         case .movies: "movies"
@@ -242,7 +241,6 @@ enum SidebarItem: Hashable {
             return
         }
         switch key {
-        case "visualizer": self = .visualizer
         // What's New and Find were pages of their own until 2026-10-07: one page now.
         // … and since 2026-10-08 that page is Music Finder itself.
         case "whatsNew", "find", "musicExplore": self = .youtube
@@ -318,7 +316,6 @@ enum SidebarItem: Hashable {
         case .importPlaylists: "Import Playlists"
         case .youtube: "Music Finder"
         case .youtubeQueue: "Queue"
-        case .visualizer: "Visualizer"
         case .downloads: "Downloads"
         case .playlist: "Playlist"
         }
@@ -351,7 +348,6 @@ enum SidebarItem: Hashable {
         case .importPlaylists: "square.and.arrow.down.on.square"
         case .youtube: "magnifyingglass"
         case .youtubeQueue: "text.append"
-        case .visualizer: "waveform"
         case .downloads: "arrow.down.circle"
         case .playlist: "music.note.list"
         }
@@ -374,8 +370,8 @@ struct MainView: View {
     @State private var deleting: Playlist?
     @AppStorage("showLyrics") private var showLyrics = false
     @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
-    /// Lyrics beside the cover or video on the player page (Settings → Play Options).
-    @AppStorage(Player.visualizerLyricsKey) private var visualizerLyrics = true
+    /// Lyrics beside the cover or video in the big player (Settings → Play Options).
+    @AppStorage(Player.bigPlayerLyricsKey) private var bigPlayerLyrics = true
     /// The Library entries the owner keeps in the sidebar, in order.
     @AppStorage("sidebarLibrary") private var savedEntries = SidebarChoice.write(SidebarChoice.all)
     /// The Library entries the owner has been offered so far: a new one is shown once.
@@ -406,15 +402,13 @@ struct MainView: View {
                     // Search sits beside the sidebar button (the owner's drawing,
                     // 2026-10-07). It stays there when the sidebar is shut: macOS moves
                     // both to the left of the top bar together.
-                    // Before it (the owner, 2026-10-08): Customise Sidebar, and the
-                    // Visualizer, which had a row in the sidebar until then.
+                    // Before it (the owner, 2026-10-08): Customise Sidebar.
                     .toolbar {
-                        // One item, set close: three separate ones don't fit beside
-                        // the sidebar's button, and macOS folds the last away.
+                        // One item, set close: separate ones don't fit beside the
+                        // sidebar's button, and macOS folds the last away.
                         ToolbarItem {
                             HStack(spacing: 10) {
                                 customiseButton
-                                visualizerButton
                                 searchButton
                             }
                             .buttonStyle(.plain)
@@ -495,10 +489,10 @@ struct MainView: View {
             PlayerBar(
                 showLyrics: onPlayerPage
                     ? Binding(
-                        get: { model.shows(Player.visualizerLyricsKey, setting: visualizerLyrics) },
+                        get: { model.shows(Player.bigPlayerLyricsKey, setting: bigPlayerLyrics) },
                         set: {
                             model.switchForNow(
-                                Player.visualizerLyricsKey, to: $0, setting: visualizerLyrics)
+                                Player.bigPlayerLyricsKey, to: $0, setting: bigPlayerLyrics)
                         })
                     : $showLyrics,
                 lyricsForPlayerPage: onPlayerPage, showNowPlaying: $showNowPlaying)
@@ -525,7 +519,7 @@ struct MainView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: showNowPlaying)
-        .modifier(PlayerPageOpening(shown: $showNowPlaying, onVisualizer: current == .visualizer))
+        .modifier(PlayerPageOpening(shown: $showNowPlaying))
         .sheet(item: $model.namePrompt) { NameSheet(prompt: $0).dressed() }
         .sheet(item: $model.editing) { EditSheet(track: $0).environment(model).dressed() }
         .alert(
@@ -816,8 +810,8 @@ struct MainView: View {
 
     private var current: SidebarItem { item ?? .songs }
 
-    /// A page that shows the lyrics itself: the Local Visualizer, or the big now-playing.
-    private var onPlayerPage: Bool { current == .visualizer || showNowPlaying }
+    /// The big player is up: it shows the lyrics itself.
+    private var onPlayerPage: Bool { showNowPlaying }
 
     /// The lyrics panel isn't a fixture: it's there only while a song with lyrics is on,
     /// and never beside a page that shows the lyrics itself. It goes by the lyrics as last
@@ -826,7 +820,7 @@ struct MainView: View {
     /// cards lost its place (the owner, 2026-11-17).
     private var lyricsPanelShown: Bool {
         showLyrics && model.lyrics.settled && model.player.current != nil
-            && current != .visualizer && !showNowPlaying
+            && !showNowPlaying
     }
 
     /// Whether the lyrics of what's playing would be on the screen, if it has any.
@@ -835,7 +829,7 @@ struct MainView: View {
             return model.shows(Player.fullScreenLyricsKey, setting: fullScreenLyrics)
         }
         return onPlayerPage
-            ? model.shows(Player.visualizerLyricsKey, setting: visualizerLyrics) : showLyrics
+            ? model.shows(Player.bigPlayerLyricsKey, setting: bigPlayerLyrics) : showLyrics
     }
 
     /// The pages, with the lyrics beside them when there are lyrics to show. The panel
@@ -880,17 +874,6 @@ struct MainView: View {
                 .dressed()
                 .frame(width: 460, height: 680)  // tall enough for every row without scrolling
         }
-    }
-
-    private var visualizerButton: some View {
-        Button {
-            showNowPlaying = false
-            item = .visualizer
-        } label: {
-            Image(systemName: "waveform")
-                .foregroundStyle(current == .visualizer ? Color.accentColor : .primary)
-        }
-        .help("Visualizer: the song that's playing, with its picture and lyrics")
     }
 
     /// Search lives behind this button, so no page carries a search field it isn't using.
@@ -1037,7 +1020,7 @@ struct MainView: View {
                 model.holdBearForBench(step.name == "bear")
             } else if step.name == "film" {
                 let film = model.film
-                // The window's top bar (its sidebar, Customise, Visualizer and search buttons).
+                // The window's top bar (its sidebar, Customise and search buttons).
                 let main = NSApp.windows.first(where: \.canBecomeMain)
                 let bar = main?.toolbar
                 let items = bar?.items.map { item in
@@ -1404,7 +1387,7 @@ struct MainView: View {
             } else if step.name == "menubar" {
                 await model.sayMenuBar()
             } else if step.name == "picture" {
-                // The video or the visualizer given the whole screen, or brought back.
+                // A song's video given the whole screen, or brought back.
                 model.setPictureFullScreen(!model.pictureFullScreen)
             } else if step.name == "remove=library" {
                 // The newest download taken out of the library, its file kept: what
@@ -1441,7 +1424,7 @@ struct MainView: View {
     private var pages: some View {
         VStack(spacing: 0) {
             // Songs has its own, always there.
-            if model.searching, ![.songs, .youtube, .visualizer, .settings].contains(current) {
+            if model.searching, ![.songs, .youtube, .settings].contains(current) {
                 SearchBar()
                 Divider()
             }
@@ -1532,17 +1515,13 @@ struct PageView: View {
                 empty: model.keepDownloadsSeparate
                     ? "Saved videos are under Discover → Downloads. Settings → Plugins → Downloads "
                         + "(All Library) lists them here instead."
-                    : "Videos you save show up here. Play a song on the Local Visualizer, "
-                        + "switch to Video, and click Save Video.",
+                    : "Videos you save show up here. Play a song, click its cover in the bar "
+                        + "below, switch to Video, and click Download Video.",
                 isActive: active)
         case .youtube:
             MusicFinderView()
         case .youtubeQueue:
             YouTubeQueueView()
-        case .visualizer:
-            // The song that's playing, with its cover and lyrics: the player's own tab
-            // (parked Fix A-3 will give it the owner's layout).
-            NowPlayingView(isShown: .constant(true), closable: false, isActive: active)
         case .downloads:
             VStack(spacing: 0) {
                 FilmKeeps()
@@ -1819,7 +1798,7 @@ private struct StatusFooter: View {
 
 /// Two things about the big player page covering the window, kept out of `RootView`'s
 /// body, which is as much as the compiler will take in one piece.
-/// While a film, or a video or the visualizer, has the whole window, the page under it is
+/// While a film, or a video, has the whole window, the page under it is
 /// hidden from macOS as well as covered (the owner, 2026-10-18: "for some reason it reads
 /// information behind the video": a Continue Watching card's tooltip, "S1 E1 · First
 /// Period", showed over the film where the pointer rested after the click that played it).
@@ -1856,15 +1835,12 @@ private struct PageUnderPicture: NSViewRepresentable {
 private struct PlayerPageOpening: ViewModifier {
     @Environment(AppModel.self) private var model
     @Binding var shown: Bool
-    let onVisualizer: Bool
 
     func body(content: Content) -> some View {
         content
-            // Settings → Play Options: playing something opens the Visualizer page.
+            // Settings → Play Options: playing something opens the big player.
             .onChange(of: model.player.playsAsked) {
-                if UserDefaults.standard.bool(forKey: Player.opensVisualizerKey),
-                    !onVisualizer, !model.film.isOpen
-                {
+                if UserDefaults.standard.bool(forKey: Player.opensBigPlayerKey), !model.film.isOpen {
                     shown = true
                 }
             }
@@ -1949,8 +1925,8 @@ private struct CustomiseSidebar: View {
             .scrollContentBackground(Theme.current.listBackground)
             Text(
                 "Drag a row to another place in its section, or use its menu to move it to another "
-                    + "section. Your own playlists are always at the top of Playlists. Settings and the "
-                    + "Visualizer are in the top bar and beside your name.")
+                    + "section. Your own playlists are always at the top of Playlists. Settings is beside "
+                    + "your name.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -99,7 +99,7 @@ final class AppModel {
         let title: String
         let text: String
     }
-    /// The video, or the custom visualizer, has the whole screen (`setPictureFullScreen`).
+    /// A song's video has the whole screen (`setPictureFullScreen`).
     private(set) var pictureFullScreen = false {
         didSet { videoOnlyInBigPlayer() }
     }
@@ -174,8 +174,6 @@ final class AppModel {
     var searchAsked = 0
 
     let player = Player()
-    /// What the custom visualizer hears (`hearForVisualizer`).
-    let visualizerSound = VisualizerSound()
     let lyrics = LyricsModel()
     /// Discover → What's New and Discover → Find: each keeps its own picks.
     let whatsNew = DiscoverPage(named: "whatsNew")
@@ -2053,8 +2051,8 @@ final class AppModel {
     /// The page of cards that's showing, whose the arrows are then (Home says so while
     /// it's the page showing).
     @ObservationIgnored weak var cardKeys: CardKeys?
-    /// The player's own page is showing (the Visualizer's, or the big cover over the
-    /// window): the arrows are the player's there.
+    /// The big player is showing (over the window, opened from the player bar): the arrows
+    /// are the player's there.
     @ObservationIgnored var playerPageShowing = false {
         didSet { videoOnlyInBigPlayer() }
     }
@@ -2066,9 +2064,9 @@ final class AppModel {
     }
     /// The big cover is over the window (the player page opened from the player bar).
     var nowPlayingOpen = false
-    /// The window's top bar (the sidebar's button, Customise, the Visualizer and search)
-    /// is away: while the bear is up, while a film plays, while a video or the visualizer
-    /// has the whole screen, and under the big cover. One rule, at the window's outermost
+    /// The window's top bar (the sidebar's button, Customise and search) is away: while the
+    /// bear is up, while a film plays, while a video has the whole screen, and under the big
+    /// cover. One rule, at the window's outermost
     /// view (`RootView`): a rule further in was overruled by the bear's own there, and the
     /// bar showed over every film from 2026-10-17 (the owner, the next day: "when the
     /// player is on, it shouldn't have the Sidebar, Customize, Search, Visualizer").
@@ -2086,12 +2084,6 @@ final class AppModel {
     private static let rootKey = "libraryRoot"
 
     init() {
-        // Settings says to use the custom visualizer: its listener is given the player
-        // now, before any song starts, so nothing is heard of it.
-        if UserDefaults.standard.bool(forKey: CustomVisualizer.useKey) { hearForVisualizer() }
-        player.onAirPlayChange = { [weak self] sending in
-            self?.visualizerSound.sendingToAirPlay(sending)
-        }
         artistBrowser.lookUp = { [weak self] name, artistId in
             var asked: [String: Any] = [:]
             if let artistId { asked["artist_id"] = artistId } else { asked["name"] = name ?? "" }
@@ -2300,7 +2292,7 @@ final class AppModel {
             }
         }
         // Leaving macOS's full screen by its own means (the green button, the menu)
-        // puts the video or the visualizer back in the page as well.
+        // puts the video back in the page as well.
         NotificationCenter.default.addObserver(
             forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -3133,7 +3125,7 @@ final class AppModel {
 
     /// In macOS's full screen, a window's top bar is drawn by a small window of its own
     /// that sits across the top of the screen, under the menu bar. Taking the bar's
-    /// buttons away (as is done for a film, and for a video or visualizer given the
+    /// buttons away (as is done for a film, and for a video given the
     /// whole screen) leaves that window there, an empty strip across the picture: the
     /// owner saw it from the first full-screen video on. Asking macOS to hide it with
     /// the menu bar (`presentationOptions`) is ignored when asked from here (tried and
@@ -5753,12 +5745,6 @@ final class AppModel {
         pageChanges[key] = nil
     }
 
-    /// A custom visualizer is wanted: its listener is given the player, once, and keeps
-    /// it until the app is closed (`VisualizerSound`).
-    func hearForVisualizer() {
-        visualizerSound.hear(player.screen)
-    }
-
     // MARK: the Artist page
 
     /// One question to the engine, for a page that isn't the model itself.
@@ -6642,10 +6628,9 @@ final class AppModel {
         return RPCError(code: 0, message: "Nothing to do" + (why.map { " (\($0))." } ?? "."))
     }
 
-    // MARK: the video or the visualizer on the whole screen
+    // MARK: a song's video on the whole screen
 
-    /// Give the video, or the custom visualizer, the whole screen, or bring the app
-    /// back. The window goes into macOS's full screen for it, and comes out again if it
+    /// Give the video the whole screen, or bring the app back. The window goes into macOS's full screen for it, and comes out again if it
     /// went in for this.
     func setPictureFullScreen(_ on: Bool) {
         guard on != pictureFullScreen else { return }
@@ -7278,7 +7263,7 @@ final class AppModel {
             let typing = event.window?.firstResponder is NSText
             let list = Self.listWithKeyboard(in: event.window)
             let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-            // Esc leaves the video's or the visualizer's full screen, whatever has the
+            // Esc leaves the video's full screen, whatever has the
             // keyboard's attention (a button's own shortcut wasn't reliable there); on
             // Home it takes the arrows' highlight off the cards.
             if event.keyCode == 53 {

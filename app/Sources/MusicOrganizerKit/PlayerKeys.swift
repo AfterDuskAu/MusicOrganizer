@@ -74,8 +74,7 @@ public enum ArrowKeys {
         public var typing = false
         /// The key was pressed in a sheet or a panel (a file panel's arrows are its own).
         public var elsewhere = false
-        /// A film is open, a video or the visualizer has the whole screen, or the
-        /// player's own page is showing: the picture is what's being looked at.
+        /// A film is open, a video has the whole screen, or the big player is showing: the picture is what's being looked at.
         public var watching = false
         /// A song or a video is in the music player (playing, or paused part way).
         public var somethingPlaying = false

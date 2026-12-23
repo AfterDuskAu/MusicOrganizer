@@ -54,12 +54,12 @@ A SwiftUI app that starts the engine and talks to it (`musicorg serve`). Code in
 - **YouTube Music in the app:** search, play anything without saving it, and download a song only when asked.
 - **Discover's first slice** (What's New and Find): see v0.4 below.
 - **Fix a song by hand:** names, cover and lyrics, from a song's right-click menu. (Built but not yet tried in the running app: see the changelog.)
-- **A song's official video** on the Local Visualizer, in the app's own player: Cover / Video, a menu of picture sizes up to 1080p, Full Screen, and Save Video (kept in `Music/Videos/`, listed under Downloads and Library → Videos).
+- **A song's official video** in the big player: Cover / Video, a menu of picture sizes up to 1080p, Full Screen, and Save Video (kept in `Music/Videos/`, listed under Downloads and Library → Videos).
 - **A YouTube song that won't start** is noticed and tried again with a fresh address.
 
 **The owner's layout for the sidebar and Settings** is in [`roadmap/0.2-app-layout.md`](roadmap/0.2-app-layout.md).
 
-**The Visualizer** (2026-10-03, at the owner's request): visuals that move with the real sound, each made from a reference picture the owner sends. It's now a project of its own, **Particle Accelerator**, built separately first. When it reaches 1.0, the Local Visualizer page gets it as a Swift package. **Three of its visuals (5, 7 and 8) were added early, on 2026-10-04, at the owner's request.** What was done and what's left: [`roadmap/0.2-visualizer.md`](roadmap/0.2-visualizer.md).
+**The Visualizer** (2026-10-03, three visuals in the app from 2026-10-04) was taken out on 2026-12-23 at the owner's word. Its visuals live on in a project of their own, Particle Accelerator.
 
 **Parked by the owner (2026-10-01):** Fix A-1 (the app feels rough), Fix A-2 (automatic downloads stay out of the main library) and Fix A-3 (a real media player tab). All three are written up in `docs/KNOWN-ISSUES.md`.
 

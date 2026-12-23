@@ -11,35 +11,15 @@ import SwiftUI
 /// the player sends to itself is told to play and pause, and does it there and then.
 struct AirPlayButton: NSViewRepresentable {
     let player: AVPlayer
-    /// The list of devices is opening (true) or has closed (false).
-    var choosing: (Bool) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(choosing: choosing) }
 
     func makeNSView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.isRoutePickerButtonBordered = false
         view.player = player
-        view.delegate = context.coordinator
         return view
     }
 
     func updateNSView(_ view: AVRoutePickerView, context: Context) {
         if view.player !== player { view.player = player }
-        context.coordinator.choosing = choosing
-    }
-
-    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
-        var choosing: (Bool) -> Void
-
-        init(choosing: @escaping (Bool) -> Void) { self.choosing = choosing }
-
-        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-            choosing(true)
-        }
-
-        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
-            choosing(false)
-        }
     }
 }

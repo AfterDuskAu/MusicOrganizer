@@ -2,38 +2,26 @@ import AppKit
 import MusicOrganizerKit
 import SwiftUI
 
-/// The video, or the custom visualizer, on the whole screen (the visualizer since
-/// 2026-10-05, the owner: "just like video"). The controls come up when the mouse moves
+/// A song's video on the whole screen. The controls come up when the mouse moves
 /// and go away again when it rests; Esc, or a double click, brings the app back. With
 /// Settings → Play Options → Show lyrics in full screen, a song's lyrics take a column on
 /// the right and the picture the rest: nothing is laid over it.
 struct FullScreenPicture: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Player.fullScreenLyricsKey) private var lyricsOn = false
-    @AppStorage(CustomVisualizer.useKey) private var useVisualizer = false
-    @AppStorage(CustomVisualizer.whichKey) private var whichVisualizer = CustomVisualizer.standard
-    /// The visualizer has had the screen. Switched on for now on the page, it goes back
-    /// to the cover when its time is up (Settings → Play Options); here it stays until
-    /// the screen is given back, so it never turns into a cover in the middle of a song.
-    @State private var keepsVisualizer = false
     @State private var controlsShown = true
     @State private var hiding: Task<Void, Never>?
 
     var body: some View {
         let player = model.player
-        let showing = showing
         ZStack {
             Color.black
             HStack(spacing: 0) {
                 Group {
-                    switch showing {
-                    case .video:
-                        VideoSurface(player: player.screen, refresh: player.pictureRefresh)
-                    case .visualizer:
-                        // It fills what it's given: its own background is black too.
-                        CustomVisualizerView(number: CustomVisualizer.chosen(whichVisualizer))
-                    case .song:
-                        noVideo(player)
+                    // What the big player would show in the cover's place.
+                    switch PagePicture.showing(videoReady: player.showsPicture) {
+                    case .video: VideoSurface(player: player.screen, refresh: player.pictureRefresh)
+                    case .song: noVideo(player)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -46,7 +34,7 @@ struct FullScreenPicture: View {
                 VStack(spacing: 0) {
                     top(player)
                     Spacer()
-                    bottom(player, beside: showing == .visualizer ? "visualizer" : "video")
+                    bottom(player)
                 }
                 .transition(.opacity)
             }
@@ -61,9 +49,6 @@ struct FullScreenPicture: View {
         // An arrow that changed the sound or the place: the controls show it.
         .onChange(of: model.keyPresses) { wake() }
         .onAppear { wake() }
-        .onChange(of: showing, initial: true) {
-            if showing == .visualizer { keepsVisualizer = true }
-        }
         .onDisappear {
             hiding?.cancel()
             NSCursor.setHiddenUntilMouseMoves(false)
@@ -72,15 +57,6 @@ struct FullScreenPicture: View {
 
     /// The lyrics column: the setting, unless it's been switched here for now.
     private var lyricsShown: Bool { model.shows(Player.fullScreenLyricsKey, setting: lyricsOn) }
-
-    /// What has the screen: what the Local Visualizer would show in the cover's place.
-    private var showing: PagePicture {
-        PagePicture.showing(
-            videoReady: model.player.showsPicture,
-            visualizerOn: keepsVisualizer
-                || model.shows(CustomVisualizer.useKey, setting: useVisualizer),
-            songPlaying: model.player.current != nil)
-    }
 
     /// A song with no video of its own, while the screen is given to videos.
     private func noVideo(_ player: Player) -> some View {
@@ -125,16 +101,11 @@ struct FullScreenPicture: View {
                     .padding(.top, 66)
             }
             Spacer()
-            if player.videoWaits, showing == .visualizer {
-                // The visualizer has the song's video's place: said with the controls.
-                HeldVideoNote(player: player).frame(maxWidth: 320)
-            }
         }
     }
 
-    /// The controls along the bottom. `picture` is what the lyrics would be beside,
-    /// "video" or "visualizer", for the buttons' own words.
-    private func bottom(_ player: Player, beside picture: String) -> some View {
+    /// The controls along the bottom.
+    private func bottom(_ player: Player) -> some View {
         @Bindable var player = player
         return HStack(spacing: 16) {
             Button { player.previous() } label: { Image(systemName: "backward.fill") }
@@ -166,7 +137,7 @@ struct FullScreenPicture: View {
             .disabled(!model.lyrics.settled)
             .help(
                 model.lyrics.settled
-                    ? "Lyrics beside the \(picture): \(lyricsShown ? "on" : "off"). Click to "
+                    ? "Lyrics beside the video: \(lyricsShown ? "on" : "off"). Click to "
                         + "switch them for now; your setting is in Settings → Player."
                     : "This song has no lyrics to show")
             Button {
@@ -179,7 +150,7 @@ struct FullScreenPicture: View {
                     .background(.white.opacity(0.18), in: Capsule())
                     .contentShape(Capsule())
             }
-            .help("Back to the app (Esc, or double-click the \(picture))")
+            .help("Back to the app (Esc, or double-click the video)")
         }
         .buttonStyle(.plain)
         .font(.title3)

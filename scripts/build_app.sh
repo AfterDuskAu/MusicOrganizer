@@ -10,8 +10,8 @@
 # signed for other computers. scripts/package_app.sh makes one to try on another Mac, with
 # everything inside it (2026-10-22). Nothing here touches a music library.
 #
-# The first build after the visualizers' package changes fetches it from GitHub (Particle
-# Accelerator, pinned in app/Package.swift), so that one build needs the internet.
+# The first build fetches the film player's package from GitHub (MPVKit, pinned in
+# app/Package.swift), so that one build needs the internet.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

@@ -1498,49 +1498,6 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(PageChanges.options.contains(PageChanges.standard))
     }
 
-    func testTheCustomVisualizersOfferedAndTheStandardOne() {
-        // The owner's three, and Visualizer 7 until another is chosen.
-        XCTAssertEqual(CustomVisualizer.offered, [5, 7, 8])
-        XCTAssertEqual(CustomVisualizer.standard, 7)
-        XCTAssertEqual(CustomVisualizer.chosen(nil), 7)
-        XCTAssertEqual(CustomVisualizer.chosen(5), 5)
-        XCTAssertEqual(CustomVisualizer.chosen(8), 8)
-        // A number saved once and not offered any more (or never): the standard.
-        XCTAssertEqual(CustomVisualizer.chosen(3), 7)
-        XCTAssertEqual(CustomVisualizer.chosen(0), 7)
-        XCTAssertEqual(CustomVisualizer.offered.map(CustomVisualizer.title),
-            ["Visualizer 5", "Visualizer 7", "Visualizer 8"])
-    }
-
-    func testTheVisualizersQualities() {
-        // Particle Accelerator's five, and Medium until another is chosen.
-        XCTAssertEqual(CustomVisualizer.qualities, ["auto", "low", "medium", "high", "ultra"])
-        XCTAssertEqual(CustomVisualizer.standardQuality, "medium")
-        XCTAssertEqual(CustomVisualizer.quality(nil), "medium")
-        XCTAssertEqual(CustomVisualizer.quality("ultra"), "ultra")
-        XCTAssertEqual(CustomVisualizer.quality("auto"), "auto")
-        // A name that isn't one of them: the standard.
-        XCTAssertEqual(CustomVisualizer.quality("ultimate"), "medium")
-        XCTAssertEqual(
-            CustomVisualizer.qualities.map(CustomVisualizer.qualityTitle),
-            ["Auto", "Low", "Medium", "High", "Ultra"])
-    }
-
-    func testTheVisualizerDoesNotListenOnAnOutputWithALongDelay() {
-        // As measured: the iMac's speakers, Bluetooth headphones, an Apple TV over AirPlay.
-        XCTAssertTrue(CustomVisualizer.mayListen(outputDelay: 0.026))
-        XCTAssertTrue(CustomVisualizer.mayListen(outputDelay: 0.195))
-        XCTAssertFalse(CustomVisualizer.mayListen(outputDelay: 2.012))
-        XCTAssertFalse(CustomVisualizer.mayListen(outputDelay: LongDelayOutput.threshold))
-        // Nothing known about the output: as it always was.
-        XCTAssertTrue(CustomVisualizer.mayListen(outputDelay: nil))
-        XCTAssertEqual(
-            CustomVisualizer.notListening(to: "Apple TV"),
-            "The visualizer can't follow the music while the sound is going to Apple TV. "
-                + "Listening there makes the song skip, so it's off until the sound is back "
-                + "on the Mac's speakers, headphones or a wired output.")
-    }
-
     func testWhatCountsAsAnOutputWithALongDelay() {
         // As measured: the iMac's speakers, Bluetooth headphones, an Apple TV over AirPlay.
         XCTAssertFalse(LongDelayOutput.isOne(delay: 0.026))
@@ -1553,33 +1510,16 @@ final class SongVideoTests: XCTestCase {
         XCTAssertGreaterThan(LongDelayOutput.silenceAfterPause(delay: 2.012), 2.012)
     }
 
-    func testTheLocalVisualizersSwitch() {
-        XCTAssertEqual(PagePicture.allCases.map(\.label), ["Song", "Video", "Visualizer"])
-        XCTAssertEqual(PagePicture.chosen(videoWanted: false, visualizerOn: false), .song)
-        XCTAssertEqual(PagePicture.chosen(videoWanted: false, visualizerOn: true), .visualizer)
-        // The visualizer stands in for the cover only: a video is still a video.
-        XCTAssertEqual(PagePicture.chosen(videoWanted: true, visualizerOn: false), .video)
-        XCTAssertEqual(PagePicture.chosen(videoWanted: true, visualizerOn: true), .video)
+    func testTheBigPlayersSwitch() {
+        XCTAssertEqual(PagePicture.allCases.map(\.label), ["Song", "Video"])
     }
 
     func testWhatStandsWhereTheCoverWouldBe() {
-        // A video, once its picture is ready, whatever else is switched on.
-        XCTAssertEqual(
-            PagePicture.showing(videoReady: true, visualizerOn: true, songPlaying: true), .video)
-        XCTAssertEqual(
-            PagePicture.showing(videoReady: true, visualizerOn: false, songPlaying: true), .video)
-        // The visualizer, for a song that's playing: with nothing playing it has nothing
-        // to move to, and the page shows what it always did.
-        XCTAssertEqual(
-            PagePicture.showing(videoReady: false, visualizerOn: true, songPlaying: true),
-            .visualizer)
-        XCTAssertEqual(
-            PagePicture.showing(videoReady: false, visualizerOn: true, songPlaying: false), .song)
-        XCTAssertEqual(
-            PagePicture.showing(videoReady: false, visualizerOn: false, songPlaying: true), .song)
-        // The whole screen is for a video or the visualizer, never for a cover.
+        // A video, once its picture is ready; until then, and for a song, the cover.
+        XCTAssertEqual(PagePicture.showing(videoReady: true), .video)
+        XCTAssertEqual(PagePicture.showing(videoReady: false), .song)
+        // The whole screen is for a video, never for a cover.
         XCTAssertTrue(PagePicture.video.canFillTheScreen)
-        XCTAssertTrue(PagePicture.visualizer.canFillTheScreen)
         XCTAssertFalse(PagePicture.song.canFillTheScreen)
     }
 

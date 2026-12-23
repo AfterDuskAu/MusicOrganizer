@@ -5,34 +5,19 @@ import SwiftUI
 /// lyrics large enough to read from across the room.
 struct NowPlayingView: View {
     @Binding var isShown: Bool
-    /// False when it's a page of its own (the Local Visualizer), not laid over the library.
-    var closable = true
-    /// False while the page is kept out of sight: a video's picture isn't drawn then.
-    var isActive = true
     @Environment(AppModel.self) private var model
     /// Settings → Play Options → Always show lyrics. The lyrics button in the player bar
     /// switches the page for now, without changing the setting.
-    @AppStorage(Player.visualizerLyricsKey) private var lyricsOn = true
-    /// Settings → Play Options → Custom Visualizer. The page's Song | Video | Visualizer
-    /// switch changes the first for now, without changing the setting.
-    @AppStorage(CustomVisualizer.useKey) private var useVisualizer = false
-    @AppStorage(CustomVisualizer.whichKey) private var whichVisualizer = CustomVisualizer.standard
+    @AppStorage(Player.bigPlayerLyricsKey) private var lyricsOn = true
 
     var body: some View {
         let track = model.player.current
-        // A video, or the custom visualizer for a song that's playing, stands where the
-        // cover would. It's only drawn while the page can be seen; and in full screen
-        // it's drawn there, not here as well.
-        let showing: PagePicture =
-            isActive && !model.pictureFullScreen
-            ? PagePicture.showing(
-                videoReady: model.player.showsPicture,
-                visualizerOn: model.shows(CustomVisualizer.useKey, setting: useVisualizer),
-                songPlaying: track != nil)
-            : .song
+        // A video stands where the cover would. In full screen it's drawn there, not here
+        // as well.
+        let showing = PagePicture.showing(videoReady: model.player.showsPicture && !model.pictureFullScreen)
         // A song with no lyrics, or lyrics turned off: the cover or video has the page.
         let showsLyrics =
-            model.shows(Player.visualizerLyricsKey, setting: lyricsOn) && model.lyrics.settled
+            model.shows(Player.bigPlayerLyricsKey, setting: lyricsOn) && model.lyrics.settled
         ZStack(alignment: .topLeading) {
             sideBySide(track, showing: showing, showsLyrics: showsLyrics)
                 .padding(.horizontal, 40)
@@ -44,30 +29,28 @@ struct NowPlayingView: View {
         // (It used to sit at the top of the cover, lyrics and buttons taken together,
         // which are centred in the window, so it wandered down the left edge.)
         .overlay(alignment: .topLeading) {
-            if closable {
-                Button { isShown = false } label: {
-                    Image(systemName: "chevron.down.circle.fill")
-                        .font(.title)
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-                .disabled(model.pictureFullScreen)  // Esc leaves full screen first
-                .help("Back to the library (Esc)")
-                .padding(.leading, 16)
-                .padding(.top, 44)  // below the window's close, minimise and zoom buttons
+            Button { isShown = false } label: {
+                Image(systemName: "chevron.down.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
             }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .disabled(model.pictureFullScreen)  // Esc leaves full screen first
+            .help("Back to the library (Esc)")
+            .padding(.leading, 16)
+            .padding(.top, 44)  // below the window's close, minimise and zoom buttons
         }
         .background { backdrop(track) }
         .clipped()
         .environment(\.colorScheme, .dark)
     }
 
-    /// The cover (or the video, or the custom visualizer) on the left, the lyrics on the
-    /// right. The left side, as the owner drew it (2026-10-03): Song | Video | Visualizer
-    /// on top, the picture, and everything else centred under it: the song's name, the
-    /// heart, Karaoke (and Full Screen), then the downloads. With no lyrics to show, the
-    /// left side is the whole page, and the cover may be bigger.
+    /// The cover (or the video) on the left, the lyrics on the right. The left side, as the
+    /// owner drew it (2026-10-03): Song | Video on top, the picture, and everything else
+    /// centred under it: the song's name, the heart, Karaoke (and Full Screen), then the
+    /// downloads. With no lyrics to show, the left side is the whole page, and the cover may
+    /// be bigger.
     private func sideBySide(
         _ track: Track?, showing: PagePicture, showsLyrics: Bool
     ) -> some View {
@@ -78,8 +61,6 @@ struct NowPlayingView: View {
                 switch showing {
                 case .video:
                     picture
-                case .visualizer:
-                    visualizer
                 case .song:
                     CoverView(track: track, size: .large, corner: 12)
                         .aspectRatio(1, contentMode: .fit)
@@ -89,8 +70,7 @@ struct NowPlayingView: View {
                 PlayerControls(track: track, showing: showing)
             }
             .frame(minWidth: 320, maxWidth: .infinity)
-            // A video or a visualizer gets the room: the lyrics take a narrow column
-            // beside it.
+            // A video gets the room: the lyrics take a narrow column beside it.
             if showsLyrics {
                 if showing != .song {
                     LyricsView(large: false)
@@ -105,16 +85,6 @@ struct NowPlayingView: View {
 
     private var picture: some View {
         VideoSurface(player: model.player.screen, refresh: model.player.pictureRefresh)
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
-            .onTapGesture(count: 2) { model.setPictureFullScreen(true) }
-    }
-
-    /// The custom visualizer chosen in Settings, in the video's shape and place. Like
-    /// the video, a double click gives it the whole screen.
-    private var visualizer: some View {
-        CustomVisualizerView(number: CustomVisualizer.chosen(whichVisualizer))
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
@@ -139,53 +109,35 @@ struct NowPlayingView: View {
     }
 }
 
-/// Song, Video or Visualizer, always in the same place: above the picture, in the middle.
-/// Song and Visualizer both play the song itself: the one shows its cover, the other the
-/// custom visualizer where the cover would be.
+/// Song or Video, always in the same place: above the picture, in the middle.
 private struct ShowPicker: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(CustomVisualizer.useKey) private var useVisualizer = false
 
     var body: some View {
         let player = model.player
         Picker(
             "Show",
             selection: Binding(
-                get: {
-                    PagePicture.chosen(
-                        videoWanted: player.pictureWanted,
-                        visualizerOn: model.shows(CustomVisualizer.useKey, setting: useVisualizer))
-                },
-                set: { show($0) })
+                get: { player.pictureWanted ? PagePicture.video : .song },
+                set: { player.setVideo($0 == .video) })
         ) {
             ForEach(PagePicture.allCases, id: \.self) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented).goldSegments()
         .labelsHidden()
         .fixedSize()
-        .help(
-            "Play the song with its cover, its official video from the service, or the song "
-                + "with the visualizer moving to it")
-    }
-
-    private func show(_ picture: PagePicture) {
-        model.player.setVideo(picture == .video)
-        guard picture != .video else { return }
-        // Only for now: whether the visualizer takes the cover's place is a standing
-        // choice, made in Settings → Play Options.
-        model.switchForNow(
-            CustomVisualizer.useKey, to: picture == .visualizer, setting: useVisualizer)
+        .help("Play the song with its cover, or its official video from the service")
     }
 }
 
 /// Under the picture, everything centred, one thing under the next (the owner,
 /// 2026-10-03: "I quite like this, it's all centred"): the song's name, artist and album;
-/// the heart; Karaoke, for a video its picture size, and for a video or the visualizer
-/// Full Screen; then the three downloads, in a row when there's room and one above the
-/// other when there isn't. A note about the video, if there is one, goes last.
+/// the heart; Karaoke, and for a video its picture size and Full Screen; then the three
+/// downloads, in a row when there's room and one above the other when there isn't. A note
+/// about the video, if there is one, goes last.
 private struct PlayerControls: View {
     let track: Track?
-    /// What's drawn above: the video, the custom visualizer or the cover.
+    /// What's drawn above: the video or the cover.
     let showing: PagePicture
     @Environment(AppModel.self) private var model
     @AppStorage("alwaysBestVideo") private var alwaysBestVideo = false
@@ -242,7 +194,7 @@ private struct PlayerControls: View {
     }
 
     /// Under the heart: Karaoke for every song; for a video, its picture size (unless
-    /// Settings keeps it at the sharpest); and for a video or the visualizer, Full Screen.
+    /// Settings keeps it at the sharpest) and Full Screen.
     @ViewBuilder
     private var extras: some View {
         if track != nil {
@@ -255,9 +207,7 @@ private struct PlayerControls: View {
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
             }
-            .help(
-                "Give the \(showsVideo ? "video" : "visualizer") the whole screen "
-                    + "(Esc brings it back)")
+            .help("Give the video the whole screen (Esc brings it back)")
         }
     }
 

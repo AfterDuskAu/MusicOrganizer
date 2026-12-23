@@ -551,18 +551,13 @@ private struct LayoutSettings: View {
 }
 
 /// Settings → Play Options: how songs and videos play, as the owner laid it out
-/// (2026-10-03): the Local Visualizer's options, then the custom visualizer's (three of
-/// Particle Accelerator's visuals, since 2026-10-04).
+/// (2026-10-03), the big player's options last.
 private struct PlaySettings: View {
     @AppStorage(Player.playWhileVideoLoadsKey) private var playWhileLoading = true
-    @AppStorage(Player.opensVisualizerKey) private var opensVisualizer = false
+    @AppStorage(Player.opensBigPlayerKey) private var opensBigPlayer = false
     @AppStorage(Player.alwaysBestVideoKey) private var alwaysBestVideo = false
-    @AppStorage(Player.visualizerLyricsKey) private var visualizerLyrics = true
+    @AppStorage(Player.bigPlayerLyricsKey) private var bigPlayerLyrics = true
     @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
-    @AppStorage(CustomVisualizer.whichKey) private var whichVisualizer = CustomVisualizer.standard
-    @AppStorage(CustomVisualizer.useKey) private var useVisualizer = false
-    @AppStorage(CustomVisualizer.qualityKey) private var visualizerQuality =
-        CustomVisualizer.standardQuality
     @AppStorage(PageChanges.key) private var changesLast = PageChanges.standard
     @AppStorage(NextEpisode.key) private var playsNextEpisode = false
     @AppStorage(FilmLanguage.key) private var filmLanguage = FilmLanguage.standard
@@ -636,35 +631,36 @@ private struct PlaySettings: View {
                         + "slider, say) doesn't change these settings: it lasts this long, then "
                         + "the page goes back to what's chosen here.")
             }
-            Section("Visualizer") {
-                Toggle("Open the Visualizer when something is played", isOn: $opensVisualizer)
+            Section("Big Player") {
+                Toggle("Open the big player when something is played", isOn: $opensBigPlayer)
                 SideNote(
-                    "Playing a song, a video or a channel's video then opens the Visualizer "
-                        + "page straight away, instead of leaving you on the list. A song "
-                        + "that follows on by itself doesn't bring the page back once you've "
-                        + "closed it.")
+                    "The big player is the song's cover or video with its lyrics, over the whole "
+                        + "window: click the cover in the bar at the bottom to open it. On: it "
+                        + "opens straight away when you play a song, a video or a channel's "
+                        + "video. A song that follows on by itself doesn't bring it back once "
+                        + "you've closed it.")
                 Toggle("Videos: always the highest quality available", isOn: $alwaysBestVideo)
                 SideNote(
-                    "Videos then always play at their sharpest (up to 1080p), and the Local "
-                        + "Visualizer has no picture-size menu. This is about playing only: what "
+                    "Videos then always play at their sharpest (up to 1080p), and the big "
+                        + "player has no picture-size menu. This is about playing only: what "
                         + "a download saves is set under Downloads.")
-                yesNo("Always show lyrics", $visualizerLyrics)
+                yesNo("Always show lyrics", $bigPlayerLyrics)
                     // The setting is the standing choice: a page switched for now follows it again.
-                    .onChange(of: visualizerLyrics) {
-                        model.forgetPageChange(Player.visualizerLyricsKey)
+                    .onChange(of: bigPlayerLyrics) {
+                        model.forgetPageChange(Player.bigPlayerLyricsKey)
                     }
                 SideNote(
                     "Yes: the lyrics are beside the cover or video whenever the song has any; a "
                         + "song with none gives the whole page to the cover or video. No: the "
                         + "cover or video always has the whole page. The lyrics button beside "
-                        + "the volume slider switches them on the Local Visualizer for now, "
+                        + "the volume slider switches them in the big player for now, "
                         + "without changing this.")
                 yesNo("Show lyrics in full screen", $fullScreenLyrics)
                     .onChange(of: fullScreenLyrics) {
                         model.forgetPageChange(Player.fullScreenLyricsKey)
                     }
                 SideNote(
-                    "Yes: with a video or the visualizer on the whole screen, the song's lyrics "
+                    "Yes: with a video on the whole screen, the song's lyrics "
                         + "take a column on the right and the picture the rest. No: the picture "
                         + "has the whole screen. The lyrics button in full screen switches them "
                         + "for now.")
@@ -677,47 +673,6 @@ private struct PlaySettings: View {
                         + "song is under way). No: "
                         + "nothing plays until the video is ready, then the video starts from its "
                         + "beginning. A song with no video plays as soon as that's known.")
-            }
-            Section("Custom Visualizer") {
-                Picker(
-                    "Which visualizer",
-                    selection: Binding(
-                        get: { CustomVisualizer.chosen(whichVisualizer) },
-                        set: { whichVisualizer = $0 })
-                ) {
-                    ForEach(CustomVisualizer.offered, id: \.self) { number in
-                        Text(CustomVisualizer.title(number)).tag(number)
-                    }
-                }
-                yesNo(
-                    "Use the custom visualizer instead of the song or album cover",
-                    $useVisualizer
-                )
-                .onChange(of: useVisualizer) {
-                    model.forgetPageChange(CustomVisualizer.useKey)
-                    if useVisualizer { model.hearForVisualizer() }
-                }
-                SideNote(
-                    "Yes: on the Local Visualizer, the visualizer moves to the music where "
-                        + "the song's cover would be. No: the cover is there. The Song, Video, "
-                        + "Visualizer switch on that page changes it for now, without changing "
-                        + "this. A video is always shown as a video. The visualizers are made "
-                        + "in their own project, Particle Accelerator.")
-                Picker(
-                    "Quality",
-                    selection: Binding(
-                        get: { CustomVisualizer.quality(visualizerQuality) },
-                        set: { visualizerQuality = $0 })
-                ) {
-                    ForEach(CustomVisualizer.qualities, id: \.self) { name in
-                        Text(CustomVisualizer.qualityTitle(name)).tag(name)
-                    }
-                }
-                SideNote(
-                    "A higher quality draws more sparks and a sharper picture, and asks more "
-                        + "of the graphics card. If the picture stutters, choose a lower one. "
-                        + "Medium is the quality the three were tuned at. Auto chooses for "
-                        + "this Mac.")
             }
         }
         .formStyle(.grouped)

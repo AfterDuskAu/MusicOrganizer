@@ -167,7 +167,6 @@ final class Player {
     /// The player is sending what it plays to an AirPlay device itself (the AirPlay
     /// button in the player bar), and not through the Mac's sound output.
     private(set) var isSendingToAirPlay = false
-    @ObservationIgnored var onAirPlayChange: ((Bool) -> Void)?
     @ObservationIgnored private var bufferingTimer: Task<Void, Never>?
     /// The videos found so far, by song. Their addresses stop working after a few hours,
     /// so each is kept for half an hour.
@@ -491,15 +490,16 @@ final class Player {
     /// Settings → Play Options: with Video on, play the song while its video loads (the
     /// standard), or wait for the video.
     static let playWhileVideoLoadsKey = "playSongWhileVideoLoads"
-    /// Settings → Play Options: videos always play at their sharpest, and the Local
-    /// Visualizer's picture-size menu goes away.
+    /// Settings → Play Options: videos always play at their sharpest, and the big player's
+    /// picture-size menu goes away.
     static let alwaysBestVideoKey = "alwaysBestVideo"
-    /// Settings → Play Options: playing something opens the Visualizer page (off as standard).
-    static let opensVisualizerKey = "playOpensVisualizer"
-    /// Settings → Play Options: the lyrics beside the cover or video on the Local
-    /// Visualizer (on unless turned off), and beside a video on the whole screen (off
-    /// unless turned on).
-    static let visualizerLyricsKey = "visualizerLyrics"
+    /// Settings → Play Options: playing something opens the big player (off as standard).
+    /// This and the lyrics' are saved under the names they had when that was the Visualizer
+    /// page (until 2026-12-23), so what the owner chose still counts.
+    static let opensBigPlayerKey = "playOpensVisualizer"
+    /// Settings → Play Options: the lyrics beside the cover or video in the big player (on
+    /// unless turned off), and beside a video on the whole screen (off unless turned on).
+    static let bigPlayerLyricsKey = "visualizerLyrics"
     static let fullScreenLyricsKey = "fullScreenLyrics"
     /// Settings → Downloads: a video is always saved at its sharpest, whatever size is
     /// playing.
@@ -968,7 +968,6 @@ final class Player {
         guard sending != isSendingToAirPlay else { return }
         isSendingToAirPlay = sending
         PlayerLog.note("AirPlay from the app: \(sending ? "on" : "off")")
-        onAirPlayChange?(sending)
     }
 
     private func finished(_ item: AVPlayerItem?) {
