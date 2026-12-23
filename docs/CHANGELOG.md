@@ -5056,3 +5056,66 @@ YouTube playlists, and SoundCloud playlist links.
   - Try Again takes the same plugin's address first (a keep remembers its plugin).
 - **The URL page's player from another site that couldn't be read has Try Again**, which reads
   that player again on its own; it took reading the whole page again.
+
+### 2026-12-23, night: the owner's yes-list, the Mac's half
+
+The owner said "All of them" to the second audit's ideas. These are the Mac's. Those that need the
+engine's half (hearts, a child's ratings, the films' days, the daily copy) ask for it and change
+nothing with an engine from before.
+
+- **The film player's keys** (`FilmKey`): Esc leaves full screen, and shuts the player when it isn't
+  in full screen; F goes in and out of full screen; M silences the sound and brings it back as it
+  was; S turns subtitles on (the standard language's, else the first) and off. They never act while
+  a field is being typed in, with ⌘, ⌥ or ⌃, or outside the film's window, so a menu's or a sheet's
+  own Esc stays theirs. The speaker beside the sound slider silences too.
+- **The Watchlist has the Finders' search box and a genre menu** (`WatchlistFilter`): the box narrows
+  To Watch and Watched by name as it's typed, and the menu lists only the genres its own titles have.
+  Worked out once per change, never in a card. Kept while the page is kept, empty at the next start.
+- **When a film or an episode won't start, the next way is tried by itself** (`FilmStart.startsAnother`,
+  the rule the Android app has): five in a row at most since the click, never when the trouble is
+  this Mac's own (no internet, a film the player can't read), never while the window is away, and a
+  way its trackers say nobody has goes last. The player says which: "That one couldn't play. Trying
+  720p · Plugin (2 of 4)…". Settings → Player → Series has the switch, on as standard.
+- **The moon** (`SleepTimer`): the player's menu has Off, After This Episode (an episode only), In
+  30 Minutes and In 60 Minutes, showing the time left. When it's time, the sound fades over five
+  seconds and the film pauses where it is, its place kept; the Mac itself is not put to sleep. It
+  goes on over Play All and the next episode, and the clock goes on while paused. It's off once it
+  has gone off or the player is shut, and it's never remembered.
+- **Clearer Voices is in the player's Sound menu**, for this film only, even for a film with one
+  sound track. Settings → Player keeps the standing choice.
+- **Hearts on films and series travel with the sync** (`hearts` in `watching.set`, always given,
+  `[]` for none): each heart given from now on has its time, and each taken off is remembered
+  (`takenOff`, list `hearts`), so the newer word wins both ways, as for the Watchlist. **A heart and
+  a thumbs down for one title are settled the same way on every side** (`Likes`): the later wins,
+  and the other is taken off at the winner's time; if only one has a time, it wins; if neither has,
+  or both share a moment, the heart stays. A heart is never taken away because a list came without
+  it, and a device from before (no `hearts`) changes no heart. An import joins hearts the same way.
+  *Deviation:* until now an import kept this profile's word when its heart met the export's thumbs
+  down; it now goes by the same rule as the sync. The privacy policy says hearts travel (`Legal`,
+  `docs/PRIVACY.md`, held together by their test).
+- **A child's ratings changed on the Mac reach the paired devices**: each profile in
+  `sharing.profiles` and `sharing.setup` says when its child mark or ratings last changed here
+  (`changed`), noted from this version on (`Profile.ratingsChanged`). The privacy policy says so.
+- **The Watchlist's films are on the calendar's Watchlisted**, with a TMDB key: "In cinemas" and "At
+  home" on their first days in Australia (`tmdb.facts` with `days`). Asked once a day, for films of
+  this year and next and those with no year; none with a thumbs down; a child's profile only those
+  its ratings allow.
+- **A daily copy of the records** (`records.copy`): the Watchlist, what's watched, hearts, thumbs
+  downs and the rest an export carries, cleaned as an export is (no address a film was played from),
+  given once a day after the records are read and before anything changes them, and again at
+  midnight. **Settings → Profile → What Was Watched, on Another Day** lists the days the engine kept
+  (the newest seven), each with how many were on the Watchlist and watched, and adds a day's to what's
+  here now, by the sync's rules, after a yes. Putting a day back exactly as it was isn't offered now.
+- **What a second reader found, put right before it was committed:**
+  - Once the moon has gone off, no episode or way starts by itself until something is pressed: an
+    episode whose ways were being asked for at that moment opened playing.
+  - The next way starts by itself only for a film that never started, never for one lost part way
+    (an episode would have started again at 0:00), and never while this Mac is offline or when
+    the film player itself couldn't start or draw.
+  - The moon's menu starts a time already on again from now; choosing it did nothing.
+  - The calendar asks again for a film TMDB couldn't answer just then, rather than the next day.
+  - The day's copy is kept until the engine takes it, so it's never taken again from records
+    changed since. What's been watched is cleaned entry by entry, for exports too: one entry a newer
+    build wrote made the whole history go as it was, with the addresses films were played from.
+- **The privacy policy also says which title each film in the Movies folder is goes to a paired
+  video app** (`sharing.film_titles`, built earlier tonight), when films are shared.
