@@ -2770,7 +2770,10 @@ class Server:
             self.writer.notify("import.progress", {"token": token, "done": done, "of": total})
 
         with self._index(write=True) as index:  # the index keeps YouTube Music's answers
-            found = imports.find(self._library(), index, tracks, progress=progress)
+            found = imports.find(
+                self._library(), index, tracks, progress=progress,
+                prefer_explicit=not self._kids["on"],
+            )  # fmt: skip
         if self._kids["on"]:
             allow = self._kids["allow_explicit"]
             found = [kids.clean_found(one, allow_explicit=allow) for one in found]

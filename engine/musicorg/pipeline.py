@@ -1383,6 +1383,16 @@ def _track_row(
 # ---- the adopt job -------------------------------------------------------------------
 
 
+def _source_away(lib: Library, item: dict[str, Any], rip: Path) -> Path | None:
+    """The source folder of a rip that's missing, when the folder itself isn't there
+    (its drive is away); None when the rip is there, or only the rip has gone."""
+    if not rip.parts or rip.exists():
+        return None
+    info = state.sources(lib.load_state().data).get(str(item.get("source_id")))
+    folder = Path(str(info["path"])) if isinstance(info, dict) and info.get("path") else None
+    return folder if folder is not None and not folder.is_dir() else None
+
+
 def adopt_job(ctx: JobContext) -> Outcome:
     (op,) = _ops(ctx.payload)
     item_id = str(op.item_id)
@@ -1400,6 +1410,15 @@ def adopt_job(ctx: JobContext) -> Outcome:
             # Run again after this job's own move: the folder it moved the copy into has
             # changed because of that, which isn't the plan going out of date.
             check = replace(op, target_folder=None)
+        away = _source_away(ctx.lib, item, rip)
+        if away is not None:
+            # Its drive was taken away part way: the song waits for it, still found, and
+            # isn't sent to Review as a changed file (2026-12-24). The queue tries again.
+            raise UserError(
+                f"The folder {away} isn't there now. If it's on an external drive, connect "
+                "it again: the queue tries again for a few hours, and after that choosing "
+                "the folder again on the Import page copies in what's left."
+            )
         problem = fileops.check_op(ctx.lib, check, item_state=_state_lookup(index))
         if problem is not None:
             index.set_state(item_id, "review", [FILE_CHANGED])

@@ -415,6 +415,16 @@ class Index:
         )
         return {row["rel_path"]: (row["id"], row["size"], row["mtime_ns"]) for row in rows}
 
+    def unreadable_files(self, source_id: str) -> set[str]:
+        """The rel_paths of a source's items whose audio couldn't be read when last
+        looked at (the scan's `unreadable` flag), to be read again (2026-12-24)."""
+        rows = self._rows(
+            "SELECT rel_path FROM external_items WHERE source_id = ? "
+            "AND flags_json LIKE '%\"unreadable\"%'",
+            (source_id,),
+        )
+        return {row["rel_path"] for row in rows}
+
     def put_items(self, items: Iterable[dict[str, Any]]) -> None:
         """Insert or replace items (dicts with the column names; JSON columns may be
         Python values). A replaced item loses its match candidates."""

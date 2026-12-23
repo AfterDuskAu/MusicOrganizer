@@ -75,7 +75,6 @@ from musicorg import (
     lastfm,
     match,
     musicapp,
-    naming,
     pipeline,
     playlistfile,
     queue,
@@ -322,6 +321,11 @@ def copy_in_folder(
         say(done, total, READING)
 
     read = scan.scan(lib, index, source_ids=[source_id], progress=reading)
+    if source_id in read.missing_sources:  # gone between choosing it and reading it
+        raise UserError(
+            f"The folder {folder} can't be reached now. If it's on an external drive, check "
+            "that the drive is connected, then choose the folder again."
+        )
 
     def finding(done: int, total: int, seconds_left: float | None) -> None:
         left = ""
@@ -351,14 +355,17 @@ def _source_for(lib: Library, index: Index, given: Path) -> str:
     same = state.source_id(real)
     if same in sources:
         return same
+    for other_id, other in sources.items():
+        if scan.same_folder(real, Path(str(other.get("path", "")))):
+            return other_id  # the same folder named another way (its case, a second name)
     for other in sources.values():
         held = Path(str(other.get("path", "")))
-        if naming.is_within(real, held):
+        if scan.inside(real, held):
             raise UserError(
                 f"Bear Media already reads songs from {held}, which holds this folder. "
                 "Choose that folder to copy its songs in."
             )
-        if naming.is_within(held, real):
+        if scan.inside(held, real):
             raise UserError(
                 f"This folder holds {held}, which Bear Media already reads songs from. "
                 f"Choose {held} itself, or a folder that doesn't hold it."
@@ -375,6 +382,7 @@ def find(
     tracks: list[dict[str, Any]],
     *,
     progress: Progress | None = None,
+    prefer_explicit: bool = True,
 ) -> list[dict[str, Any]]:
     """What each imported song is to the owner, in the order given. Each answer has a
     `state` (docs/ENGINE_API.md → "Import track state") and, by state:
@@ -387,7 +395,8 @@ def find(
 
     A song the owner has costs no search, and nor does a YouTube playlist's entry that
     is official audio. Searches go through `youtube` and its limiter, and are kept in
-    the index's search cache, so asking again is quick."""
+    the index's search cache, so asking again is quick. A child's profile asks with
+    `prefer_explicit` off, so of a clean and an explicit version the clean one is found."""
     if len(tracks) > FIND_AT_ONCE:
         raise UserError(f"That's too many songs at once (the limit is {FIND_AT_ONCE}).")
     rows = browse.there(lib, index.library_tracks())
@@ -397,7 +406,7 @@ def find(
     }
     answers = []
     for done, raw in enumerate(tracks):
-        answers.append(_find_one(_track(raw), owned, waiting, index))
+        answers.append(_find_one(_track(raw), owned, waiting, index, prefer_explicit))
         if progress is not None:
             progress(done + 1, len(tracks))
     return answers
@@ -432,7 +441,11 @@ def _track(raw: Any) -> dict[str, Any]:
 
 
 def _find_one(
-    track: dict[str, Any], owned: discover.Owned, waiting: set[str], index: Index
+    track: dict[str, Any],
+    owned: discover.Owned,
+    waiting: set[str],
+    index: Index,
+    prefer_explicit: bool = True,
 ) -> dict[str, Any]:
     given: Candidate | None = track["candidate"]
     # A SoundCloud playlist's track is itself the song: it's taken when YouTube Music has
@@ -446,7 +459,10 @@ def _find_one(
         named = replace(soundcloud, title=track["title"], artists=tuple(track["artists"]))
     if owned.has(named):
         return {"state": "owned", "track_id": owned.track_id(named)}
-    if given is not None and given.is_official_audio:
+    # A child's profile: the song as the playlist marks it is no use explicit, so it's
+    # looked for, with the playlist's mark left out, for its clean version (2026-12-24).
+    child = not prefer_explicit
+    if given is not None and given.is_official_audio and not (child and given.is_explicit):
         return _placed(given, waiting, "found")
 
     video = given is not None and given.video_type == MUSIC_VIDEO
@@ -456,9 +472,9 @@ def _find_one(
         parse_tags(TrackTags(title=track["title"], artist=", ".join(track["artists"]) or None)),
         # A video is a different cut: its length would only mislead.
         None if video else track["duration_s"],
-        track["is_explicit"],
+        None if child else track["is_explicit"],
     )
-    outcome = match.match_item(rip, cache=index)
+    outcome = match.match_item(rip, cache=index, prefer_explicit=prefer_explicit)
     best = outcome.top[0] if outcome.top else None
     if best is None or outcome.state == "not_found":
         return _placed(soundcloud, waiting, "found") if soundcloud else {"state": "not_found"}

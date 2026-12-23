@@ -2061,15 +2061,26 @@ def _require_sign_in(ydl: Any, browser: str) -> None:
     try:
         signed_in = bool(ydl.get_info_extractor("Youtube").is_authenticated)
     except Exception as exc:
-        detail = _without_home(_short_detail(str(exc)))
-        hint = ""
+        # yt-dlp's words name the browser's own folders: never shown or answered, and
+        # logged with every path left out (2026-12-24).
+        detail = _short_detail(str(exc))
+        log.warning(
+            "Couldn't read the sign-in from %s: %s", name, re.sub(r'[~/][^\s"\']*', "…", detail)
+        )
         if browser == "safari" and re.search(r"not permitted|permission", detail, re.I):
             hint = (
                 " macOS keeps Safari's files private: allow Bear Media under System Settings "
                 "→ Privacy & Security → Full Disk Access, or choose another browser."
             )
+        elif re.search(r"could not find|no such file|not found", detail, re.I):
+            hint = (
+                f" There's no sign-in of {name}'s saved on this Mac: check that it's the "
+                "browser you sign in to YouTube with, and that it has been opened."
+            )
+        else:
+            hint = f" Check that {name} is the browser you sign in to YouTube with."
         raise SignInError(
-            f"Bear Media couldn't read your YouTube sign-in from {name} ({detail}).{hint}"
+            f"Bear Media couldn't read your YouTube sign-in from {name}.{hint}"
         ) from exc
     if not signed_in:
         keychain = ""

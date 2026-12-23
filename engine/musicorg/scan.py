@@ -83,16 +83,23 @@ def add_source(lib: Library, index: Index, path: Path) -> dict[str, Any]:
         raise UserError(f"{given} is a file, not a folder. Choose the folder that holds your rips.")
     real = given.resolve()
     root = lib.root
-    if naming.is_within(real, root):
+    if inside(real, root):
         raise UserError(
             f"{real} is inside the library ({root}). A source is a folder of your own rips, "
             "outside the library."
         )
-    if naming.is_within(root, real):
+    if inside(root, real):
         raise UserError(
             f"{real} contains the library ({root}). Bear Media never changes a source, "
             "so the library can't be inside one. Choose the folder that holds only your rips, "
             "or move the library somewhere else."
+        )
+    if (real / naming.ENGINE_DIR).is_dir():
+        # Another library (another profile's): its _Replaced/ and _Staging/ would be read
+        # as songs, the old copies of a swap and the leftovers of a download (2026-12-24).
+        raise UserError(
+            f"{real} is a Bear Media library of its own. To copy its songs in, choose the "
+            f"{naming.MUSIC_DIR} folder inside it."
         )
     source_id = state.source_id(real)
     added_at = _now()
@@ -102,7 +109,7 @@ def add_source(lib: Library, index: Index, path: Path) -> dict[str, Any]:
             raise UserError(f"{real} is already a source ({source_id}).")
         for other_id, other in state.sources(st.data).items():
             other_path = Path(str(other.get("path", "")))
-            if naming.is_within(real, other_path) or naming.is_within(other_path, real):
+            if inside(real, other_path) or inside(other_path, real):
                 raise UserError(
                     f"{real} overlaps the source {other_id} ({other_path}). Sources can't be "
                     "inside one another; register just one of them."
@@ -202,6 +209,7 @@ class _Walk:
     links: int = 0
     libraries: list[str] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    unlooked: list[str] = field(default_factory=list)  # files that couldn't be looked at
 
 
 @dataclass
@@ -212,6 +220,7 @@ class _Todo:
     path: Path
     info: os.stat_result
     known: bool
+    recheck: bool = False  # unchanged, read again only because it couldn't be read
 
 
 def scan(
@@ -248,23 +257,27 @@ def scan(
             result.missing_sources.append(source_id)
             continue
         known = index.known_files(source_id)
+        # Read again, however unchanged: a file that couldn't be read may have been on a
+        # drive going away, and would otherwise stay without its tags for good (2026-12-24).
+        unread = index.unreadable_files(source_id)
         walk = _Walk(skip=skip)
         seen: set[str] = set()
         for rel, path, info in _walk(root, walk):
             seen.add(rel)
             result.files += 1
             old = known.get(rel)
-            if old is not None and (old[1], old[2]) == (info.st_size, info.st_mtime_ns):
+            same = old is not None and (old[1], old[2]) == (info.st_size, info.st_mtime_ns)
+            if same and rel not in unread:
                 result.unchanged += 1
                 continue
-            todo.append(_Todo(source_id, root, rel, path, info, known=old is not None))
+            todo.append(_Todo(source_id, root, rel, path, info, old is not None, recheck=same))
         result.skipped_links += walk.links
         result.skipped_libraries += walk.libraries
         result.unreadable_folders += walk.unreadable
         gone = [
             ids[0]
             for rel, ids in known.items()
-            if rel not in seen and not _under_any(rel, walk.unreadable, root)
+            if rel not in seen and not _under_any(rel, walk.unreadable + walk.unlooked, root)
         ]
         result.gone += index.delete_items(gone)
 
@@ -272,6 +285,13 @@ def scan(
     batch: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         for done, (job, item) in enumerate(zip(todo, pool.map(_analyse, todo), strict=True), 1):
+            if job.recheck and FLAG_UNREADABLE in item["flags_json"]:
+                # Still unreadable: kept as it was, its state and candidates with it.
+                result.unchanged += 1
+                result.unreadable += 1
+                if progress is not None:
+                    progress(done, len(todo), job.rel)
+                continue
             item["state"] = derive(item["id"], job.root / job.rel) or "new"
             batch.append(item)
             result.new += not job.known
@@ -322,6 +342,9 @@ def _walk(
                     continue
                 info = entry.stat(follow_symlinks=False)
             except OSError as exc:
+                # Not known to be gone: what's indexed there stays (a drive going away).
+                rel = _rel(root, Path(entry.path))
+                (walk.unreadable if _is_folder(entry) else walk.unlooked).append(rel)
                 log.warning("Skipped %s: %s", entry.path, _why(exc))
                 continue
             if _hidden(info):
@@ -548,8 +571,49 @@ def _rel(root: Path, path: Path) -> str:
     return PurePosixPath(*path.relative_to(root).parts).as_posix() if path != root else ""
 
 
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)  # from the listing, mostly: no stat
+    except OSError:
+        return False
+
+
 def _under_any(rel: str, folders: list[str], root: Path) -> bool:
-    return any(folder == "" or rel.startswith(folder + "/") for folder in folders)
+    return any(folder in ("", rel) or rel.startswith(folder + "/") for folder in folders)
+
+
+def inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or inside it: by name, and by the disk's own identity of
+    each folder above it, since one folder can have two names (macOS's
+    /System/Volumes/Data/Users/... is /Users/...). Pass resolved paths."""
+    if naming.is_within(path, folder):
+        return True
+    try:
+        there = folder.stat()
+    except OSError:
+        return False
+    for each in (path, *path.parents):
+        try:
+            if _same(each.stat(), there):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def same_folder(one: Path, other: Path) -> bool:
+    """Whether two paths are one folder on the disk, however each is named (in another
+    case, or by a second name); never two folders whose names differ only in case on a
+    disk that tells them apart."""
+    try:
+        return _same(one.stat(), other.stat())
+    except OSError:
+        return False
+
+
+def _same(one: os.stat_result, other: os.stat_result) -> bool:
+    # A disk with no ids for its files (some network shares) says 0 for all of them.
+    return one.st_ino != 0 and os.path.samestat(one, other)
 
 
 def _key(path: Path) -> str:

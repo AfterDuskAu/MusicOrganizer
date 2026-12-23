@@ -84,10 +84,11 @@ def clean_only(
 
 
 def clean_found(found: dict[str, Any], *, allow_explicit: bool) -> dict[str, Any]:
-    """One answer of `import.find` for a child's profile: a song that was found, but
-    not clean, counts as not found, and says why."""
+    """One answer of `import.find` for a child's profile: a song that was found, or is
+    already waiting to download, but isn't clean, counts as not found, and says why (a
+    queued one would otherwise join the child's imported playlist when it came)."""
     candidate = found.get("candidate")
-    if found.get("state") not in ("found", "unsure") or not isinstance(candidate, dict):
+    if found.get("state") not in ("found", "unsure", "queued") or not isinstance(candidate, dict):
         return found
     if is_clean(candidate):
         return found

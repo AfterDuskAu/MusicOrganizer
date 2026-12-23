@@ -165,7 +165,13 @@ def test_a_missing_256_is_the_songs_problem_and_a_lost_sign_in_the_accounts(
     ydl.use(unreadable=f"can't open {Path.home()}/Library/Cookies/Cookies.binarycookies")
     with pytest.raises(SignInError) as hidden:
         youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("safari", True))
-    assert str(Path.home()) not in hidden.value.message and "~/Library" in hidden.value.message
+    # yt-dlp's words name the browser's own folders: never shown (2026-12-24).
+    assert str(Path.home()) not in hidden.value.message and "Library" not in hidden.value.message
+    gone = f'could not find brave cookies database in "{Path.home()}/Library/BraveSoftware"'
+    ydl.use(unreadable=gone)
+    with pytest.raises(SignInError, match="no sign-in of Brave's saved") as missing:
+        youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("brave", True))
+    assert "BraveSoftware" not in missing.value.message
 
 
 def test_a_new_song_comes_at_128_when_the_sign_in_cant_be_read(

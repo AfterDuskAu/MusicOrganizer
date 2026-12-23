@@ -68,3 +68,6 @@ def test_an_imported_song_found_only_explicit_counts_as_not_found() -> None:
     assert kids.clean_found(clean, allow_explicit=False) is clean
     owned = {"state": "owned", "track_id": "abc"}
     assert kids.clean_found(owned, allow_explicit=False) is owned
+    # Already waiting to download: it would join the child's imported playlist.
+    queued = {"state": "queued", "candidate": song("Loud", True)}
+    assert kids.clean_found(queued, allow_explicit=False)["state"] == "not_found"

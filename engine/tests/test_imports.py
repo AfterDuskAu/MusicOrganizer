@@ -7,13 +7,20 @@ from __future__ import annotations
 
 import json
 import shutil
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from index_support import candidate
 from test_discover import own
-from test_pipeline import album_lookups, music_files, run_queue  # noqa: F401  (a fixture)
+from test_pipeline import (  # noqa: F401  (a fixture)
+    album_lookups,
+    jobs,
+    music_files,
+    run_queue,
+    settings,
+)
 from test_rpc import (  # noqa: F401  (fixtures)
     Capture,
     code,
@@ -573,6 +580,195 @@ def test_a_folder_inside_one_already_read_says_which(
             imports.copy_in_folder(lib, index, tmp_path / "nowhere")
         with pytest.raises(UserError, match="inside the library"):
             imports.copy_in_folder(lib, index, lib.paths.music)
+
+
+def test_another_library_is_refused_and_its_music_folder_taken(
+    lib: Library, tmp_path: Path, samples: dict[str, Path]
+) -> None:
+    # Another profile's library: its _Replaced/ and _Staging/ would be read as songs.
+    other = tmp_path / "Music Kids"
+    (other / ".musicorg").mkdir(parents=True)
+    (other / "Music").mkdir()
+    (other / "_Replaced").mkdir()
+    shutil.copyfile(samples["mp3"], other / "_Replaced" / "Old Copy.mp3")
+    with open_index(lib.paths, write=True) as index:
+        with pytest.raises(UserError, match="library of its own.*choose the Music folder"):
+            imports.copy_in_folder(lib, index, other)
+        assert imports._source_for(lib, index, other / "Music")
+
+
+def test_the_same_folder_named_in_another_case_is_the_same_source(
+    lib: Library, tmp_path: Path, samples: dict[str, Path]
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    shouted = mine.parent / mine.name.upper()
+    if not shouted.is_dir():
+        pytest.skip("this disk tells names apart by their case")
+    with open_index(lib.paths, write=True) as index:
+        known = scan.add_source(lib, index, mine)["id"]
+        assert imports._source_for(lib, index, shouted) == known
+
+
+def test_a_folder_with_two_names_is_still_inside_the_library(lib: Library, tmp_path: Path) -> None:
+    # macOS's /System/Volumes/Data/Users/... is /Users/..., and resolving doesn't say so:
+    # a link, left unresolved, is a folder's second name in the same way.
+    other_name = tmp_path / "another name"
+    try:
+        other_name.symlink_to(lib.root, target_is_directory=True)
+    except OSError:
+        pytest.skip("links can't be made here")
+    assert not scan.naming.is_within(other_name / "Music", lib.root)
+    assert scan.inside(other_name / "Music", lib.root)
+    assert not scan.inside(tmp_path, lib.root)
+    assert not scan.inside(other_name / "Music", tmp_path / "nowhere")
+    assert scan.same_folder(other_name, lib.root)
+    assert not scan.same_folder(other_name / "Music", lib.root)
+    assert not scan.same_folder(tmp_path / "nowhere", tmp_path / "nowhere")
+
+
+def test_a_folder_gone_before_its_read_says_so(
+    lib: Library, tmp_path: Path, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    chosen = imports._source_for
+
+    def taken_away(lib: Library, index: Any, given: Path) -> str:
+        found = chosen(lib, index, given)
+        mine.rename(tmp_path / "elsewhere")  # the drive pulled out
+        return found
+
+    monkeypatch.setattr(imports, "_source_for", taken_away)
+    with open_index(lib.paths, write=True) as index:
+        with pytest.raises(UserError, match="can't be reached now.*connected"):
+            imports.copy_in_folder(lib, index, mine)
+
+
+def test_a_song_that_couldnt_be_read_is_read_again(
+    lib: Library, tmp_path: Path, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rips = tmp_path / "rips"
+    rips.mkdir()
+    shutil.copyfile(samples["mp3"], rips / "Band - Song.mp3")
+    (rips / "Broken - Song.mp3").write_bytes(b"not audio at all" * 64)
+    analyse = scan._analyse
+
+    def going_away(job: Any) -> dict[str, Any]:  # the drive went as the song was read
+        item = analyse(job)
+        return {**item, "flags_json": [scan.FLAG_UNREADABLE]}
+
+    with open_index(lib.paths, write=True) as index:
+        scan.add_source(lib, index, rips)
+        with monkeypatch.context() as patched:
+            patched.setattr(scan, "_analyse", going_away)
+            first = scan.scan(lib, index)
+        assert (first.new, first.unreadable) == (2, 2)
+        broken = next(i for i in index.items() if i["rel_path"].startswith("Broken"))
+        broken["state"] = "review"
+        index.put_items([broken])
+        # Unchanged, but read again: the song now reads; the broken file stays as it was.
+        again = scan.scan(lib, index)
+        assert (again.changed, again.unchanged, again.unreadable) == (1, 1, 1)
+        states = {i["rel_path"]: i["state"] for i in index.items()}
+        assert states["Broken - Song.mp3"] == "review"  # not put back to new each time
+
+
+def test_a_folder_that_cant_be_looked_at_keeps_its_songs(
+    lib: Library, tmp_path: Path, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import errno
+    import os
+
+    rips = tmp_path / "rips"
+    (rips / "Band").mkdir(parents=True)
+    shutil.copyfile(samples["mp3"], rips / "Band" / "Band - Song.mp3")
+    shutil.copyfile(samples["mp3"], rips / "Loose - Song.mp3")
+    with open_index(lib.paths, write=True) as index:
+        scan.add_source(lib, index, rips)
+        scan.scan(lib, index)
+        assert len(index.items()) == 2
+
+    class Away:  # on a drive going away: listed, but it can't be looked at
+        def __init__(self, entry: os.DirEntry[str]) -> None:
+            self.name, self.path = entry.name, entry.path
+            self.folder = entry.is_dir()
+
+        def is_dir(self, **_: Any) -> bool:
+            return self.folder
+
+        def is_symlink(self) -> bool:
+            return False
+
+        def is_junction(self) -> bool:
+            return False
+
+        def stat(self, **_: Any) -> os.stat_result:
+            raise OSError(errno.EIO, "Input/output error")
+
+    listing = os.scandir
+
+    @contextlib.contextmanager
+    def scandir(folder: Any) -> Any:
+        with listing(folder) as found:
+            yield [Away(e) if e.name in ("Band", "Loose - Song.mp3") else e for e in found]
+
+    with open_index(lib.paths, write=True) as index:
+        with monkeypatch.context() as patched:
+            patched.setattr(scan.os, "scandir", scandir)
+            read = scan.scan(lib, index)
+        assert (read.gone, read.unreadable_folders) == (0, ["Band"])  # the folder is named
+        assert len(index.items()) == 2  # neither taken for gone
+
+
+def test_a_drive_pulled_out_while_copying_leaves_the_songs_found(
+    lib: Library,
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+    album_lookups: list[tuple[str, str]],  # noqa: F811
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    searches["band melody"] = [candidate("melodyAAAAA", "Melody", ("Band",), 3, album="Tunes")]
+    with open_index(lib.paths, write=True) as index:
+        found = imports.copy_in_folder(lib, index, mine)
+        pipeline.apply(lib, index, found["plan_id"])
+    mine.rename(tmp_path / "away")  # pulled out before the queue copied anything
+    run_queue(lib)
+    assert music_files(lib) == []
+    waiting = jobs(lib)
+    assert {job["state"] for job in waiting} == {"queued"}  # to try again, not failed
+    assert all("isn't there now" in str(job["last_error"]) for job in waiting)
+    with open_index(lib.paths, write=True) as index:
+        assert "review" not in {item["state"] for item in index.items()}  # still found
+    (tmp_path / "away").rename(mine)  # back: the songs come in by themselves
+    # When the queue tries again of its own accord, not by its clock being thought ahead.
+    due = max(datetime.fromisoformat(str(job["next_attempt_at"])) for job in waiting)
+    later = [due + timedelta(seconds=1)]
+
+    def sleep(seconds: float) -> None:
+        later[0] += timedelta(seconds=seconds)
+
+    clock = queue.Clock(now=lambda: later[0], sleep=sleep, uniform=lambda a, b: a)
+    queue.run(lib, clock=clock, config=settings())
+    assert music_files(lib) == ["Band/Tunes (2020)/03 Melody.mp3", "Nobody/Unsorted/Rare Song.m4a"]
+
+
+def test_a_childs_import_finds_the_clean_version(
+    lib: Library, searches: dict[str, list[Candidate]]
+) -> None:
+    loud = candidate("loudAAAAAAA", "Tune", ("Band",), 200, explicit=True)
+    clean = candidate("cleanBBBBBB", "Tune", ("Band",), 200)
+    searches["band tune"] = [loud, clean]
+    songs = [
+        named("Tune", "Band"),  # a playlist that says nothing of it
+        named("Tune", "Band", is_explicit=True),  # Spotify's, Deezer's, Apple's mark
+        from_youtube(loud),  # a YouTube Music playlist's own explicit song
+    ]
+    with open_index(lib.paths, write=True) as index:
+        grown = imports.find(lib, index, songs)
+        child = imports.find(lib, index, songs, prefer_explicit=False)
+    assert [one["candidate"]["video_id"] for one in grown] == ["loudAAAAAAA"] * 3
+    assert [one["candidate"]["video_id"] for one in child] == ["cleanBBBBBB"] * 3
 
 
 def test_a_folder_copied_in_over_rpc(

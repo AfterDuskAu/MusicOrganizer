@@ -4963,3 +4963,32 @@ shown by a test first where it could be.
 whole engine suite passed with it (2,803). It wasn't the cause of that evening's refusals: the
 music service had put a hold on the connection, and that lifts by itself. `musicapp` (osascript)
 is named among the modules that start another program (`test_gates.py`).
+
+2026-12-24. **Imports: what a second look at copying a folder in and reading private
+playlists found, put right.** Nothing of the sign-in reached a log as a cookie, and nothing got
+past a child's profile unchecked; these are the edges:
+- **A drive pulled out while a folder's songs are copied in** no longer sends what's left to
+  Review as changed files, to come back unconfirmed: each song waits in the queue, still found,
+  and comes in by itself if the drive is back within the queue's few hours of trying again;
+  after that, choosing the folder again copies in what's left (`pipeline._source_away`). A drive gone between
+  choosing the folder and reading it says so, instead of finding no songs.
+- **A drive going away while a folder is read** loses nothing: a file that couldn't be read is
+  read again at the next look (it kept its size and date, so it never was; one still unreadable
+  keeps its place and state), and a folder or file that couldn't be looked at keeps its songs
+  in the index instead of being taken for gone.
+- **Another Bear Media library chosen as the folder** (another profile's) is refused, with its
+  Music folder to choose instead: its `_Replaced/` and `_Staging/` were read as songs, the old
+  copies of a 256 swap among them. This goes for `sources add` too.
+- **A folder with two names** (macOS's `/System/Volumes/Data/Users/...` is `/Users/...`) is
+  known to be inside the library, or inside a source, by the disk's own identity of the
+  folder, not only its name (`scan.inside`; a disk with no ids for its files is gone by name).
+  **The same folder typed in another case, or by its second name,** is the source it already is
+  (`scan.same_folder`), not refused as being inside itself nor made a second source.
+- **A sign-in that can't be read** says so in a sentence of Bear Media's, never yt-dlp's own
+  words, which named the browser's folders; the log has those words with every path left out.
+- **A child's profile:** a song already waiting in the queue goes through the clean-songs check
+  as a found one does (it would have joined the child's imported playlist when it came), and an
+  import looks for the clean version of a song that has both, even where the playlist marks it
+  explicit (Spotify, Deezer, Apple Music, a YouTube Music playlist's own song): it took the
+  explicit one and then said there was no clean version.
+

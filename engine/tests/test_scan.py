@@ -132,7 +132,10 @@ def test_a_rescan_reads_only_new_and_changed_files(
 
     again = scan.scan(lib, index)
     assert (again.new, again.changed, again.unchanged) == (0, 0, 7)
-    assert probed == []
+    # Only the file that couldn't be read is read again, in case a drive was going away
+    # (2026-12-24); still unreadable, it's kept as it was.
+    assert [p.name for p in probed] == ["garbage.mp3"]
+    probed.clear()
 
     changed = rips / "Drake - Hotline Bling (Official Video).mp3"
     with open(changed, "ab") as f:
