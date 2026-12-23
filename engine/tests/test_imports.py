@@ -6,6 +6,7 @@ YouTube Music's answers are recordings or stand-ins, so nothing here reaches the
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -597,33 +598,37 @@ def test_another_library_is_refused_and_its_music_folder_taken(
         assert imports._source_for(lib, index, other / "Music")
 
 
-def test_the_same_folder_named_in_another_case_is_the_same_source(
-    lib: Library, tmp_path: Path, samples: dict[str, Path]
+def test_a_drive_pulled_out_while_copying_leaves_the_songs_found(
+    lib: Library,
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+    album_lookups: list[tuple[str, str]],  # noqa: F811
 ) -> None:
     mine, _ = folders(tmp_path, samples)
-    shouted = mine.parent / mine.name.upper()
-    if not shouted.is_dir():
-        pytest.skip("this disk tells names apart by their case")
+    searches["band melody"] = [candidate("melodyAAAAA", "Melody", ("Band",), 3, album="Tunes")]
     with open_index(lib.paths, write=True) as index:
-        known = scan.add_source(lib, index, mine)["id"]
-        assert imports._source_for(lib, index, shouted) == known
+        found = imports.copy_in_folder(lib, index, mine)
+        pipeline.apply(lib, index, found["plan_id"])
+    mine.rename(tmp_path / "away")  # pulled out before the queue copied anything
+    run_queue(lib)
+    assert music_files(lib) == []
+    waiting = jobs(lib)
+    assert {job["state"] for job in waiting} == {"queued"}  # to try again, not failed
+    assert all("isn't there now" in str(job["last_error"]) for job in waiting)
+    with open_index(lib.paths, write=True) as index:
+        assert "review" not in {item["state"] for item in index.items()}  # still found
+    (tmp_path / "away").rename(mine)  # back: the songs come in by themselves
+    # When the queue tries again of its own accord, not by its clock being thought ahead.
+    due = max(datetime.fromisoformat(str(job["next_attempt_at"])) for job in waiting)
+    later = [due + timedelta(seconds=1)]
 
+    def sleep(seconds: float) -> None:
+        later[0] += timedelta(seconds=seconds)
 
-def test_a_folder_with_two_names_is_still_inside_the_library(lib: Library, tmp_path: Path) -> None:
-    # macOS's /System/Volumes/Data/Users/... is /Users/..., and resolving doesn't say so:
-    # a link, left unresolved, is a folder's second name in the same way.
-    other_name = tmp_path / "another name"
-    try:
-        other_name.symlink_to(lib.root, target_is_directory=True)
-    except OSError:
-        pytest.skip("links can't be made here")
-    assert not scan.naming.is_within(other_name / "Music", lib.root)
-    assert scan.inside(other_name / "Music", lib.root)
-    assert not scan.inside(tmp_path, lib.root)
-    assert not scan.inside(other_name / "Music", tmp_path / "nowhere")
-    assert scan.same_folder(other_name, lib.root)
-    assert not scan.same_folder(other_name / "Music", lib.root)
-    assert not scan.same_folder(tmp_path / "nowhere", tmp_path / "nowhere")
+    clock = queue.Clock(now=lambda: later[0], sleep=sleep, uniform=lambda a, b: a)
+    queue.run(lib, clock=clock, config=settings())
+    assert music_files(lib) == ["Band/Tunes (2020)/03 Melody.mp3", "Nobody/Unsorted/Rare Song.m4a"]
 
 
 def test_a_folder_gone_before_its_read_says_so(
@@ -720,39 +725,6 @@ def test_a_folder_that_cant_be_looked_at_keeps_its_songs(
         assert len(index.items()) == 2  # neither taken for gone
 
 
-def test_a_drive_pulled_out_while_copying_leaves_the_songs_found(
-    lib: Library,
-    tmp_path: Path,
-    samples: dict[str, Path],
-    searches: dict[str, list[Candidate]],
-    album_lookups: list[tuple[str, str]],  # noqa: F811
-) -> None:
-    mine, _ = folders(tmp_path, samples)
-    searches["band melody"] = [candidate("melodyAAAAA", "Melody", ("Band",), 3, album="Tunes")]
-    with open_index(lib.paths, write=True) as index:
-        found = imports.copy_in_folder(lib, index, mine)
-        pipeline.apply(lib, index, found["plan_id"])
-    mine.rename(tmp_path / "away")  # pulled out before the queue copied anything
-    run_queue(lib)
-    assert music_files(lib) == []
-    waiting = jobs(lib)
-    assert {job["state"] for job in waiting} == {"queued"}  # to try again, not failed
-    assert all("isn't there now" in str(job["last_error"]) for job in waiting)
-    with open_index(lib.paths, write=True) as index:
-        assert "review" not in {item["state"] for item in index.items()}  # still found
-    (tmp_path / "away").rename(mine)  # back: the songs come in by themselves
-    # When the queue tries again of its own accord, not by its clock being thought ahead.
-    due = max(datetime.fromisoformat(str(job["next_attempt_at"])) for job in waiting)
-    later = [due + timedelta(seconds=1)]
-
-    def sleep(seconds: float) -> None:
-        later[0] += timedelta(seconds=seconds)
-
-    clock = queue.Clock(now=lambda: later[0], sleep=sleep, uniform=lambda a, b: a)
-    queue.run(lib, clock=clock, config=settings())
-    assert music_files(lib) == ["Band/Tunes (2020)/03 Melody.mp3", "Nobody/Unsorted/Rare Song.m4a"]
-
-
 def test_a_childs_import_finds_the_clean_version(
     lib: Library, searches: dict[str, list[Candidate]]
 ) -> None:
@@ -769,6 +741,38 @@ def test_a_childs_import_finds_the_clean_version(
         child = imports.find(lib, index, songs, prefer_explicit=False)
     assert [one["candidate"]["video_id"] for one in grown] == ["loudAAAAAAA"] * 3
     assert [one["candidate"]["video_id"] for one in child] == ["cleanBBBBBB"] * 3
+
+
+def test_a_folder_with_two_names_is_still_inside_the_library(lib: Library, tmp_path: Path) -> None:
+    # macOS's /System/Volumes/Data/Users/... is /Users/..., and resolving doesn't say so:
+    # a link, left unresolved, is a folder's second name in the same way.
+    other_name = tmp_path / "another name"
+    try:
+        other_name.symlink_to(lib.root, target_is_directory=True)
+    except OSError:
+        pytest.skip("links can't be made here")
+    assert not scan.naming.is_within(other_name / "Music", lib.root)
+    assert scan.inside(other_name / "Music", lib.root)
+    assert not scan.inside(tmp_path, lib.root)
+    assert not scan.inside(other_name / "Music", tmp_path / "nowhere")
+    assert scan.same_folder(other_name, lib.root)
+    assert not scan.same_folder(other_name / "Music", lib.root)
+    assert not scan.same_folder(tmp_path / "nowhere", tmp_path / "nowhere")
+    # A disk with no ids for its files says 0 for every one: that's no proof of anything.
+    unknown = os.stat_result((0o40755, 0, 7, 1, 0, 0, 0, 0, 0, 0))
+    assert not scan._same(unknown, unknown)
+
+
+def test_the_same_folder_named_in_another_case_is_the_same_source(
+    lib: Library, tmp_path: Path, samples: dict[str, Path]
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    shouted = mine.parent / mine.name.upper()
+    if not shouted.is_dir():
+        pytest.skip("this disk tells names apart by their case")
+    with open_index(lib.paths, write=True) as index:
+        known = scan.add_source(lib, index, mine)["id"]
+        assert imports._source_for(lib, index, shouted) == known
 
 
 def test_a_folder_copied_in_over_rpc(

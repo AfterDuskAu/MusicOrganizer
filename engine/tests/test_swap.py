@@ -143,7 +143,7 @@ def test_without_premium_a_new_song_still_comes_at_128(ydl: Stand, dest: Path) -
 
 
 def test_a_missing_256_is_the_songs_problem_and_a_lost_sign_in_the_accounts(
-    ydl: Stand, dest: Path
+    ydl: Stand, dest: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     swap = youtube.Premium("chrome", only=True)
     ydl.use(offered=("140",))  # Premium, but this song isn't offered at 256
@@ -169,9 +169,15 @@ def test_a_missing_256_is_the_songs_problem_and_a_lost_sign_in_the_accounts(
     assert str(Path.home()) not in hidden.value.message and "Library" not in hidden.value.message
     gone = f'could not find brave cookies database in "{Path.home()}/Library/BraveSoftware"'
     ydl.use(unreadable=gone)
-    with pytest.raises(SignInError, match="no sign-in of Brave's saved") as missing:
+    with (
+        caplog.at_level("WARNING"),
+        pytest.raises(SignInError, match="no sign-in of Brave's saved") as missing,
+    ):
         youtube.download_audio("abcdefghijk", dest, premium=youtube.Premium("brave", True))
     assert "BraveSoftware" not in missing.value.message
+    said = [r.getMessage() for r in caplog.records if "sign-in from Brave" in r.getMessage()]
+    assert said and all("could not find" in line for line in said)  # the reason, in the log
+    assert not any("BraveSoftware" in line or "Library" in line for line in said)  # no path
 
 
 def test_a_new_song_comes_at_128_when_the_sign_in_cant_be_read(
