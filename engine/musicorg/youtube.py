@@ -1337,6 +1337,8 @@ def _download(
         raise problem from exc
     if not isinstance(info, dict):
         raise DownloadError(f"The download of {video_id} gave an answer we can't read.")
+    if not is_soundcloud(video_id):
+        _answered()  # a song that came: a click to play needn't wait out the ten minutes
     # The file is named by the id alone (a SoundCloud track's number, without "sc:").
     return _downloaded_file(info, dest, video_id.removeprefix(SOUNDCLOUD_PREFIX)), info
 
@@ -1865,22 +1867,94 @@ def _look_up(video_id: str, *, first: bool = False) -> dict[str, Any]:
     }
 
     def run() -> Any:
+        if not soundcloud:
+            _not_while_refused()  # refused while this one waited for its turn
         with _make_ydl(opts) as ydl:
             return ydl.extract_info(url, download=False)
 
     try:
         info = limiter().call(run, first=first)
-    except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError):
+    except (
+        YouTubePausedError, YouTubeRefusedError, OfflineError, ReplayMissError, ToolMissingError,
+    ):  # fmt: skip
         raise
     except Exception as exc:
-        raise download_problem(video_id, exc) from exc
+        problem = download_problem(video_id, exc)
+        if isinstance(problem, YouTubeRefusedError):
+            _refused_now()
+            raise _refusal() from exc
+        if not soundcloud and isinstance(problem, VideoUnavailableError | FormatUnavailableError):
+            _answered()
+        raise problem from exc
     if not isinstance(info, dict):
         raise DownloadError(f"YouTube gave no address to play {video_id} from.")
+    if not soundcloud:
+        _answered()
     with _recent_lock:
         _recent[video_id] = (time.monotonic(), info)
         for old_id in [k for k, (at, _) in _recent.items() if time.monotonic() - at > RECENT_S]:
             del _recent[old_id]
     return info
+
+
+# A look-up YouTube refused ("Sign in to confirm you're not a bot") is remembered for ten
+# minutes (2026-12-23: the owner clicked four songs, each a fresh request, each refused):
+# the look-ups in them get the same answer at once, and nothing is sent. It's this internet
+# connection that's refused, whichever the video, so asking about the next one only asks
+# again. Never worked around (no other client, no sign-in, no trying in a loop). Not kept
+# from SoundCloud, nor from the queue, which has a rule of its own (`own_requests`).
+REFUSED_FOR_S = 600.0
+_refused_at: float | None = None
+DOWNLOADS_REFUSED = (
+    "YouTube asked us to slow down (it wants to check we're not a bot), so downloads "
+    "are paused. They carry on by themselves later; nothing is lost."
+)
+PLAYING_REFUSED = (
+    "YouTube wants to check we're not a bot, so it isn't giving out songs to play just now. "
+    "It's about this internet connection, not this song. It lifts by itself, sometimes in "
+    "minutes, sometimes overnight. Songs in your library play as ever."
+)
+_own_requests = threading.local()
+
+
+@contextmanager
+def own_requests() -> Iterator[None]:
+    """Within this (a job of the queue), a look-up is asked for whatever a click was
+    answered a moment ago, and a refusal is said in the queue's words: the queue pauses by
+    its own rule, which goes by what its own requests were told."""
+    before = getattr(_own_requests, "yes", False)
+    _own_requests.yes = True
+    try:
+        yield
+    finally:
+        _own_requests.yes = before
+
+
+def _refusal() -> YouTubeRefusedError:
+    """YouTube refusing a look-up, in the words of whoever wanted it."""
+    queued = getattr(_own_requests, "yes", False)
+    return YouTubeRefusedError(DOWNLOADS_REFUSED if queued else PLAYING_REFUSED)
+
+
+def _refused_now() -> None:
+    global _refused_at
+    _refused_at = time.monotonic()
+    log.warning("YouTube refused a look-up: none is asked for in the next ten minutes")
+
+
+def _answered() -> None:
+    """YouTube answered about a video, so it isn't refusing us (any more)."""
+    global _refused_at
+    _refused_at = None
+
+
+def _not_while_refused() -> None:
+    """Raise the refusal of the last ten minutes again, if there was one."""
+    at = _refused_at
+    if at is None or getattr(_own_requests, "yes", False):
+        return
+    if time.monotonic() - at < REFUSED_FOR_S:
+        raise _refusal()
 
 
 RECENT_S = 300.0
@@ -1918,13 +1992,17 @@ def _looked_up(video_id: str, *, fresh: bool = False, first: bool = False) -> di
 
     - an answer of the last five minutes is used again (YouTube's addresses last hours),
       unless `fresh` says one of them has stopped working;
-    - a look-up that's already under way is waited for, not made a second time.
+    - a look-up that's already under way is waited for, not made a second time;
+    - for ten minutes after YouTube refused one, the refusal is given again, `fresh` or not
+      (`_not_while_refused`).
 
     Fewer requests reach YouTube, never more."""
     if not fresh:
         lately = _looked_up_lately(video_id)
         if lately is not None:
             return lately
+    if not is_soundcloud(video_id):
+        _not_while_refused()
     with _recent_lock:
         asking = _under_way.get(video_id)
         mine = asking is None
@@ -1932,6 +2010,8 @@ def _looked_up(video_id: str, *, fresh: bool = False, first: bool = False) -> di
             asking = _under_way[video_id] = _Asking()
     if not mine:
         asking.done.wait()
+        if isinstance(asking.error, YouTubeRefusedError):
+            raise _refusal() from asking.error  # in this one's own words
         if asking.error is not None:
             raise asking.error
         assert asking.info is not None
@@ -3233,10 +3313,7 @@ def download_problem(video_id: str, exc: BaseException) -> Exception:
     if is_soundcloud(video_id):
         return _soundcloud_problem(low, detail)
     if any(s in low for s in _REFUSED):
-        return YouTubeRefusedError(
-            "YouTube asked us to slow down (it wants to check we're not a bot), so downloads "
-            "are paused. They carry on by themselves later; nothing is lost."
-        )
+        return YouTubeRefusedError(DOWNLOADS_REFUSED)
     if any(s in low for s in _UNAVAILABLE):
         return VideoUnavailableError(_why_unavailable(low))
     if any(s in low for s in _FORMAT):

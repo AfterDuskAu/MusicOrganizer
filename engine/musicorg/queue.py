@@ -543,7 +543,8 @@ class _Runner:
         ctx = JobContext(self, batch, job)
         try:
             try:
-                outcome = kind.handler(ctx)
+                with youtube.own_requests():
+                    outcome = kind.handler(ctx)
             finally:
                 with _progress_lock:
                     _progress.pop(job["id"], None)

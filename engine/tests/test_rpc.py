@@ -571,6 +571,7 @@ def test_error_mapping() -> None:
         PlanOutOfDateError,
         ToolMissingError,
         YouTubePausedError,
+        YouTubeRefusedError,
     )
 
     when = datetime(2026, 10, 1, 3, 10, tzinfo=UTC)
@@ -580,6 +581,10 @@ def test_error_mapping() -> None:
     assert (tool.code, tool.data) == (rpc.TOOL_MISSING, {"tool": "fpcalc"})
     paused = rpc.error_for(YouTubePausedError("slow down", when))
     assert (paused.code, paused.data) == (rpc.YOUTUBE_PAUSED, {"resume_at": when.isoformat()})
+    # A look-up it refuses is the same code with no time to say (the app goes by it).
+    refused = rpc.error_for(YouTubeRefusedError(youtube.PLAYING_REFUSED))
+    assert (refused.code, refused.data) == (rpc.YOUTUBE_PAUSED, {"resume_at": None})
+    assert refused.message == youtube.PLAYING_REFUSED
     locked = LibraryLockedError.__new__(LibraryLockedError)
     Exception.__init__(locked, "locked")
     locked.message = "locked"  # type: ignore[attr-defined]
