@@ -1664,10 +1664,10 @@ final class SongVideoTests: XCTestCase {
             "t_4": PlayCount(count: 20),
         ]
         // Found however the name is written.
-        let jay = try! XCTUnwrap(ArtistNames.mine("JAY-Z", in: library.artists))
+        let jay = try! XCTUnwrap(library.songs(of: "JAY-Z").artist)
         XCTAssertEqual(jay.name, "Jay Z")
-        XCTAssertNil(ArtistNames.mine("Linkin Park", in: library.artists))
-        XCTAssertNil(ArtistNames.mine("", in: library.artists))
+        XCTAssertNil(library.songs(of: "Linkin Park").artist)
+        XCTAssertNil(library.songs(of: "").artist)
 
         // The time is what was really listened, kept by song: not the plays times the
         // songs' lengths. Another artist's time, and a song that's gone, don't count.
@@ -1685,11 +1685,11 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(stats.firstAdded, engineDate("2026-09-30T08:00:00Z"))
         // Phoenix was played more: Jay Z is the owner's second.
         XCTAssertEqual(ArtistStats.rank(of: jay, among: library.artists, plays: plays), 2)
-        let phoenix = try! XCTUnwrap(ArtistNames.mine("phoenix", in: library.artists))
+        let phoenix = try! XCTUnwrap(library.songs(of: "phoenix").artist)
         XCTAssertEqual(ArtistStats.rank(of: phoenix, among: library.artists, plays: plays), 1)
 
         // Nothing played yet: no time, no most played, no place among the artists.
-        let air = try! XCTUnwrap(ArtistNames.mine("Air", in: library.artists))
+        let air = try! XCTUnwrap(library.songs(of: "Air").artist)
         let quiet = ArtistStats(
             of: library.songs(of: "Air"), plays: plays, listened: time, favourites: [])
         XCTAssertEqual(quiet.plays, 0)
