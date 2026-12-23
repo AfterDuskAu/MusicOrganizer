@@ -505,12 +505,29 @@ public struct MarkedTitles: Equatable, Sendable {
         items = Array((fresh + items.filter { !seen.contains($0.id) }).prefix(Self.most))
     }
 
+    /// Titles named by the app itself (a series known here only by its watched episodes,
+    /// `UnnamedWatched`): put at the end, and only in the room left, so they never push out a title
+    /// the owner pasted. One known already is left as it is. Which were kept, those known included.
+    @discardableResult
+    public mutating func noteSpare(_ found: [MediaItem]) -> Set<String> {
+        var known = Set(items.map(\.id))
+        var kept = Set<String>()
+        for item in found {
+            if known.contains(item.id) {
+                kept.insert(item.id)
+            } else if items.count < Self.most {
+                items.append(item)
+                known.insert(item.id)
+                kept.insert(item.id)
+            }
+        }
+        return kept
+    }
+
     public static let key = "markedTitles"
 
     public static func saved(in defaults: UserDefaults = .standard) -> MarkedTitles {
-        guard let data = defaults.data(forKey: key), let items = try? JSONDecoder().decode([MediaItem].self, from: data)
-        else { return MarkedTitles() }
-        return MarkedTitles(items)
+        MarkedTitles(KeptRecords.list(MediaItem.self, key: key, in: defaults) ?? [])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {

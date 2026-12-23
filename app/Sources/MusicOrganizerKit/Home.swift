@@ -449,10 +449,7 @@ public struct WatchHistory: Equatable, Sendable {
     public static let key = "watchHistory"
 
     public static func saved(in defaults: UserDefaults = .standard) -> WatchHistory {
-        guard let data = defaults.data(forKey: key),
-            let entries = try? JSONDecoder().decode([Entry].self, from: data)
-        else { return WatchHistory() }
-        return WatchHistory(entries)
+        WatchHistory(KeptRecords.list(Entry.self, key: key, in: defaults) ?? [])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {
@@ -485,10 +482,7 @@ public struct MediaFavourites: Equatable, Sendable {
     public static let key = "mediaFavourites"
 
     public static func saved(in defaults: UserDefaults = .standard) -> MediaFavourites {
-        guard let data = defaults.data(forKey: key),
-            let items = try? JSONDecoder().decode([MediaItem].self, from: data)
-        else { return MediaFavourites() }
-        return MediaFavourites(items)
+        MediaFavourites(KeptRecords.list(MediaItem.self, key: key, in: defaults) ?? [])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {
@@ -602,7 +596,7 @@ public struct ThumbsDown: Equatable, Sendable {
     public static let takenOffAtKey = "mediaThumbsDownTakenOffAt"
 
     public static func saved(in defaults: UserDefaults = .standard) -> ThumbsDown {
-        let items = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([MediaItem].self, from: $0) }
+        let items = KeptRecords.list(MediaItem.self, key: key, in: defaults)  // entry by entry
         let off = defaults.stringArray(forKey: takenOffKey) ?? []
         return ThumbsDown(
             items ?? [], takenOff: Set(off), added: TakenOff.decoded(defaults, addedKey),
@@ -699,6 +693,13 @@ public struct Watchlist: Equatable, Sendable {
     /// The films ("movie"), or the series ("series"), on the list.
     public func of(type: String) -> [MediaItem] { items.filter { $0.type == type } }
 
+    /// The list put in the order the sync keeps (`TakenOff.place`), for titles that landed at the
+    /// bottom before it did (2026-12-23): newest put on first, the ones with no time after them.
+    /// Every change keeps that order, so after the first time this changes nothing. Returns whether
+    /// it changed the order.
+    @discardableResult
+    public mutating func putInOrder() -> Bool { TakenOff.ordered(&items, added: added) }
+
     /// Titles from elsewhere with no times (an import): those not on the list already go after
     /// the ones that are, in the order given, but never one taken off here (with no time it's
     /// older than any take-off, 2026-12-20; else it would be on the list and sent as taken off at
@@ -713,13 +714,15 @@ public struct Watchlist: Equatable, Sendable {
     }
 
     /// A paired video app's list, with when each was put on, and its take-offs (`WatchSync.merge`),
-    /// by the newer word (`TakenOff`): one not here goes after the ones that are, in the order
-    /// given; one taken off there later than it was put on here is taken off here. Returns
-    /// whether anything changed.
+    /// by the newer word (`TakenOff`): one not here goes in by when it was put on (before the first
+    /// that's older or has no time, after any of the same time; one with no time after the timed
+    /// ones: `TakenOff.place`, 2026-12-23); one taken off there later than it was put on here is
+    /// taken off here. Returns whether anything changed.
     @discardableResult
     public mutating func take(_ others: [(item: MediaItem, at: Date?)], takenOff lines: [String: Date]) -> Bool {
         let changed = TakenOff.take(
-            others, takenOff: lines, items: &items, ids: &ids, added: &added, off: &takenOffAt, before: takenOff)
+            others, takenOff: lines, items: &items, ids: &ids, added: &added, off: &takenOffAt, before: takenOff,
+            byTime: true)
         if changed { firstSeen = firstSeen.filter { ids.contains($0.key) && added[$0.key] == nil } }
         return changed
     }
@@ -731,7 +734,7 @@ public struct Watchlist: Equatable, Sendable {
     public static let firstSeenKey = "watchlistFirstSeen"
 
     public static func saved(in defaults: UserDefaults = .standard) -> Watchlist {
-        let items = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([MediaItem].self, from: $0) }
+        let items = KeptRecords.list(MediaItem.self, key: key, in: defaults)  // entry by entry
         let off = defaults.stringArray(forKey: takenOffKey) ?? []
         return Watchlist(
             items ?? [], takenOff: Set(off), added: TakenOff.decoded(defaults, addedKey),

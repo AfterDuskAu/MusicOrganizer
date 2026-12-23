@@ -409,6 +409,16 @@ final class AppModel {
     @ObservationIgnored private var episodeToBe: EpisodeNow?
     /// The film or episode in the film player, as the history knows it.
     @ObservationIgnored private var watchingFilm: String?
+    /// Where the film or video playing has got to, noted in passing every ten seconds and not yet
+    /// in the history (`PlaceNow`, 2026-12-23): it goes in at a pause, the end, the film shut, the
+    /// app quitting, the profile left, and once a minute (`foldPlaceNow`).
+    @ObservationIgnored private var placeNow: PlaceNow?
+    @ObservationIgnored private var placeFoldedAt = Date()
+    /// The small note's own file, in the app's cache folder (never in the library).
+    nonisolated static let placeNowFile: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("org.musicorganizer.app/place-now.json")
+    }()
 
     // MARK: the records kept, and what's worked out from them (2026-11-14)
 
@@ -473,6 +483,45 @@ final class AppModel {
         changedRecords()
         let places = history
         saver.save(WatchHistory.key) { places.save() }
+    }
+
+    /// A place noted in passing: kept in memory, and in its small file (a few hundred bytes, off
+    /// the main thread) in case the app is stopped hard before it goes into the history.
+    private func notePlaceNow(_ note: PlaceNow) {
+        // Another video or episode now (the next in a queue): the last one's note goes into the
+        // history first, or its last minute would be lost.
+        if let before = placeNow, before.part != note.part || before.profile != note.profile { foldPlaceNow() }
+        placeNow = note
+        saver.save("placeNow") { note.write(to: AppModel.placeNowFile) }
+    }
+
+    /// The place noted in passing put into the history (and, for a film, how far it got: the
+    /// orange tick). Nothing happens when there's none.
+    private func foldPlaceNow(tick: Bool = true) {
+        placeFoldedAt = Date()
+        guard let note = placeNow else { return }
+        placeNow = nil
+        guard history.take(note) else { return }
+        keepHistory()
+        // A full note has noted the tick itself (`film.onPlace`).
+        if tick, history.entries.first(where: { $0.id == note.id })?.kind != .video {
+            var noted = begun
+            noted.noted(note.part, at: note.seconds, of: note.length, now: note.at)
+            if noted != begun {
+                begun = noted
+                keepBegun()
+            }
+        }
+    }
+
+    /// A place noted in passing that never went into the history (the app was stopped hard, the
+    /// Mac lost its power): taken when the app opens, or the profile it was noted in is opened
+    /// again, if it's newer than what the history has.
+    private func takeLeftPlace() {
+        guard let note = PlaceNow.read(from: Self.placeNowFile), note.profile == profiles.currentId else { return }
+        try? FileManager.default.removeItem(at: Self.placeNowFile)
+        placeNow = note
+        foldPlaceNow()
     }
 
     private func keepWatchlist() {
@@ -609,7 +658,10 @@ final class AppModel {
     /// `Watchlist.since`), and only a series on it has new episodes (`SeriesProgress.onlyFollowing`;
     /// the owner: "new epiodes if followed in general, watched or unwatched").
     private func followWatchlist() {
-        if watchlist.seeFirst() { keepWatchlist() }
+        let saw = watchlist.seeFirst()
+        // Titles that landed at the bottom before arrivals went in by their time (2026-12-23).
+        let moved = watchlist.putInOrder()
+        if saw || moved { keepWatchlist() }
         var progress = seriesProgress
         if progress.onlyFollowing(watchlist) {
             seriesProgress = progress
@@ -649,8 +701,15 @@ final class AppModel {
 
     /// What's been finished, or (the first time) what the history says was.
     private static func keptFinished() -> Finished {
+        // One there and not to be read is put aside first (`KeptRecords`), never saved over.
         if let kept = Finished.saved() { return kept }
-        let seeded = Finished.seeded(from: WatchHistory.saved())
+        // Made again from the history: what was marked Not Watched is a record of its own, and stays
+        // (saved with it, it would have been written over with none).
+        let defaults = UserDefaults.standard
+        let seeded = Finished(
+            Finished.seeded(from: WatchHistory.saved()).days,
+            unmarked: Set(defaults.stringArray(forKey: Finished.unmarkedKey) ?? []),
+            unmarkedAt: KeptRecords.table(Date.self, key: Finished.unmarkedAtKey, in: defaults) ?? [:])
         seeded.save()
         return seeded
     }
@@ -1177,6 +1236,19 @@ final class AppModel {
         return added
     }
 
+    /// Titles named by themselves (`nameUnknownWatched`): kept only in the room left, never in place
+    /// of the owner's pasted ones. Which were kept.
+    private func noteMarkedSpare(_ items: [MediaItem]) -> Set<String> {
+        var marked = markedTitles
+        let kept = marked.noteSpare(items)
+        guard !kept.isEmpty else { return [] }
+        markedTitles = marked
+        changedRecords()
+        let saving = marked
+        saver.save(MarkedTitles.key) { saving.save() }
+        return kept
+    }
+
     /// Titles the app would otherwise know nothing of (never played, listed or hearted), kept so
     /// the Watchlist's Watched and New Episodes can show them by name.
     private func noteMarked(_ items: [MediaItem]) {
@@ -1307,6 +1379,7 @@ final class AppModel {
 
     private func giveWatchingNow(all: Bool) async {
         guard phase == .ready, sharing?.on == true, engine?.connection != nil else { return }
+        foldPlaceNow()  // the devices are given where the film playing is now, not a minute ago
         let look = recordsLook
         if !all, look == watchingLook { return }
         watchingGivenAt = Date()
@@ -1458,6 +1531,67 @@ final class AppModel {
         // The open profile's goes only if it has changed (`recordsLook`); the rest only when one of
         // them has (2026-12-23: until then every one was read and written out at every sync).
         await giveWatching(all: awayChanged)
+        nameUnknownWatched()  // a series that came only as its watched episodes, looked for by name
+    }
+
+    /// The round that's looking for the films and series watched here that nothing names, and when
+    /// one last started, with how much was watched then (`nameUnknownWatched`).
+    @ObservationIgnored private var naming: Task<Void, Never>?
+    @ObservationIgnored private var namedAt: (count: Int, at: Date)?
+
+    /// Films and series watched here that nothing here names, looked for among the plugins
+    /// (`UnnamedWatched`, 2026-12-23): a series marked on another device came only as its episodes'
+    /// ids, so it had no green check here, wasn't in Watched and was still recommended. Forty at most
+    /// a round, one at a time with a pause, never while a film plays; a round at most once an hour,
+    /// unless more has been marked since. Each found is kept by name as a pasted list's are, and a
+    /// series' episodes are taken in; one not found is looked for again a week later, but only when
+    /// others in the round were found (none found is the internet away, not the titles).
+    private func nameUnknownWatched() {
+        guard naming == nil, phase == .ready, !film.isOpen, engine?.connection != nil else { return }
+        if let last = namedAt, last.count == finished.days.count, Date().timeIntervalSince(last.at) < 3600 { return }
+        namedAt = (finished.days.count, Date())
+        let watched = finished.days.sorted { $0.value > $1.value }.map(\.key)  // the newest marks first
+        let wanted = UnnamedWatched.toName(watched, known: { knownItem($0) != nil }, lookedFor: UnnamedWatched.saved())
+        guard !wanted.isEmpty else { return }
+        let profile = profiles.currentId
+        naming = Task { [weak self] in
+            defer { self?.naming = nil }
+            var (found, missed) = ([MediaItem](), [String]())
+            var read: [(series: MediaItem, episodes: [MediaDetails.Video])] = []
+            for title in wanted {
+                guard let self, self.profiles.currentId == profile, !self.film.isOpen, self.engine?.connection != nil
+                else { return }
+                if let details = try? await self.ask(
+                    "addon.details", ["type": title.type, "id": title.id, "adult": false], as: MediaDetails.self)
+                {
+                    let item = MediaItem(
+                        id: title.id, type: title.type, name: details.name, poster: details.poster,
+                        posterShape: "poster", year: details.year, rating: details.rating, genres: details.genres)
+                    let made = title.id.hasPrefix("kitsu:") ? item.asAnime : item
+                    found.append(made)
+                    if made.type == "series", !details.videos.isEmpty { read.append((made, details.videos)) }
+                } else {
+                    missed.append(title.id)
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard let self, self.profiles.currentId == profile else { return }
+            // One not found waits a week, unless the internet was away (then nothing was found
+            // because nothing could be asked, and it's asked again when it's back). One found but
+            // not kept (no room left beside the owner's pasted lists: `MarkedTitles.noteSpare`)
+            // waits a week too, rather than being asked for every hour.
+            let kept = self.noteMarkedSpare(found)
+            var looked = UnnamedWatched.saved()
+            for id in kept { looked[id] = nil }
+            if self.online.reachable || !found.isEmpty {
+                for id in missed + found.map(\.id).filter({ !kept.contains($0) }) { looked[id] = Date() }
+            }
+            UnnamedWatched.save(looked)
+            if !kept.isEmpty {
+                self.learn(read.filter { kept.contains($0.series.id) })
+                self.recountWatched()
+            }
+        }
     }
 
     /// A profile's watching where it's put away while another profile is open.
@@ -1474,32 +1608,45 @@ final class AppModel {
     }
 
     private func putAwayWatching(of id: String) -> PutAwayWatching {
-        let stash = UserDefaults.standard.dictionary(forKey: Self.settingsKey(id)) ?? [:]
-        func read<T: Decodable>(_ key: String, as type: T.Type) -> T? {
-            (stash[key] as? Data).flatMap { try? JSONDecoder().decode(type, from: $0) }
+        var stash = UserDefaults.standard.dictionary(forKey: Self.settingsKey(id)) ?? [:]
+        // Entry by entry (2026-12-23, `KeptRecords`); one there and not to be read at all is put
+        // aside in the profile's own settings before anything is saved in its place (`putAway`).
+        var aside = false
+        func list<T: Decodable>(_ key: String, as type: T.Type) -> [T]? {
+            guard let data = stash[key] as? Data else { return nil }
+            if let read = KeptRecords.list(T.self, from: data) { return read }
+            (aside, stash) = (true, KeptRecords.puttingAside(key, in: stash))
+            return nil
         }
-        let history = WatchHistory(read(WatchHistory.key, as: [WatchHistory.Entry].self) ?? [])
+        func table<T: Decodable>(_ key: String, as type: T.Type) -> [String: T]? {
+            guard let data = stash[key] as? Data else { return nil }
+            if let read = KeptRecords.table(T.self, from: data) { return read }
+            (aside, stash) = (true, KeptRecords.puttingAside(key, in: stash))
+            return nil
+        }
+        defer { if aside { UserDefaults.standard.set(stash, forKey: Self.settingsKey(id)) } }
+        let history = WatchHistory(list(WatchHistory.key, as: WatchHistory.Entry.self) ?? [])
         let unmarked = Set(stash[Finished.unmarkedKey] as? [String] ?? [])
         // The times of the take-offs and of what was put on (2026-12-20).
-        func times(_ key: String) -> [String: Date] { read(key, as: [String: Date].self) ?? [:] }
+        func times(_ key: String) -> [String: Date] { table(key, as: Date.self) ?? [:] }
         let unmarkedAt = times(Finished.unmarkedAtKey)
         return PutAwayWatching(
             watchlist: Watchlist(
-                read(Watchlist.key, as: [MediaItem].self) ?? [],
+                list(Watchlist.key, as: MediaItem.self) ?? [],
                 takenOff: Set(stash[Watchlist.takenOffKey] as? [String] ?? []), added: times(Watchlist.addedKey),
                 takenOffAt: times(Watchlist.takenOffAtKey), firstSeen: times(Watchlist.firstSeenKey)),
             // Never opened since what's finished was kept: what its history says, as when it opens.
-            finished: read(Finished.key, as: [String: Date].self).map {
-                Finished($0, unmarked: unmarked, unmarkedAt: unmarkedAt)
-            } ?? Finished.seeded(from: history),
+            finished: Finished(
+                table(Finished.key, as: Date.self) ?? Finished.seeded(from: history).days, unmarked: unmarked,
+                unmarkedAt: unmarkedAt),
             history: history,
-            progress: SeriesProgress(read(SeriesProgress.key, as: [String: SeriesProgress.Known].self) ?? [:]),
+            progress: SeriesProgress(table(SeriesProgress.key, as: SeriesProgress.Known.self) ?? [:]),
             thumbsDown: ThumbsDown(
-                read(ThumbsDown.key, as: [MediaItem].self) ?? [],
+                list(ThumbsDown.key, as: MediaItem.self) ?? [],
                 takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? []), added: times(ThumbsDown.addedKey),
                 takenOffAt: times(ThumbsDown.takenOffAtKey)),
-            favourites: MediaFavourites(read(MediaFavourites.key, as: [MediaItem].self) ?? []),
-            removals: RowRemovals(read(RowRemovals.key, as: [RowRemovals.Removal].self) ?? []))
+            favourites: MediaFavourites(list(MediaFavourites.key, as: MediaItem.self) ?? []),
+            removals: RowRemovals(list(RowRemovals.key, as: RowRemovals.Removal.self) ?? []))
     }
 
     private func putAway(_ records: PutAwayWatching, of id: String) {
@@ -1968,8 +2115,10 @@ final class AppModel {
         guard let track = player.current, let id = track.videoId, exactVideos.contains(id),
             !passing.contains(id), player.isPlaying, player.clock.duration > 0
         else { return }
-        history.place(id, seconds: player.clock.time, length: player.clock.duration)
-        keepHistory()
+        // In passing: into the history once a minute (`foldPlaceNow`), not every ten seconds.
+        notePlaceNow(
+            PlaceNow(profile: profiles.currentId, id: id, episodeId: nil, seconds: player.clock.time,
+                     length: player.clock.duration))  // fmt: skip
     }
     /// Play Options switched on a page, for now (by their settings' keys). The settings
     /// themselves are the owner's standing choice and aren't touched: a page goes back
@@ -2134,23 +2283,31 @@ final class AppModel {
             if !exclude.isEmpty { params["exclude"] = exclude }
             return try await connection.call("discover.remixes", params, as: DiscoverAnswer.self)
         }
-        film.onPlace = { [weak self] seconds, length in
-            guard let self, let id = self.watchingFilm else { return }
+        film.onPlace = { [weak self] seconds, length, full in
+            guard let self, let id = self.watchingFilm else { return false }
             self.noteFinished(id, at: seconds, of: length)
-            // How far it got, by the episode's own id when it's an episode (the orange tick).
-            let part = self.episodeNow.flatMap { $0.series.id == id ? $0.episodeId : nil } ?? id
-            var noted = self.begun
-            noted.noted(part, at: seconds, of: length)
-            if noted != self.begun {
-                self.begun = noted
-                self.keepBegun()
+            // In full (a pause, the end, the film shut): how far it got, by the episode's own id
+            // when it's an episode (the orange tick). In passing, once a minute (`foldPlaceNow`).
+            if full {
+                let part = self.episodeNow.flatMap { $0.series.id == id ? $0.episodeId : nil } ?? id
+                var noted = self.begun
+                noted.noted(part, at: seconds, of: length)
+                if noted != self.begun {
+                    self.begun = noted
+                    self.keepBegun()
+                }
             }
             // Not onto the next episode: the one ending says where it got to as it shuts,
             // when the next is already what's remembered of the series (`play`).
-            guard self.history.entries.first(where: { $0.id == id })?.episodeId == self.episodeNow?.episodeId
-            else { return }
-            self.history.place(id, seconds: seconds, length: length)
-            self.keepHistory()
+            guard let entry = self.history.entries.first(where: { $0.id == id }),
+                entry.episodeId == self.episodeNow?.episodeId
+            else { return true }  // the one ending was noted as it shut
+            // Every ten seconds while it plays: only the small note (2026-12-23). In full: the history.
+            self.notePlaceNow(
+                PlaceNow(profile: self.profiles.currentId, id: id, episodeId: entry.episodeId, seconds: seconds,
+                         length: length))  // fmt: skip
+            if full { self.foldPlaceNow(tick: false) }
+            return true
         }
         // Played on after a pause: from the newer place, when another device has gone on with the
         // same film or episode meanwhile (2026-12-23).
@@ -2167,6 +2324,8 @@ final class AppModel {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.notePlace()
+                // What's playing, noted in passing, goes into the history once a minute (2026-12-23).
+                if self.placeNow != nil, Date().timeIntervalSince(self.placeFoldedAt) >= 55 { self.foldPlaceNow() }
                 // While a film plays only its place changes, every ten seconds: once a minute is
                 // enough for the other devices, and within ten seconds of a pause or its end
                 // (2026-12-23: each time is a megabyte written, on the disk the film may be on).
@@ -2277,6 +2436,7 @@ final class AppModel {
         guard !appStarted else { return }
         appStarted = true
         Bench.mark("the app's own start")
+        takeLeftPlace()  // where a film had got to when the app was last stopped hard
         followWatchlist()
         recountWatched()
         installSpaceBar()
@@ -2287,6 +2447,8 @@ final class AppModel {
                 // Whatever the records are waiting to write goes now, before macOS stops
                 // the app (`Records`): nothing is lost by the wait.
                 self?.keepQueue()
+                self?.film.noteBeforeQuitting()  // a film still open, as if it were shut
+                self?.foldPlaceNow()  // where the film or video playing has got to
                 self?.saver.flush()
                 self?.stopEngine()
             }
@@ -2671,6 +2833,7 @@ final class AppModel {
             await readSeries(ownSeries)
             if !inMenuBar { await readUploads() }
         }
+        nameUnknownWatched()
     }
 
     // MARK: the library
@@ -3741,6 +3904,7 @@ final class AppModel {
         keptFiles = files
         keptShelf = KeptShelf(files, titles: keptTitles)
         keptShelfLooked = true
+        await giveFilmTitles()
         Task { await lookUpKeptTitles() }
     }
 
@@ -3753,16 +3917,29 @@ final class AppModel {
         lookingUpKept = true
         defer { lookingUpKept = false }
         var asked: Set<String> = []
+        // A card not known yet, or (2026-12-23) one noted before it was said whether it's sure,
+        // looked for once more to say (`KeptTitles.sure`, for paired video apps).
         while let card = keptShelf.all.first(where: {
-            $0.item == nil && !asked.contains($0.key) && keptTitles.shouldLookUp($0.key)
+            !asked.contains($0.key)
+                && ($0.item == nil ? keptTitles.shouldLookUp($0.key) : keptTitles.needsCheck($0.key))
         }) {
             asked.insert(card.key)
             guard
                 let found = try? await ask(
                     "addon.search", ["type": card.type, "query": card.searchWords], as: MediaSearchAnswer.self)
             else { continue }
-            if let item = KeptTitles.match(found.items, for: card) {
-                keptTitles.note(card.kind == "anime" ? item.asAnime : item, for: card.key)
+            if card.item != nil {
+                guard found.problems.isEmpty || !found.items.isEmpty else { continue }
+                keptTitles.checked(card.key, found: found.items, for: card)
+                keptTitles.save()
+                await giveFilmTitles()
+                continue
+            }
+            let could = KeptTitles.matches(found.items, for: card)
+            if let item = could.first {
+                // Sure only when it's the one title of that name (a remake, two shows of one name).
+                keptTitles.note(
+                    card.kind == "anime" ? item.asAnime : item, for: card.key, sure: Set(could.map(\.id)).count == 1)
             } else if found.problems.isEmpty || !found.items.isEmpty {
                 // Every plugin answered (or some did), and none has it by that name.
                 keptTitles.notFound(card.key)
@@ -3771,6 +3948,24 @@ final class AppModel {
             }
             keptTitles.save()
             keptShelf = KeptShelf(keptFiles, titles: keptTitles)
+            await giveFilmTitles()
+        }
+    }
+
+    /// What was last given as each film's title (`giveFilmTitles`); nil for an engine just started.
+    @ObservationIgnored private var filmTitlesGiven: [[String: String]]?
+
+    /// Which title each film in the Movies folder is, for paired video apps (2026-12-23, the second
+    /// audit): until then their lists said only a name, season and number, and each device guessed.
+    /// Only the titles the app is sure of (`KeptShelf.filmTitles`), never 18+; the whole set each
+    /// time, given when the engine starts and whenever it changes. An engine from before it doesn't
+    /// know the method, and nothing else depends on it.
+    private func giveFilmTitles() async {
+        guard engine?.connection != nil, keptShelfLooked else { return }
+        let titles = keptShelf.filmTitles(keptTitles)
+        guard titles != filmTitlesGiven else { return }
+        if (try? await ask("sharing.film_titles", ["titles": titles], as: Empty.self)) != nil {
+            filmTitlesGiven = titles
         }
     }
 
@@ -3789,7 +3984,7 @@ final class AppModel {
     private func noteKept(_ film: MediaItem, at path: String) {
         guard let movies = moviesFolder else { return }
         let kept = KeptFile(VideoFiles.File(url: URL(fileURLWithPath: path), bytes: 0), in: movies)
-        keptTitles.note(film, for: kept.key)
+        keptTitles.note(film, for: kept.key, sure: true)  // downloaded from its own page
         keptTitles.save()
     }
 
@@ -4584,12 +4779,12 @@ final class AppModel {
     /// The saved list; or, the first time, one profile with the library that was in use
     /// before there were profiles, named after this Mac's user.
     private static func savedProfiles() -> ProfileList {
-        if let data = UserDefaults.standard.data(forKey: profilesKey),
-            let saved = try? JSONDecoder().decode(ProfileList.self, from: data),
-            !saved.profiles.isEmpty
-        {
+        // Profile by profile (2026-12-23): one a newer build wrote is left out, not all of them.
+        if let data = UserDefaults.standard.data(forKey: profilesKey), let saved = ProfileList.read(data) {
             return saved
         }
+        // There and not to be read: put aside, never saved over by the new one made here.
+        KeptRecords.putAside(profilesKey, in: .standard)
         return ProfileList(
             firstNamed: NSFullUserName(),
             libraryRoot: UserDefaults.standard.persistentDomain(forName: settingsDomain)?[rootKey]
@@ -4756,6 +4951,7 @@ final class AppModel {
         // Anything waiting to be written belongs to the profile being left: it goes into the
         // settings before they're put away, so nothing of it is lost and nothing of it can
         // land in the next profile's (`Records`).
+        foldPlaceNow()
         saver.flush()
         putAwaySettings(of: profiles.currentId)
         profiles.switchTo(id)
@@ -4848,6 +5044,7 @@ final class AppModel {
         showsWatched = WatchedShown.saved()
         begun = PartWatched.saved()
         channelPictures = ChannelPictures.saved()
+        takeLeftPlace()
     }
 
     private func open(_ folder: URL) async {
@@ -4914,7 +5111,8 @@ final class AppModel {
             Bench.mark("every profile's watching was given")
             // What's downloaded, so Home's cards play what's here (2026-12-23: known only once
             // Movies/Series or a title's page had been opened). Last, behind everything else.
-            if !keptShelfLooked { await lookAtKeptFilms() }
+            filmTitlesGiven = nil  // a new engine knows none of them
+            if !keptShelfLooked { await lookAtKeptFilms() } else { await giveFilmTitles() }
         } catch {
             phase = .failed(error.localizedDescription)
         }

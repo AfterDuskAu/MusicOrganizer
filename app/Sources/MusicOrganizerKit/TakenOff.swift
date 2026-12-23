@@ -36,11 +36,13 @@ public enum TakenOff {
     /// each was taken off, `before` what was taken off before take-offs travelled (it still
     /// keeps a title from being taken), and `refused` a title that isn't taken for a reason of
     /// this side's own (one hearted here, for a thumbs down). A take-off taken is kept here, so it
-    /// carries on to the other devices. Returns whether anything changed.
+    /// carries on to the other devices. With `byTime` (the Watchlist), a title taken goes in by when
+    /// it was put on (`place(of:at:in:added:)`); else after the ones there. Returns whether anything
+    /// changed.
     static func take(
         _ titles: [(item: MediaItem, at: Date?)], takenOff: [String: Date], items: inout [MediaItem],
         ids: inout Set<String>, added: inout [String: Date], off: inout [String: Date], before: Set<String>,
-        refused: (String) -> Bool = { _ in false }
+        refused: (String) -> Bool = { _ in false }, byTime: Bool = false
     ) -> Bool {
         var changed = false
         var gone = Set<String>()
@@ -73,13 +75,46 @@ public enum TakenOff {
                 guard let at, second(at) >= second(taken) else { continue }
                 off[id] = nil
             }
-            items.append(item)
+            if byTime {
+                items.insert(item, at: place(at: at, in: items, added: added))
+            } else {
+                items.append(item)
+            }
             ids.insert(id)
             if let at { added[id] = at }
             changed = true
         }
         trim(&off)
         return changed
+    }
+
+    /// Where a title put on the Watchlist at `at` goes among `items` (2026-12-23, the second audit:
+    /// one added on another device went after everything else here, three hundred cards down, and
+    /// looked as if the sync hadn't brought it). The rule, the same on every device: **before the
+    /// first title that's older or has no time, after any of the same time** (so a pasted list
+    /// keeps its order); **a title with no time goes after the timed ones**, at the end. Times are
+    /// weighed to the second, as the sync sends them.
+    static func place(at: Date?, in items: [MediaItem], added: [String: Date]) -> Int {
+        guard let at else { return items.endIndex }
+        let mine = second(at)
+        return items.firstIndex { added[$0.id].map { second($0) < mine } ?? true } ?? items.endIndex
+    }
+
+    /// A list put in that order, once, for titles that had already landed at the bottom before the
+    /// rule: the timed ones newest first, a tie keeping its order; the ones with no time after them,
+    /// in the order they were. Returns whether the order changed.
+    static func ordered(_ items: inout [MediaItem], added: [String: Date]) -> Bool {
+        let sorted = items.enumerated().sorted { one, other in
+            switch (added[one.element.id].map(second), added[other.element.id].map(second)) {
+            case let (first?, second?) where first != second: first > second
+            case (.some, nil): true
+            case (nil, .some): false
+            default: one.offset < other.offset
+            }
+        }.map(\.element)
+        guard sorted.map(\.id) != items.map(\.id) else { return false }
+        items = sorted
+        return true
     }
 
     /// Only the newest `most` are kept.
@@ -90,8 +125,9 @@ public enum TakenOff {
         }
     }
 
+    /// Times kept under `key`, by id, read entry by entry (`KeptRecords`).
     static func decoded(_ defaults: UserDefaults, _ key: String) -> [String: Date] {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
+        KeptRecords.table(Date.self, key: key, in: defaults) ?? [:]
     }
 
     static func encode(_ times: [String: Date], in defaults: UserDefaults, _ key: String) {

@@ -213,10 +213,7 @@ public struct FilmPositions: Equatable, Sendable {
     public static let key = "filmPositions"
 
     public static func saved(in defaults: UserDefaults = .standard) -> FilmPositions {
-        guard let data = defaults.data(forKey: key),
-            let places = try? JSONDecoder().decode([String: Place].self, from: data)
-        else { return FilmPositions() }
-        return FilmPositions(places)
+        FilmPositions(KeptRecords.table(Place.self, key: key, in: defaults) ?? [:])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {

@@ -271,7 +271,7 @@ public enum ProfileSettings {
     /// (the computer's: it's put on when the app opens), and what macOS keeps for the
     /// app (window places, its own switches): those stay as they are.
     public static func belongsToProfile(_ key: String) -> Bool {
-        if key == "profiles" || key == "libraryRoot" || key == "pendingShares"
+        if key == "profiles" || key.hasPrefix("profiles.unreadable") || key == "libraryRoot" || key == "pendingShares"
             || key == AppLook.key || key == MenuBarSync.addedByKey || key.hasPrefix("profileSettings.")
         {
             return false
@@ -292,5 +292,27 @@ public enum ProfileSettings {
         let kept = toKeep(wanted)
         let gone = now.keys.filter { belongsToProfile($0) && kept[$0] == nil }
         return (kept, gone.sorted())
+    }
+}
+
+extension ProfileList {
+    /// The list as it was kept, read profile by profile (2026-12-23, the second audit): one this
+    /// build can't read (a newer build's) is left out, the rest kept. Nil when it isn't a list at
+    /// all, none of it can be read, or the profile that was open can't be (its records are the ones
+    /// in use: taken for another profile's, they'd be put away over that one's): then the app puts it
+    /// aside before making a new one (`KeptRecords.putAside`), so the profiles kept before are never
+    /// saved over.
+    public static func read(_ data: Data) -> ProfileList? {
+        struct Kept: Decodable {
+            let profiles: Lenient<Profile>
+            let currentId: String
+        }
+        guard let kept = try? JSONDecoder().decode(Kept.self, from: data), let first = kept.profiles.items.first
+        else { return nil }
+        guard kept.profiles.items.contains(where: { $0.id == kept.currentId }) else { return nil }
+        var list = ProfileList(firstNamed: first.name, libraryRoot: nil)
+        list.profiles = kept.profiles.items
+        list.currentId = kept.currentId
+        return list
     }
 }

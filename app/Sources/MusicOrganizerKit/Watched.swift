@@ -144,10 +144,10 @@ public struct Finished: Equatable, Sendable {
     public static let unmarkedAtKey = "finishedUnmarkedAt"
 
     /// What's kept, or nil when nothing ever was (then it's seeded from the history).
+    /// What's watched, read entry by entry (`KeptRecords`): nil when there's none, or when what's
+    /// there isn't a table at all (then it's put aside, never saved over).
     public static func saved(in defaults: UserDefaults = .standard) -> Finished? {
-        guard let data = defaults.data(forKey: key),
-            let days = try? JSONDecoder().decode([String: Date].self, from: data)
-        else { return nil }
+        guard let days = KeptRecords.table(Date.self, key: key, in: defaults) else { return nil }
         return Finished(
             days, unmarked: Set(defaults.stringArray(forKey: unmarkedKey) ?? []),
             unmarkedAt: TakenOff.decoded(defaults, unmarkedAtKey))
@@ -489,9 +489,7 @@ public struct SeriesProgress: Equatable, Sendable {
     public static let ruleNow = 4
 
     public static func saved(in defaults: UserDefaults = .standard) -> SeriesProgress {
-        guard let data = defaults.data(forKey: key),
-            let series = try? JSONDecoder().decode([String: Known].self, from: data)
-        else { return SeriesProgress() }
+        guard let series = KeptRecords.table(Known.self, key: key, in: defaults) else { return SeriesProgress() }
         if defaults.integer(forKey: ruleKey) == ruleNow { return SeriesProgress(series) }
         return SeriesProgress(series.mapValues { known in
             var known = known

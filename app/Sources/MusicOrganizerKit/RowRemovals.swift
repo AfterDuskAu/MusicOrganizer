@@ -109,10 +109,7 @@ public struct RowRemovals: Equatable, Sendable {
     public static let key = "mediaRemovedFromRows"
 
     public static func saved(in defaults: UserDefaults = .standard) -> RowRemovals {
-        guard let data = defaults.data(forKey: key),
-            let removals = try? JSONDecoder().decode([Removal].self, from: data)
-        else { return RowRemovals() }
-        return RowRemovals(removals)
+        RowRemovals(KeptRecords.list(Removal.self, key: key, in: defaults) ?? [])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {

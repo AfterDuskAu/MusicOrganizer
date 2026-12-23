@@ -41,8 +41,12 @@ final class FilmPlayer {
     /// What this film is remembered by, for opening where it was left.
     @ObservationIgnored private var remembered: String?
     @ObservationIgnored private var looks = 0
-    /// Hears where the film is (seconds, of how many) whenever that's noted.
-    @ObservationIgnored var onPlace: ((Double, Double) -> Void)?
+    /// Hears where the film is (seconds, of how many) whenever that's noted, and whether it's a
+    /// full note (a pause, its end, the film shut: `full`) or one in passing, every ten seconds
+    /// while it plays (2026-12-23: one in passing is a small note, not the whole history).
+    /// Answers whether the app keeps that place itself (a film or an episode it knows the title of,
+    /// in its small note); a file played with no title known is kept here every ten seconds, as before.
+    @ObservationIgnored var onPlace: ((_ seconds: Double, _ length: Double, _ full: Bool) -> Bool)?
     /// Hears that the film has played to its end: once for each film opened. The app
     /// shuts the player then (`AppModel.filmEnded`).
     @ObservationIgnored var onEnded: (() -> Void)?
@@ -126,6 +130,7 @@ final class FilmPlayer {
         }
         set("volume", volume)
         if speed != 1 { set("speed", speed) }
+        (noted, notedFully) = (nil, nil)  // nothing of the film before is this one's
         // Its subtitles where they were put by hand, when it's carried on with.
         if !fromStart, let remembered, let later = FilmPositions.saved().placed(remembered)?.subtitlesLater {
             subtitlesLater = later
@@ -138,7 +143,7 @@ final class FilmPlayer {
                 own: remembered.flatMap(FilmPositions.saved().placed), history: otherwiseAt)
         {
             mpv_set_property_string(made, "start", String(Int(place)))
-            noted = place.rounded(.down)
+            (noted, notedFully) = (place.rounded(.down), place.rounded(.down))
         }
         let location = address.isFileURL ? address.path : address.absoluteString
         (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
@@ -239,6 +244,10 @@ final class FilmPlayer {
         set("speed", wanted)
     }
 
+    /// The app is quitting with the film open (Quit Completely, a logout, a shutdown): where it is is
+    /// noted in full, as if it were shut.
+    func noteBeforeQuitting() { remember() }
+
     func close() {
         remember()
         title = nil
@@ -271,12 +280,31 @@ final class FilmPlayer {
     /// left paused was noted every ten seconds, and as it was shut, each time as watched just now:
     /// so what had been watched of it on another device since was lost here, and then everywhere.
     @ObservationIgnored private var noted: Double?
+    /// The place last noted in full (`remember(full:)`): what the history and the film's own place
+    /// have. A note in passing doesn't count for it, so a pause just after one is still noted.
+    @ObservationIgnored private var notedFully: Double?
 
-    /// Note where the film has got to, for the next time it's opened.
-    private func remember() {
-        guard let remembered, duration > 0, !peeking, FilmPositions.hasMoved(time, since: noted) else { return }
-        noted = time
-        onPlace?(time, duration)
+    /// Note where the film has got to, for the next time it's opened. In full (a pause, its end,
+    /// the film shut or opened again) the history and the film's own place take it; in passing,
+    /// every ten seconds while it plays, only the app's small note does (`PlaceNow`, 2026-12-23:
+    /// each was the whole history and every film's place written out, a megabyte and more).
+    private func remember(full: Bool = true) {
+        guard let remembered, duration > 0, !peeking else { return }
+        guard full else {
+            guard FilmPositions.hasMoved(time, since: noted) else { return }
+            noted = time
+            // A file with no title known has no note of the app's to cover it (a quit that doesn't
+            // shut the player, or a crash, would lose up to the last pause): kept here, as before.
+            if onPlace?(time, duration, false) != true {
+                var places = FilmPositions.saved()
+                places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
+                places.save()
+            }
+            return
+        }
+        guard FilmPositions.hasMoved(time, since: notedFully) else { return }
+        (noted, notedFully) = (time, time)
+        _ = onPlace?(time, duration, true)
         var places = FilmPositions.saved()
         places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
         places.save()
@@ -318,7 +346,7 @@ final class FilmPlayer {
     func togglePause() {
         if paused, let place = onPlayingOn?(time, pausedAt), place < duration {
             seek(to: place)
-            noted = place
+            (noted, notedFully) = (place, place)
             let words = FilmPositions.carriedOn(from: place)
             carriedOn = words
             Task { [weak self] in
@@ -551,7 +579,7 @@ final class FilmPlayer {
         // Once a second: its tracks (they arrive with the film). Every ten: where it is.
         looks += 1
         if looks % 4 == 0 { readTracks() }
-        if looks % 40 == 0 { remember() }
+        if looks % 40 == 0 { remember(full: false) }
     }
 
     private func set(_ name: String, _ value: Double) {

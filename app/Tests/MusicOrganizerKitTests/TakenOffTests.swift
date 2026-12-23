@@ -28,6 +28,72 @@ final class TakenOffTests: XCTestCase {
 
     // MARK: the Watchlist
 
+    private func titled(_ items: [(String, Double?)]) -> [(item: MediaItem, at: Date?)] {
+        items.map { (title($0.0), $0.1.map(at)) }
+    }
+
+    /// 2026-12-23 (the second audit): one put on another device went after everything else here.
+    /// The rule, the same on every device: before the first title that's older or has no time,
+    /// after any of the same time; one with no time after the timed ones.
+    func testAnArrivingTitleGoesInByWhenItWasPutOn() {
+        var list = Watchlist()
+        list.toggle(title("tt-old"), now: at(10))
+        list.toggle(title("tt-mid"), now: at(20))
+        list.toggle(title("tt-new"), now: at(30))
+        _ = list.take(titled([("tt-untimed-before", nil)]), takenOff: [:])  // an older device's, no time
+        XCTAssertEqual(list.items.map(\.id), ["tt-new", "tt-mid", "tt-old", "tt-untimed-before"])
+        var done = Finished()
+        let sent = WatchSync.State(watchlist: [
+            WatchSync.Title(title("tt-there"), at: at(25)),  // between new and mid
+            WatchSync.Title(title("tt-tie"), at: at(20)),  // the same time as mid: after it
+            WatchSync.Title(title("tt-newest"), at: at(40)),  // before everything
+            WatchSync.Title(title("tt-oldest"), at: at(1)),  // after old, before the untimed
+            WatchSync.Title(title("tt-untimed"), at: nil),  // after the timed: at the end
+        ])
+        XCTAssertTrue(merge(sent, &list, &done))
+        XCTAssertEqual(
+            list.items.map(\.id),
+            ["tt-newest", "tt-new", "tt-there", "tt-mid", "tt-tie", "tt-old", "tt-oldest", "tt-untimed-before",
+             "tt-untimed"])  // fmt: skip
+        // A pasted list there, put on at one moment, keeps its order here.
+        _ = list.take(titled([("tt-p1", 50), ("tt-p2", 50), ("tt-p3", 50)]), takenOff: [:])
+        XCTAssertEqual(Array(list.items.map(\.id).prefix(4)), ["tt-p1", "tt-p2", "tt-p3", "tt-newest"])
+        // Weighed to the second, as the sync sends times: 30.4 s after "new" is the same second.
+        _ = list.take([(title("tt-same-second"), at(30).addingTimeInterval(0.4))], takenOff: [:])
+        let ids = list.items.map(\.id)
+        XCTAssertEqual(ids.firstIndex(of: "tt-same-second"), ids.firstIndex(of: "tt-new").map { $0 + 1 })
+    }
+
+    func testTwoListsComeOutInTheSameOrderOnBothSides() {
+        var here = Watchlist()
+        here.toggle(title("tt-a"), now: at(10))
+        here.toggle(title("tt-here"), now: at(30))
+        var there = Watchlist()
+        there.toggle(title("tt-a"), now: at(10))
+        there.toggle(title("tt-there"), now: at(20))
+        var (doneHere, doneThere) = (Finished(), Finished())
+        let fromHere = WatchSync.state(watchlist: here, finished: doneHere, history: WatchHistory())
+        let fromThere = WatchSync.state(watchlist: there, finished: doneThere, history: WatchHistory())
+        _ = merge(fromThere, &here, &doneHere)
+        _ = merge(fromHere, &there, &doneThere)
+        XCTAssertEqual(here.items.map(\.id), ["tt-here", "tt-there", "tt-a"])
+        XCTAssertEqual(there.items.map(\.id), here.items.map(\.id))
+        // And again after a second sync: nothing moves.
+        _ = merge(WatchSync.state(watchlist: there, finished: doneThere, history: WatchHistory()), &here, &doneHere)
+        XCTAssertEqual(there.items.map(\.id), here.items.map(\.id))
+    }
+
+    func testAListThatLandedAtTheBottomIsPutInThatOrderOnce() {
+        // As kept before the rule: two from before 20 December (no time) first, and a title from
+        // another device at the bottom.
+        var list = Watchlist(
+            [title("tt-u1"), title("tt-u2"), title("tt-mine"), title("tt-came")],
+            added: ["tt-mine": at(10), "tt-came": at(20)])
+        XCTAssertTrue(list.putInOrder())
+        XCTAssertEqual(list.items.map(\.id), ["tt-came", "tt-mine", "tt-u1", "tt-u2"])
+        XCTAssertFalse(list.putInOrder())  // once: the order is kept from then on
+    }
+
     func testATakeOffThereLaterThanItWasPutOnHereTakesItOff() {
         var list = Watchlist()
         list.toggle(title("tt1"), now: at(10))

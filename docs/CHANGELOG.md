@@ -4928,3 +4928,58 @@ YouTube playlists, and SoundCloud playlist links.
 - **The visualizer is gone from the Mac app** (the owner: "Remove visualizer from bear media mac, and all that comes along with it. things in settings, the visualizers themselves, etc"): the three moving visuals, Settings → Player → Custom Visualizer (which one, in place of the cover, quality), the listener that heard the music for them, the Particle Accelerator package they came from, and the Visualizer button in the top bar with its page. Music plays with nothing listening to it, and the app is one package smaller.
 - **What else that page did is kept, in the big player:** the song that's playing with its cover or its video, its lyrics, the heart, Karaoke and the downloads, opened by a click on the cover in the bar at the bottom, as before. Its switch is now Song | Video, and a video can still have the whole screen. Its options are under Settings → Player → Big Player, and what was chosen there still counts.
 - The plan for it (`docs/roadmap/0.2-visualizer.md`) went with it; git and the Particle Accelerator project have it.
+
+### 2026-12-23, night: A1, the second audit's films and devices (the Mac app)
+
+- **An import adds, and never replaces** (`SettingsCarrier.join`). Bringing back a profile's
+  export used to write its Watchlist, what's watched, the history, hearts, thumbs downs and
+  removals over the profile's own. They're now joined by the sync's own rules: the newer word wins
+  to the second; what was taken off since stays off; a title hearted here keeps its heart. A profile
+  with nothing of its own takes the export as it came. An episode a series is at, and how it was
+  played (the plugin and quality, never the address), now travel in an export (`cleaned()`). The
+  settings part says how much watching it carries ("300 on the Watchlist, 5,200 watched").
+- **A playing film notes its place in one small file** (`PlaceNow`, `place-now.json` in the app's
+  cache folder). Until now every ten seconds of a film rewrote the whole history, and with it
+  macOS's copy of every setting. The history takes the note:
+  - at a pause, the end, a close, a quit or a profile switch;
+  - once a minute, and before the watching is given to a device;
+  - after a crash, at the next start or the next time that profile is opened.
+- **A title arriving from a device goes on the Watchlist by when it was put on**, the newest first
+  (`TakenOff.place`, `Watchlist.putInOrder`), word for word the rule the iPad and Android apps
+  build. Until then it went first on the device it was added on and last everywhere else. A list
+  that has already landed at the bottom is put in that order once.
+- **Series known here only by their watched episodes are named** (`UnnamedWatched`). A series
+  marked watched on another device came only as its episodes' ids, so here it had no green check,
+  wasn't in Watched and was still recommended. The app now looks each one up:
+  - by its id, among the plugins: forty at most a round, one at a time, never while a film plays;
+  - after each sync, and hourly;
+  - only Cinemeta's and Kitsu's ids, so nothing of a plugin for adults.
+  Each one found is kept by name, as a pasted list's titles are. One not found is looked for again
+  a week later. Nothing new is sent between devices.
+- **What can't be read isn't empty, and is never saved over** (`KeptRecords`, the iPad's rule):
+  - The history, Watchlist, watched, hearts, thumbs downs, removals, marked titles, places and
+    series are read entry by entry, and so are the profiles.
+  - A record that isn't a list or table at all is put aside as "<key>.unreadable", never over one
+    put aside before.
+  - The same holds for a profile that's put away.
+  Until now one entry a newer build wrote emptied a whole record, and the next save made it so.
+- **Paired video apps are told which title each film here is** (`sharing.film_titles`,
+  `KeptShelf.filmTitles`). The whole set is given when the engine starts and whenever the notes
+  change. It includes only titles the app is sure of: noted when downloaded from their page, or
+  found by name with nothing else they could be (`KeptTitles.sure`). A title noted before this is
+  looked up once more to say. 18+ is never included.
+- **What a second reader found in these, put right before they were committed:**
+  - The next video or episode in a queue folds the last one's place into the history first; its
+    last minute was lost.
+  - A file played with no title known (Open File…, a kept film not yet looked up) keeps its place
+    every ten seconds, as before, and a film still open when the app quits is noted as if shut.
+  - A series not found is looked for again a week later whenever the internet was there, not only
+    when something else was found in the same round (it was asked for every hour for good).
+  - Titles named this way go only in the room left beside the owner's pasted titles, never in
+    place of one (`MarkedTitles.noteSpare`).
+  - A profile list whose open profile can't be read is put aside whole. It isn't taken with
+    another profile open, which would have put that profile's records away over its own. A list
+    put aside stays the computer's.
+  - What's watched, made again from the history, keeps the Not Watched marks beside it.
+  - A second record put aside in a profile that's put away goes beside the first
+    ("….unreadable2"), not in place of it.
