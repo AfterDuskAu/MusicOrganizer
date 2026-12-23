@@ -46,6 +46,7 @@ RUNS_PROGRAMS = {
     "tags.py": "ffprobe and ffmpeg reading a file (its details, its sound's hash and reach)",
     "fingerprint.py": "fpcalc reading a file, or sound held in memory",
     "library.py": "tmutil, asking whether there's a Time Machine disk",
+    "musicapp.py": "osascript, asking the Music app what's in its playlists (it only reads)",
     "doctor.py": "pip, putting the engine's own packages right (`musicorg doctor`)",
     "convert.py": "ffprobe; and ffmpeg writing a kept film's converted copy (rule 3)",
     "fetch.py": "ffprobe; and ffmpeg joining a film's parts in fetched/ (rule 3)",
