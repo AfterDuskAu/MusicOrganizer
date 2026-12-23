@@ -83,7 +83,8 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -162,6 +163,12 @@ BLOCK_ASKED = 1  # libtorrent's state of a block asked of a sharer and not yet h
 JUMP_BYTES = 2 * 1024 * 1024
 PRIORITY_WAIT_S = 5.0  # how long a film's new file priorities are given to take hold
 IDLE_S = 600  # a film nobody has asked about for this long is closed
+LOOK_S = 2.0  # how often the films joined are looked at (`Player._close_idle`)
+# With no film open, being kept or being left for this long, libtorrent is ended until the
+# next one (`Player._rest`, 2026-12-23): the app stays open for weeks in the menu bar, and it
+# woke the computer some fifteen times a second, and stayed on the torrent network, for nothing.
+REST_AFTER_S = 1800.0
+REST_WAIT_S = 20.0  # a film played while it's being ended waits for that, this long at most
 # A film being kept that nothing more has come of for this long isn't getting anywhere: the
 # computer isn't kept awake for it (2026-12-23).
 STALLED_S = 600.0
@@ -1882,6 +1889,9 @@ class Player:
         self._lock = threading.Lock()
         self._stopping = threading.Event()
         self._over = False  # stopped for good (`stop`): nothing is joined after that
+        self._quiet_since: float | None = None  # when nothing was joined any more (`_rest`)
+        self._rested = threading.Event()  # not set while libtorrent is being ended by `_rest`
+        self._rested.set()
         # Sharers let go for holding up a film (`_let_go_of`): by address, until when they're
         # turned away.
         self._turned_away: dict[str, float] = {}
@@ -1906,9 +1916,10 @@ class Player:
             # Past taking back: it's being taken out of libtorrent, which is a moment.
             # Joined again after, from what was noted of it.
             parting.left.wait(LEAVE_WAIT_S)
-        with self._lock:
+        with self._awake_again():
             if self._over:  # the engine stopped while a film being left was waited for
                 raise TorrentError("The app is closing, so the film can't be played.")
+            self._quiet_since = None
             self._start()
             joined = self._joined.get(info_hash)
             if joined is None:
@@ -1935,6 +1946,51 @@ class Player:
             "info_hash": info_hash,
             "url": f"http://127.0.0.1:{port}/{self._key}/{info_hash}{which}",
         }
+
+    @contextmanager
+    def _awake_again(self) -> Iterator[None]:
+        """`_lock`, once libtorrent isn't being ended for a rest (`_rest`): two of it are
+        never running side by side, but for one that takes too long to end."""
+        until = time.monotonic() + REST_WAIT_S
+        while True:
+            self._rested.wait(max(0.0, until - time.monotonic()))
+            with self._lock:
+                if self._rested.is_set() or time.monotonic() >= until:
+                    yield
+                    return
+
+    def _rest(self) -> bool:
+        """End libtorrent, with the address films play at: nothing has been open for
+        `REST_AFTER_S`. The next film played starts them again (`_start`), as the first one
+        did. Nothing is noted, since there's no film left to note. False, and nothing done,
+        when there's a film after all, or the engine is stopping."""
+        with self._lock:
+            if self._joined or self._parting or self._over or self._stopping.is_set():
+                self._quiet_since = None
+                return False
+            self._rested.clear()
+            server, self._server = self._server, None
+            session, self._session = self._session, None
+            hearing, self._hearing = self._hearing, None
+            self._sending = self._transport_told = None
+            self._turned_away.clear()
+        began = time.monotonic()
+        try:
+            if server is not None:
+                server.shutdown()
+                server.server_close()
+            if hearing is not None:
+                hearing.join(2)  # it lets go of the session within a fifth of a second
+            del session  # libtorrent ends on this line: a second or two
+        finally:
+            self._rested.set()
+        log.info("torrents: nothing has been open for a while, so libtorrent was ended until "
+                 "the next film (in %.1f s)", time.monotonic() - began)  # fmt: skip
+        return True
+
+    def running(self) -> bool:
+        """Whether libtorrent is running now."""
+        return self._session is not None
 
     def keeping_busy(self) -> bool | None:
         """Whether films are being kept, for keeping the computer awake (`tools.AwakeWhile`):
@@ -2144,6 +2200,7 @@ class Player:
         over from their own threads, and noted with the rest."""
         began = time.monotonic()
         self._stopping.set()
+        self._rested.wait(REST_WAIT_S)  # being ended for a rest this moment: let it finish
         with self._lock:
             self._over = True
             leaving = list(self._joined.values())
@@ -2722,8 +2779,14 @@ class Player:
 
     def _close_idle(self) -> None:
         swept = time.monotonic()
-        while not self._stopping.wait(2):
+        while not self._stopping.wait(LOOK_S):
             now = time.monotonic()
+            if self._joined or self._parting:
+                self._quiet_since = None
+            elif self._quiet_since is None:
+                self._quiet_since = now
+            elif now - self._quiet_since >= REST_AFTER_S and self._rest():
+                return  # (the next film played starts another of these)
             self._apply_upload()  # a film that has all arrived comes under the owner's limit
             self._tell_transport()  # a film's head start over TCP ends, and its quick retries
             self._let_go_of([])  # sharers turned away long enough are let back

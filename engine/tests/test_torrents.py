@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -1663,3 +1664,110 @@ def test_a_film_being_kept_that_gets_nowhere_doesnt_keep_the_computer_awake(
     assert player.keeping_busy() is True
     joined.saving, joined.kept_path = False, str(tmp_path / "A Film (1922).mkv")
     assert player.keeping_busy() is None  # kept
+
+
+class GoneHandle(StandInHandle):
+    def is_valid(self) -> bool:
+        return False  # nothing of it is asked: these tests are about the session
+
+    def status(self) -> object:
+        raise RuntimeError("invalid torrent handle used")
+
+
+class RestingSession(StandInSession):
+    """One that says things back too, so the thread that hears it holds on to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.handle = GoneHandle()
+
+    def wait_for_alert(self, ms: int) -> None:
+        time.sleep(0.005)
+
+    def pop_alerts(self) -> list[object]:
+        return []
+
+
+def rested(player: torrents.Player, wait_s: float = 5) -> bool:
+    until = time.monotonic() + wait_s
+    while player.running() and time.monotonic() < until:
+        time.sleep(0.005)
+    return not player.running() and player._rested.wait(wait_s)
+
+
+@pytest.fixture
+def sessions(monkeypatch: pytest.MonkeyPatch) -> list[weakref.ref[RestingSession]]:
+    """Every session of libtorrent's that was started, held on to by nobody here."""
+    started: list[weakref.ref[RestingSession]] = []
+
+    def new() -> RestingSession:
+        session = RestingSession()
+        started.append(weakref.ref(session))
+        return session
+
+    monkeypatch.setattr(torrents, "_new_session", new)
+    monkeypatch.setattr(torrents, "LOOK_S", 0.01)
+    monkeypatch.setattr(torrents, "REST_AFTER_S", 0.1)
+    return started
+
+
+def test_libtorrent_rests_once_nothing_has_been_open_for_a_while(
+    tmp_path: Path, sessions: list[weakref.ref[RestingSession]]
+) -> None:
+    """It ran on for good after the first film, for weeks with the app in the menu bar
+    (2026-12-23)."""
+    player = torrents.Player(tmp_path)
+    try:
+        address = player.play(HASH, 0, [])["url"]
+        time.sleep(0.3)
+        assert player.running() and sessions[0]() is not None  # a film is open: it stays
+        # One still being left counts too: what's here of it may not be noted yet.
+        player._parting["cd" * 20] = player._joined[HASH]
+        player.close(HASH)
+        time.sleep(0.3)
+        assert player.running()
+        player._parting.clear()
+        assert rested(player)
+        assert sessions[0]() is None  # really ended: nothing holds on to it
+        with pytest.raises(OSError):
+            ask_address(address)
+        # The next film starts it all again, at an address of its own.
+        again = player.play(HASH, 0, [])["url"]
+        assert player.running() and len(sessions) == 2
+        assert ask_address(again.replace(HASH, "ef" * 20))[0] == 404  # it answers
+        player.close(HASH)
+        assert rested(player)  # and it rests again after that one
+    finally:
+        player.stop()  # while it rests: nothing to do
+    assert len(sessions) == 2
+
+
+def test_a_film_played_as_libtorrent_is_being_ended_waits_for_that(
+    tmp_path: Path, sessions: list[weakref.ref[RestingSession]]
+) -> None:
+    player = torrents.Player(tmp_path)
+    player._rested.clear()  # it's being ended this moment
+    began = time.monotonic()
+    threading.Timer(0.3, player._rested.set).start()
+    try:
+        player.play(HASH, 0, [])
+        assert time.monotonic() - began >= 0.25 and len(sessions) == 1
+    finally:
+        player.stop()
+
+
+def test_a_film_played_just_before_the_rest_calls_it_off(
+    tmp_path: Path,
+    sessions: list[weakref.ref[RestingSession]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(torrents, "REST_AFTER_S", 1000.0)
+    player = torrents.Player(tmp_path)
+    try:
+        player.play(HASH, 0, [])
+        player._quiet_since = 1.0  # as if the look had begun just before it was played
+        assert player._rest() is False
+        assert player.running() and player._quiet_since is None
+    finally:
+        player.stop()
+    assert player._rest() is False  # nor once the engine has stopped
