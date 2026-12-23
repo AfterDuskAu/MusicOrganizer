@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -140,7 +141,10 @@ def test_a_crash_before_the_intent_leaves_only_scratch(
     assert path.read_bytes() == before
     assert lines_of(lib, "intent") == []
     assert recover(lib) == []
-    assert len(files_in(lib.paths.staging)) == 1  # scratch, which clean_staging removes
+    (scratch,) = files_in(lib.paths.staging)  # which clean_staging removes, once it's old
+    # An hour old: Windows' clock moves in steps, so one just made isn't older than "now".
+    hour_ago = time.time() - 3600
+    os.utime(lib.paths.staging / scratch, (hour_ago, hour_ago))
     assert fileops.clean_staging(lib, older_than_hours=0) == 1
 
 
