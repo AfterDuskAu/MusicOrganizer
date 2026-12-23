@@ -440,11 +440,12 @@ def _added(before: object, seconds: float) -> float:
 
 
 def heard(lib: Library, video_id: str) -> dict[str, Any]:
-    """Note that a song from YouTube was played all the way through (it isn't the
-    owner's: a pick or a search result). Kept for good, per library, so the app can mark
-    what's been heard. Returns its `{count, last_heard}`."""
-    if not isinstance(video_id, str) or not youtube_id(video_id):
-        raise UserError("That isn't a YouTube video id.")
+    """Note that a song from YouTube, or since 2026-12-23 from SoundCloud ("sc:" and its
+    number), was played all the way through (it isn't the owner's: a pick or a search
+    result). Kept for good, per library, so the app can mark what's been heard. Returns
+    its `{count, last_heard}`."""
+    if not isinstance(video_id, str) or not (youtube_id(video_id) or soundcloud_id(video_id)):
+        raise UserError("That isn't a song's id.")
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
         entry = data["heard"].setdefault(video_id, {"count": 0})
@@ -491,6 +492,13 @@ def _channels(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def youtube_id(text: str) -> bool:
     return len(text) == 11 and all(c.isalnum() or c in "-_" for c in text)
+
+
+def soundcloud_id(text: str) -> bool:
+    """A SoundCloud track's id, as `youtube` takes one wherever a video's id is taken."""
+    from musicorg.youtube import is_soundcloud  # (youtube is heavy; only needed here)
+
+    return is_soundcloud(text)
 
 
 def create_playlist(lib: Library, name: str) -> list[dict[str, Any]]:

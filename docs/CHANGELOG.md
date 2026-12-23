@@ -4709,3 +4709,8 @@ before it was changed.
   without internet paused look-ups until 30 minutes on with YouTube's words before, and now say the
   internet can't be reached and hold 15 seconds; two songs without internet downloaded at the third
   minute with one attempt each, nothing paused.
+- **A SoundCloud track heard to its end is remembered** (`listening.heard`). The app tells the engine
+  of every pick or search result played through, SoundCloud's too, and the engine took only a
+  YouTube id: each SoundCloud track heard to its end answered "That isn't a YouTube video id.", which
+  the app showed as "That didn't work". Now "sc:" and the track's number are taken as everywhere
+  else; any other id is still refused, in words that no longer name YouTube.

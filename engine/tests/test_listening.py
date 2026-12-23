@@ -581,6 +581,18 @@ def test_a_song_heard_to_the_end_from_youtube_is_remembered(lib: Library) -> Non
     assert listening.get(lib)["heard"] == ["DuQGokwsWF8", "abc-def_123"]
 
 
+
+def test_a_soundcloud_track_heard_to_the_end_is_remembered_too(lib: Library) -> None:
+    """2026-12-23 (the audit): a SoundCloud track's id ("sc:" and its number) was refused, and
+    every one heard to its end put "That didn't work" over the page."""
+    assert listening.heard(lib, "sc:1234567")["count"] == 1
+    assert listening.heard(lib, "sc:1234567")["count"] == 2
+    assert listening.get(lib)["heard"] == ["sc:1234567"]
+    for bad in ("sc:", "sc:12a", "sc:" + "1" * 21, "SC:123"):
+        with pytest.raises(UserError):
+            listening.heard(lib, bad)
+
+
 def test_heard_over_rpc(server: rpc.Server, tmp_path: Path) -> None:  # noqa: F811
     root = tmp_path / "Library"
     library.init(root)
