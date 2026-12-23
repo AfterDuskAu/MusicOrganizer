@@ -1419,7 +1419,7 @@ private struct LyricsSettings: View {
                     }
                 default:
                     Button("Find Missing Lyrics") { model.findMissingLyrics() }
-                        .disabled(undoing)
+                        .disabled(model.isUndoingLyrics)
                 }
             }
             switch model.lyricsSearch {
@@ -1452,10 +1452,6 @@ private struct LyricsSettings: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
-    }
-
-    private var undoing: Bool {
-        if case .undoing = model.lyricsSearch { true } else { false }
     }
 }
 

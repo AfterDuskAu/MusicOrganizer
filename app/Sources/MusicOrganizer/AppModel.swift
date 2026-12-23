@@ -79,6 +79,9 @@ final class AppModel {
         case finished(LyricsRun)
         case undoing(LyricsRun)
     }
+    var isUndoingLyrics: Bool {
+        if case .undoing = lyricsSearch { true } else { false }
+    }
     private(set) var status: LibraryStatus?
     /// What could lose the library's files, in sentences (Settings → Downloads): asked for once an
     /// opening, after the first page shows, and whenever Settings is opened (`askWarnings`).
@@ -2128,6 +2131,11 @@ final class AppModel {
                     code: 0,
                     message: "The library's index is being made again. Copy the folder in once that's done.")
             }
+            if self.isUndoingLyrics {
+                throw RPCError(
+                    code: 0,
+                    message: "Find Missing Lyrics is being undone. Copy the folder in once that's done.")
+            }
             _ = try await self.ask("import.folder", ["path": path], as: Empty.self)
         }
         importing.copyIn = { [weak self] found in
@@ -2535,6 +2543,10 @@ final class AppModel {
         // The engine does one long piece of work at a time, and the two would share its notes.
         guard !importing.folderIsWorking else {
             notice = "A folder of songs is being copied in (Import Playlists). Rebuild once it's done."
+            return
+        }
+        guard !isUndoingLyrics else {
+            notice = "Find Missing Lyrics is being undone. Rebuild once it's done."
             return
         }
         (rebuilding, rebuilt) = (IndexRebuild(), nil)
@@ -6964,6 +6976,15 @@ final class AppModel {
     /// comes as the end of a job (`job.finished`).
     func undoLyrics(_ run: LyricsRun) {
         guard let batch = run.batch, lyricsSearch == .finished(run) else { return }
+        // One long piece of work at a time, and they'd share its notes.
+        guard rebuilding == nil else {
+            notice = "The library's index is being made again. Undo once that's done."
+            return
+        }
+        guard !importing.folderIsWorking else {
+            notice = "A folder of songs is being copied in (Import Playlists). Undo once it's done."
+            return
+        }
         lyricsSearch = .undoing(run)
         Task {
             do {
