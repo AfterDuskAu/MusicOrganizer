@@ -1808,6 +1808,170 @@ def check_device_films(asked: object) -> list[dict[str, Any]]:
     return list(kept.values())
 
 
+# ---- which title each film on the computer is (2026-12-23) -------------------------------------
+#
+# The app knows which title most films in the Movies folder are (it notes it as they're
+# kept, or finds it by name); a device had only a file's name to go by. The app gives them
+# (`sharing.film_titles`) when the engine starts and whenever they change, and the films
+# list then has a film's `item`: the plugin's id for its title, a series' own for an
+# episode. In memory only, never on the disk and never in a phone player's list.
+
+MOST_FILM_TITLES = 20_000
+_film_titles_lock = threading.Lock()
+_film_titles: dict[str, str] = {}  # a film's path, as compared (`_title_key`) → its title's id
+
+
+def set_film_titles(titles: list[Any]) -> int:
+    """Which title each film the app is sure of is: `[{"path", "item"}]`, in place of all it
+    said before. How many were kept: a line that can't be read is left out, and so is
+    anything that isn't in the Movies folder, or is in its folder for adults."""
+    movies = config.media_folders()["movies"]
+    kept: dict[str, str] = {}
+    for one in titles[:MOST_FILM_TITLES]:
+        path = one.get("path") if isinstance(one, dict) else None
+        item = _an_id(one.get("item")) if isinstance(one, dict) else None
+        if item is None or not isinstance(path, str) or "\0" in path:
+            continue
+        try:
+            rel = Path(os.path.abspath(path)).relative_to(os.path.abspath(movies))
+        except ValueError:
+            continue
+        if naming.kept_details(rel).get("kind") != naming.KEPT_ADULT:
+            kept[_title_key(Path(path))] = item
+    global _film_titles
+    with _film_titles_lock:
+        _film_titles = kept
+    return len(kept)
+
+
+def _title_key(path: Path) -> str:
+    """A film's path as two of them are compared: an accent written either way is one."""
+    return unicodedata.normalize("NFC", _folder_key(path))
+
+
+# ---- the places films have been in (2026-12-23) -------------------------------------------------
+#
+# A video app sends the films it downloaded itself that aren't on the computer. So a film
+# the owner deleted here came back, gigabytes of it, from the next device or account that
+# had it, and one they moved came back as a second copy where it had been. Every place a
+# film has been listed or kept in is remembered, in devicefilms.json: only as hashes, never
+# a name. A device offering a film that was there and isn't now is told it's here already
+# (`Share.start_upload`), unless the owner clicked Get It for it. Nothing is ever forgotten
+# because the folder is empty: its disk may only be unplugged.
+
+MOST_PLACES = 20_000  # the newest are kept
+# What was last read or written of them, by the file it's in, so a sync reads no file.
+_places: tuple[Path, dict[str, None]] | None = None
+
+
+def _place_key(folder: tuple[str, ...], name: str) -> str:
+    """A place in the Movies folder, from there down and without the film's ending, as a
+    hash: capitals and how an accent is written don't count, as in `_named_already`."""
+    place = "\n".join((*folder, name))
+    folded = unicodedata.normalize("NFC", unicodedata.normalize("NFC", place).casefold())
+    return hashlib.sha256(folded.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def _places_known() -> dict[str, None]:
+    """The places remembered, the oldest first (called holding `_device_films_lock`)."""
+    global _places
+    path = config.device_films_path()
+    if _places is None or _places[0] != path:
+        _places = (path, dict.fromkeys(config.load_film_places()))
+    return _places[1]
+
+
+def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
+    """Remember these places (called holding `_device_films_lock`). The file is written
+    only when one of them is new; one that can't be written is only logged: a sync, or
+    the owner's own delete, never fails for it."""
+    global _places
+    known = _places_known()
+    new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
+    if not new:
+        return
+    kept = [*known, *new][-MOST_PLACES:]
+    _places = (config.device_films_path(), dict.fromkeys(kept))
+    try:
+        config.save_device_films(config.load_device_films(), places=kept)
+    except MusicOrgError as exc:
+        log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
+
+
+def film_leaving(film: Path) -> None:
+    """The owner is moving a film to the Trash, or into another folder (`media.trash`,
+    `media.move`): where it was is remembered first, so no device brings it back there."""
+    place = _place_of(film, config.media_folders()["movies"])
+    if place is not None:
+        with _device_films_lock:
+            _note_places([place])
+
+
+def _place_of(film: Path, movies: Path) -> tuple[tuple[str, ...], str] | None:
+    """Where a film is in the Movies folder, from there down: its folders, and its name
+    without the ending. None when it isn't there, or is for adults (no device sends one)."""
+    try:
+        rel = Path(os.path.abspath(film)).relative_to(os.path.abspath(movies))
+    except ValueError:
+        return None
+    if not rel.parts or naming.kept_details(rel).get("kind") == naming.KEPT_ADULT:
+        return None
+    return rel.parts[:-1], rel.stem
+
+
+def _wanted_places(entry: dict[str, Any], movies: Path) -> dict[str, str]:
+    """The films the owner clicked Get It for in this device's list: each one's id, and the
+    place it goes in (`_place_key`)."""
+    wanted, found = entry.get("wanted"), {}
+    if not isinstance(wanted, list) or not wanted:
+        return {}
+    for film in entry.get("films") or []:
+        if isinstance(film, dict) and film.get("id") in wanted:
+            try:
+                found[film["id"]] = _place_key(*_film_place(film, movies))
+            except (KeyError, TypeError, ValueError):
+                continue  # a damaged line: the device says its films again
+    return found
+
+
+def _of_this_device(entry: dict[str, Any], owner: tuple[str, dict[str, Any]]) -> bool:
+    """Whether what's kept of a device's films is this device's, under this account or
+    another of the same device (each account is paired on its own)."""
+    profile, device = owner
+    return _same_device(entry, profile, device["id"]) or entry.get("kind") == device["device"]
+
+
+def _not_wanted_back(
+    place: tuple[tuple[str, ...], str], owner: tuple[str, dict[str, Any]], movies: Path
+) -> bool:
+    """Whether a film a device offers was in this place once, and the owner hasn't clicked
+    Get It for it: it isn't there now because they deleted or moved it."""
+    key = _place_key(*place)
+    with _device_films_lock:
+        if key not in _places_known():
+            return False
+        return not any(
+            key in _wanted_places(entry, movies).values()
+            for entry in config.load_device_films() if _of_this_device(entry, owner)
+        )  # fmt: skip
+
+
+def _film_arrived(place: tuple[tuple[str, ...], str], movies: Path) -> None:
+    """A film from a device was kept in this place: it's remembered, and it isn't asked for
+    any more under any account (left asked for, it came back once it was deleted)."""
+    key = _place_key(*place)
+    with _device_films_lock:
+        _note_places([place])
+        kept, changed = config.load_device_films(), False
+        for entry in kept:
+            got = {one for one, where in _wanted_places(entry, movies).items() if where == key}
+            if got:
+                entry["wanted"] = [w for w in entry["wanted"] if w not in got]
+                changed = True
+        if changed:
+            config.save_device_films(kept)
+
+
 def _film_place(film: dict[str, Any], movies: Path) -> tuple[tuple[str, ...], str]:
     """Where a device's film goes in the Movies folder, as an upload of it would be kept."""
     folder, name = naming.kept_place(
@@ -2357,14 +2521,20 @@ class Share:
             by_id = {film["id"]: film for film in films}
             # Asked for under any account of this device (each account is paired on its own,
             # and only the one open there says its films): the one saying now sends it.
+            its = [entry for entry in kept if _of_this_device(entry, owner)]
             asked: list[str] = []
-            for entry in kept:
-                if (
-                    _same_device(entry, profile, device["id"])
-                    or entry.get("kind") == device["device"]
-                ):
-                    asked += [w for w in entry.get("wanted") or [] if w not in asked]
-            wanted = [w for w in asked if w in by_id and not _film_here(by_id[w], movies)]
+            for entry in its:
+                asked += [w for w in entry.get("wanted") or [] if w not in asked]
+            arrived = {w for w in asked if w in by_id and _film_here(by_id[w], movies)}
+            wanted = [w for w in asked if w in by_id and w not in arrived]
+            # One that's here now isn't asked for under any of its accounts: left asked for
+            # under another, it came back once the owner deleted it (2026-12-23).
+            settled = False
+            for entry in its:
+                if not _same_device(entry, profile, device["id"]):
+                    left = [w for w in entry.get("wanted") or [] if w not in arrived]
+                    settled = settled or left != (entry.get("wanted") or [])
+                    entry["wanted"] = left
             entry = {"device": device["id"], "profile": profile, "kind": device["device"],
                      "at": _now(), "films": films, "wanted": wanted}  # fmt: skip
             before = next((e for e in kept if _same_device(e, profile, device["id"])), None)
@@ -2378,7 +2548,7 @@ class Share:
                 and all(before.get(f) == entry[f] for f in ("kind", "films", "wanted"))
                 and (before.get("at") or "") >= max(others, default="")
             )
-            if not same:  # (2026-12-23: the same list was written at every sync)
+            if settled or not same:  # (2026-12-23: the same list was written at every sync)
                 kept = [e for e in kept if not _same_device(e, profile, device["id"])]
                 config.save_device_films([*kept, entry])
         said = (device["device"], films, wanted)
@@ -2397,10 +2567,22 @@ class Share:
             (entry, main) for entry, main in kept_media(config.media_folders(), FILM_TYPES)
             if entry["kind"] != "video" and not main.adult
         ]  # fmt: skip
+        # The title each one is, where the app has said (2026-12-23: `set_film_titles`).
+        with _film_titles_lock:
+            titles = _film_titles
+        for entry, main in found:
+            item = titles.get(_title_key(main.path)) if titles else None
+            if item is not None:
+                entry["item"] = item
         movies = [entry for entry, _ in found]
         with self._lock:
             self._film_files = {main.id: main for _, main in found}
             self._films_built_at = self._clock()
+        # Where each one is, remembered: one that goes isn't taken back from a device.
+        top = config.media_folders()["movies"]
+        places = [_place_of(main.path, top) for _, main in found]
+        with _device_films_lock:
+            _note_places(place for place in places if place is not None)
         body = json.dumps(movies, sort_keys=True, ensure_ascii=False)
         revision = hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:16]
         return {"format": FORMAT, "revision": revision, "movies": movies}
@@ -2451,7 +2633,15 @@ class Share:
         try:
             sweep_uploads(cache, skip=others)
             note = _read_note(uploads, upload_id)
-            if _named_already(movies.joinpath(*folder), name):
+            here = _named_already(movies.joinpath(*folder), name)
+            if here:
+                with _device_films_lock:
+                    _note_places([(folder, name)])
+            elif _not_wanted_back((folder, name), owner, movies):
+                here = True
+                log.info("sharing: a film a device has was deleted or moved on this computer, "
+                         "so it isn't taken again")  # fmt: skip
+            if here:
                 # Nothing more is sent; what had arrived of it isn't needed.
                 if note is not None:
                     self._forget_upload(upload_id)
@@ -2583,6 +2773,10 @@ class Share:
         if why is None:
             self._forget_upload(note["upload"])
             log.info("sharing: a film sent from a device was kept in the Movies folder")
+            try:
+                _film_arrived((tuple(note["folder"]), note["name"]), movies)
+            except MusicOrgError as exc:  # it's kept all the same
+                log.warning("sharing: a film that arrived is still asked for: %s", exc.message)
         return why
 
     def _forget_upload(self, upload_id: str) -> None:

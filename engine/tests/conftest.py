@@ -105,6 +105,8 @@ def a_fresh_sync_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     for memory in ("_watching_taken", "_sent_revisions", "_synced_at", "_synced_saved",
                    "_routine_said"):  # fmt: skip
         monkeypatch.setattr(sharing, memory, {})
+    monkeypatch.setattr(sharing, "_film_titles", {})
+    monkeypatch.setattr(sharing, "_places", None)
 
 
 @pytest.fixture(autouse=True)

@@ -550,11 +550,29 @@ def load_device_films() -> list[dict[str, Any]]:
     return [dict(one) for one in found if isinstance(one, dict)] if isinstance(found, list) else []
 
 
-def save_device_films(devices: list[dict[str, Any]]) -> None:
-    """Replace devicefilms.json. Written atomically, and readable by this user only."""
+def load_film_places() -> list[str]:
+    """The places films in the Movies folder have been in (`sharing`, 2026-12-23), so one
+    the owner deleted or moved isn't taken back from a device: hashes, the oldest first,
+    never a name. Missing or damaged reads as none."""
+    try:
+        loaded = json.loads(device_films_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    found = loaded.get("places") if isinstance(loaded, dict) else None
+    return [one for one in found if isinstance(one, str)] if isinstance(found, list) else []
+
+
+def save_device_films(devices: list[dict[str, Any]], *, places: list[str] | None = None) -> None:
+    """Replace devicefilms.json. Written atomically, and readable by this user only.
+    `places`: where films have been (`load_film_places`); left as they were when not given."""
     path = device_films_path()
     ensure_app_dir(path.parent)
-    text = json.dumps({"devices": devices}, ensure_ascii=False, separators=(",", ":")) + "\n"
+    if places is None:
+        places = load_film_places()
+    kept: dict[str, Any] = {"devices": devices}
+    if places:
+        kept["places"] = places
+    text = json.dumps(kept, ensure_ascii=False, separators=(",", ":")) + "\n"
     try:
         _write_atomic(path, text)
     except OSError as exc:

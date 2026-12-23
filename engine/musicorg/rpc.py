@@ -597,6 +597,7 @@ class Server:
             "sharing.stop_pairing": self.sharing_stop_pairing,
             "sharing.forget": self.sharing_forget,
             "sharing.device_films": self.sharing_device_films,
+            "sharing.film_titles": self.sharing_film_titles,
             "sharing.want": self.sharing_want,
             "watching.set": self.watching_set,
             "watching.sent": self.watching_sent,
@@ -1753,6 +1754,7 @@ class Server:
         film = Path(need(params, "path", str))
         self._not_converting(film)
         folders = media_folders()
+        sharing.film_leaving(film)  # so no device brings it back
         gone = fileops.trash_media(
             film, folders["movies"], folders["media"], forbidden=self._not_kept_media()
         )
@@ -1778,6 +1780,7 @@ class Server:
             raise RpcError(USER_ERROR, "That isn't part of this profile.")
         self._not_converting(film)
         root = folders["media"] if kind == naming.KEPT_VIDEO else folders["movies"]
+        sharing.film_leaving(film)  # so no device leaves a second copy where it was
         moved = fileops.move_media(
             film,
             root.joinpath(*naming.kept_move_place(kind, film.name)),
@@ -2288,6 +2291,15 @@ class Server:
         with whether each is here already, asked for, or arriving. Read from what the
         devices said: works with sharing off too."""
         return {"devices": sharing.device_films()}
+
+    def sharing_film_titles(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Which title each film in the Movies folder is, from the app (2026-12-23), for a
+        paired video app's list of films. The whole set each time; kept in memory only,
+        and works with sharing off too."""
+        titles = need(params, "titles", list)
+        if titles is None:
+            raise RpcError(INVALID_PARAMS, "titles should be a list.")
+        return {"count": sharing.set_film_titles(titles)}
 
     def sharing_want(self, params: dict[str, Any]) -> dict[str, Any]:
         """Ask for a film a paired video app has (or no longer want it): the device sends

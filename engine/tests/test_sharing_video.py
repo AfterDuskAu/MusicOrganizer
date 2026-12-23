@@ -21,6 +21,7 @@ import logging
 import os
 import socket
 import time
+import unicodedata
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1137,6 +1138,172 @@ def test_the_app_asks_for_a_devices_film(
     # Kept by `config`, beside the other settings: nothing of a key in it.
     text = config.device_films_path().read_text(encoding="utf-8")
     assert key not in text
+
+
+def test_a_film_on_the_list_says_which_title_it_is(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-23: the app knows which title most films are, and now a device does too."""
+    folders = config.media_folders()
+    film = keep(folders["movies"], "A Film (2020).mkv")
+    accented = keep(folders["movies"], unicodedata.normalize("NFD", "Café (2021).mp4"))
+    episode = kept("series", "Pilot", show="A Made-up Show", season=1, episode=1)
+    adult = keep(folders["movies"], "18+/Not Said (2020).mp4")
+    said = [
+        {"path": str(film), "item": "tt0000001"},
+        {"path": unicodedata.normalize("NFC", str(accented)), "item": "tt0000002"},
+        {"path": str(episode), "item": "tt0000003"},
+        {"path": str(adult), "item": "tt0000004"},  # never one for adults
+        {"path": str(config.app_dirs().config / "A Film.mp4"), "item": "tt0000005"},  # elsewhere
+        {"path": str(film.with_name("Gone.mp4"))}, {"item": "tt0000006"}, "not a line", None,
+        {"path": str(film.with_name("Too Long.mp4")), "item": "t" * 101},
+    ]  # fmt: skip
+    # Before sharing is on, too: the app says it as the engine starts.
+    assert result(opened, "sharing.film_titles", titles=said) == {"count": 3}
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    mine = paired(share, "iPad")
+
+    def items() -> dict[str, str | None]:
+        found = ask(share, "/sync/v1/films", key=mine)[1]["movies"]
+        return {unicodedata.normalize("NFC", m["title"]): m.get("item") for m in found}
+
+    assert items() == {
+        "A Film (2020)": "tt0000001", "Café (2021)": "tt0000002", "Pilot": "tt0000003",
+    }  # fmt: skip
+    # A phone player's list is as it was, and nothing of it is kept on the disk.
+    everything = ask(share, "/sync/v1/library?adult=1", key=mine)[1]
+    assert everything["movies"] and "tt00000" not in json.dumps(everything)
+    for path in config.app_dirs().config.rglob("*"):
+        assert path.is_dir() or b"tt00000" not in path.read_bytes(), path.name
+
+    # The whole set each time, and a device sees that it changed.
+    before = ask(share, "/sync/v1/films", key=mine)[1]["revision"]
+    assert result(opened, "sharing.film_titles", titles=said[:1]) == {"count": 1}
+    assert items() == {"A Film (2020)": "tt0000001", "Café (2021)": None, "Pilot": None}
+    assert ask(share, "/sync/v1/films", key=mine)[1]["revision"] != before
+    for wrong in ({}, {"titles": "tt0000001"}, {"titles": None}):
+        assert code(opened, "sharing.film_titles", **wrong) == rpc.INVALID_PARAMS
+    assert items()["A Film (2020)"] == "tt0000001"  # a call that's refused changes nothing
+
+
+def test_a_film_deleted_here_isnt_taken_back_from_a_device(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: a device sends the films it downloaded that the computer hasn't got, so
+    one the owner had deleted came back from the next device or account that had it."""
+    share.films = True
+    theirs, other = paired_with(share, monkeypatch, KID), paired_with(share, monkeypatch, "p_two")
+    upload = start(share, theirs)[1]["upload"]
+    assert put(share, theirs, upload, 0, FILM)[1] == {"have": len(FILM), "kept": True}
+    film = movies() / "A Made-up Film (2021).mkv"
+    film.unlink()
+    for key in (theirs, other):
+        assert start(share, key) == (200, {"upload": start(share, key)[1]["upload"],
+                                           "have": 0, "already": True})  # fmt: skip
+    assert start(share, other, type="mp4", size=5)[1]["already"] is True  # another copy of it
+    assert start(share, theirs, year=1999)[1]["already"] is False  # another film
+    assert not film.exists()
+
+    # Clicked Get It on the computer: it's sent again, under whichever account is open.
+    films = [device_film("dl-1")]
+    its_films(share, theirs, films)
+    (one,) = config.load_devices(KID)
+    assert sharing.want_device_film(KID, one["id"], "dl-1")
+    began = start(share, other)[1]
+    assert began["already"] is False
+    assert put(share, other, began["upload"], 0, FILM)[1]["kept"] is True
+    assert film.read_bytes() == FILM
+
+    # Deleted again: having asked for it that once doesn't bring it back.
+    film.unlink()
+    assert its_films(share, other, films)[1]["wanted"] == []
+    assert its_films(share, theirs, films)[1]["wanted"] == []
+    assert start(share, other)[1]["already"] is True
+    # A newly started engine remembers.
+    monkeypatch.setattr(sharing, "_places", None)
+    assert start(share, theirs)[1]["already"] is True
+
+
+def test_a_film_asked_for_that_came_another_way_isnt_asked_for_under_any_account(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share.films = True
+    theirs, other = paired_with(share, monkeypatch, KID), paired_with(share, monkeypatch, "p_two")
+    films = [device_film("dl-1")]
+    its_films(share, theirs, films)
+    (one,) = config.load_devices(KID)
+    assert sharing.want_device_film(KID, one["id"], "dl-1")
+    film = keep(movies(), "A Made-up Film (2021).mp4")  # downloaded on the computer meanwhile
+    assert its_films(share, other, films)[1]["wanted"] == []
+    film.unlink()
+    assert its_films(share, other, films)[1]["wanted"] == []
+    assert its_films(share, theirs, films)[1]["wanted"] == []
+
+
+def test_a_film_moved_or_put_in_the_trash_isnt_taken_back(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Moved to another folder, or to the Trash, from the app: remembered though no device
+    had synced since it was kept. Moved to the folder for adults too."""
+    names = ("Moved to Series", "Moved to 18+", "In the Trash")
+    kept_here = [keep(movies(), f"{name} (2021).mp4") for name in names]
+    keep(movies(), "Never Here Before (1990).txt")
+    result(opened, "kids.set", on=False)
+    result(opened, "media.move", path=str(kept_here[0]), to="series")
+    result(opened, "media.move", path=str(kept_here[1]), to="adult")
+    result(opened, "media.trash", path=str(kept_here[2]))
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    theirs = paired_with(share, monkeypatch, KID)
+    for name in names:
+        assert start(share, theirs, title=name)[1]["already"] is True, name
+    assert start(share, theirs, title="Never Here Before", year=1990)[1]["already"] is False
+
+
+def test_the_places_films_were_in_are_kept_as_hashes_whatever_the_folder_does(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+    keep(movies(), "A Made-up Film (2021).mkv")
+    episode = kept("series", "Secret Pilot", show="A Made-up Show", season=1, episode=2)
+    pilot = dict(kind="series", title="Secret Pilot", show="A MADE-UP SHOW", season=1, episode=2,
+                 year=None)  # fmt: skip
+    ask(share, "/sync/v1/films", key=theirs)
+    text = config.device_films_path().read_text(encoding="utf-8")
+    assert len(json.loads(text)["places"]) == 2
+    assert "Made-up" not in text and "Secret" not in text and "Season" not in text
+
+    # The disk they're on is away: nothing is forgotten, and nothing is sent again.
+    away = movies().with_name("Unplugged")
+    movies().rename(away)
+    assert ask(share, "/sync/v1/films", key=theirs)[1]["movies"] == []
+    for film in ({}, pilot):
+        assert start(share, theirs, **film)[1]["already"] is True
+    away.rename(movies())
+    assert len(ask(share, "/sync/v1/films", key=theirs)[1]["movies"]) == 2
+    episode.unlink()
+    assert start(share, theirs, **pilot)[1]["already"] is True
+
+    # The devices' own lists are kept beside them, each without losing the other; and a
+    # sync with nothing new in the folder writes nothing.
+    its_films(share, theirs, [device_film("dl-1")])
+    assert len(config.load_film_places()) == 2 and len(config.load_device_films()) == 1
+    before = config.device_films_path().stat().st_mtime_ns
+    ask(share, "/sync/v1/films", key=theirs)
+    start(share, theirs)
+    assert config.device_films_path().stat().st_mtime_ns == before
+
+    # The oldest go once there are more than are kept.
+    monkeypatch.setattr(sharing, "MOST_PLACES", 2)
+    keep(movies(), "Another Film (2000).mp4")
+    ask(share, "/sync/v1/films", key=theirs)
+    assert len(config.load_film_places()) == 2
 
 
 def test_an_empty_file_of_the_films_name_isnt_the_film(
