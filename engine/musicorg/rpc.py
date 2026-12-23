@@ -586,6 +586,7 @@ class Server:
             "profile.transfer": self.profile_transfer,
             "media.convert": self.media_convert,
             "media.converting": self.media_converting,
+            "media.stop_converting": self.media_stop_converting,
             "media.trash": self.media_trash,
             "media.move": self.media_move,
             "torrent.stop": self.torrent_stop,
@@ -1744,8 +1745,17 @@ class Server:
 
     def media_converting(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._converter is None:
-            return {"converting": None, "last": None}
+            return {"converting": None, "waiting": [], "last": None}
         return self._converter.status()
+
+    def media_stop_converting(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The owner doesn't want a film converted after all: one under way is stopped, one
+        waiting leaves the list. The film itself was only ever read. Answers as
+        `media.converting` does; `media.converted` says it was stopped."""
+        film = Path(need(params, "path", str))
+        if self._converter is not None:
+            self._converter.stop_converting(film)
+        return self.media_converting({})
 
     def media_trash(self, params: dict[str, Any]) -> dict[str, Any]:
         """Move one film or video in the Movies or the videos folder to the system Trash,
@@ -1800,14 +1810,15 @@ class Server:
         return naming.kept_details(rel)["kind"] == naming.KEPT_ADULT
 
     def _not_converting(self, film: Path) -> None:
-        """Refuse a film that's being converted just now (`media.convert`)."""
+        """Refuse a film that's being converted just now (`media.convert`); one that's only
+        waiting for its turn isn't any more."""
         if self._converter is not None:
-            now = self._converter.status()["converting"]
-            if now is not None and Path(now["path"]) == film:
+            if self._converter.is_converting(film):
                 raise RpcError(
                     USER_ERROR,
                     f"{film.name} is being converted just now. Try again when that has finished.",
                 )
+            self._converter.not_waiting(film)
 
     def _not_kept_media(self) -> list[Path]:
         """What's never touched as a kept film, even inside the Movies folder: the open

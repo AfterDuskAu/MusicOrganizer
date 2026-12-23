@@ -26,7 +26,11 @@ film. Nothing here touches a library.
 **A film that's already kept** (2026-10-08) can be converted too, from the app's lists
 (`Converter`): the copy is made the same way and put beside the film as an MP4, under a
 name that isn't taken. The film itself is only read, and is left where it is: the owner
-deletes it when they've seen the copy plays.
+deletes it when they've seen the copy plays. One film is converted at a time and the rest
+wait their turn, and any of them can be stopped (2026-12-23).
+
+ffmpeg runs at a low priority (2026-12-23): making a picture again takes all the processor
+there is, for an hour or more, so it takes what's left over from the film being watched.
 """
 
 from __future__ import annotations
@@ -36,7 +40,9 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import threading
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +60,7 @@ DEVICE_SOUND = frozenset({"aac"})
 TEXT_SUBTITLES = frozenset({"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"})
 PROBE_TIMEOUT_S = 60
 ENDING = ".mp4"
+NICE = "/usr/bin/nice"  # macOS and Linux: runs a program at a lower priority
 
 
 class ConvertError(UserError):
@@ -151,6 +158,14 @@ def plan(name: str, found: dict[str, Any]) -> Plan | None:
     return Plan(tuple(arguments), not picture_fine, duration)
 
 
+def _at_low_priority(command: list[str]) -> tuple[list[str], dict[str, Any]]:
+    """`command` as it's started so that everything else goes first: what to run, and what
+    else `Popen` is told. A computer with no way to do it runs it as it is."""
+    if sys.platform == "win32":
+        return command, {"creationflags": subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    return ([NICE, "-n", "10", *command] if os.access(NICE, os.X_OK) else command), {}
+
+
 def run(
     source: Path,
     target: Path,
@@ -167,10 +182,11 @@ def run(
         str(tools.require("ffmpeg")), "-nostdin", "-y", "-v", "error", "-i", str(source),
         *wanted.arguments, "-progress", "pipe:1", "-nostats", "-f", "mp4", str(target),
     ]  # fmt: skip
+    command, more = _at_low_priority(command)
     try:
         process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
+            text=True, encoding="utf-8", errors="replace", **more,
         )  # fmt: skip
     except OSError as exc:
         raise ConvertError(f"The converter couldn't be started: {exc}") from exc
@@ -199,16 +215,34 @@ def run(
         progress(1.0)
 
 
+@dataclass(frozen=True)
+class _Film:
+    """A film the owner asked to have converted, waiting its turn or having it."""
+
+    path: Path
+    folders: tuple[Path, ...]  # where kept films and videos go
+    forbidden: tuple[Path, ...]
+    finished: Callable[[dict[str, Any]], None] | None
+    remakes_picture: bool
+
+    def is_at(self, path: Path) -> bool:
+        return _as_compared(self.path) == _as_compared(path)
+
+
 class Converter:
-    """One film already in the Movies folder or the videos folder, being made into a
-    copy phones and tablets play. One at a time: it can take as long as the film."""
+    """Films already in the Movies folder or the videos folder, each made into a copy phones
+    and tablets play. One at a time, since it can take as long as the film; the others wait
+    their turn, in the order they were asked for (2026-12-23: a second was refused)."""
 
     def __init__(self, cache: Path) -> None:
         self.cache = cache  # the app's own cache folder
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
-        self._stopping = threading.Event()
-        self._now: dict[str, Any] | None = None  # the film being converted
+        self._stopping = threading.Event()  # the engine is
+        self._stop_this = threading.Event()  # the owner stopped the one under way
+        self._waiting: list[_Film] = []
+        self._film: _Film | None = None  # the film being converted
+        self._now: dict[str, Any] | None = None  # and what's said of it
         self._last: dict[str, Any] | None = None  # how the one before it ended
 
     def start(
@@ -219,67 +253,134 @@ class Converter:
         forbidden: list[Path],
         finished: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Begin converting `film`, which must be a real file inside one of `folders`
-        (where kept films and videos go). Returns `{needed, remakes_picture}` at once;
-        `needed` false means phones and tablets play it as it is, and nothing is done.
-        `finished` hears how it ended."""
+        """Convert `film`, which must be a real file inside one of `folders` (where kept
+        films and videos go). Returns `{needed, remakes_picture}` at once; `needed` false
+        means phones and tablets play it as it is, and nothing is done. With another under
+        way it waits its turn, and the answer says `waiting` too. One asked for again while
+        it's under way or waiting is the same one. `finished` hears how it ended."""
         film = Path(film)
-        top = _folder_of(film, folders)
-        if top is None:
+        if _folder_of(film, folders) is None:
             raise ConvertError(
                 "Only a movie or video in your Movies or Videos folder can be converted here."
             )
+        wanted = plan(film.name, streams_of(film))  # (a moment, on a busy disk: no lock held)
+        if wanted is None:
+            return {"needed": False, "remakes_picture": False}
+        said: dict[str, Any] = {"needed": True, "remakes_picture": wanted.remakes_picture}
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                raise ConvertError(
-                    "Another movie is being converted. Try this one when it has finished."
+            if self._stopping.is_set():
+                raise ConvertError("The app is closing, so the film wasn't converted.")
+            if self._film is not None and self._film.is_at(film):
+                return said
+            if self._film is not None or self._waiting:
+                said["waiting"] = True
+            if not any(one.is_at(film) for one in self._waiting):
+                self._waiting.append(
+                    _Film(film, tuple(folders), tuple(forbidden), finished, wanted.remakes_picture)
                 )
-            wanted = plan(film.name, streams_of(film))
-            if wanted is None:
-                return {"needed": False, "remakes_picture": False}
-            self._stopping.clear()
-            self._now = {"path": str(film), "progress": 0.0,
-                         "remakes_picture": wanted.remakes_picture}  # fmt: skip
-            self._last = None
-            self._thread = threading.Thread(
-                target=self._work, args=(film, top, wanted, forbidden, finished),
-                name="convert", daemon=True,
-            )  # fmt: skip
-            self._thread.start()
-        return {"needed": True, "remakes_picture": wanted.remakes_picture}
+            if self._thread is None:
+                self._last = None
+                self._next_turn()
+                self._thread = threading.Thread(target=self._work, name="convert", daemon=True)
+                self._thread.start()
+        return said
 
     def status(self) -> dict[str, Any]:
         """`converting`: the film being converted (`path`, `progress` 0 to 1,
-        `remakes_picture`) or None. `last`: how the one before ended (`path`, and
-        `saved` or `error`) or None."""
+        `remakes_picture`) or None. `waiting`: those waiting their turn, by path, the next
+        one first. `last`: how the one before ended (`path`, and `saved`, `error` or
+        `stopped`) or None."""
         with self._lock:
             return {"converting": dict(self._now) if self._now else None,
+                    "waiting": [str(film.path) for film in self._waiting],
                     "last": dict(self._last) if self._last else None}  # fmt: skip
 
+    def stop_converting(self, film: Path) -> bool:
+        """The owner doesn't want this one converted after all: one that's waiting leaves the
+        list, and one under way is stopped, with nothing half-made kept. `finished` hears
+        `{path, stopped}`. False when it was neither."""
+        with self._lock:
+            under_way = self._film is not None and self._film.is_at(film)
+            if under_way:
+                self._stop_this.set()
+        return under_way or self.not_waiting(film)
+
+    def is_converting(self, film: Path) -> bool:
+        """Whether this is the film being converted just now."""
+        with self._lock:
+            return self._film is not None and self._film.is_at(film)
+
+    def not_waiting(self, film: Path) -> bool:
+        """Take a film off the list of those waiting. Whether it was on it."""
+        with self._lock:
+            waiting = [one for one in self._waiting if one.is_at(film)]
+            self._waiting = [one for one in self._waiting if not one.is_at(film)]
+        for one in waiting:
+            if one.finished is not None:
+                one.finished({"path": str(one.path), "stopped": True})
+        return bool(waiting)
+
+    def busy(self) -> bool:
+        """Whether a film is being converted, or waits to be."""
+        with self._lock:
+            return self._film is not None or bool(self._waiting)
+
     def stop(self) -> None:
-        """The engine is stopping: ffmpeg is stopped, and nothing half-made is kept."""
+        """The engine is stopping: ffmpeg is stopped, nothing half-made is kept, and those
+        waiting are let go."""
         self._stopping.set()
-        thread = self._thread
+        with self._lock:
+            self._waiting = []
+            thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(5)
 
-    def _work(
-        self,
-        film: Path,
-        top: Path,
-        wanted: Plan,
-        forbidden: list[Path],
-        finished: Callable[[dict[str, Any]], None] | None,
-    ) -> None:
+    def _next_turn(self) -> _Film | None:
+        """The next film's turn, or None when none is waiting. Called holding `_lock`."""
+        film = self._waiting.pop(0) if self._waiting and not self._stopping.is_set() else None
+        self._film, self._now = film, None
+        if film is not None:
+            self._stop_this.clear()
+            self._now = {"path": str(film.path), "progress": 0.0,
+                         "remakes_picture": film.remakes_picture}  # fmt: skip
+        return film
+
+    def _work(self) -> None:
+        with self._lock:
+            film = self._film
+        while film is not None:
+            ended = self._convert(film)
+            with self._lock:
+                self._last = ended
+                after = self._next_turn()
+                if after is None:
+                    self._thread = None
+            if film.finished is not None and not self._stopping.is_set():
+                film.finished(ended)
+            film = after
+
+    def _should_stop(self) -> bool:
+        return self._stopping.is_set() or self._stop_this.is_set()
+
+    def _convert(self, film: _Film) -> dict[str, Any]:
+        """One film, from start to end: how it ended."""
         from musicorg import fileops
         from musicorg.errors import MusicOrgError
 
-        ended: dict[str, Any] = {"path": str(film)}
+        path = film.path
+        ended: dict[str, Any] = {"path": str(path)}
         made: Path | None = None
         folder = self.cache / "torrents"  # the films' cache folder
         try:
+            # Looked at again now it's its turn: it may have waited for hours.
+            top = _folder_of(path, list(film.folders))
+            if top is None:
+                raise ConvertError("It isn't there any more, so it wasn't converted.")
+            wanted = plan(path.name, streams_of(path))
+            if wanted is None:
+                raise ConvertError("Phones and tablets play it as it is now.")
             fileops.make_cached_folder(folder, cache=self.cache)
-            name = hashlib.sha256(str(film).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+            name = hashlib.sha256(str(path).encode("utf-8", "surrogatepass")).hexdigest()[:16]
             made = folder / f".converting-{name}{ENDING}"
             log.info("Converting a kept film (%s).", wanted.about)
 
@@ -288,22 +389,32 @@ class Converter:
                     if self._now is not None:
                         self._now["progress"] = round(done, 3)
 
-            run(film, made, wanted, progress=heard, should_stop=self._stopping.is_set)
+            run(path, made, wanted, progress=heard, should_stop=self._should_stop)
+            if self._should_stop():  # just as it finished: it still isn't wanted
+                raise ConvertError("Converting was stopped.")
             saved = fileops.keep_media(
-                made, film.parent, f"{film.stem}{ENDING}", cache=folder,
-                allowed=[top], forbidden=forbidden,
+                made, path.parent, f"{path.stem}{ENDING}", cache=folder,
+                allowed=[top], forbidden=list(film.forbidden),
             )  # fmt: skip
             ended["saved"] = str(saved)
         except (MusicOrgError, ValueError, OSError) as exc:
-            ended["error"] = getattr(exc, "message", None) or str(exc)
-            log.warning("A kept film wasn't converted: %s", ended["error"])
+            if self._stop_this.is_set():
+                ended["stopped"] = True
+                log.info("Converting a kept film was stopped.")
+            else:
+                ended["error"] = getattr(exc, "message", None) or str(exc)
+                log.warning("A kept film wasn't converted: %s", ended["error"])
+        except Exception as exc:  # noqa: BLE001 - those waiting still get their turn
+            ended["error"] = str(exc) or type(exc).__name__
+            log.exception("A kept film wasn't converted")
         finally:
             if made is not None:
                 fileops.forget_cached(made, cache=self.cache)
-        with self._lock:
-            self._now, self._last = None, ended
-        if finished is not None and not self._stopping.is_set():
-            finished(ended)
+        return ended
+
+
+def _as_compared(path: Path) -> str:
+    return unicodedata.normalize("NFC", os.path.normcase(os.path.abspath(path)))
 
 
 def _folder_of(film: Path, folders: list[Path]) -> Path | None:
