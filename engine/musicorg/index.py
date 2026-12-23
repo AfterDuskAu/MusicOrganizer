@@ -1104,6 +1104,17 @@ class QueueStore:
                 (*fields.values(), now, job_id),
             )
 
+    def bring_forward(self, later_than: str, now: str) -> int:
+        """Queued jobs to retry later than `later_than` may go at `now` (2026-12-23: dated by
+        a clock that was ahead). How many there were."""
+        with self._writing() as conn:
+            done = conn.execute(
+                "UPDATE jobs SET next_attempt_at = ?, updated_at = ? "
+                "WHERE state = 'queued' AND next_attempt_at > ?",
+                (now, now, later_than),
+            )
+            return done.rowcount
+
     def counts(self) -> dict[str, int]:
         rows = self._rows("SELECT state, COUNT(*) AS n FROM jobs GROUP BY state")
         return {row["state"]: int(row["n"]) for row in rows}

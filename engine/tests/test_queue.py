@@ -7,6 +7,7 @@ without the lock."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -475,7 +476,8 @@ def test_not_a_bot_pauses_the_whole_queue_and_survives_a_restart(
 
     status = queue.status(lib.paths, now=clock.t)
     assert status["state"] == "paused_by_youtube"
-    assert queue.resume(lib.paths)["state"] == "paused_by_youtube"  # resume doesn't lift it
+    queue.resume(lib.paths)  # (it answers at the real clock, and this test's is in 2100)
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"  # not lifted
 
     again = run(lib, clock)
     assert again.stopped == "paused_by_youtube"
@@ -856,10 +858,57 @@ def test_cli_queue_commands(lib: Library, capsys: pytest.CaptureFixture[str]) ->
 
     lib.close()
     with open_queue(lib.paths, write=True) as store:
-        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, "2999-01-01T00:00:00.000000Z")
+        later = queue._iso(datetime.now(UTC) + timedelta(hours=5))
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, later)
     assert cli.main(["--library", root, "queue", "run"]) == 4
     captured = capsys.readouterr()
     assert "YouTube is slowing us down" in captured.out
+
+
+# ---- the computer's clock put right (2026-12-23, the audit) -------------------------------
+
+
+def test_a_pause_dated_by_a_clock_that_was_ahead_is_lifted(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """A pause written while the computer's clock was a year ahead, then put right, held the
+    downloads for a year. No pause is ever longer than the setting's six hours: one further
+    ahead than that is the clock having been wrong, and it's lifted. A real one stays."""
+    enqueue(lib, 1)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(clock.t + timedelta(days=365)))
+        store.set_meta(queue.YOUTUBE_PAUSE_REASON, "YouTube refused three downloads.")
+    assert queue.status(lib.paths, now=clock.t, config=settings())["state"] == "idle"
+    assert run(lib, clock).counts == {"done": 1}
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.YOUTUBE_PAUSED_UNTIL) is None
+    enqueue(lib, 1, first=2)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(clock.t + timedelta(hours=6)))
+    assert queue.status(lib.paths, now=clock.t, config=settings())["state"] == "paused_by_youtube"
+    assert run(lib, clock).stopped == "paused_by_youtube"
+
+
+def test_a_download_dated_ahead_of_the_clock_isnt_counted(lib: Library, clock: FakeClock) -> None:
+    """Counted downloads dated a year ahead held the daily limit for a year."""
+    ahead = [queue._iso(clock.t + timedelta(days=365, seconds=n)) for n in range(3)]
+    just = queue._iso(clock.t + timedelta(seconds=20))  # a moment's difference still counts
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.DOWNLOADS, json.dumps([*ahead, just]))
+    said = queue.status(lib.paths, now=clock.t, config=settings())
+    assert said["daily_count"] == 1
+
+
+def test_a_retry_dated_by_a_clock_that_was_ahead_is_tried_now(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """No job waits more than two hours to retry: one dated a year ahead is tried now."""
+    _, (job,) = enqueue(lib, 1)
+    with open_queue(lib.paths, write=True) as store:
+        store.update_job(job, queue._iso(clock.t),
+                         next_attempt_at=queue._iso(clock.t + timedelta(days=365)))  # fmt: skip
+    assert run(lib, clock).counts == {"done": 1}
+    assert yt.downloads[0][1] < START + timedelta(minutes=5)
 
 
 # ---- the crash-loop guard and keeping awake (ideas from the Photonizer project) ---------

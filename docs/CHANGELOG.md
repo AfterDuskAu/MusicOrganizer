@@ -4719,3 +4719,12 @@ before it was changed.
   written on the end of it, and the reading that skips a damaged line skipped both, so that batch's
   first operation was lost to undo and to recovery. Now a line is ended before another is added after
   it. Proved first: today a second batch after a cut-short line was missing from the journal.
+- **The computer's clock put right no longer holds the queue** (`queue.CLOCK_SLACK`,
+  `QueueStore.bring_forward`). A pause, a retry or a counted download written while the clock was
+  ahead (a year, say), then put right, was waited for until that date: the downloads paused for a
+  year, a job waiting a year to retry, the daily limit full for a year. The queue never writes a
+  pause longer than its setting (six hours) or the 30-minute rest, nor a retry later than two hours
+  on, so one further ahead than that is let go of: the pause is lifted (with a line in the log), the
+  job is tried now, and a download more than a minute ahead of the clock isn't counted. A test of
+  the CLI that set a pause until 2999 now sets one five hours on. Proved first with the queue's
+  stand-in clock: a pause, a retry and three downloads a year ahead held the queue and the count.

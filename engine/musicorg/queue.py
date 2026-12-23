@@ -104,6 +104,11 @@ RETRY_WAIT_LIMIT = timedelta(minutes=30)  # `queue run` waits for a retry this s
 # and the queue's next download as long. Nothing is paused or counted as a refusal.
 OFFLINE_WAIT = timedelta(minutes=1)
 DAY = timedelta(hours=24)
+# The computer's clock put right (2026-12-23): a date further ahead than the queue ever
+# writes one was written while the clock was wrong (a year ahead, say), and is let go of
+# rather than waited for. A minute's difference is only the clock being set.
+CLOCK_SLACK = timedelta(minutes=1)
+LONGEST_RETRY = max(*BACKOFF, REFUSED_RETRY, OFFLINE_WAIT)  # no job waits longer to retry
 
 # queue_meta keys
 PAUSED = "paused"  # "1" while the owner has paused the queue
@@ -454,6 +459,9 @@ class _Runner:
                     return self._result("held", f"The swap is waiting. {problem}")
                 if retry is None:
                     return self._result("empty", "The queue is empty.")
+                if retry - now > LONGEST_RETRY + CLOCK_SLACK:
+                    self._clock_was_ahead(now, retry)
+                    continue
                 if retry - now > RETRY_WAIT_LIMIT:
                     return self._result(
                         "waiting",
@@ -556,6 +564,16 @@ class _Runner:
                     self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
                     raise _SignInHold(NOT_AT_256)
             self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
+
+    def _clock_was_ahead(self, now: datetime, retry: datetime) -> None:
+        """Jobs to retry later than any wait the queue gives were dated by a clock that was
+        ahead: they're tried now rather than at that date (2026-12-23)."""
+        latest = _iso(now + LONGEST_RETRY + CLOCK_SLACK)
+        brought = self.store.bring_forward(latest, _iso(now))
+        log.warning(
+            "%d jobs were to retry at %s, later than any wait: the computer's clock must have "
+            "been ahead. They're tried now.", brought, _iso(retry),
+        )  # fmt: skip
 
     def _missed_256(self, job: dict[str, Any], reason: str | None) -> bool:
         """Count a swap's song that wasn't offered at 256 kbps; True when that makes
@@ -766,18 +784,25 @@ class _Runner:
     # -- YouTube pauses --
 
     def youtube_pause(self) -> datetime | None:
-        """When the YouTube pause ends, if one is on; an expired one is cleared."""
+        """When the YouTube pause ends, if one is on. One that's over is cleared, and so is
+        one longer than any pause, written while the computer's clock was ahead."""
         until = _parse(self.store.meta(YOUTUBE_PAUSED_UNTIL))
         if until is None:
             return None
-        if self.clock.now() >= until:
-            # The downloads refused in a row stay counted: after a rest, one more is the
-            # third. (A pause emptied the count when it began.)
-            self.store.set_meta(YOUTUBE_PAUSED_UNTIL, None)
-            self.store.set_meta(YOUTUBE_PAUSE_REASON, None)
+        now = self.clock.now()
+        ahead = _from_a_clock_ahead(until, now, self.throttle["youtube_pause_hours"])
+        if now < until and not ahead:
+            return until
+        # The downloads refused in a row stay counted: after a rest, one more is the
+        # third. (A pause emptied the count when it began.)
+        self.store.set_meta(YOUTUBE_PAUSED_UNTIL, None)
+        self.store.set_meta(YOUTUBE_PAUSE_REASON, None)
+        if ahead:
+            log.warning("A pause until %s was longer than any pause: the computer's clock "
+                        "must have been ahead. It's lifted.", _iso(until))  # fmt: skip
+        else:
             log.info("The YouTube pause is over")
-            return None
-        return until
+        return None
 
     def pause_for_youtube(self, reason: str) -> datetime:
         until = self.clock.now() + timedelta(hours=self.throttle["youtube_pause_hours"])
@@ -941,9 +966,10 @@ def recent_downloads(store: QueueStore, now: datetime) -> list[datetime]:
         return Counter(t for t in found if t is not None)
 
     # A download is in this library's list and in the computer's: counted once. Two that
-    # started at the very same moment are two.
+    # started at the very same moment are two. One dated ahead of the clock was counted by
+    # a clock that was wrong: it isn't counted, or it would hold the limit until that date.
     merged = times(raw) | times(load_download_times())
-    return sorted(t for t in merged.elements() if now - t < DAY)
+    return sorted(t for t in merged.elements() if -CLOCK_SLACK <= now - t < DAY)
 
 
 # ---- status, pause, resume (no lock) ---------------------------------------------------
@@ -954,7 +980,8 @@ def status(
 ) -> dict[str, Any]:
     """The queue's state and counts (ENGINE_API.md → `queue.status`). Needs no lock."""
     now = now or datetime.now(UTC)
-    cap = (config if config is not None else Config.load()).throttle()["daily_cap"]
+    throttle = (config if config is not None else Config.load()).throttle()
+    cap = throttle["daily_cap"]
     with open_queue(paths, write=False) as store:
         counts = store.counts()
         paused = store.meta(PAUSED) == "1"
@@ -965,7 +992,10 @@ def status(
     daily = len(recent)
     # At the daily limit the next download waits for the oldest of them to be a day old.
     daily_resume = recent[daily - cap] + DAY if cap > 0 and daily >= cap else None
-    youtube_paused = until is not None and now < until
+    youtube_paused = (
+        until is not None and now < until
+        and not _from_a_clock_ahead(until, now, throttle["youtube_pause_hours"])
+    )  # fmt: skip
     if youtube_paused:
         state = "paused_by_youtube"
     elif paused:
@@ -1161,6 +1191,11 @@ def graceful_ctrl_c() -> Iterator[Callable[[], bool]]:
 
 def _iso(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _from_a_clock_ahead(until: datetime, now: datetime, pause_hours: int) -> bool:
+    """A pause ending later than any pause could: written while the clock was ahead."""
+    return until - now > max(REST, timedelta(hours=pause_hours)) + CLOCK_SLACK
 
 
 def _parse(text: str | None) -> datetime | None:
