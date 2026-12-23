@@ -911,6 +911,79 @@ def test_a_retry_dated_by_a_clock_that_was_ahead_is_tried_now(
     assert yt.downloads[0][1] < START + timedelta(minutes=5)
 
 
+# ---- downloads held by the queue itself (2026-12-23, the audit) ---------------------------
+
+BROKEN = "ERROR: [youtube] {}: Unable to extract player response; please report this issue"
+
+
+def test_three_songs_failing_the_same_way_hold_downloads_an_hour(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """A change at the service failed every song the same way, and a long list burnt down to
+    `failed` song by song. Now the third different song in a row holds the downloads for an
+    hour, saying why; then one song tries again, and holds them again if it fails alike."""
+    enqueue(lib, 5)
+    yt.errors = {vid(n): [BROKEN.format(vid(n))] * 9 for n in range(1, 6)}
+    result = run(lib, clock)
+    assert result.stopped == "held" and result.resume_at == clock.t + timedelta(hours=1)
+    assert [j["attempts"] for j in jobs(lib).values()] == [1, 1, 1, 0, 0]
+    said = queue.status(lib.paths, now=clock.t, config=settings())
+    assert said["state"] == "held" and said["resume_at"] == queue._iso(result.resume_at)
+    assert "3 songs in a row couldn't be downloaded" in said["reason"]
+    assert "Unable to extract player response" in said["reason"]
+
+    clock.t = result.resume_at  # an hour on: one song tries, and fails the same way
+    again = run(lib, clock)
+    assert again.stopped == "held" and again.resume_at == clock.t + timedelta(hours=1)
+    assert sum(j["attempts"] for j in jobs(lib).values()) == 4
+
+    yt.errors = {}  # the service mended (yt-dlp brought up to date): they all come
+    clock.t = again.resume_at
+    assert run(lib, clock).counts == {"done": 5}
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.SAME_FAILURES) is None
+
+
+def test_songs_failing_different_ways_dont_hold(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 3)
+    yt.errors = {
+        vid(1): [BROKEN.format(vid(1))],
+        vid(2): [f"ERROR: [youtube] {vid(2)}: Requested format is not available"],
+        vid(3): [BROKEN.format(vid(3))],
+    }
+    result = run(lib, clock)
+    assert result.stopped == "empty" and result.counts["done"] == 3  # each came at its retry
+
+
+def test_a_full_drive_holds_downloads_before_one_starts(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under 1 GB free, no download starts (its attempt not counted, nothing counted in the
+    day's limit): it says so, and looks again every ten minutes."""
+    free = {"bytes": 300 * 1000**2}
+    monkeypatch.setattr(queue, "_free_bytes", lambda root: free["bytes"])
+    enqueue(lib, 2)
+    result = run(lib, clock)
+    assert result.stopped == "held" and result.resume_at == clock.t + queue.NO_ROOM_WAIT
+    assert yt.downloads == [] and [j["attempts"] for j in jobs(lib).values()] == [0, 0]
+    said = queue.status(lib.paths, now=clock.t, config=settings())
+    assert said["state"] == "held" and "0.3 GB free" in said["reason"]
+    assert said["daily_count"] == 0
+    free["bytes"] = 50 * 1000**3
+    clock.t = result.resume_at
+    assert run(lib, clock).counts == {"done": 2}
+
+
+def test_resume_lifts_the_queues_own_hold(lib: Library, clock: FakeClock) -> None:
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.HELD_UNTIL, queue._iso(datetime.now(UTC) + timedelta(minutes=50)))
+        store.set_meta(queue.HELD_REASON, "3 songs in a row couldn't be downloaded.")
+    assert queue.status(lib.paths, config=settings())["state"] == "held"
+    assert queue.resume(lib.paths)["state"] == "idle"
+
+
 # ---- the crash-loop guard and keeping awake (ideas from the Photonizer project) ---------
 
 

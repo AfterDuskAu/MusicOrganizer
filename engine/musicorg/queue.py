@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import shutil
 import signal
 import threading
 import time
@@ -88,7 +89,7 @@ from musicorg.naming import LibraryPaths
 log = logging.getLogger(__name__)
 
 JOB_STATES = ("queued", "running", "done", "failed", "needs_review", "cancelled")
-QUEUE_STATES = ("running", "idle", "paused", "paused_by_youtube")
+QUEUE_STATES = ("running", "idle", "paused", "paused_by_youtube", "held")
 
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2))
 MAX_ATTEMPTS = 1 + len(BACKOFF)  # the first try, then a retry after each wait
@@ -109,6 +110,14 @@ DAY = timedelta(hours=24)
 # rather than waited for. A minute's difference is only the clock being set.
 CLOCK_SLACK = timedelta(minutes=1)
 LONGEST_RETRY = max(*BACKOFF, REFUSED_RETRY, OFFLINE_WAIT)  # no job waits longer to retry
+# Downloads held by the queue itself (2026-12-23, the audit): a change at the service fails
+# every song the same way, and so does a full drive, and a long list burnt down to `failed`
+# song by song, each try counted in the day's limit.
+SAME_FAILURES_TO_HOLD = 3  # different songs in a row failing the same way:
+SAME_FAILURE_HOLD = timedelta(hours=1)  # downloads wait this long, then one song tries again
+ROOM_TO_DOWNLOAD = 1000**3  # bytes free on the library's drive before a download
+NO_ROOM_WAIT = timedelta(minutes=10)  # looked at again this often
+LONGEST_HOLD = max(SAME_FAILURE_HOLD, NO_ROOM_WAIT)
 
 # queue_meta keys
 PAUSED = "paused"  # "1" while the owner has paused the queue
@@ -132,6 +141,9 @@ NOT_AT_256 = (
 )
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
 YOUTUBE_PAUSE_REASON = "youtube_pause_reason"
+HELD_UNTIL = "held_until"  # downloads held by the queue itself until then (2026-12-23)
+HELD_REASON = "held_reason"  # and why, in the owner's words
+SAME_FAILURES = "same_failures"  # JSON {"sign", "who": [...]}: the songs failing alike, in a row
 DOWNLOADS = "downloads_24h"  # JSON list of the times of downloads in the last 24 hours
 # JSON: the downloads refused in a row, each (its video's id) with its job
 NETWORK_FAILURES = "network_failures_in_a_row"
@@ -452,6 +464,9 @@ class _Runner:
                 until = self.youtube_pause()
                 if until is not None:
                     return self._youtube_result(until)
+                until = self.download_hold()
+                if until is not None:
+                    return self._hold_result(until)
             if job is None:
                 retry = _parse(self.store.next_retry_at(held=held))
                 if retry is None and held and self.store.count_queued(held):
@@ -482,12 +497,17 @@ class _Runner:
                     return self._cap_result(cap)
                 if not self._wait_for_turn_between_jobs():
                     continue  # stopped, paused or woken while waiting: the loop says which
+                no_room = _no_room(self.lib.root)
+                if no_room is not None:
+                    return self._hold_result(self.hold_downloads(no_room, NO_ROOM_WAIT))
             try:
                 self._run_job(job, kind)
             except _DailyCapReached as cap:
                 return self._cap_result(cap.resume_at)
             except _YouTubePause as pause:
                 return self._youtube_result(pause.until)
+            except _DownloadHold as hold:
+                return self._hold_result(hold.until)
             except _SignInHold as problem:
                 # Only the swap waits for the sign-in; the rest of the queue goes on.
                 self.store.set_meta(SIGN_IN_PROBLEM, problem.message)
@@ -528,6 +548,7 @@ class _Runner:
             raise _SignInHold(exc.message) from exc
         except VideoUnavailableError as exc:
             self._network_ok()
+            self._not_alike()
             self._end(job, "needs_review", reason="video_unavailable", error=exc.message)
         except FormatUnavailableError as exc:
             self._network_ok()
@@ -538,23 +559,29 @@ class _Runner:
                 self._end(job, "needs_review", reason=exc.reason, error=exc.message)
             else:
                 self._retry(job, attempts, exc.message)
+            self._failed_alike(job, kind, exc.message)
         except DownloadError as exc:
             if exc.network:
                 self._refused(job, attempts, exc)
             else:
                 self._network_ok()
                 self._retry(job, attempts, exc.message)
+                self._failed_alike(job, kind, exc.message)
         except MusicOrgError as exc:
             self._retry(job, attempts, exc.message)
+            self._failed_alike(job, kind, exc.message)
         except KeyboardInterrupt:
             self._requeue(job, attempts=job["attempts"], error="Stopped by Ctrl-C.")
             raise
         except Exception as exc:
             log.exception("Job %s failed unexpectedly", job["id"])
-            self._retry(job, attempts, f"Something unexpected went wrong: {exc}")
+            said = f"Something unexpected went wrong: {exc}"
+            self._retry(job, attempts, said)
+            self._failed_alike(job, kind, said)
         else:
             if ctx.downloaded:
                 self._network_ok()
+                self._not_alike()
             if outcome.state not in ("done", "needs_review"):
                 raise ValueError(f"a handler returned {outcome.state!r}")
             if job["kind"] in SIGN_IN_KINDS and ctx.downloaded:
@@ -574,6 +601,38 @@ class _Runner:
             "%d jobs were to retry at %s, later than any wait: the computer's clock must have "
             "been ahead. They're tried now.", brought, _iso(retry),
         )  # fmt: skip
+
+    def _failed_alike(self, job: dict[str, Any], kind: Kind, error: str) -> None:
+        """Note a download that failed in a way of its own, not the network's. The third
+        different song in a row to fail the same way holds downloads for an hour
+        (2026-12-23): that's the service having changed, or the drive being full, and
+        every song after it would fail too."""
+        if not kind.network:
+            return
+        who = _job_video_id(job) or f"job:{job['id']}"
+        sign = _failure_sign(error, who)
+        try:
+            run = json.loads(self.store.meta(SAME_FAILURES) or "{}")
+        except ValueError:
+            run = {}
+        listed = run.get("who") if isinstance(run, dict) and run.get("sign") == sign else []
+        alike = [w for w in listed if isinstance(w, str) and w != who] if isinstance(
+            listed, list) else []  # fmt: skip
+        alike = [*alike, who][-SAME_FAILURES_TO_HOLD:]
+        self.store.set_meta(SAME_FAILURES, json.dumps({"sign": sign, "who": alike}))
+        if len(alike) < SAME_FAILURES_TO_HOLD:
+            return
+        reason = (
+            f"{len(alike)} songs in a row couldn't be downloaded, each the same way, so "
+            f"downloads are waiting an hour: the service may have changed. {error.strip()} "
+            "Then one song tries again."
+        )
+        raise _DownloadHold(self.hold_downloads(reason, SAME_FAILURE_HOLD))
+
+    def _not_alike(self) -> None:
+        """A download that went another way: the run of songs failing alike is over."""
+        if self.store.meta(SAME_FAILURES) is not None:
+            self.store.set_meta(SAME_FAILURES, None)
 
     def _missed_256(self, job: dict[str, Any], reason: str | None) -> bool:
         """Count a swap's song that wasn't offered at 256 kbps; True when that makes
@@ -804,6 +863,28 @@ class _Runner:
             log.info("The YouTube pause is over")
         return None
 
+    def download_hold(self) -> datetime | None:
+        """When the queue's own hold on downloads ends, if one is on. One that's over is
+        cleared, and so is one longer than any hold, written while the clock was ahead.
+        The songs that failed alike stay noted: one more after the hour holds them again."""
+        until = _parse(self.store.meta(HELD_UNTIL))
+        if until is None:
+            return None
+        now = self.clock.now()
+        if now < until <= now + LONGEST_HOLD + CLOCK_SLACK:
+            return until
+        self.store.set_meta(HELD_UNTIL, None)
+        self.store.set_meta(HELD_REASON, None)
+        log.info("Downloads are no longer held")
+        return None
+
+    def hold_downloads(self, reason: str, wait: timedelta) -> datetime:
+        until = self.clock.now() + wait
+        self.store.set_meta(HELD_UNTIL, _iso(until))
+        self.store.set_meta(HELD_REASON, reason)
+        log.warning("Downloads held until %s: %s", _iso(until), reason)
+        return until
+
     def pause_for_youtube(self, reason: str) -> datetime:
         until = self.clock.now() + timedelta(hours=self.throttle["youtube_pause_hours"])
         self.store.set_meta(YOUTUBE_PAUSED_UNTIL, _iso(until))
@@ -869,6 +950,13 @@ class _Runner:
             resume_at=until,
         )
 
+    def _hold_result(self, until: datetime) -> RunResult:
+        reason = self.store.meta(HELD_REASON) or "Downloads are waiting."
+        return self._result(
+            "held", f"{reason} Downloads carry on by themselves at {_clock(until)}.",
+            resume_at=until,
+        )  # fmt: skip
+
     def _cap_result(self, resume_at: datetime) -> RunResult:
         return self._result(
             "daily_cap",
@@ -876,6 +964,12 @@ class _Runner:
             f"next can start at {_clock(resume_at)}; run `musicorg queue run` again then.",
             resume_at=resume_at,
         )
+
+
+class _DownloadHold(Exception):
+    def __init__(self, until: datetime) -> None:
+        super().__init__(until)
+        self.until = until
 
 
 class _YouTubePause(Exception):
@@ -988,6 +1082,8 @@ def status(
         sign_in = store.meta(SIGN_IN_PROBLEM) if store.count_queued(SIGN_IN_KINDS) else None
         until = _parse(store.meta(YOUTUBE_PAUSED_UNTIL))
         reason = store.meta(YOUTUBE_PAUSE_REASON)
+        held_until = _parse(store.meta(HELD_UNTIL))
+        held_reason = store.meta(HELD_REASON)
         recent = recent_downloads(store, now)
     daily = len(recent)
     # At the daily limit the next download waits for the oldest of them to be a day old.
@@ -996,8 +1092,15 @@ def status(
         until is not None and now < until
         and not _from_a_clock_ahead(until, now, throttle["youtube_pause_hours"])
     )  # fmt: skip
+    held = (
+        not youtube_paused and held_until is not None
+        and now < held_until <= now + LONGEST_HOLD + CLOCK_SLACK
+    )  # fmt: skip
     if youtube_paused:
         state = "paused_by_youtube"
+    elif held:
+        state = "held"
+        reason, until = held_reason, held_until
     elif paused:
         state = "paused"
     elif counts.get("running"):
@@ -1006,8 +1109,8 @@ def status(
         state = "idle"
     result: dict[str, Any] = {
         "state": state,
-        "reason": reason if youtube_paused else ("paused by you" if paused else None),
-        "resume_at": _iso(until) if youtube_paused and until else None,
+        "reason": reason if youtube_paused or held else ("paused by you" if paused else None),
+        "resume_at": _iso(until) if (youtube_paused or held) and until else None,
         # Why the 256 swap's songs are waiting, while there are some (2026-12-07).
         "sign_in_problem": sign_in,
     }
@@ -1032,6 +1135,8 @@ def resume(paths: LibraryPaths) -> dict[str, Any]:
         store.set_meta(PAUSED, None)
         store.set_meta(SIGN_IN_PROBLEM, None)
         store.set_meta(SWAP_MISSES, None)
+        store.set_meta(HELD_UNTIL, None)  # the queue's own hold: the owner's word to try
+        store.set_meta(HELD_REASON, None)
     return status(paths)
 
 
@@ -1191,6 +1296,47 @@ def graceful_ctrl_c() -> Iterator[Callable[[], bool]]:
 
 def _iso(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _no_room(root: Path) -> str | None:
+    """Words for a drive with too little room to download into, else None."""
+    free = _free_bytes(root)
+    if free is None or free >= ROOM_TO_DOWNLOAD:
+        return None  # can't tell: a download that can't be written says so itself
+    return (
+        f"The drive that holds the library is full: {free / 1000**3:.1f} GB free, and "
+        "downloads need at least 1 GB. They carry on by themselves once there's room."
+    )
+
+
+def _free_bytes(root: Path) -> int | None:
+    try:
+        return shutil.disk_usage(root).free
+    except OSError as exc:
+        log.debug("Couldn't see how much room there is at %s: %s", root, exc)
+        return None
+
+
+def _job_video_id(job: dict[str, Any]) -> str | None:
+    """The song a job downloads: a download's (its operation's), or a payload's own."""
+    payload = job.get("payload")
+    ops = payload.get("ops") if isinstance(payload, dict) else None
+    op = ops[0] if isinstance(ops, list) and ops and isinstance(ops[0], dict) else {}
+    params = op.get("params") if isinstance(op.get("params"), dict) else {}
+    candidate = params.get("candidate") if isinstance(params.get("candidate"), dict) else {}
+    found = params.get("video_id") or candidate.get("video_id")
+    if not found and isinstance(payload, dict):
+        found = payload.get("video_id")
+    return found if isinstance(found, str) and found else None
+
+
+def _failure_sign(error: str, who: str) -> str:
+    """What two songs' failures have in common: the words without the song's own id, so
+    "ERROR: [youtube] <id>: Requested format is not available" is the same for each."""
+    words = error.replace(who, " ")
+    if who.startswith("sc:"):
+        words = words.replace(who[3:], " ")
+    return " ".join(words.lower().split())[:300]
 
 
 def _from_a_clock_ahead(until: datetime, now: datetime, pause_hours: int) -> bool:

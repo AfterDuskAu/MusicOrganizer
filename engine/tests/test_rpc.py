@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -310,6 +311,67 @@ def test_work_given_as_the_queue_ends_isnt_left_waiting(
         time.sleep(0.01)
     wait_queue(opened)
     assert len(calls) == 2
+
+
+def test_a_worker_that_stops_on_a_problem_says_so_and_starts_again(
+    opened: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the audit): a worker that stopped on an error (a locked database, a full
+    disk) said so only in the log, and a download stayed "Downloading…" until the app was
+    reopened. Now `queue.state` says so, and it's started again a minute later."""
+    monkeypatch.setattr(rpc, "WORKER_RESTART_S", 0.05)
+    monkeypatch.setattr(rpc, "RESUME_LEAST_S", 0.01)
+    monkeypatch.setattr(rpc, "RESUME_CHECK_S", 0.01)
+    calls: list[int] = []
+
+    def run(lib: Any, **kwargs: Any) -> queue.RunResult:
+        calls.append(1)
+        if len(calls) <= 2:
+            raise sqlite3.OperationalError("database is locked")
+        return queue.RunResult("empty", "The queue is empty.")
+
+    monkeypatch.setattr(queue, "run", run)
+    opened.start_queue()
+    until = time.monotonic() + 10
+    while len(calls) < 3 or (opened._queue_thread and opened._queue_thread.is_alive()):
+        assert time.monotonic() < until, calls
+        time.sleep(0.01)
+    held = [n for n in out.notes("queue.state") if n["state"] == "held"]
+    assert held and "database is locked" in held[0]["reason"] and held[0]["resume_at"]
+    assert "start again by themselves" in held[0]["reason"]
+    states = [n["state"] for n in out.notes("queue.state")]
+    assert states[states.index("held") + 1] != "held"  # started again: not held while it runs
+    assert result(opened, "queue.status")["state"] == "idle"  # forgotten once a run ends well
+
+
+def test_a_worker_that_keeps_stopping_is_left_stopped_after_five(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rpc, "WORKER_RESTART_S", 0.02)
+    monkeypatch.setattr(rpc, "RESUME_LEAST_S", 0.01)
+    monkeypatch.setattr(rpc, "RESUME_CHECK_S", 0.01)
+    calls: list[int] = []
+
+    def run(lib: Any, **kwargs: Any) -> queue.RunResult:
+        calls.append(1)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(queue, "run", run)
+    opened.start_queue()
+    until = time.monotonic() + 10
+    while len(calls) < 1 + rpc.WORKER_RESTARTS:
+        assert time.monotonic() < until, calls
+        time.sleep(0.01)
+    time.sleep(0.3)  # long enough for a sixth start, were there one
+    assert len(calls) == 1 + rpc.WORKER_RESTARTS
+    said = result(opened, "queue.status")
+    assert said["state"] == "held" and said["resume_at"] is None
+    assert "6 times in a row" in said["reason"] and "No space left" in said["reason"]
+    result(opened, "queue.resume")  # the owner's word: it's tried again, and five more after
+    until = time.monotonic() + 10
+    while len(calls) < 2 * (1 + rpc.WORKER_RESTARTS):
+        assert time.monotonic() < until, calls
+        time.sleep(0.01)
 
 
 def test_no_internet_is_said_plainly_and_isnt_a_pause() -> None:

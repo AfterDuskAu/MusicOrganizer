@@ -42,7 +42,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from queue import SimpleQueue
@@ -133,6 +133,10 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 # this often, and never sooner than the least wait after it stopped.
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
+# A queue worker that stops on a problem (a full disk, a locked database: 2026-12-23) is
+# started again after a minute, five times in a row at most, and says so in `queue.state`.
+WORKER_RESTART_S = 60.0
+WORKER_RESTARTS = 5
 SWAP_TELL_EVERY_S = 30.0  # library.changed for swapped songs, at most this often
 PREMIUM_CHECK_SONGS = 3  # songs looked at for Premium before it's taken as not there
 SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
@@ -436,6 +440,9 @@ class Server:
         self._queue_thread: threading.Thread | None = None
         # Set when the queue is given work while its worker runs (`start_queue`, `queue.run`).
         self._queue_wake = threading.Event()
+        # The worker's stops on a problem in a row, and what `queue.state` says of the last.
+        self._worker_stops = 0
+        self._worker_problem: tuple[str, datetime | None] | None = None
         self._queue_lock = threading.Lock()
         self._resume_wait = 0  # counts the waits to start the queue again; the newest wins
         self._share: sharing.Share | None = None  # the library shared at home, while it's on
@@ -841,13 +848,16 @@ class Server:
             def target() -> None:
                 while True:
                     self._queue_wake.clear()  # whatever's come so far, this run will see
+                    self._worker_problem = None  # running again (its stops still counted)
                     self._queue_state()
                     try:
                         result = queue.run(lib, should_stop=self.stopping.is_set, ended=ended,
                                            wake=self._queue_wake)  # fmt: skip
                     except Exception as exc:
                         log.error("The queue worker stopped: %s", exc, exc_info=exc)
+                        self._worker_stopped(exc)
                     else:
+                        self._worker_stops, self._worker_problem = 0, None
                         done = result.counts.get("done", 0)
                         if done:
                             changed = {"tracks_added": 0, "tracks_changed": done}
@@ -865,6 +875,37 @@ class Server:
 
             self._queue_thread = threading.Thread(target=target, name="queue", daemon=True)
             self._queue_thread.start()
+
+    def _worker_stopped(self, exc: Exception) -> None:
+        """Say that the worker stopped, and start it again in a minute (2026-12-23: it was
+        only in the log, and a download stayed "Downloading…" until the app was reopened).
+        Five in a row and it's left stopped, saying so."""
+        self._worker_stops += 1
+        said = (getattr(exc, "message", None) or str(exc) or type(exc).__name__).strip()
+        if not said.endswith((".", "!", "?")):
+            said += "."
+        if self._worker_stops > WORKER_RESTARTS:
+            self._worker_problem = (
+                f"Downloads stopped on a problem {self._worker_stops} times in a row, and are "
+                f"left stopped: {said} Resume them, or close Bear Media and open it again; the "
+                "engine's log says more.", None,
+            )  # fmt: skip
+            return
+        at = datetime.now(UTC) + timedelta(seconds=WORKER_RESTART_S)
+        self._worker_problem = (
+            f"Downloads stopped on a problem: {said} They start again by themselves in a minute.",
+            at,
+        )
+        self._resume_queue_at(at)
+
+    def _with_worker_problem(self, found: dict[str, Any]) -> dict[str, Any]:
+        """`queue.status` as the worker's last stop leaves it: held, saying why."""
+        problem = self._worker_problem
+        if problem is None:
+            return found
+        reason, at = problem
+        return {**found, "state": "held", "reason": reason,
+                "resume_at": queue._iso(at) if at is not None else None}  # fmt: skip
 
     def _resume_queue_at(self, when: datetime) -> None:
         """The queue stopped until a known time (the daily limit, a pause by YouTube, a
@@ -890,7 +931,13 @@ class Server:
     def _queue_state(self) -> None:
         if self.lib is None:
             return
-        found = queue.status(self.lib.paths)
+        try:
+            found = queue.status(self.lib.paths)
+        except Exception:
+            if self._worker_problem is None:
+                raise
+            found = {"state": "held", "reason": None, "resume_at": None}  # said below
+        found = self._with_worker_problem(found)
         self.writer.notify("queue.state", {"state": found["state"], "reason": found["reason"],
                                            "resume_at": found["resume_at"]})  # fmt: skip
 
@@ -1208,7 +1255,7 @@ class Server:
         return {"batch_id": applied.batch_id}
 
     def queue_status(self, params: dict[str, Any]) -> dict[str, Any]:
-        return queue.status(self._library().paths)
+        return self._with_worker_problem(queue.status(self._library().paths))
 
     def queue_pause(self, params: dict[str, Any]) -> dict[str, Any]:
         found = queue.pause(self._library().paths)
@@ -1217,6 +1264,7 @@ class Server:
 
     def queue_resume(self, params: dict[str, Any]) -> dict[str, Any]:
         found = queue.resume(self._library().paths)
+        self._worker_stops = 0  # the owner's word: five more tries if it stops again
         self.start_queue()
         return {"state": found["state"]}
 

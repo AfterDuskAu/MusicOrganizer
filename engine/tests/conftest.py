@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from musicorg import artwork, fileops, library, sharing, state, tools
+from musicorg import artwork, fileops, library, queue, sharing, state, tools
 
 REQUIRE_TOOLS = os.environ.get("MUSICORG_REQUIRE_TOOLS") == "1"
 RUN_LIVE = os.environ.get("MUSICORG_LIVE") == "1"
@@ -77,6 +77,13 @@ def replay_youtube(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
 # This computer's own address for talking to itself, worked out here rather than written.
 LOOPBACK = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+
+
+@pytest.fixture(autouse=True)
+def room_to_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The queue holds downloads when the library's drive has under 1 GB free (2026-12-23):
+    a test's drive has room, whatever the real one has. A test of a full drive says so."""
+    monkeypatch.setattr(queue, "_free_bytes", lambda root: 500 * 1000**3)
 
 
 @pytest.fixture(autouse=True)

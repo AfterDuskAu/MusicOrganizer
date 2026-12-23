@@ -4739,3 +4739,28 @@ before it was changed.
   (it works, a collision, the engine stopping at each point, a refusal, undo). Proved first: a
   swap of an M4A song whose new file couldn't go in left the song only in `_Replaced/`. Before
   anybody runs a swap, as asked.
+- **The queue holds downloads itself when every song would fail** (queue state `held`,
+  `queue.HELD_UNTIL`, `SAME_FAILURES`, `ROOM_TO_DOWNLOAD`). An error that isn't the network's was
+  tried five times, a minute, five minutes, half an hour and two hours apart, then `failed`, and
+  nothing noticed that every song was failing the same way: after a change at the service, a
+  list of 200 burnt down song by song, each try counted in the day's limit. Now the third
+  different song in a row to fail the same way (its words, without the song's own id) holds the
+  downloads for an hour, with the reason in `queue.status` and `queue.state` ("3 songs in a row
+  couldn't be downloaded, each the same way…"); then one song tries again, and holds them again
+  if it fails alike; a song that comes, or fails another way, ends the run. And a download no
+  longer starts with under 1 GB free on the library's drive: the downloads are held, looked at
+  again every ten minutes, the attempt not counted and nothing counted in the day's limit. Edits
+  and deletes go on meanwhile; `queue.resume` lifts a hold. A new queue state, `held`, put in
+  docs/ENGINE_API.md first; the app installed today reads the state as words and shows nothing for
+  one it doesn't know. Proved first: five songs failing the same way all went on to their retries
+  (`waiting`), and nothing looked at the room.
+- **A queue worker that stops on a problem says so and starts again** (`rpc.WORKER_RESTARTS`,
+  `WORKER_RESTART_S`). A worker in `serve` that met an error of its own (the queue's file locked or
+  damaged, the disk full) logged it and stopped, and `queue.state` said `idle` with nothing to say
+  why: downloads stood until the app was opened again. Now it's `held`, with the problem in plain
+  words and when it tries again; it starts again a minute later, five times in a row at most
+  (not `held` while it runs again), and stopping a sixth time it stays stopped, saying so ("…6
+  times in a row, and are left stopped…"), with no time to try again, until `queue.resume` (which
+  gives it five more) or the engine starts again. A run that ends as it should starts the count
+  again. Proved first: a worker whose run raised `No space left on device` ran once and said
+  `idle`, and was never started again.
