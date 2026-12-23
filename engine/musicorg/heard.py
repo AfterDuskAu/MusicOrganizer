@@ -23,7 +23,7 @@ first (`videolyrics.time_map`, one download's worth against the daily limit, unl
 file is that very upload): another cut's captions never time a file. An answer that isn't
 sure enough is no answer: the words are then shown untimed, as before.
 
-Nothing is written here. The answer is kept in the index: for a year when there is one."""
+Nothing is written here. The answer is kept in the index: for good when there is one."""
 
 from __future__ import annotations
 
@@ -34,7 +34,8 @@ import statistics
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
 
 from rapidfuzz import fuzz
 
@@ -493,6 +494,74 @@ class Song:
     video_id: str | None = None  # the video its sound is, when that's known
     called: str | None = None  # the name the owner's rip had, which is its upload's title
     other_cuts: tuple[str, ...] = ()  # its timed lyrics, made for cuts of other lengths
+    filed: str | None = None  # what a library song's answer is kept under (`filed_as`)
+
+
+def filed_as(musicorg_id: object, length: float | None, form: object, name: str) -> str | None:
+    """What a library song's answer is kept under (2026-12-23): its own id, its length and
+    its sound's format, so that it's found again after Edit Details, or a move, has made
+    another file of it. (Until then it was the file's name, size and time, and all of it was
+    heard again.) The format is there because a song swapped for its 256 kbps copy may begin
+    a moment sooner or later. None for a song whose id or length isn't known."""
+    if not isinstance(musicorg_id, str) or not musicorg_id or not length:
+        return None
+    kind = form if isinstance(form, str) and form else PureWindowsPath(name).suffix.lstrip(".")
+    return f"heard 2 {musicorg_id} {length:.0f} {kind.casefold()}"
+
+
+def _filed_by_file(name: str, size: int, mtime_ns: int) -> str:
+    """What an answer was kept under before that. Still looked under, so none is lost."""
+    return f"heard 1 {name} {size} {mtime_ns}"
+
+
+def _filed_row(row: dict[str, Any]) -> str | None:
+    """`filed_as` for a row of the index's library table, when its details are known."""
+    details = browse.kept_details(row)
+    if details is None:
+        return None
+    return filed_as(row["musicorg_id"], row["duration_s"], details.get("format"), row["rel_path"])
+
+
+def kept(lib: Library, index: Index, rel_path: str, words: str | None) -> Timed | None:
+    """The timing worked out before for a library song with no timed lyrics of its own
+    (2026-12-23: it was asked for again each time the app was opened, ten seconds into the
+    song). `words` are the ones in its tags. Nothing is asked of anybody, and `index` may be
+    read-only. None when there's none; nor is there one for a song whose lyrics the owner
+    took away, or whose words they've changed since."""
+    row = index.library_track(rel_path.replace("\\", "/"))
+    if row is None:
+        return None
+    path = browse.track_path(lib, rel_path)
+    filed = _filed_row(row)
+    if filed is None:  # just edited, and not listed since: its format is in its tags
+        form = tags.read_tags(path).source_format
+        filed = filed_as(row["musicorg_id"], row["duration_s"], form, path.name)
+    song = Song("", "", None, words or None, path, filed=filed)
+    found = for_song(index, song, lambda: None, ask=False)
+    if found.synced is None:
+        return None
+    if song.words is None and row["musicorg_id"] in browse.owner_lyrics(lib):
+        return None
+    return found
+
+
+def file_by_song(index: Index) -> int:
+    """Keep every answer still filed by a library file's name, size and time under the song
+    as well (`filed_as`), so that none is lost when that file changes. Returns how many
+    were. Quick, and nothing to do once it's done."""
+    before = set(index.search_keys("heard 1 "))
+    after = set(index.search_keys("heard 2 "))
+    done = 0
+    for row in index.library_tracks() if before else ():
+        old = _filed_by_file(PurePosixPath(row["rel_path"]).name, row["size"], row["mtime_ns"])
+        new = _filed_row(row) if old in before else None
+        if new is None or new in after:
+            continue
+        answer = index.cached_search(old, max_age_days=CACHE_DAYS)
+        if isinstance(answer, dict) and answer.get("synced"):  # a miss is tried again anyway
+            index.put_search(new, answer)
+            done += 1
+    return done
 
 
 _CONVERTER = re.compile(
@@ -548,40 +617,59 @@ def for_library_song(lib: Library, index: Index, rel_path: str, spend: Spend) ->
             words, others = words or found.plain, found.other_cuts
     return for_song(
         index,
-        Song(title, artist, length, words, path, own, called(current.origin_path), others),
+        Song(
+            title,
+            artist,
+            length,
+            words,
+            path,
+            own,
+            called(current.origin_path),
+            others,
+            filed_as(current.musicorg_id, length, current.source_format, path.name),
+        ),
         spend,
     )
 
 
 def for_song(index: Index, song: Song, spend: Spend, *, ask: bool = True) -> Timed:
     """The song's lyrics timed by what's heard in its upload. `index` must be writable.
-    Without `ask`, only an answer worked out before. Raises only when the video service
-    is refusing everything (`YouTubeBlockedError`), or what `spend` raises for a queue."""
+    Without `ask`, only an answer worked out before, for which it needn't be. Raises only
+    when the video service is refusing everything (`YouTubeBlockedError`), or what `spend`
+    raises for a queue."""
     if song.path is not None:
         info = song.path.stat()
-        key = f"heard 1 {song.path.name} {info.st_size} {info.st_mtime_ns}"
+        keys = [_filed_by_file(song.path.name, info.st_size, info.st_mtime_ns)]
     else:
-        key = f"heard 1 {song.video_id}"
+        keys = [f"heard 1 {song.video_id}"]
+    if song.filed is not None:
+        keys.append(song.filed)
     # An answer is for the words it was given: the owner may put them right, or give a song
     # that had none its words. A miss is also for the names it was searched by.
     words = _mark(song.words or "")
     names = _mark("\0".join((song.title, song.artist, *song.other_cuts)))
-    kept = index.cached_search(key, max_age_days=CACHE_DAYS)
-    if isinstance(kept, dict):
+    missed = False
+    for key in keys:
+        kept = index.cached_search(key, max_age_days=CACHE_DAYS)
+        if not isinstance(kept, dict):
+            continue
         if kept.get("synced"):
-            fits = song.words is None or kept.get("words") == words
-        else:
-            fits = (kept.get("words"), kept.get("names")) == (words, names) and bool(
-                index.cached_search(key, max_age_days=MISS_CACHE_DAYS)
-            )
-        if fits:
-            return Timed(kept.get("synced"), kept.get("how"), kept.get("source"), kept.get("note"))
+            if song.words is None or kept.get("words") == words:
+                return Timed(
+                    kept.get("synced"), kept.get("how"), kept.get("source"), kept.get("note")
+                )
+        elif (kept.get("words"), kept.get("names")) == (words, names):
+            missed = missed or bool(index.cached_search(key, max_age_days=MISS_CACHE_DAYS))
+    if missed:
+        return Timed(None)
     if not ask:
         return Timed(None, settled=False)
     found = _listen(index, song, spend)
     if found.synced or found.settled:
-        index.put_search(key, {"synced": found.synced, "how": found.how, "source": found.source,
-                               "note": found.note, "words": words, "names": names})  # fmt: skip
+        index.put_search(keys[-1], {
+            "synced": found.synced, "how": found.how, "source": found.source,
+            "note": found.note, "words": words, "names": names,
+        })  # fmt: skip
     return found
 
 

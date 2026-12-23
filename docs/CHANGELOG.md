@@ -5084,3 +5084,24 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
 - **Left as they are:** more than 5,000 hearts are refused, as the Watchlist is; and where films were
   is remembered relative to the Movies folder, so a folder changed in Settings is taken for the same.
 - **Checked:** the engine's tests; each new one fails on the engine as it was.
+
+### Writer E1 (2026-12-23, night): the engine's side of the music page findings
+
+- **The song list no longer waits for the disk.** `library.tracks` looked at every song, its `.lrc` and its cover before each answer (22 seconds on average on the owner's busy disk). It's answered from the index now; a look at the disk follows on a thread of its own, one at a time and never within a minute of the last, and `library.changed` is sent only if something isn't as the list had it. `"look": true` (File → Refresh) looks first. What the engine changes itself is noted as it's written (`fileops.changed_since`) and looked at in the next answer. The first list after this update still looks at every song, once.
+- **Look-ups of new songs don't ask the disk either:** what the owner has (`discover.owned_songs`) is kept until the index's songs or the journal change.
+- **A refused play is remembered for ten minutes** (`youtube.REFUSED_FOR_S`): `youtube.stream`, `youtube.video` and `youtube.sources` then give the same answer with no request sent, `fresh` or not, until something comes through. -32004 with `resume_at` null, in words about playing, not downloads. SoundCloud isn't touched by it. The queue makes its own requests, by its own rule and words (`youtube.own_requests`). Never worked around.
+- **`library.status` looks for its warnings only with `"warnings": true`** (macOS was asked about its backups after every change, and the app showed none).
+- **`listening.favourite` takes `track_ids`:** many songs in one save.
+- **A song put back from Deleted Items has its heart, plays, listening time and places in playlists again.** What a deleted song takes is kept in `state.json` (`taken_with_songs`, the newest 500 songs); what's been done since is added to, never replaced.
+- **Timed lyrics:** a heading such as `[al:…]` or `[by:…]` is left out instead of refusing the whole set (LRCLIB's, and ones pasted into Edit Details); and when LRCLIB's first answer has no times, its other records of the song are asked for once.
+- **A timing worked out by what's heard is there from the first line**, given by `library.lyrics` with `how`, `source` and `note`. It's kept by the song's id, length and sound's format, so Edit Details doesn't lose it; those kept by a file's name are still found, and filed under their songs while the engine is quiet.
+- **Covers & Remixes** gives its picks as each search finds them (`discover.progress`'s `picks`).
+- **What a second reader found in it, put right the same night:**
+  - **A folder away for a moment loses no song.** With `Music/` or an artist's folder renamed, or its disk slow to come back, a look kept every song in it as gone, and they stayed out of the list, the next engine's too, and could be offered or downloaded again. A look now keeps nothing while `Music/` can't be read, and takes a missing folder's songs as gone only at a second look, 20 seconds later or more. The missed songs are looked for again by themselves (after 30 seconds, then two minutes), and the list asks the disk about those that had gone. So a folder deleted in the Finder leaves the list half a minute later.
+  - **A song that has gone still counts as the owner's for a day** (`browse.owners`), so Download Automatically and What's New never take "gone a moment ago" for "not owned".
+  - Only a cover or a `.lrc` that really isn't there counts as none: a passing fault of the disk was kept as "no cover" or "no lyrics".
+  - LRCLIB failing at the last search costs a song its times, not the words already found.
+  - Songs hearted together keep their order once saved: each `since` is a millionth of a second before the one above it.
+  - Covers & Remixes in a child's profile shows only clean picks while it searches; one let through as it is comes with the answer. Cleaning what's been found so far each time would still have shown an explicit one until a later search found its clean version.
+  - A timing worked out by what's heard is there right after Edit Details, before the list has been asked for again.
+- **Checked** with the engine's tests only, no request made to any service. Not timed on the owner's disk.

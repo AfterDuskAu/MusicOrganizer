@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from musicorg import browse, discover, youtube
+from musicorg import discover, youtube
 from musicorg.errors import UserError
 from musicorg.index import Index
 from musicorg.library import Library
@@ -37,8 +37,7 @@ SONGS_MOST = 300  # of an artist's songs read at once (three requests)
 
 
 def _owned(lib: Library, index: Index) -> discover.Owned:
-    rows = browse.there(lib, index.library_tracks())
-    return discover.Owned(rows, lambda: browse.typed_titles(lib))
+    return discover.owned_songs(lib, index)[1]
 
 
 def _songs(found: list[Candidate] | tuple[Candidate, ...], owned: discover.Owned) -> list[Any]:

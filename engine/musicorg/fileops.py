@@ -789,8 +789,40 @@ def _operation(b: Batch, op: str, **intent: Any) -> Iterator[_Op]:
         b.counts[op] += 1
         b._write("done", handle.op_id, **handle.result)
     finally:
+        # However it ended: one that failed put back what it had moved.
+        _note_changed(b.paths, {**fields, **handle.result})
         with _state_lock:
             _in_flight.discard(key)
+
+
+# The files of `Music/` this process has changed, by library, each with the count of the last
+# change to it (2026-12-23, `changed_since`): the list of songs is answered from the index
+# (`browse.tracks`), and looks on the disk only for these.
+_changed: dict[Path, dict[str, int]] = {}
+_changes = 0
+
+
+def _note_changed(paths: LibraryPaths, named: dict[str, Any]) -> None:
+    """Note the files in `Music/` an operation named, once it's over."""
+    global _changes
+    found = {
+        value
+        for value in (named.get(name) for name in ("src", "dst", "path"))
+        if isinstance(value, str) and value.startswith(naming.MUSIC_DIR + "/")
+    }
+    with _state_lock:
+        _changes += 1
+        _changed.setdefault(paths.root, {}).update(dict.fromkeys(found, _changes))
+
+
+def changed_since(lib: LibraryPaths | _HasPaths, count: int = 0) -> tuple[int, set[str]]:
+    """The files in `Music/` (songs, `.lrc` files, covers) this process has made, changed,
+    moved or taken away since `count`, as paths from the library's root, and the count to ask
+    from next time. A file is noted once it has changed, never before: one looked at after
+    this was asked is as it is now, or is in the next answer. Needs no lock."""
+    with _state_lock:
+        known = _changed.get(_paths_of(lib).root, {})
+        return _changes, {path for path, at in known.items() if at > count}
 
 
 def _describe(exc: BaseException) -> str:

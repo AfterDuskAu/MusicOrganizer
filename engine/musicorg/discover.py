@@ -43,12 +43,14 @@ import json
 import logging
 import math
 import random
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from musicorg import browse, lastfm, listening, naming, queue, state, youtube
+from musicorg import browse, fileops, lastfm, listening, naming, queue, state, youtube
 from musicorg.errors import NotFoundError, UserError, YouTubeError
 from musicorg.index import Index
 from musicorg.library import Library
@@ -260,6 +262,38 @@ class Owned:
         return self._counts[key]
 
 
+# What the owner has, by library, with the state of the index's songs and of the journal it
+# was made from (`owned_songs`).
+_OWNED: dict[
+    Path, tuple[tuple[int, object], list[dict[str, Any]], Owned, list[dict[str, Any]]]
+] = {}
+_OWNING = threading.Lock()
+
+
+def owned_songs(lib: Library, index: Index) -> tuple[list[dict[str, Any]], Owned]:
+    """The owner's songs, as the index has them, and what they come to for "is this mine?".
+
+    Made again only once the songs or the journal have changed (2026-12-23: every look-up
+    read all the owner's titles again, and after each download the whole journal too, for a
+    copy not identified yet). The disk is only asked about songs that had gone, each time,
+    in case they're back (`browse.owners`): one gone a moment ago is never taken for one the
+    owner doesn't have. The songs are everybody's: they're read, never changed."""
+    with _OWNING:
+        journal = fileops.journal_stamp(lib)
+        stamp = (index.songs_stamp(), journal)
+        kept = _OWNED.get(lib.root)
+        if (
+            kept is None
+            or kept[0] != stamp
+            or not journal
+            or any(browse.is_there(lib, row) for row in kept[3])
+        ):
+            rows, gone = browse.owners(lib, index.library_tracks())
+            owned = Owned(rows, lambda: browse.typed_titles(lib))
+            kept = _OWNED[lib.root] = (stamp, rows, owned, gone)
+        return kept[1], kept[2]
+
+
 def suggest(
     lib: Library,
     index: Index,
@@ -283,8 +317,7 @@ def suggest(
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
 
-    rows = browse.there(lib, index.library_tracks())
-    owned = Owned(rows, lambda: browse.typed_titles(lib))
+    rows, owned = owned_songs(lib, index)
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
     skip_ids |= {
@@ -419,7 +452,7 @@ def remixes(
     *,
     shuffle: str = "",
     exclude: Iterable[str] = (),
-    progress: Progress | None = None,
+    progress: Callable[[int, int, list[dict[str, Any]]], None] | None = None,
 ) -> dict[str, Any]:
     """Remixes and covers of songs the owner has, that they don't have: the answer is
     shaped as `suggest`'s (`{picks, wanted, radios, seeds, note}`; `radios` counts the
@@ -430,11 +463,14 @@ def remixes(
     and names a remix (or bootleg, flip, VIP) or a cover: the same title by someone else
     with no such word may be a different song altogether, and is left. Only official
     audio, as with every pick. `shuffle` decides which songs are started from, leaning
-    to what's been played lately; the searches are kept in the index for 30 days."""
+    to what's been played lately; the searches are kept in the index for 30 days.
+
+    `progress` is told after each search how many have been made, of how many at most, and
+    the picks that one gave (2026-12-23: sixteen take half a minute, and nothing was on the
+    page until the last). Put together they're the answer's picks, in its order."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
-    rows = browse.there(lib, index.library_tracks())
-    owned = Owned(rows, lambda: browse.typed_titles(lib))
+    rows, owned = owned_songs(lib, index)
     heard = listening.get(lib)
     skip_ids = set().union(*state.rejected(lib.load_state().data).values())
     skip_ids |= {
@@ -465,16 +501,14 @@ def remixes(
         ):
             if searches >= MAX_REMIX_SEARCHES:
                 break
+            told = len(picks)
+            searches += 1
             try:
                 found = youtube.search_songs(words, limit=20, cache=index)
             except _skippable() as exc:
                 log.info("remixes: the search for %r failed: %s", words, exc)
                 notes.append("Some searches didn't answer, so there may be more to find.")
-                continue
-            finally:
-                searches += 1
-                if progress is not None:
-                    progress(searches, MAX_REMIX_SEARCHES)
+                found = []
             for candidate in found:
                 parsed = parse_title(candidate.title)
                 named = {t.partition(":")[0] for t in parsed.version_tokens}
@@ -499,6 +533,8 @@ def remixes(
                         "genre": _genre_tag(row) or None,
                     }
                 )
+            if progress is not None:
+                progress(searches, MAX_REMIX_SEARCHES, picks[told:count])
     if searches and not picks:
         notes.append("No remixes or covers were found for these songs. Try Different Songs.")
     return {
@@ -530,7 +566,7 @@ def playlists(
     `exclude` leaves out playlists already shown."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_PLAYLISTS:
         raise UserError(f"How many playlists should be 1 to {MAX_PLAYLISTS}.")
-    rows = browse.there(lib, index.library_tracks())
+    rows, _ = owned_songs(lib, index)
     starts = _listened(
         rows, listening.get(lib), random.Random(f"playlists {shuffle}"), newest=NEWEST_FIRST
     )

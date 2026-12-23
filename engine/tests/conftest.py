@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from musicorg import artwork, config, fileops, library, queue, sharing, state, tools
+from musicorg import artwork, config, fileops, library, queue, sharing, state, tools, youtube
 
 REQUIRE_TOOLS = os.environ.get("MUSICORG_REQUIRE_TOOLS") == "1"
 RUN_LIVE = os.environ.get("MUSICORG_LIVE") == "1"
@@ -156,6 +156,12 @@ def fake_trash(
 def fresh_cover_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """artwork remembers covers for the length of a run; each test starts empty."""
     monkeypatch.setattr(artwork, "_MEMORY", artwork._Memory())
+
+
+@pytest.fixture(autouse=True)
+def nothing_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """youtube remembers a refused look-up for ten minutes; no test hears of another's."""
+    monkeypatch.setattr(youtube, "_refused_at", None)
 
 
 @pytest.fixture(autouse=True)

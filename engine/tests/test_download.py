@@ -4,6 +4,7 @@ error messages becomes, and the guards. The real download is the `live` test at 
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -354,6 +355,138 @@ def test_a_video_is_asked_about_once_for_its_sound_and_its_picture(
     with pytest.raises(DownloadError):
         youtube.stream("lmnopqrstuv")
     assert asked == ["abcdefghijk", "lmnopqrstuv", "lmnopqrstuv"]
+
+
+# What yt-dlp says when YouTube refuses this internet connection.
+NOT_A_BOT = "ERROR: [youtube] abcdefghijk: Sign in to confirm you're not a bot. Use --cookies"
+ANSWER = {"url": "https://example.invalid/audio", "format_id": "140", "duration": 187}
+
+
+@pytest.fixture
+def asked(
+    fake_ydl: Callable[[str | None], None], monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, bool]]:
+    """The requests made to play something, with yt-dlp stood in for."""
+    StreamYDL.calls = []
+    monkeypatch.setattr(youtube, "_make_ydl", StreamYDL)
+    monkeypatch.setattr(youtube, "_recent", {})
+    return StreamYDL.calls
+
+
+def later(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    now = time.monotonic() + seconds
+    monkeypatch.setattr(youtube.time, "monotonic", lambda: now)
+
+
+def test_a_refused_play_is_remembered_for_ten_minutes(
+    asked: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner, 2026-12-23: four songs clicked, each refused, each a fresh request."""
+    StreamYDL.info = yt_dlp.utils.DownloadError(NOT_A_BOT)
+    with pytest.raises(YouTubeRefusedError) as first:
+        youtube.stream("abcdefghijk")
+    assert len(asked) == 1
+    # It's about playing, and says it isn't the song: the queue's words are its own.
+    assert "isn't giving out songs to play" in first.value.message
+    assert "not this song" in first.value.message and "downloads" not in first.value.message
+    StreamYDL.info = dict(ANSWER)  # (what it would say is never heard)
+    for again in (
+        lambda: youtube.stream("abcdefghijk"),
+        lambda: youtube.stream("lmnopqrstuv"),
+        lambda: youtube.stream("lmnopqrstuv", fresh=True),
+        lambda: youtube.video("lmnopqrstuv"),
+        lambda: youtube.sources("lmnopqrstuv"),
+    ):
+        with pytest.raises(YouTubeRefusedError) as told:
+            again()
+        assert told.value.message == first.value.message
+    assert len(asked) == 1
+    later(monkeypatch, 599)
+    with pytest.raises(YouTubeRefusedError):
+        youtube.stream("lmnopqrstuv")
+    later(monkeypatch, 601)
+    assert youtube.stream("lmnopqrstuv").url == ANSWER["url"]
+    assert len(asked) == 2
+
+
+def test_an_answer_that_comes_through_ends_the_refusal(
+    asked: list[tuple[str, bool]], dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse() -> None:
+        StreamYDL.info = yt_dlp.utils.DownloadError(NOT_A_BOT)
+        with pytest.raises(YouTubeRefusedError):
+            youtube.stream("abcdefghijk", fresh=True)
+
+    refuse()
+    later(monkeypatch, 601)
+    StreamYDL.info = dict(ANSWER)
+    youtube.stream("abcdefghijk")
+    assert youtube._refused_at is None
+    # "It's a private video" is an answer too: the connection isn't refused.
+    refuse()
+    with youtube.own_requests():
+        StreamYDL.info = yt_dlp.utils.DownloadError("Private video")
+        with pytest.raises(VideoUnavailableError):
+            youtube.sources("lmnopqrstuv")
+    StreamYDL.info = dict(ANSWER)
+    youtube.stream("lmnopqrstuv")
+    # And so is a song the queue has downloaded meanwhile.
+    refuse()
+    monkeypatch.setattr(youtube, "_make_ydl", lambda opts: FakeYoutubeDL(opts, None))
+    youtube.download_audio(VIDEO, dest)
+    monkeypatch.setattr(youtube, "_make_ydl", StreamYDL)
+    StreamYDL.info = dict(ANSWER)
+    youtube.stream("abcdefghijk", fresh=True)
+
+
+def test_a_song_already_looked_up_plays_on_and_soundcloud_isnt_touched(
+    asked: list[tuple[str, bool]],
+) -> None:
+    StreamYDL.info = dict(ANSWER)
+    youtube.stream("abcdefghijk")
+    StreamYDL.info = yt_dlp.utils.DownloadError(NOT_A_BOT)
+    with pytest.raises(YouTubeRefusedError):
+        youtube.stream("lmnopqrstuv")
+    assert youtube.stream("abcdefghijk").url == ANSWER["url"]  # its answer is still good
+    assert len(asked) == 2
+    StreamYDL.info = {"url": "https://example.invalid/track.mp3", "duration": 60}
+    assert youtube.stream("sc:123456").url == "https://example.invalid/track.mp3"
+    assert len(asked) == 3
+    with pytest.raises(YouTubeRefusedError):  # SoundCloud's answer isn't YouTube's
+        youtube.stream("lmnopqrstuv")
+    assert len(asked) == 3
+
+
+def test_a_play_waiting_its_turn_as_another_is_refused_isnt_sent(
+    asked: list[tuple[str, bool]],
+) -> None:
+    StreamYDL.info = dict(ANSWER)
+
+    class Refused(RateLimiter):
+        def wait(self, *, first: bool = False) -> None:
+            super().wait(first=first)
+            youtube._refused_now()  # the one before it in the line, just now
+
+    youtube._LIMITER = Refused(0, 0, sleep=lambda s: None)
+    with pytest.raises(YouTubeRefusedError, match="songs to play"):
+        youtube.stream("abcdefghijk")
+    assert asked == []
+
+
+def test_the_queue_makes_its_own_requests_and_keeps_its_words(
+    asked: list[tuple[str, bool]], dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    StreamYDL.info = yt_dlp.utils.DownloadError(NOT_A_BOT)
+    with pytest.raises(YouTubeRefusedError):
+        youtube.stream("abcdefghijk")
+    paused = "so downloads are paused. They carry on by themselves later; nothing is lost."
+    with youtube.own_requests(), pytest.raises(YouTubeRefusedError, match=paused):
+        youtube.sources("lmnopqrstuv")
+    assert len(asked) == 2
+    monkeypatch.setattr(youtube, "_make_ydl", lambda opts: FakeYoutubeDL(opts, NOT_A_BOT))
+    with pytest.raises(YouTubeRefusedError, match=paused):
+        youtube.download_audio(VIDEO, dest)
+    assert len(FakeYoutubeDL.calls) == 1
 
 
 def test_video_lists_the_pictures_the_app_can_show(

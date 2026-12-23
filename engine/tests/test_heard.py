@@ -9,6 +9,7 @@ reaches the network.
 from __future__ import annotations
 
 import dataclasses
+import json
 import random
 from collections.abc import Callable
 from pathlib import Path
@@ -28,7 +29,12 @@ from test_videolyrics import (
 )
 
 from musicorg import browse, fingerprint, heard, lyrics, queue, rpc, tags, videolyrics, youtube
-from musicorg.errors import DailyLimitError, YouTubeError, YouTubePausedError
+from musicorg.errors import (
+    DailyLimitError,
+    LibraryIndexError,
+    YouTubeError,
+    YouTubePausedError,
+)
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.videolyrics import ITEM_S, words_of
@@ -512,6 +518,97 @@ def test_rpc_a_library_song_times_itself(
     owned.lyrics = None
     service.looked_up.clear()
     assert result(opened, "lyrics.time", path="x")["synced"] is None and service.looked_up == []
+
+
+RIP = "Music/Band/Unsorted/Tune.mp3"
+
+
+def in_the_index(server: rpc.Server, path: Path, **changed: Any) -> None:
+    """The made-up song's row, as the library's list keeps it."""
+    info = path.stat()
+    row = {
+        "rel_path": RIP, "musicorg_id": "mine", "size": info.st_size, "mtime_ns": info.st_mtime_ns,
+        "title": "Tune", "artist": "Band", "album": None, "duration_s": 223.0,
+        "source": "only_copy", "source_id": None, "only_copy": True, "origin_path": None,
+        "match": None, "details_json": json.dumps({"format": "mp3"}),
+    } | changed  # fmt: skip
+    with open_index(server._library().paths, write=True) as index:
+        index.put_library_tracks([row])
+        index.set_track_details([
+            {**row, "was": (row["size"], row["mtime_ns"], None)}
+        ])  # fmt: skip
+
+
+def test_rpc_a_timing_worked_out_before_is_there_from_the_first_line(
+    opened: rpc.Server, fake: FakeYouTube, service: Service, owned: tags.TrackTags,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-23: a song timed by what's heard was plain again at each opening of the app,
+    for ten seconds, and was heard all over again once its details had been edited."""
+    song = a_song(21, count=30, every=6.0)
+    owned.lyrics, owned.source_format = words_in(song), "mp3"
+    service.videos = [a_video(VIDEO, "Band - Tune", 223)]
+    fake.sounds[VIDEO] = as_encoded_again(SONG)
+    fake.captions[VIDEO] = [("automatic", automatic(song))]
+    path = tmp_path / "Tune.mp3"
+    in_the_index(opened, path)
+    assert result(opened, "library.lyrics", path=RIP) == {"synced": None, "plain": owned.lyrics}
+    timed = result(opened, "lyrics.time", path=RIP)
+    assert timed["how"] == "heard"
+
+    given = result(opened, "library.lyrics", path=RIP)
+    assert given == {**timed, "plain": owned.lyrics}
+    # Edit Details makes another file of it: it's the same song, its length and its format.
+    path.write_bytes(b"sound with another title in its tags")
+    in_the_index(opened, path)
+    assert result(opened, "library.lyrics", path=RIP) == given
+    in_the_index(opened, path, details_json=None)  # just edited: not in the list again yet
+    assert result(opened, "library.lyrics", path=RIP) == given
+    in_the_index(opened, path)
+    asked = len(fake.asked)
+    assert result(opened, "lyrics.time", path=RIP) == timed and len(fake.asked) == asked
+
+    # An index that can't be read costs it the timing, never its words.
+    def damaged(*_: Any) -> Any:
+        raise LibraryIndexError("the index is damaged")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(heard, "kept", damaged)
+        plain = result(opened, "library.lyrics", path=RIP)
+        assert plain == {"synced": None, "plain": owned.lyrics}
+
+    # Swapped for its 256 kbps copy, which may begin a moment sooner: its times aren't used.
+    in_the_index(opened, path, details_json=json.dumps({"format": "141"}))
+    assert result(opened, "library.lyrics", path=RIP)["synced"] is None
+    in_the_index(opened, path)
+    # Nor for words put right since, nor for a song whose lyrics the owner took away.
+    owned.lyrics = "Other words"
+    assert result(opened, "library.lyrics", path=RIP)["synced"] is None
+    owned.lyrics = None
+    assert result(opened, "library.lyrics", path=RIP)["synced"] == timed["synced"]
+    monkeypatch.setattr(browse, "owner_lyrics", lambda lib: {"mine"})
+    assert result(opened, "library.lyrics", path=RIP) == {"synced": None, "plain": None}
+
+
+def test_a_timing_kept_by_its_files_name_isnt_lost(
+    opened: rpc.Server, fake: FakeYouTube, owned: tags.TrackTags, tmp_path: Path
+) -> None:
+    path, info = tmp_path / "Tune.mp3", (tmp_path / "Tune.mp3").stat()
+    in_the_index(opened, path)
+    answer = {"synced": LRC, "how": "heard", "source": "what's heard in it", "note": None,
+              "words": heard._mark(""), "names": ""}  # fmt: skip
+    with open_index(opened._library().paths, write=True) as index:
+        index.put_search(f"heard 1 Tune.mp3 {info.st_size} {info.st_mtime_ns}", answer)
+        index.put_search("heard 1 Gone.mp3 1 1", answer)
+    assert result(opened, "library.lyrics", path=RIP)["synced"] == LRC  # as it is
+
+    with open_index(opened._library().paths, write=True) as index:
+        assert heard.file_by_song(index) == 1
+        assert heard.file_by_song(index) == 0  # once
+        assert index.search_keys("heard 2 ") == ["heard 2 mine 223 mp3"]
+    path.write_bytes(b"sound with another title in its tags")
+    in_the_index(opened, path)
+    assert result(opened, "library.lyrics", path=RIP)["synced"] == LRC
 
 
 def test_rpc_a_mashup_played_as_a_song_or_a_video(

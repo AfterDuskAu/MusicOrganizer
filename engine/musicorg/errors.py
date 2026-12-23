@@ -113,8 +113,9 @@ class DailyLimitError(UserError):
 
 
 class YouTubeRefusedError(YouTubeBlockedError):
-    """YouTube refused a download from us ("confirm you're not a bot", HTTP 429). The whole
-    queue pauses (step 09a). Never retried in a loop, and never worked around."""
+    """YouTube refused us ("confirm you're not a bot", HTTP 429). A download: the whole queue
+    pauses (step 09a). A look-up, to play a song: none is asked for in the next ten minutes
+    (`youtube._not_while_refused`). Never retried in a loop, and never worked around."""
 
 
 class YouTubeError(UserError):

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -518,6 +519,29 @@ def test_not_a_bot_pauses_the_whole_queue_and_survives_a_restart(
     # After a pause the pace starts gently again (quiet start).
     times = [t for _, t in yt.downloads[1:]]
     assert (times[1] - times[0]).total_seconds() == 20
+
+
+def test_a_click_that_was_refused_doesnt_pause_the_queue(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: a refused look-up is remembered for the owner's next clicks. The queue goes
+    by what its own requests are told, and its pause has its own words."""
+
+    def times_a_song(ctx: queue.JobContext) -> Outcome:
+        youtube.sources(ctx.payload["video_id"])
+        return Outcome.done("timed")
+
+    kinds = {"replace": Kind(times_a_song, network=True)}
+    said = "ERROR: [youtube] x: Sign in to confirm you're not a bot."
+    monkeypatch.setattr(youtube, "_recent", {vid(1): (time.monotonic(), {"formats": []})})
+    youtube._refused_now()
+    enqueue(lib, 2)
+    yt.errors[vid(2)] = [said]
+    result = run(lib, clock, kinds=kinds)
+    assert result.counts == {"done": 1} and result.stopped == "paused_by_youtube"
+    assert yt.errors[vid(2)] == []  # asked, whatever the click was told
+    status = queue.status(lib.paths, now=clock.t)
+    assert status["reason"] == youtube.DOWNLOADS_REFUSED
 
 
 REFUSED = "ERROR: unable to download video data: HTTP Error 403: Forbidden"

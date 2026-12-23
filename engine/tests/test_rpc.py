@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import config, fileops, library, queue, rpc, scan, tools, youtube
+from musicorg import browse, config, fileops, library, queue, rpc, scan, tools, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -239,9 +239,14 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     with open_index(paths, write=True) as index, index.transaction() as conn:
         rows = [(f"lrclib get {n}", recent, json.dumps({"body": record})) for n in range(30)]
         rows += [("album gone", old, "[]"), ("heard 1 kept", old, '{"synced": null}')]
+        rows += [("heard 1 Song.mp3 1 2", old, '{"synced": "[00:01.00]a"}')]
         conn.executemany(
             "INSERT INTO search_cache (query_key, fetched_at, response_json) VALUES (?, ?, ?)",
             rows,
+        )
+        conn.execute(
+            "INSERT INTO library_tracks (rel_path, musicorg_id, size, mtime_ns, duration_s, "
+            "details_json) VALUES ('Music/A/Song.mp3', 'one', 1, 2, 9.0, '{\"format\": \"mp3\"}')"
         )
 
     def packed() -> int:
@@ -269,6 +274,9 @@ def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     with open_index(paths, write=False) as reader:
         assert reader.cached_search("album gone", max_age_days=100) is None
         assert reader.cached_search("heard 1 kept", max_age_days=100) == {"synced": None}
+        assert reader.cached_search("heard 2 one 9 mp3", max_age_days=100) == {
+            "synced": "[00:01.00]a"
+        }
         body = reader.cached_search("lrclib get 3", max_age_days=10)["body"]
     assert body == {"id": 1, "trackName": "T"}
     worked = events[: events.index("idle")]
@@ -571,6 +579,7 @@ def test_error_mapping() -> None:
         PlanOutOfDateError,
         ToolMissingError,
         YouTubePausedError,
+        YouTubeRefusedError,
     )
 
     when = datetime(2026, 10, 1, 3, 10, tzinfo=UTC)
@@ -580,6 +589,10 @@ def test_error_mapping() -> None:
     assert (tool.code, tool.data) == (rpc.TOOL_MISSING, {"tool": "fpcalc"})
     paused = rpc.error_for(YouTubePausedError("slow down", when))
     assert (paused.code, paused.data) == (rpc.YOUTUBE_PAUSED, {"resume_at": when.isoformat()})
+    # A look-up it refuses is the same code with no time to say (the app goes by it).
+    refused = rpc.error_for(YouTubeRefusedError(youtube.PLAYING_REFUSED))
+    assert (refused.code, refused.data) == (rpc.YOUTUBE_PAUSED, {"resume_at": None})
+    assert refused.message == youtube.PLAYING_REFUSED
     locked = LibraryLockedError.__new__(LibraryLockedError)
     Exception.__init__(locked, "locked")
     locked.message = "locked"  # type: ignore[attr-defined]
@@ -646,12 +659,24 @@ def test_a_thousand_notifications_from_threads_never_break_a_line(out: Capture) 
 
 
 def test_library_and_sources(opened: rpc.Server, root: Path, tmp_path: Path,
-                             samples: dict[str, Path], out: Capture) -> None:  # fmt: skip
+                             samples: dict[str, Path], out: Capture,
+                             monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     rips = tmp_path / "rips"
     rips.mkdir()
     shutil.copyfile(samples["mp3"], rips / "Band - Song.mp3")
     status = result(opened, "library.status")
     assert set(status) == {"items_by_state", "tracks", "only_copy", "queue", "warnings"}
+    # Its warnings are looked for (macOS asked about the Time Machine disk) only when
+    # they're asked for: the app reads this after every change (2026-12-23).
+    looked: list[Path] = []
+    monkeypatch.setattr(
+        library, "environment_warnings", lambda at: looked.append(at) or ["Nearly full."]
+    )
+    assert result(opened, "library.status")["warnings"] == [] and looked == []
+    assert result(opened, "library.status", warnings=True)["warnings"] == ["Nearly full."]
+    assert len(looked) == 1
+    assert rpc._answered_aside({"method": "library.status", "params": {"warnings": True}})
+    assert not rpc._answered_aside({"method": "library.status", "params": {}})
     source = result(opened, "sources.add", path=str(rips))["source"]
     listed = result(opened, "sources.list")["sources"]
     assert [s["id"] for s in listed] == [source["id"]]
@@ -1617,3 +1642,193 @@ def test_the_computer_stays_awake_while_a_film_is_downloaded(
     assert soon(["awake"])
     fetching.at_work = None
     assert soon(["awake", "let go"])
+
+
+# ---- the songs looked at on the disk, behind the list (2026-12-23) ------------------------
+
+
+@pytest.fixture
+def one_song(opened: rpc.Server, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The library open with a song in it, and no wait before the disk is looked at."""
+    monkeypatch.setattr(rpc, "LOOK_AFTER_S", 0.0)
+    lib = opened._library()
+    song = lib.paths.music / "Band" / "Song.m4a"
+    song.parent.mkdir(parents=True)
+    shutil.copyfile(samples["m4a"], song)
+    with open_index(lib.paths, write=True) as index:
+        scan.scan_library(lib, index)
+    return song
+
+
+def wait_look(srv: rpc.Server) -> None:
+    if srv._look_thread is not None:
+        srv._look_thread.join(10)
+        assert not srv._look_thread.is_alive()
+
+
+def test_songs_missed_are_looked_for_again_by_themselves(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the second reader): the artist's folder was away as the disk was looked at,
+    the app was told, and the songs stayed out of the list once it was back."""
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 1e-6)  # the next look is the second one
+    turns = [threading.Event(), threading.Event()]  # when each look again may begin
+    real_wait = opened.stopping.wait
+
+    def wait(timeout: float | None = None) -> bool:
+        if timeout in rpc.LOOK_FOR_MISSED_S:
+            assert turns[rpc.LOOK_FOR_MISSED_S.index(timeout)].wait(10)
+            return opened.stopping.is_set()
+        return real_wait(timeout)
+
+    monkeypatch.setattr(opened.stopping, "wait", wait)
+    result(opened, "library.tracks")
+    wait_look(opened)
+    assert opened._missed_thread is None  # nothing missed: not looked again
+
+    away = one_song.parent.with_name("Away")
+    one_song.parent.rename(away)
+    assert len(result(opened, "library.tracks", look=True)["tracks"]) == 1  # no telling yet
+    missed = opened._missed_thread
+    assert missed is not None and out.notes("library.changed") == []
+    turns[0].set()
+    until = time.monotonic() + 10
+    while len(out.notes("library.changed")) < 1:  # still away: it's said to have gone
+        assert time.monotonic() < until
+        time.sleep(0.01)
+    assert result(opened, "library.tracks")["tracks"] == []
+    away.rename(one_song.parent)
+    turns[1].set()
+    missed.join(10)
+    assert out.notes("library.changed") == [{"tracks_added": 0, "tracks_changed": 1}] * 2
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+
+
+def test_the_disk_is_looked_at_behind_the_list_and_a_difference_is_said_once(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+    assert opened._looked is not None and out.notes("library.changed") == []  # nothing to say
+    one_song.unlink()  # by hand, in the Finder
+    assert len(result(opened, "library.tracks")["tracks"]) == 1
+    wait_look(opened)
+    assert out.notes("library.changed") == []  # not within a minute of the last look
+    monkeypatch.setattr(rpc, "LOOK_EVERY_S", 0.0)
+    monkeypatch.setattr(rpc, "LOOK_REST", 0.0)
+    result(opened, "library.tracks")
+    wait_look(opened)
+    assert out.notes("library.changed") == [{"tracks_added": 0, "tracks_changed": 1}]
+    assert result(opened, "library.tracks")["tracks"] == []  # the app reads the list again
+    wait_look(opened)
+    assert len(out.notes("library.changed")) == 1  # and that starts nothing round again
+
+
+def test_a_look_that_took_long_isnt_soon_begun_again(opened: rpc.Server, one_song: Path) -> None:
+    opened._looked = (time.monotonic() - 100, 10.0)
+    result(opened, "library.tracks")
+    assert opened._look_thread is None
+    opened._looked = (time.monotonic() - 201, 10.0)
+    result(opened, "library.tracks")
+    assert opened._look_thread is not None
+    wait_look(opened)
+
+
+def test_refresh_looks_at_the_disk_first_and_holds_nothing_up(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result(opened, "library.tracks")
+    wait_look(opened)
+    one_song.unlink()
+    let_go, real = threading.Event(), browse.check
+    monkeypatch.setattr(browse, "check", lambda *a, **more: (let_go.wait(10), real(*a, **more))[1])
+
+    def send(number: int, method: str, **params: Any) -> None:
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        opened.handle_line(json.dumps(line).encode() + b"\n")
+
+    def answer(number: int) -> Any:
+        return next((m["result"] for m in out.lines() if m.get("id") == number), None)
+
+    send(71, "library.tracks", look=True)
+    send(72, "library.tracks")  # answered from the index meanwhile
+    assert len(answer(72)["tracks"]) == 1 and answer(71) is None
+    let_go.set()
+    until = time.monotonic() + 10
+    while answer(71) is None:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert answer(71)["tracks"] == []
+
+
+def test_there_is_one_look_at_a_time_and_refresh_takes_its_place(
+    opened: rpc.Server, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at_once, most, ended = [0], [0], []
+    began = threading.Event()
+
+    def check(lib: Any, index: Any, stop: Any, **_: bool) -> browse.Look | None:
+        at_once[0] += 1
+        most[0] = max(most[0], at_once[0])
+        began.set()
+        until = time.monotonic() + (10 if not ended else 0)
+        while time.monotonic() < until and not stop():
+            time.sleep(0.01)
+        ended.append(stop())
+        at_once[0] -= 1
+        return None if ended[-1] else browse.Look(0, missing=False)
+
+    monkeypatch.setattr(browse, "check", check)
+    result(opened, "library.tracks")
+    assert began.wait(5)
+    behind = opened._look_thread
+    result(opened, "library.tracks")
+    assert opened._look_thread is behind  # one is under way
+    result(opened, "library.tracks", look=True)
+    wait_look(opened)
+    assert ended == [True, False] and most == [1]
+
+
+def test_a_look_ends_when_the_engine_stops_or_the_index_is_made_again(
+    opened: rpc.Server, out: Capture, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    began, ended = threading.Event(), []
+
+    def check(lib: Any, index: Any, stop: Any, **_: bool) -> browse.Look | None:
+        began.set()
+        until = time.monotonic() + 10
+        while not stop():
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        ended.append(opened.lib is not None)  # the library's still open
+        return None
+
+    monkeypatch.setattr(browse, "check", check)
+    result(opened, "library.tracks")
+    assert began.wait(5)
+    result(opened, "library.rebuild")
+    wait_job(opened)
+    assert ended == [True] and out.notes("job.finished")[-1]["ok"]
+    began.clear()
+    opened._look_again(0)
+    assert began.wait(5)
+    opened.shutdown()
+    assert ended == [True, True]
+
+
+def test_a_look_up_has_the_disk_looked_at_once_an_hour(
+    opened: rpc.Server, one_song: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(opened.methods, "discover.suggest", lambda _: {})
+    result(opened, "discover.suggest")
+    assert opened._look_thread is not None
+    wait_look(opened)
+    first = opened._look_thread
+    opened._looked = (time.monotonic() - 1800, 0.1)
+    result(opened, "discover.suggest")
+    assert opened._look_thread is first
+    opened._looked = (time.monotonic() - 3700, 0.1)
+    result(opened, "discover.suggest")
+    assert opened._look_thread is not first
+    wait_look(opened)

@@ -182,7 +182,7 @@ MusicBrainz IDs use Picard's standard names and are optional in v0.1. Leave room
 ### Lyrics
 
 - Plain lyrics are embedded in the file.
-- Synced lyrics go in a `.lrc` sidecar with the same base name, UTF-8, `[mm:ss.xx]` timestamps (non-decreasing; `[ar:]`, `[ti:]` and `[offset:]` header tags are allowed).
+- Synced lyrics go in a `.lrc` sidecar with the same base name, UTF-8, `[mm:ss.xx]` timestamps (non-decreasing; `[ar:]`, `[ti:]` and `[offset:]` header tags are allowed; any other, such as `[al:]` or `[by:]`, is left out as the lyrics are taken).
 - No lyrics found means no sidecar. Never write an empty or fake one.
 - Synced lyrics are written only when the file is within 2 s of the length they were timed for (step 10). A file with a longer intro gets plain lyrics only, never lines at the wrong moment.
 - The length they were timed for is the one they were really made for, not only the one an LRCLIB record states (2026-12-07): the same timing found under other lengths, lines that run past the song's end, or timing that is the official track's while the file isn't, mean they aren't written as they are (`lyrics` module docstring).
@@ -200,6 +200,7 @@ MusicBrainz IDs use Picard's standard names and are optional in v0.1. Leave room
 
 - favourites, play counts and playlists (v0.2, `listening`), by `MUSICORG_ID`; a playlist that was deleted, in the app or on a paired phone, is kept too, so that it can be put back (2026-10-11: the newest fifty); and, since 2026-10-10, how long each song has been listened to (one figure a song, in seconds: what the app's player played and what a paired phone player played, together)
 - what has been taken from a paired phone player (2026-10-10): a short hash of each change it sent, so that one arriving twice is taken once, and which playlist was made for a playlist the phone made. These, the playlists, the favourites and the play counts (the last two since 2026-10-11) are **the only things in the library a phone can change**, and only through the engine (`ENGINE_API.md`, section 3): never a music file, a tag, a cover or lyrics
+- what a song deleted from the library and kept on the computer took with it (2026-12-23): its heart, plays, listening time and places in playlists, given back if it's put back; the newest five hundred songs
 - review decisions, including rejected candidates, so they're never suggested again
 - registered sources with their stable ids
 - superseded-rip links (rip path → `MUSICORG_ID`)

@@ -2875,7 +2875,10 @@ def remove_job(ctx: JobContext) -> Outcome:
     fileops.remove_empty_folders(ctx.lib, folder)
     with open_index(ctx.lib.paths, write=True) as index:
         index.remove_library_tracks([rel])
-    listening.forget(ctx.lib, [str(op.params["musicorg_id"])])
+    # What it takes with it (its heart, plays, places in playlists) is kept if it can come
+    # back; from the Trash the engine can't bring it.
+    listening.forget(ctx.lib, [str(op.params["musicorg_id"])],
+                     batch_id=ctx.job["batch_id"] if keep else None)  # fmt: skip
     if keep:
         return Outcome.done(f"{path.name} is out of the library, kept in {naming.REPLACED_DIR}.")
     return Outcome.done(f"{path.name} is in the Trash.")
@@ -2940,7 +2943,8 @@ def removed(lib: Library) -> list[dict[str, Any]]:
 def put_back(lib: Library, batch_id: str) -> fileops.UndoResult:
     """Put a download the owner deleted from the library, and kept, back in it (the
     app's Undo in Settings → Deleted Items): the undo of that one batch, and of no
-    other kind of batch."""
+    other kind of batch. Each song that's back has its heart, plays, listening time and
+    places in playlists again (`undo`)."""
     record = fileops.read_batch(lib, batch_id)
     if (
         record is None
@@ -3399,7 +3403,9 @@ def lyrics_job(ctx: JobContext) -> Outcome:
                 index,
                 heard.Song(query.title, query.artist, duration, plain, path,
                            query.video_id if current.source == "youtube_music" else None,
-                           heard.called(current.origin_path), found.other_cuts),
+                           heard.called(current.origin_path), found.other_cuts,
+                           heard.filed_as(current.musicorg_id, duration, current.source_format,
+                                          path.name)),
                 ctx.spend_download,
             )  # fmt: skip
             if listened.synced:
@@ -3478,7 +3484,10 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
 
     Each message names the batch to undo first. The index is brought up to date for
     every file the batch touched, and for wherever a file landed that came back under
-    another name (a restore onto a taken name)."""
+    another name (a restore onto a taken name).
+
+    A song a `remove` batch took out of the library has, once it's back, what it took with
+    it: its heart, plays, listening time and places in playlists (2026-12-23)."""
     _refuse_if_files_moved_on(lib, batch_id)
     _refuse_if_names_are_taken(lib, batch_id)
     result = fileops.undo(lib, batch_id, dry_run=dry_run, jobs=queue.BatchJobs(lib))
@@ -3501,6 +3510,8 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
                 index.set_state(str(op.item_id), op.item_state, [])
                 restored.append(op)
         _refresh_tracks(lib, index, touched)
+        here = {row["musicorg_id"] for row in index.library_tracks() if row["rel_path"] in touched}
+    listening.give_back(lib, batch_id, here)
     rips = {
         state.normalise_path(Path(op.params["rip"])): None
         for op in restored

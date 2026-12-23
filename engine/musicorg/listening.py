@@ -56,6 +56,10 @@ that day a deleted playlist was gone for good, and a phone can delete one.
 playlist deleted on a device stays if the owner has changed it here since: the newer
 word wins, as for a heart. A playlist nobody has changed since has only `created_at`.
 
+**What a song deleted from the library took with it** (its heart, plays, listening time
+and places in playlists) is kept beside "listening" when its file was kept too, so that a
+song put back has them again (2026-12-23: `forget`, `give_back`).
+
 Every function takes the open library (its lock must be held to change anything) and
 returns plain data in the shapes docs/ENGINE_API.md gives.
 """
@@ -111,13 +115,26 @@ def get(lib: Library) -> dict[str, Any]:
 
 def set_favourite(lib: Library, track_id: str, on: bool) -> list[str]:
     """Mark or unmark a favourite. Returns the favourites, most recent first."""
-    _check_id(track_id)
+    return set_favourites(lib, [track_id], on)
+
+
+def set_favourites(lib: Library, track_ids: list[str], on: bool) -> list[str]:
+    """The same for many songs in one save (2026-12-23: each was a save of its own, a tenth
+    of a second, one after another). Hearted together, they keep the order they're given in:
+    each is a millionth of a second before the one above it."""
+    for track_id in track_ids:
+        _check_id(track_id)
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
-        if on and track_id not in data["favourites"]:
-            data["favourites"][track_id] = {"since": _now()}
-        elif not on:
-            data["favourites"].pop(track_id, None)
+        if on:
+            new = [one for one in dict.fromkeys(track_ids) if one not in data["favourites"]]
+            now = _now() if new else ""
+            for below, one in enumerate(reversed(new)):
+                since = now if len(new) == 1 else f"{now.removesuffix('Z')}.{below:06d}Z"
+                data["favourites"][one] = {"since": since}
+        else:
+            for track_id in track_ids:
+                data["favourites"].pop(track_id, None)
         st.data[KEY] = data
     return _shown(data)["favourites"]
 
@@ -138,20 +155,112 @@ def move(lib: Library, track_ids: list[str], *, to_library: bool) -> list[str]:
     return _shown(data)["library"]
 
 
-def forget(lib: Library, track_ids: list[str]) -> None:
+# What a song deleted from the library and kept took with it, for when it's put back
+# (2026-12-23: it came back with no heart, no plays, and in none of its playlists). Kept in
+# state.json beside "listening", under the batch that deleted it: the newest songs, as many
+# as Deleted Items lists.
+TAKEN_KEY = "taken_with_songs"
+TAKEN_SONGS_KEPT = 500
+_BY_SONG = ("favourites", "plays", "listened", "library")
+
+
+def forget(lib: Library, track_ids: list[str], *, batch_id: str | None = None) -> None:
     """Take songs that have left the library (deleted downloads) out of everything here:
-    favourites, play counts, listening time, playlists and the moved-to-library list."""
-    gone = set(track_ids)
-    if not gone:
+    favourites, play counts, listening time, playlists and the moved-to-library list. With
+    `batch_id`, the batch that deleted them and can be undone, what each of them took is
+    kept for `give_back`."""
+    if not track_ids:
         return
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
-        for name in ("favourites", "plays", "listened", "library"):
-            for track_id in gone:
-                data[name].pop(track_id, None)
-        for playlist in data["playlists"] + data["deleted_playlists"]:
-            playlist["track_ids"] = [t for t in playlist["track_ids"] if t not in gone]
+        taken = _taken(st.data)
+        for track_id in dict.fromkeys(track_ids):
+            took: dict[str, Any] = {
+                name: data[name].pop(track_id) for name in _BY_SONG if track_id in data[name]
+            }
+            places = []
+            for playlist in data["playlists"] + data["deleted_playlists"]:
+                songs = playlist["track_ids"]
+                at = [place for place, one in enumerate(songs) if one == track_id]
+                if at:
+                    places.append({"id": playlist["id"], "at": at})
+                    playlist["track_ids"] = [one for one in songs if one != track_id]
+            if places:
+                took["playlists"] = places
+            if batch_id is not None and took:
+                taken.append({"batch_id": batch_id, "track_id": track_id, "took": took})
         st.data[KEY] = data
+        if taken:
+            st.data[TAKEN_KEY] = taken[-TAKEN_SONGS_KEPT:]
+
+
+def give_back(lib: Library, batch_id: str, track_ids: set[str]) -> int:
+    """These songs are in the library again, and any of them that this batch had deleted is
+    given back its heart, plays, listening time, and its places in playlists. How many had
+    anything to be given back. Nothing is written when none had.
+
+    Nothing done since is lost: plays and time are added to any there have been meanwhile,
+    a heart given meanwhile keeps its date, a playlist that has gone is passed over (one in
+    Deleted Items isn't gone), one that already has the song is left as it is, and a place
+    past a playlist's end is its end. The song that left last goes back first, so that
+    several from one playlist find their own places."""
+    if not any(one["batch_id"] == batch_id for one in _taken(lib.load_state().data)):
+        return 0
+    back = 0
+    with state.edit(lib.paths.state_file) as st:
+        data = _read(st.data)
+        left = []
+        for one in reversed(_taken(st.data)):
+            if one["batch_id"] != batch_id or one["track_id"] not in track_ids:
+                left.append(one)
+                continue
+            back += 1
+            _return_to(data, one["track_id"], one["took"])
+        st.data[KEY] = data
+        st.data[TAKEN_KEY] = left[::-1]
+    return back
+
+
+def _return_to(data: dict[str, Any], track_id: str, took: dict[str, Any]) -> None:
+    # Read as the rest of the records are: only what's well formed.
+    was = _read({KEY: {name: {track_id: took[name]} for name in _BY_SONG if name in took}})
+    for name in ("favourites", "library"):
+        for one, note in was[name].items():
+            data[name].setdefault(one, note)
+    for one, before in was["plays"].items():
+        now = data["plays"].setdefault(one, {"count": 0, "last_played": None})
+        now["count"] += before["count"]
+        if isinstance(before["last_played"], str):
+            now["last_played"] = _later(now["last_played"], before["last_played"])
+    for one, seconds in was["listened"].items():
+        data["listened"][one] = _added(data["listened"].get(one), seconds)
+    playlists = {p["id"]: p for p in data["playlists"] + data["deleted_playlists"]}
+    places = took.get("playlists")
+    for place in places if isinstance(places, list) else []:
+        found = playlists.get(place.get("id")) if isinstance(place, dict) else None
+        if found is None or track_id in found["track_ids"]:
+            continue
+        for at in place.get("at") or []:
+            if isinstance(at, int) and at >= 0:
+                found["track_ids"].insert(at, track_id)  # past the end: at the end
+
+
+def _taken(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """What deleted songs took with them, the oldest first."""
+    raw = data.get(TAKEN_KEY)
+    kept = []
+    for one in raw if isinstance(raw, list) else []:
+        if not isinstance(one, dict):
+            continue
+        batch_id, track_id, took = one.get("batch_id"), one.get("track_id"), one.get("took")
+        if (
+            not isinstance(batch_id, str)
+            or not (isinstance(track_id, str) and track_id)
+            or not isinstance(took, dict)
+        ):
+            continue
+        kept.append({"batch_id": batch_id, "track_id": track_id, "took": took})
+    return kept
 
 
 def played(lib: Library, track_id: str) -> dict[str, Any]:

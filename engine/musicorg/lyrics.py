@@ -179,7 +179,7 @@ def find(query: Query, *, cache: Any | None = None) -> Found:
     if chosen is not None:
         return _from_lrclib(chosen)
     note = why
-    complete = True
+    complete = lrclib.complete
 
     ytm: tuple[_Timed, str] | None = None  # YouTube Music's timing, for the official track
     if query.video_id:
@@ -285,16 +285,21 @@ def _from_lrclib(timed: _Timed) -> Found:
 class _Records:
     """What LRCLIB has for a track. `record` is the track's own: `/api/get`'s answer, or
     a search result of the same name and length. `known` is every record of the same
-    song it gave, of any length or version, to check a record's timing against."""
+    song it gave, of any length or version, to check a record's timing against. `complete`
+    is False when a record with no times was found and the others couldn't be asked for."""
 
     record: dict[str, Any] | None
     known: tuple[dict[str, Any], ...] = ()
+    complete: bool = True
 
 
 def _lrclib(query: Query, cache: Any | None) -> _Records:
-    """LRCLIB's record for the track (/api/get, then /api/search), and, when there are
-    timed lyrics to check, every record of the song a search finds: by the title as it
-    is, and by the song's own name without its versions and featured artists."""
+    """LRCLIB's record for the track (/api/get, then /api/search), and every record of the
+    song a search finds: by the title as it is, and, when there are timed lyrics to check,
+    by the song's own name without its versions and featured artists.
+
+    The search is made too when the track's record has words and no times (2026-12-23): the
+    same song is often there again, timed, put up by someone else, and was never found."""
     if not query.title or not query.artist:
         return _Records(None)
     record = None
@@ -307,17 +312,30 @@ def _lrclib(query: Query, cache: Any | None) -> _Records:
         found = _call("get", params, cache)
         if isinstance(found, dict) and found.get("id"):
             record = found
-    if record is not None and check_lrc(record.get("syncedLyrics")) is None:
-        return _Records(record)  # no timed lyrics: nothing to check them against
-    results = _search(query.title, query.artist, cache)
+    if record is not None and record.get("instrumental"):
+        return _Records(record)
+    timed = record is not None and check_lrc(record.get("syncedLyrics")) is not None
+    try:
+        results = _search(query.title, query.artist, cache)
+    except YouTubeError as exc:
+        if record is None or timed:
+            raise
+        log.info("lyrics: the other records of a song weren't looked for: %s", exc)
+        return _Records(record, complete=False)  # its words are something meanwhile
     if record is None:
         record = next((r for r in results if _same_track(query, r)), None)
-        if record is None and not any(check_lrc(r.get("syncedLyrics")) for r in results):
-            return _Records(None)  # nothing of this length, and no timed lyrics at all
+    if not timed and not any(check_lrc(r.get("syncedLyrics")) for r in results):
+        return _Records(record)  # no timed lyrics at all: nothing to check
     known = [*([record] if record is not None else []), *results]
     song = parse_title(query.title).title or query.title
     if compare_key(song) != compare_key(query.title):
-        known += _search(song, query.artist, cache)
+        try:
+            known += _search(song, query.artist, cache)
+        except YouTubeError as exc:
+            if record is None or timed:
+                raise
+            log.info("lyrics: the other records of a song weren't all looked for: %s", exc)
+            return _Records(record, complete=False)
     ids: set[Any] = set()
     same = []
     for other in known:
@@ -695,14 +713,23 @@ def _clock(seconds: float) -> str:
 
 def check_lrc(text: Any) -> str | None:
     """`text` if it's valid LRC, else None: every non-blank line is `[mm:ss.xx]words` or
-    an `[ar:]`, `[ti:]` or `[offset:]` header, and the times never go backwards."""
+    a heading, and the times never go backwards.
+
+    The headings kept are `[ar:]`, `[ti:]` and `[offset:]`. Any other of that form (letters
+    and a colon in square brackets: "[al:…]", "[by:…]", "[length:…]") says nothing about the
+    times, and is left out of what's given back (2026-12-23: one of them refused a whole
+    set, so good timed lyrics were passed over, and ones the owner pasted into Edit Details
+    were kept as words with the times in them). Anything else refuses the whole."""
     if not isinstance(text, str) or not text.strip():
         return None
     last = -1.0
     timed = 0
-    for raw in text.splitlines():
+    kept: list[str] = []
+    lines = text.splitlines(keepends=True)
+    for raw in lines:
         line = raw.strip()
         if not line:
+            kept.append(raw)
             continue
         stamp = _LINE.fullmatch(line)
         if stamp is not None:
@@ -714,21 +741,27 @@ def check_lrc(text: Any) -> str | None:
                 return None
             last = at
             timed += 1
+            kept.append(raw)
             continue
         header = _HEADER.fullmatch(line)
-        if header is None or header.group(1).casefold() not in HEADERS_ALLOWED:
+        if header is None:
             return None
-    return text if timed else None
+        if header.group(1).casefold() in HEADERS_ALLOWED:
+            kept.append(raw)
+    if not timed:
+        return None
+    return text if len(kept) == len(lines) else "".join(kept)
 
 
 def shifted(text: str, seconds: float) -> str | None:
     """Valid LRC with every line `seconds` sooner (later when negative), none before
     0:00, and its headers as they were; None if `text` isn't valid LRC. For a song
     whose file is swapped for one whose sound starts that much sooner (the 256 swap)."""
-    if check_lrc(text) is None:
+    checked = check_lrc(text)
+    if checked is None:
         return None
     out = []
-    for raw in text.splitlines():
+    for raw in checked.splitlines():
         rest, times = raw.strip(), []
         # A line sung more than once can carry a time for each: "[00:12.00][00:45.00]".
         while (stamp := _STAMP.match(rest)) is not None:

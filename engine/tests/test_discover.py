@@ -7,6 +7,7 @@ playlist), so nothing here reaches the network.
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,17 @@ from typing import Any
 import pytest
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import browse, discover, lastfm, listening, pipeline, rpc, state, youtube
+from musicorg import (
+    browse,
+    discover,
+    fileops,
+    lastfm,
+    listening,
+    pipeline,
+    rpc,
+    state,
+    youtube,
+)
 from musicorg.discover import Seed
 from musicorg.errors import NotFoundError, UserError, YouTubeError
 from musicorg.index import open_index
@@ -118,31 +129,105 @@ def test_what_is_never_suggested(lib: Library) -> None:
     assert left_out <= {pick["video_id"] for pick in before}
 
 
-def test_the_owners_songs_arent_looked_for_on_the_disk_at_every_look_up(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The owner, 2026-12-21: What's New took minutes on a busy disk, which was asked
-    about every song each time."""
+def test_a_look_up_never_waits_for_the_disk(lib: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner, 2026-12-21: What's New took minutes on a busy disk, which was asked about
+    every song each time; from then until 2026-12-23, once an hour."""
     own(lib, *FOUR)
     asked: list[Path] = []
-    real = Path.is_file
-    monkeypatch.setattr(Path, "is_file", lambda self: (asked.append(self), real(self))[1])
+    real = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **m: (asked.append(self), real(self, **m))[1])
     suggest(lib, Seed("library"), count=5)
-    assert len([p for p in asked if p.suffix == ".m4a"]) == len(FOUR)
-    asked.clear()
+    hours = time.monotonic() + 7200
+    monkeypatch.setattr(time, "monotonic", lambda: hours)
     suggest(lib, Seed("library"), count=5)
     assert not [p for p in asked if p.suffix == ".m4a"]
 
 
-def test_a_song_whose_file_has_gone_is_not_the_owners(lib: Library) -> None:
+def test_a_song_whose_file_has_gone_is_not_the_owners(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
     own(lib, *FOUR)
     before = suggest(lib, Seed("library"), count=40)
     assert "Numb" not in [pick["title"] for pick in before["picks"]]
     (lib.root / "Music" / "Linkin Park" / "Numb.m4a").unlink()
-    browse._SEEN.clear()  # an hour later (`browse.there`), or the app's list read again
+    # (The files are empty here, so their names stand in for their tags.)
+    monkeypatch.setattr(browse, "_details", lambda path, *, video: {
+        "v": browse.DETAILS_VERSION, "title": path.stem, "artist": path.parent.name,
+        "album": None, "plain_lyrics": False})  # fmt: skip
+    with open_index(lib.paths, write=True) as index:
+        browse.check(lib, index, lambda: False)  # the disk, looked at behind the list
+    monkeypatch.setattr(browse, "STILL_OWNED_S", 0.0)  # a day later
     after = suggest(lib, Seed("library"), count=40)
     assert after["radios"] == 3  # nothing starts from it any more
     assert "Numb" in [pick["title"] for pick in after["picks"]]  # it's on the other radios
+
+
+def test_what_the_owner_has_is_read_again_only_once_it_changes(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: every look-up went through all the owner's titles again."""
+    own(lib, NUMB)
+    with fileops.batch(lib, "edit"):  # something in the journal
+        pass
+    made: list[int] = []
+    real = discover.Owned
+    monkeypatch.setattr(
+        discover, "Owned", lambda rows, typed: (made.append(len(rows)), real(rows, typed))[1]
+    )
+
+    def owned() -> discover.Owned:
+        with open_index(lib.paths, write=True) as index:
+            return discover.owned_songs(lib, index)[1]
+
+    first = owned()
+    assert owned() is first and made == [1]
+    own(lib, IN_THE_END)  # a song that arrived
+    assert IN_THE_END[2] in owned().ids and made == [1, 2]
+    with fileops.batch(lib, "edit"):  # the journal: a title typed in Edit Details, perhaps
+        pass
+    owned()
+    assert made == [1, 2, 2]
+
+
+def test_a_song_gone_a_moment_ago_is_still_the_owners(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (the second reader): with the artist's folder away for a moment, the owner
+    had none of its songs, so they could be offered, and downloaded, again."""
+    own(lib, *FOUR)
+
+    def look() -> None:
+        with open_index(lib.paths, write=True) as index:
+            browse.check(lib, index, lambda: False)
+
+    def has() -> bool:
+        with open_index(lib.paths, write=True) as index:
+            rows, owned = discover.owned_songs(lib, index)
+            assert len(rows) == (len(FOUR) if owned.ids else 0)
+            return IN_THE_END[2] in owned.ids
+
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 0.0)
+    music, away = lib.paths.music, lib.paths.music.with_name("Away")
+    folders = [one for one in music.iterdir() if one.is_dir()]
+    away.mkdir()
+    for folder in folders:
+        folder.rename(away / folder.name)
+    look()
+    look()
+    with open_index(lib.paths, write=True) as index:
+        assert browse.tracks(lib, index) == []  # they've gone, as far as the list goes
+    assert has()
+    discover._OWNED.clear()  # the next engine
+    assert has()
+    found = suggest(lib, Seed("library"), count=5)
+    assert not {pick["title"] for pick in found["picks"]} & {title for title, *_ in FOUR}
+    # A day on, they aren't; but the moment they're back they are, before any look.
+    monkeypatch.setattr(browse, "STILL_OWNED_S", 0.0)
+    discover._OWNED.clear()
+    assert not has()
+    for folder in folders:
+        (away / folder.name).rename(folder)
+    assert has()
 
 
 def test_a_starting_song_known_only_by_name_is_looked_up(lib: Library) -> None:
@@ -770,11 +855,53 @@ def test_remix_searches_are_limited_and_a_failure_is_left_out(
         return []
 
     monkeypatch.setattr(youtube, "search_songs", search)
-    heard: list[tuple[int, int]] = []
-    found = remixes(lib, progress=lambda done, of: heard.append((done, of)))
+    heard: list[tuple[int, int, list[Any]]] = []
+    found = remixes(lib, progress=lambda *told: heard.append(told))
     assert len(asked) == discover.MAX_REMIX_SEARCHES == found["radios"]
-    assert heard[-1] == (discover.MAX_REMIX_SEARCHES, discover.MAX_REMIX_SEARCHES)
+    most = discover.MAX_REMIX_SEARCHES
+    assert heard == [(n, most, []) for n in range(1, most + 1)]
     assert "didn't answer" in found["note"]
+
+
+def test_remixes_are_told_of_as_each_search_finds_them(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    searches: dict[str, list[Candidate]],
+) -> None:
+    """2026-12-23: the page had nothing on it until the last search, half a minute on."""
+    lib = opened._library()
+    own(lib, ("Melody", "Band", None))
+    searches["Melody Band remix"] = [
+        song(1, "Melody (Sun Remix)", "Band", is_explicit=False),
+        song(2, "Melody (Moon Remix)", "Band", is_explicit=True),
+    ]
+    searches["Melody cover"] = [song(3, "Melody (Cover)", "Someone", is_explicit=False)]
+
+    def told() -> list[dict[str, Any]]:
+        notes = out.notes("discover.progress")
+        out.data.clear()
+        return notes
+
+    found = result(opened, "discover.remixes", count=10, token="t")
+    first, second = told()
+    assert (first["token"], first["done"], ids(first)) == ("t", 1, ["vid00000001", "vid00000002"])
+    assert (second["done"], ids(second)) == (2, ["vid00000003"])
+    assert first["picks"] + second["picks"] == found["picks"]
+    # No more than were asked for, and a search that gave none says only how far it is.
+    found = result(opened, "discover.remixes", count=1, token="t")
+    first, second = told()
+    assert first["picks"] == found["picks"] and "picks" not in second
+    # A child's page never has an explicit one on it meanwhile. One with no clean version may
+    # be let through, which only the whole answer can tell; the Moon Remix has one, by then.
+    searches["Melody cover"] = [
+        song(3, "Melody (Cover)", "Someone", is_explicit=False),
+        song(4, "Melody (Cover)", "Another", is_explicit=True),
+    ]
+    for allowed, last in ((False, []), (True, ["vid00000004"])):
+        result(opened, "kids.set", on=True, allow_explicit=allowed)
+        found = result(opened, "discover.remixes", count=10, token="t")
+        assert [ids(note) for note in told()] == [["vid00000001"], ["vid00000003"]]
+        assert sorted(ids(found)) == sorted(["vid00000001", "vid00000003", *last])
 
 
 def test_playlists_around_what_the_owner_plays(
