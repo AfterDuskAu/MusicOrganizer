@@ -94,4 +94,70 @@ final class LibraryPagesTests: XCTestCase {
         let together = try XCTUnwrap(library.tracks.first { $0.title == "Together" })
         XCTAssertEqual(library.names(on: together), ["Cy", "Ann"])
     }
+
+    // MARK: what could lose the library's files
+
+    func testTheWarningsAreInTheAppsWordsAndAnOlderEngineHasNone() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let told = try decoder.decode(LibraryStatus.self, from: Data(
+            #"{"items_by_state": {}, "tracks": 2, "warnings": ["Only 2 GB is free. YouTube songs need room."]}"#.utf8))
+        XCTAssertEqual(told.saysOfTheFolder, ["Only 2 GB is free. The service songs need room."])
+        let old = try decoder.decode(
+            LibraryStatus.self, from: Data(#"{"items_by_state": {}, "tracks": 2}"#.utf8))
+        XCTAssertEqual(old.saysOfTheFolder, [])
+    }
+
+    // MARK: a song's own lyrics
+
+    func testEditDetailsHasTheLyricsTheFilesHaveNotATimingWorkedOutByEar() throws {
+        func saved(_ json: String) throws -> String {
+            try JSONDecoder().decode(TrackLyrics.self, from: Data(json.utf8)).saved
+        }
+        XCTAssertEqual(try saved(#"{"synced": "[00:01.00]One", "plain": "One"}"#), "[00:01.00]One")
+        XCTAssertEqual(try saved(#"{"synced": "[00:01.00]One", "plain": "One", "how": "heard"}"#), "One")
+        XCTAssertEqual(try saved(#"{"synced": null, "plain": null}"#), "")
+    }
+
+    // MARK: Find Missing Lyrics, taken back
+
+    func testUndoIsOfferedOnlyWhenSomethingWasSaved() {
+        let some = LyricsRun(
+            jobs: [.init(state: "done", message: "synced from LRCLIB"), .init(state: "done", message: "not_found")],
+            batch: "b_1")
+        XCTAssertEqual(some.batch, "b_1")
+        XCTAssertTrue(some.words.hasPrefix("Looked at 2 songs: 1 got timed lyrics"))
+        XCTAssertNil(LyricsRun(jobs: [.init(state: "done", message: "not_found")], batch: "b_2").batch)
+    }
+
+    func testHowAnUndoWentIsSaid() {
+        let run = LyricsRun(words: "Looked at 2 songs", batch: "b_1")
+        func ended(_ steps: [(String, String)]) -> LyricsRun {
+            run.undone(["ok": true, "summary": ["operations": steps.map { ["status": $0.0, "path": $0.1] }]])
+        }
+        XCTAssertEqual(
+            ended([("done", "a.lrc"), ("done", "b.lrc")]).words,
+            "Undone: your songs' lyrics are as they were before it.")
+        XCTAssertNil(ended([("done", "a.lrc")]).batch)  // it can't be undone twice
+        // A song's tags and its lyrics file are one song.
+        XCTAssertEqual(
+            ended([("done", "a.lrc"), ("skipped", "b.lrc"), ("skipped", "b.m4a")]).words,
+            "Undone, but for one song changed or deleted since: it was left as it is.")
+        XCTAssertEqual(
+            ended([("skipped", "a.lrc"), ("skipped", "b.lrc")]).words,
+            "Undone, but for 2 songs changed or deleted since: they were left as they are.")
+        let failed = run.undone(["ok": false, "error": "The disk is full."])
+        XCTAssertEqual(failed.words, "It couldn't be undone: The disk is full.")
+        XCTAssertEqual(failed.batch, "b_1")  // so it can be tried again
+        // The engine's words for this are about batches and commands, which aren't the app's.
+        let moved = run.undone([
+            "ok": false,
+            "error": "Batch b_1 can't be undone yet. One of its files was renamed or moved by a later "
+                + "batch: Music/A/One/1.m4a. Undo batch b_2 first (`musicorg undo b_2`), then this one.",
+        ])
+        XCTAssertEqual(
+            moved.words,
+            "It can't be undone: some of its songs have been renamed or moved since. Nothing was changed.")
+        XCTAssertNil(moved.batch)
+    }
 }

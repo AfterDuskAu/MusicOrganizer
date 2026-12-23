@@ -4963,3 +4963,19 @@ shown by a test first where it could be.
 whole engine suite passed with it (2,803). It wasn't the cause of that evening's refusals: the
 music service had put a hold on the connection, and that lifts by itself. `musicapp` (osascript)
 is named among the modules that start another program (`test_gates.py`).
+
+### 2026-12-23, night: A2, app, music
+
+- **The newest search wins** (Music Finder): an answer to a search typed over, or put away, is dropped; Show More keeps the songs already found when it fails, and says why.
+- **Discover's songs are asked for again on a later day**, and when a page holds fewer than its menu says (Home's row asks for twenty, and What's New then showed twenty of its fifty): What's New, Covers & Remixes, Home's Recommended Songs, and the artists beside the Artists page. Only when the page is come to, never while it's looked at and never with songs ticked; the old ones stay until the new ones are here. `DiscoverPage` moved into the Kit for this, with tests.
+- **The Playlists tab** never changes while it's looked at, nor when it's come back to from an artist; only when it's come to afresh, with something played since.
+- **A song the service won't give out just now** ("Sign in to confirm you're not a bot"): playing by itself goes on to the next song in the queue that's in the library, never to another the service would be asked for; with none, it stops and says why, once. Nothing is asked for ahead while that lasts (`ServiceHold`, ten minutes).
+- **Go to Album** in a song's right-click menu, on every song list but the album's own page.
+- **Don't Suggest This** in the right-click menu of a song Discover found: it leaves the page and isn't suggested again. Deleting a download says the same of it; downloading it, or putting it back, takes that back. Kept for each profile on this Mac (`NotSuggested`, the newest 2,000), in its export's records.
+- **Hearts for several songs at once** are one question to the engine (`track_ids`), one at a time only with an engine that doesn't know it.
+- **The library folder's warnings** (it's in a folder iCloud syncs, no Time Machine disk, little room left) are shown under it in Settings → Downloads. Until now the engine looked for them at every reading of the library and nobody was shown them. The ordinary status is read after the first page shows, not before.
+- **File → Refresh** has the engine look at every file (`library.tracks` with `look`); any other reading is answered from what it knows.
+- **The Artists page's two sides agree:** your songs by an artist are those on their own albums, then the others that credit them ("A feat. B", "A, B & C"), and the count beside their page is the same one. Someone who only features on songs has those. Artist Info in a song's menu offers each name on it.
+- **Undo beside what Find Missing Lyrics found** (Settings → Lyrics), until Bear Media is closed: every song's lyrics as they were before that run.
+- **Covers & Remixes shows its songs as they're found**, with how far it has got under them; the finished answer puts them in order, and what was ticked meanwhile stays ticked.
+- **Settings → Deleted Items** says that a song put back has its heart, plays, listening time and places in playlists again.

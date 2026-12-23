@@ -112,12 +112,17 @@ public struct TrackList: Decodable, Sendable {
 public struct TrackLyrics: Decodable, Sendable {
     public let synced: String?
     public let plain: String?
-    /// From `lyrics.for_video` only: how the lyrics were timed to the video ("audio",
-    /// "captions", "caption_text", "lrclib").
+    /// How the lyrics were timed, when it was worked out from the sound ("audio", "captions",
+    /// "caption_text", "lrclib"; "heard"): a timing the library's own files don't have.
     public let how: String?
     /// From `lyrics.for_video` only: one plain line about how it went, when there's
     /// something to say (the day's downloads are used up, say).
     public let note: String?
+
+    /// The lyrics as the song's files have them, for Edit Details: a timing worked out by ear is
+    /// kept apart from them (`library.lyrics` gives it since 2026-12-23), and saving the sheet
+    /// isn't to write it in with a word put right.
+    public var saved: String { (how == nil ? synced : nil) ?? plain ?? "" }
 }
 
 /// What Karaoke costs. Lining lyrics up with a video fetches the video's whole sound
@@ -930,6 +935,13 @@ public struct PlaylistExport: Decodable, Equatable, Sendable {
 public struct LibraryStatus: Decodable, Sendable {
     public let itemsByState: [String: Int]
     public let tracks: Int
+    /// What could lose or damage the library's files, in plain sentences: it's in a folder iCloud
+    /// syncs, no Time Machine disk is set up, there's little room left. Looked for only when it's
+    /// asked for (2026-12-23), and empty otherwise.
+    public let warnings: [String]?
+
+    /// The warnings in the app's words.
+    public var saysOfTheFolder: [String] { (warnings ?? []).map(Wording.plain) }
 
     public var waitingForReview: Int { itemsByState["review"] ?? 0 }
     public var notFound: Int { itemsByState["not_found"] ?? 0 }
@@ -1244,6 +1256,54 @@ public func lyricsTally(_ jobs: [JobsAnswer.Job]) -> (timed: Int, plain: Int, no
         if message.hasPrefix("synced") { timed += 1 } else if message.hasPrefix("plain") { plain += 1 }
     }
     return (timed, plain, jobs.count - timed - plain)
+}
+
+/// What Find Missing Lyrics ended with (Settings → Lyrics), and taking the whole run back
+/// (2026-12-23: the page said it could be, and nothing in the app did it).
+public struct LyricsRun: Equatable, Sendable {
+    public let words: String
+    /// The run's batch, while there's something of it to undo.
+    public let batch: String?
+
+    public init(words: String, batch: String? = nil) {
+        (self.words, self.batch) = (words, batch)
+    }
+
+    /// How a run went. Undo is offered if it saved anything.
+    public init(jobs: [JobsAnswer.Job], batch: String?) {
+        let tally = lyricsTally(jobs)
+        words =
+            "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
+            + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
+            + "\(tally.none.formatted()) have none to be found."
+        self.batch = tally.timed + tally.plain > 0 ? batch : nil
+    }
+
+    /// How its undoing went, as the engine says it (`job.finished`). One that couldn't be done
+    /// can be tried again, unless trying again can't help.
+    public func undone(_ params: [String: Any]) -> LyricsRun {
+        guard params["ok"] as? Bool == true else {
+            let why = params["error"] as? String ?? "The engine didn't say why."
+            // The engine's own sentence is about batches and what to type for them.
+            if why.contains("renamed or moved by a later") {
+                return LyricsRun(
+                    words: "It can't be undone: some of its songs have been renamed or moved since. "
+                        + "Nothing was changed.")
+            }
+            return LyricsRun(words: "It couldn't be undone: \(why)", batch: batch)
+        }
+        let steps = (params["summary"] as? [String: Any])?["operations"] as? [[String: Any]] ?? []
+        // A song has two: its tags, and the lyrics file beside it.
+        let left = Set(
+            steps.filter { $0["status"] as? String == "skipped" }.map {
+                (($0["path"] as? String ?? "") as NSString).deletingPathExtension
+            }
+        ).count
+        if left == 0 { return LyricsRun(words: "Undone: your songs' lyrics are as they were before it.") }
+        return LyricsRun(
+            words: "Undone, but for \(left == 1 ? "one song" : "\(left.formatted()) songs") changed or "
+                + "deleted since: \(left == 1 ? "it was" : "they were") left as \(left == 1 ? "it is" : "they are").")
+    }
 }
 
 /// Lower case, no accents: for comparing and searching.

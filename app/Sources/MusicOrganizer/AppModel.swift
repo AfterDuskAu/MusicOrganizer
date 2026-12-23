@@ -76,9 +76,13 @@ final class AppModel {
 
     enum LyricsSearch: Equatable {
         case working(done: Int, total: Int)
-        case finished(String)
+        case finished(LyricsRun)
+        case undoing(LyricsRun)
     }
     private(set) var status: LibraryStatus?
+    /// What could lose the library's files, in sentences (Settings → Downloads): asked for once an
+    /// opening, after the first page shows, and whenever Settings is opened (`askWarnings`).
+    private(set) var libraryWarnings: [String] = []
     private(set) var root: URL?
     private(set) var engineVersion: String?
     private(set) var listening = Listening.empty
@@ -2429,7 +2433,8 @@ final class AppModel {
                         let said = IndexRebuild(heard: params)
                         let ended = method == "job.finished" ? IndexRebuild.ended(params) : nil
                         // The engine runs one such job at a time: a folder being copied in
-                        // (Import Playlists, 2026-12-23), or the index made again.
+                        // (Import Playlists, 2026-12-23), the index made again, or a run of
+                        // Find Missing Lyrics undone.
                         var folderEnd: ImportPage.FolderEnd?
                         if method == "job.finished" {
                             if params["ok"] as? Bool == true,
@@ -2446,6 +2451,8 @@ final class AppModel {
                             guard let self else { return }
                             if self.rebuilding == nil, self.importing.folderIsWorking {
                                 self.importing.folderSaid(said, ended: folderEnd)
+                            } else if self.rebuilding == nil, case .undoing(let run) = self.lyricsSearch {
+                                if ended != nil { self.lyricsSearch = .finished(run.undone(params)) }
                             } else {
                                 self.rebuildSaid(said, ended: ended)
                             }
@@ -2485,6 +2492,7 @@ final class AppModel {
     private func stopEngine() {
         rebuilding = nil
         importing.engineStopped()  // a folder being read won't say it's finished now
+        if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
         stopping = true
@@ -2497,6 +2505,7 @@ final class AppModel {
         engine = nil
         rebuilding = nil
         importing.engineStopped()
+        if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
         announcer.stop()
         (sharing, pairingCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
@@ -4817,6 +4826,7 @@ final class AppModel {
         (startingEpisode, episodeToChoose, startsAfresh) = (nil, nil, false)
         (library, everything, downloaded, videos, newestSongs) = (.empty, .empty, [], [], [])
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
+        (libraryWarnings, lyricsSearch) = ([], nil)
         (pending, starting, startProblems) = ([], [], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
@@ -4921,6 +4931,7 @@ final class AppModel {
             // opening time of the app"), as it always was after a switch of profile. Until
             // then it waited for all of it, sharing and every profile's watching included.
             bearMayGo()
+            readStatus()
             // Downloads asked for before the app was last closed carry on in the engine.
             await refreshDownloads()
             watchDownloads()
@@ -4940,6 +4951,7 @@ final class AppModel {
             await receiveShares()
             await giveWatching(all: true)
             Bench.mark("every profile's watching was given")
+            readStatus(warnings: true)
             // What's downloaded, so Home's cards play what's here (2026-12-23: known only once
             // Movies/Series or a title's page had been opened). Last, behind everything else.
             if !keptShelfLooked { await lookAtKeptFilms() }
@@ -4956,6 +4968,28 @@ final class AppModel {
         guard phase == .ready, rebuilding == nil else { return }  // it's read again when that's done
         readings += 1
         await read(mine: readings, serving: engine, asked: asked, waits: Rereading.waits)
+        readStatus()
+    }
+
+    /// How many songs wait for a review, which the sidebar says. Nothing waits for it: until
+    /// 2026-12-23 the loading screen did, and every reading of the library looked for the warnings
+    /// too, which nobody was shown. Those are looked for only `warnings` asks, since it runs a
+    /// program of macOS's.
+    private func readStatus(warnings: Bool = false) {
+        guard let connection = engine?.connection else { return }
+        Task {
+            guard let found = try? await connection.call(
+                "library.status", warnings ? ["warnings": true] : [:], as: LibraryStatus.self),
+                engine?.connection === connection
+            else { return }
+            status = found
+            if warnings { libraryWarnings = found.saysOfTheFolder }
+        }
+    }
+
+    /// Settings has been opened: the warnings as they are now.
+    func askWarnings() {
+        if phase == .ready { readStatus(warnings: true) }
     }
 
     /// One reading, and if it fails the next after the first of `waits`, on its own: whoever asked
@@ -4965,7 +4999,9 @@ final class AppModel {
         // reading has taken over from this one.
         let stillWanted = { self.phase == .ready && self.engine === serving && self.readings == mine }
         do {
-            try await load()
+            // File → Refresh looks at every file first; any other reading is answered at once from
+            // what the engine knows, and it says so if a look afterwards finds a difference.
+            try await load(looking: asked)
             readingFailed = false
         } catch {
             Self.libraryLog.error("The library couldn't be read again: \(error.localizedDescription)")
@@ -4994,13 +5030,19 @@ final class AppModel {
     @ObservationIgnored private var readingFailed = false
     private static let libraryLog = Logger(subsystem: "org.musicorganizer.app", category: "library")
 
-    private func load() async throws {
+    private func load(looking: Bool = false) async throws {
         guard let connection = engine?.connection else { return }
         loads += 1
         let mine = loads
-        let list = try await connection.call("library.tracks", as: TrackList.self)
-        // Another library's by now, or a newer reading was asked for, which has what this has.
-        guard engine?.connection === connection, loads == mine else { return }
+        let list = try await connection.call(
+            "library.tracks", looking ? ["look": true] : [:], as: TrackList.self)
+        guard engine?.connection === connection else { return }  // another library's by now
+        guard loads == mine else {
+            // A newer reading was asked for, which has what this has; unless it was answered while
+            // the files were still being looked at.
+            if looking { try await load() }
+            return
+        }
         Bench.mark("the songs were listed")
         root = URL(fileURLWithPath: list.root)
         player.root = root
@@ -5016,8 +5058,6 @@ final class AppModel {
         guard engine?.connection === connection, loads == mine else { return }
         await arrange(list.tracks)
         Bench.mark("the songs were sorted")
-        status = try? await connection.call("library.status", as: LibraryStatus.self)
-        Bench.mark("the library's state was read")
     }
 
     /// Sort the songs into what each part of the app shows.
@@ -5311,10 +5351,7 @@ final class AppModel {
             if deviceFilmsShown { await lookAtDeviceFilms() }
         case "listening.changed": await reloadListening()  // what was done on a phone
         case "watching.changed": await takeWatching()  // what a video app sent
-        case "review.changed":
-            if let connection = engine?.connection {
-                status = try? await connection.call("library.status", as: LibraryStatus.self)
-            }
+        case "review.changed": readStatus()
         default: break
         }
     }
@@ -6785,7 +6822,7 @@ final class AppModel {
     /// the engine's own plain words. The library is reloaded afterwards.
     @discardableResult
     func run(
-        plan kind: String, _ options: [String: Any],
+        plan kind: String, _ options: [String: Any], applied: ((_ batch: String) -> Void)? = nil,
         progress: ((_ done: Int, _ total: Int) -> Void)? = nil
     ) async throws -> [JobsAnswer.Job] {
         guard let connection = engine?.connection else {
@@ -6796,6 +6833,7 @@ final class AppModel {
         guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
         let batch = try await connection.call(
             "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
+        applied?(batch.batchId)
         var jobs: [JobsAnswer.Job] = []
         repeat {
             // A long run is asked about less often: each answer lists every job.
@@ -6901,20 +6939,39 @@ final class AppModel {
 
     /// Look up lyrics for every song that has none (LRCLIB, then YouTube Music).
     func findMissingLyrics() {
-        if case .working = lyricsSearch { return }
+        switch lyricsSearch {
+        case .working, .undoing: return
+        case .finished, nil: break
+        }
         lyricsSearch = .working(done: 0, total: 0)
+        let profile = profiles.currentId
+        Task {
+            var batch: String?
+            var ended: LyricsRun
+            do {
+                let jobs = try await run(plan: "lyrics", ["untimed": true], applied: { batch = $0 }) { done, total in
+                    if self.profiles.currentId == profile { self.lyricsSearch = .working(done: done, total: total) }
+                }
+                ended = LyricsRun(jobs: jobs, batch: batch)
+            } catch {
+                ended = LyricsRun(words: error.localizedDescription)
+            }
+            if profiles.currentId == profile { lyricsSearch = .finished(ended) }
+        }
+    }
+
+    /// Undo, beside what that run found: every song's lyrics as they were before it. How it ends
+    /// comes as the end of a job (`job.finished`).
+    func undoLyrics(_ run: LyricsRun) {
+        guard let batch = run.batch, lyricsSearch == .finished(run) else { return }
+        lyricsSearch = .undoing(run)
         Task {
             do {
-                let jobs = try await run(plan: "lyrics", ["untimed": true]) { done, total in
-                    self.lyricsSearch = .working(done: done, total: total)
-                }
-                let tally = lyricsTally(jobs)
-                lyricsSearch = .finished(
-                    "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
-                        + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
-                        + "\(tally.none.formatted()) have none to be found.")
+                _ = try await ask("journal.undo", ["batch_id": batch, "dry_run": false], as: Empty.self)
             } catch {
-                lyricsSearch = .finished(error.localizedDescription)
+                guard lyricsSearch == .undoing(run) else { return }  // it had ended by then
+                lyricsSearch = .finished(run)
+                notice = error.localizedDescription
             }
         }
     }
@@ -6927,7 +6984,7 @@ final class AppModel {
             let found = try? await connection.call(
                 "library.lyrics", ["path": track.path], as: TrackLyrics.self)
         else { return "" }
-        return found.synced ?? found.plain ?? ""
+        return found.saved
     }
 
     /// Look for timed lyrics for a song by its names (LRCLIB, then YouTube Music), for
@@ -7067,7 +7124,8 @@ final class AppModel {
                 removedLog = try await ask(
                     "library.put_back", ["batch_id": entry.batchId], as: RemovedAnswer.self
                 ).removed
-                await reload()
+                await reload()  // its heart, plays and playlists come back with it
+                listenedVersion += 1
                 suggestAgain(everything.videoIDs)
             } catch {
                 notice = error.localizedDescription
