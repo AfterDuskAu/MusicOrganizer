@@ -365,12 +365,23 @@ final class FilmPlayer {
         // Nothing loaded any more and it never had a length: it couldn't be opened.
         var nothing: Int32 = 0
         mpv_get_property(mpv, "idle-active", MPV_FORMAT_FLAG, &nothing)
-        if duration > 0, coming != nil { (coming, connectionLost) = (nil, false) }
-        if nothing != 0, duration == 0 {
-            if coming != nil {
-                openAgain()
+        var atEnd: Int32 = 0
+        let endKnown = mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &atEnd) >= 0
+        if let coming {
+            // Being opened again (`reopen`). It's open once it has a length and isn't at an end:
+            // for a moment after it's asked for, mpv still answers for the film as it was, and
+            // that one is at what it took for its end (2026-12-23, found on the iPad: its length
+            // was taken for the new one's, and a try that then failed stood there for good). Still
+            // at an end five seconds on, it's the new one: the file stops there.
+            let atItsOwnEnd = Date().timeIntervalSince(coming.tried) > 5
+            guard nothing == 0, duration > 0, endKnown, atEnd == 0 || atItsOwnEnd else {
+                (duration, buffering) = (0, true)
+                if nothing != 0 { openAgain() }
                 return
             }
+            (self.coming, connectionLost) = (nil, false)
+        }
+        if nothing != 0, duration == 0 {
             problem = "This film couldn't be opened."
             buffering = false
         }
@@ -378,8 +389,6 @@ final class FilmPlayer {
         // near its real end (its last minute or so, and never more than its last tenth):
         // a film whose stream stopped part way is left where it stopped, not taken for
         // finished and shut; and one from a web address is opened again there (`reopen`).
-        var atEnd: Int32 = 0
-        mpv_get_property(mpv, "eof-reached", MPV_FORMAT_FLAG, &atEnd)
         let nearItsEnd = duration - time <= min(max(60, duration * 0.02), duration * 0.1)
         if atEnd != 0, duration > 0, nearItsEnd, !ended {
             ended = true
