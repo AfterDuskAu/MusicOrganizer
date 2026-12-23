@@ -351,6 +351,23 @@ def test_a_damaged_last_line_is_ignored(lib: Library, rip: Path) -> None:
     assert recover(lib) == []
 
 
+
+def test_a_line_cut_short_doesnt_swallow_the_next(lib: Library, rip: Path, tmp_path: Path) -> None:
+    """2026-12-23 (the audit): after a line cut short (a full disk, a power cut mid-line), the
+    next record was written on the end of it and both were skipped as damaged: a batch's
+    start lost, or a change with no recovery and no undo. Now a line end comes first."""
+    with fileops.batch(lib, "demo") as first:
+        fileops.copy_in(first, rip, "A/Song.mp3")
+    with open(next(lib.paths.journal.glob("*.jsonl")), "ab") as f:
+        f.write(b'{"type": "intent", "batch_id": "b_2026')
+    with fileops.batch(lib, "demo") as second:
+        fileops.copy_in(second, put(tmp_path / "2.mp3", b"two"), "A/Two.mp3")
+    batches = fileops.read_journal(lib)
+    assert list(batches) == [first.batch_id, second.batch_id]
+    assert [op.status for op in batches[second.batch_id].ops] == ["done"]
+    assert recover(lib) == []
+
+
 def test_an_open_batch_stays_open_until_closed(lib: Library, tmp_path: Path) -> None:
     first, second = put(tmp_path / "1.mp3", b"one"), put(tmp_path / "2.mp3", b"two")
     b = fileops.open_batch(lib, "adopt")

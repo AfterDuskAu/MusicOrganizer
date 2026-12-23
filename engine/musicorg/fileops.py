@@ -371,6 +371,10 @@ def _append(paths: LibraryPaths, record: dict[str, Any], *, sync: bool) -> None:
         folder = _ensure_folder(paths, paths.journal, ENGINE)
         path = folder / f"{now:%Y-%m-%d}.jsonl"
         is_new = not path.exists()
+        if not is_new and not _ends_a_line(path):
+            # The last line was cut short (a full disk, a power cut): it's ended here, so
+            # this one isn't written on the end of it and skipped with it as damaged.
+            line = b"\n" + line
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | _O_BINARY, 0o644)
         try:
             view = memoryview(line)
@@ -383,6 +387,18 @@ def _append(paths: LibraryPaths, record: dict[str, Any], *, sync: bool) -> None:
             os.close(fd)
         if is_new:
             _sync_folder(folder)
+
+
+def _ends_a_line(path: Path) -> bool:
+    """Whether a journal file is empty or its last byte ends a line (2026-12-23)."""
+    try:
+        with open(path, "rb") as existing:
+            if existing.seek(0, os.SEEK_END) == 0:
+                return True
+            existing.seek(-1, os.SEEK_END)
+            return existing.read(1) == b"\n"
+    except FileNotFoundError:
+        return True
 
 
 def _encode_line(record: dict[str, Any]) -> bytes:

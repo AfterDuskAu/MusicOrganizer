@@ -4714,3 +4714,8 @@ before it was changed.
   YouTube id: each SoundCloud track heard to its end answered "That isn't a YouTube video id.", which
   the app showed as "That didn't work". Now "sc:" and the track's number are taken as everywhere
   else; any other id is still refused, in words that no longer name YouTube.
+- **A journal line cut short no longer takes the next one with it** (`fileops._append`). A line left
+  without its end (the disk full, the power cut as it was written) had the next batch's first line
+  written on the end of it, and the reading that skips a damaged line skipped both, so that batch's
+  first operation was lost to undo and to recovery. Now a line is ended before another is added after
+  it. Proved first: today a second batch after a cut-short line was missing from the journal.
