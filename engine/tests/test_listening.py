@@ -508,6 +508,11 @@ def test_rpc_methods(server: rpc.Server, lib: Library) -> None:  # noqa: F811
     lib.close()
     result(server, "library.open", root=str(lib.root))
     assert result(server, "listening.favourite", track_id="t_1", on=True) == {"favourites": ["t_1"]}
+    for on, both in ((True, ["t_2", "t_3", "t_1"]), (False, ["t_1"])):
+        many = result(server, "listening.favourite", track_ids=["t_2", "t_3"], on=on)
+        assert sorted(many["favourites"]) == sorted(both)
+    for wrong in ("t_1", [1], ["t_1"] * (rpc.MAX_HEARTS + 1)):
+        assert code(server, "listening.favourite", track_ids=wrong, on=True) == rpc.INVALID_PARAMS
     assert result(server, "listening.played", track_id="t_1")["count"] == 1
     assert result(server, "listening.listened", track_id="t_1", seconds=200.5) == {"seconds": 200.5}
     assert result(server, "listening.listened", track_id="t_1", seconds=3) == {"seconds": 203.5}

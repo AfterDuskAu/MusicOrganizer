@@ -227,6 +227,7 @@ FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given th
 FILES_OPEN = 1024
 _DRAINED = "musicorg.drained"  # (not a request: put in a lane by `_drain`)
 MAX_EXCLUDE = 5000  # songs already on screen that Show More leaves out
+MAX_HEARTS = 50_000  # songs hearted at once
 MAX_ARRIVING = 10_000  # songs on their way put in a playlist at once (an import's)
 RPC_DECISIONS = ("accept", "candidate", "url", "only_copy", "skip", "reject")
 
@@ -1196,8 +1197,14 @@ class Server:
         return listening.get(self._library())
 
     def listening_favourite(self, params: dict[str, Any]) -> dict[str, Any]:
-        track_id, on = need(params, "track_id", str), need(params, "on", bool)
-        return {"favourites": listening.set_favourite(self._library(), track_id, on)}
+        """A heart put on a song or taken off, or on many at once (`track_ids`)."""
+        on = need(params, "on", bool)
+        ids = want(params, "track_ids", list)
+        if ids is None:
+            ids = [need(params, "track_id", str)]
+        elif len(ids) > MAX_HEARTS or not all(isinstance(one, str) for one in ids):
+            raise RpcError(INVALID_PARAMS, f"track_ids should be at most {MAX_HEARTS} ids.")
+        return {"favourites": listening.set_favourites(self._library(), ids, on)}
 
     def listening_played(self, params: dict[str, Any]) -> dict[str, Any]:
         return listening.played(self._library(), need(params, "track_id", str))

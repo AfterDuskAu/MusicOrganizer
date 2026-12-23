@@ -111,13 +111,23 @@ def get(lib: Library) -> dict[str, Any]:
 
 def set_favourite(lib: Library, track_id: str, on: bool) -> list[str]:
     """Mark or unmark a favourite. Returns the favourites, most recent first."""
-    _check_id(track_id)
+    return set_favourites(lib, [track_id], on)
+
+
+def set_favourites(lib: Library, track_ids: list[str], on: bool) -> list[str]:
+    """The same for many songs in one save (2026-12-23: each was a save of its own, a tenth
+    of a second, one after another). Hearted together, they keep the order they're given in."""
+    for track_id in track_ids:
+        _check_id(track_id)
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
-        if on and track_id not in data["favourites"]:
-            data["favourites"][track_id] = {"since": _now()}
-        elif not on:
-            data["favourites"].pop(track_id, None)
+        if on:
+            new = [one for one in dict.fromkeys(track_ids) if one not in data["favourites"]]
+            now = _now() if new else ""  # one moment for all of them: they keep their order
+            data["favourites"].update({one: {"since": now} for one in new})
+        else:
+            for track_id in track_ids:
+                data["favourites"].pop(track_id, None)
         st.data[KEY] = data
     return _shown(data)["favourites"]
 
