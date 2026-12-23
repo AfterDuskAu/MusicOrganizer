@@ -553,6 +553,24 @@ final class RPCConnectionTests: XCTestCase {
         } catch let error as RPCError {
             XCTAssertEqual(error, RPCError(code: RPCError.notFound, message: "Gone."))
         }
+
+        // The service turning us away says until when (2026-12-23).
+        async let refused = connection.call("youtube.stream", ["video_id": "x"])
+        let third = try readRequest(toEngine)
+        fromEngine.write(Data(
+            """
+            {"jsonrpc":"2.0","id":\(third["id"] as! Int),"error":{"code":-32004,"message":"Later.",\
+            "data":{"resume_at":"2026-12-23T11:10:00.123456+00:00"}}}
+
+            """.utf8))
+        do {
+            _ = try await refused
+            XCTFail("expected an error")
+        } catch let error as RPCError {
+            XCTAssertTrue(ServiceHold.isRefusal(error))
+            let until = try XCTUnwrap(error.resumeAt)
+            XCTAssertEqual(until.timeIntervalSince1970, 1_798_024_200, accuracy: 1)
+        }
     }
 
     func testAClosedEngineFailsWaitingAndLaterCalls() async throws {

@@ -36,3 +36,45 @@ public struct PassingOver: Sendable, Equatable {
         return true
     }
 }
+
+extension PlayQueue {
+    /// The song the music goes on to when the one playing can't be. While the service turns us
+    /// away that's the next one in the library: any other would be asked of the service too, and
+    /// refused like this one (2026-12-23: up to three more requests in a row). Nil when there's
+    /// none to go on to.
+    public mutating func goOn(turnedAway: Bool) -> Track? {
+        turnedAway ? advance(toNext: { $0.videoId == nil }) : advance()
+    }
+}
+
+/// The service turning us away for a while (2026-12-23, the owner: four songs clicked, every one
+/// refused). The engine asks it nothing meanwhile and answers a click by itself, saying why. Until
+/// it's over the player looks for nothing ahead of time.
+public struct ServiceHold: Sendable, Equatable {
+    /// How long it's taken to last when the engine doesn't say.
+    public static let standard: TimeInterval = 10 * 60
+
+    private var until: Date?
+
+    public init() {}
+
+    public func isOn(at now: Date = Date()) -> Bool { until.map { now < $0 } ?? false }
+
+    /// Whether this is the service turning us away, and not a song that can't be had.
+    public static func isRefusal(_ error: Error) -> Bool { (error as? RPCError)?.code == RPCError.paused }
+
+    /// Something was asked of the service, and this is what came of it.
+    public mutating func failed(_ error: Error, at now: Date = Date()) {
+        guard let error = error as? RPCError, Self.isRefusal(error) else { return }
+        until = error.resumeAt ?? now.addingTimeInterval(Self.standard)
+    }
+
+    /// The service answered: it isn't turning us away any more.
+    public mutating func answered() { until = nil }
+
+    /// Why a song can't be played, in one sentence.
+    public static func why(_ title: String, _ error: Error) -> String {
+        "“\(title)” can't be played \(isRefusal(error) ? "just now" : "from the service"): "
+            + error.localizedDescription
+    }
+}
