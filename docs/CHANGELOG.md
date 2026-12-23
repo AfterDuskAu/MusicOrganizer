@@ -4928,3 +4928,40 @@ YouTube playlists, and SoundCloud playlist links.
 - **The visualizer is gone from the Mac app** (the owner: "Remove visualizer from bear media mac, and all that comes along with it. things in settings, the visualizers themselves, etc"): the three moving visuals, Settings → Player → Custom Visualizer (which one, in place of the cover, quality), the listener that heard the music for them, the Particle Accelerator package they came from, and the Visualizer button in the top bar with its page. Music plays with nothing listening to it, and the app is one package smaller.
 - **What else that page did is kept, in the big player:** the song that's playing with its cover or its video, its lyrics, the heart, Karaoke and the downloads, opened by a click on the cover in the bar at the bottom, as before. Its switch is now Song | Video, and a video can still have the whole screen. Its options are under Settings → Player → Big Player, and what was chosen there still counts.
 - The plan for it (`docs/roadmap/0.2-visualizer.md`) went with it; git and the Particle Accelerator project have it.
+
+### 2026-12-23, night: the engine's side for devices, films and what it costs (writer E2)
+
+From the second audit's reports on the apps together, resources and the Mac's films. Everything
+is added beside what was there: an app or a device from before works as it did.
+
+- **A film deleted or moved on the Mac isn't taken back from a device.** The places films were
+  kept at are remembered in `devicefilms.json` (`places`: pieces of SHA-256, never a name; the
+  newest 20,000), and a device sending one the owner deleted is told the Mac has it. Get It still
+  brings it back.
+- **A video app's list has every kind of film** a device may send (MKV, AVI and WebM as well), and
+  says **which title each is** (`item`), once the app has said so (`sharing.film_titles`; kept in
+  memory only). Films for adults are in it as little as ever.
+- **A sync with nothing new is one line:** `GET /sync/v1/watching?unless=<revision>` is 304, and an
+  answer over 4 KB is gzipped for a device that says it reads that.
+- **A removed profile takes its devices with it** (`sharing.forget_profile`): their keys stop
+  working, and its watching, their film lists and what was arriving from them go.
+- **`hidden` has a third list, `recentlyWatched`.**
+- **Converting:** films wait their turn instead of being refused, any can be stopped
+  (`media.stop_converting`, `media.converted` with `stopped`), and ffmpeg runs at a low priority. An
+  MP4 whose H.265 is marked `hev1`, which Apple's players don't open, is repacked as `hvc1`, its
+  picture untouched.
+- **A video downloaded into one folder can be downloaded into another:** the one kept before only
+  counts in the folder that was asked for.
+- **The Mac stays awake while a film is downloaded or converted** (`tools.AwakeWhile`), and not for
+  a torrent nothing more has come of for ten minutes.
+- **The film engine rests:** with nothing open, being kept or being left for thirty minutes,
+  libtorrent and the address films play at are ended until the next film. Run against Blender's
+  Sintel in a scratch cache at 1.5 MB/s: 494 parts, none wrong; played again as it was being ended
+  (answered in 0.5 s) and after it had rested, the same bytes, from its file at once. Resting: no
+  thread or connection of libtorrent's left.
+- **One line a day in the log about what the engine costs** (`costs`): its memory and the app's,
+  processor time, syncs, what was written of the watching, questions to plugins, the index's size.
+  A warning when the app is over 1 GB or the index over 200 MB. Only numbers.
+- **Checked:** the engine's tests; each new one that has a rule in it fails on the engine as it was.
+  Not tried with real devices, or with the app's side of `sharing.film_titles`,
+  `sharing.forget_profile`, `media.stop_converting` and `unless`.
