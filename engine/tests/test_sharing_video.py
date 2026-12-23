@@ -912,6 +912,33 @@ def test_the_films_are_listed_only_while_shared(
     assert status == 404
 
 
+def test_a_video_apps_list_has_every_kind_of_film_a_device_may_send(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: an MKV a device had sent, or one kept without converting, was in the
+    Movies folder and in no list. A phone player's list stays as it was: it can't play one."""
+    share.films = True
+    folders = config.media_folders()
+    for ending in (*sharing.UPLOAD_TYPES, "txt", "part"):
+        keep(folders["movies"], f"A {ending} Film.{ending}", FILM)
+    keep(folders["movies"], "In Capitals.MKV", FILM)
+    keep(folders["movies"], "18+/Not Listed (2020).mkv")
+    keep(folders["media"], "A Clip.mkv")
+    theirs, mine = paired_with(share, monkeypatch, KID), paired(share)
+    films = ask(share, "/sync/v1/films", key=theirs)[1]["movies"]
+    assert {(m["title"], m["video"]["type"]) for m in films} == {
+        *((f"A {ending} Film", ending) for ending in sharing.UPLOAD_TYPES),
+        ("In Capitals", "mkv"),
+    }  # nothing for adults, nothing of the videos folder's, nothing that isn't a film
+    mkv = next(m for m in films if m["title"] == "A mkv Film")
+    assert fetch(share, theirs, mkv["video"]) == FILM
+
+    everything = the_list(share, mine)["movies"]
+    assert {m["video"]["type"] for m in everything} == {"mp4", "m4v", "mov"}
+    status, asked = ask(share, "/sync/v1/library?adult=1", key=mine)
+    assert status == 200 and all(m["video"]["type"] != "mkv" for m in asked["movies"])
+
+
 # ---- a film sent from a device -------------------------------------------------------------
 
 

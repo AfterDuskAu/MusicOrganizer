@@ -251,6 +251,10 @@ _POSTER_SHAPE = re.compile(r"[A-Za-z]{1,20}")
 # A film a device sends to be copied into the Movies folder: never into its 18+ folder.
 UPLOAD_KINDS = ("movie", "series", "anime")
 UPLOAD_TYPES = ("mp4", "m4v", "mov", "mkv", "avi", "webm")
+# What a video app's list of films has (2026-12-23): every kind of film a device may send,
+# since it plays them all. Until then an MKV it had sent, or one the owner chose not to have
+# converted, was in the Movies folder and in no list. A phone player's stays MOVIE_TYPES.
+FILM_TYPES = {f".{ending}": ending for ending in UPLOAD_TYPES}
 MOST_UPLOAD = 200 * 1024**3  # 200 GB
 MOST_PART = 256 * 1024 * 1024  # 256 MB in one request
 # A part refused unread is read and thrown away first (so the device gets the answer, not
@@ -559,7 +563,9 @@ def library_info(lib: Library) -> dict[str, str]:
     return {"id": _name("lib", key), "name": lib.root.name}
 
 
-def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFile]]:
+def kept_media(
+    folders: dict[str, Path], types: dict[str, str] = MOVIE_TYPES
+) -> list[tuple[dict[str, Any], SharedFile]]:
     """The films and videos the owner keeps outside the library (`config.media_folders`),
     as the list names them: `video` for what's in the videos folder, and for what's in
     the Movies folder `series` or `anime` inside its `Series` or `Anime` folder, `adult`
@@ -570,7 +576,8 @@ def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFil
     `episode`), read from its folder and its name (`naming.kept_details`): nothing
     else records what a kept file is. Nothing more of where a file is kept is sent.
 
-    Only real files of a kind a phone plays are listed. A link to somewhere else isn't
+    Only real files of a kind a phone plays are listed (`types`: or of another set of
+    kinds, by their endings, as a video app's list has). A link to somewhere else isn't
     followed, so nothing outside these two folders can be given out; hidden files and
     other programs' own folders (a Final Cut or TV library) are left alone."""
     found: list[tuple[dict[str, Any], SharedFile]] = []
@@ -592,7 +599,7 @@ def kept_media(folders: dict[str, Path]) -> list[tuple[dict[str, Any], SharedFil
             )  # fmt: skip
             for file_name in sorted(names):
                 path = Path(folder) / file_name
-                ending = MOVIE_TYPES.get(path.suffix.lower())
+                ending = types.get(path.suffix.lower())
                 if ending is None or file_name.startswith("."):
                     continue
                 try:
@@ -2387,7 +2394,7 @@ class Share:
         # Never the videos folder's, and never a film for adults (2026-10-17): the 18+
         # folder is for a phone player that asks for it, not for a video app.
         found = [
-            (entry, main) for entry, main in kept_media(config.media_folders())
+            (entry, main) for entry, main in kept_media(config.media_folders(), FILM_TYPES)
             if entry["kind"] != "video" and not main.adult
         ]  # fmt: skip
         movies = [entry for entry, _ in found]
