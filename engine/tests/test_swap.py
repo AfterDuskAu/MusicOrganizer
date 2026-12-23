@@ -752,6 +752,58 @@ def test_a_swap_whose_new_file_cant_go_in_puts_the_song_back(
     assert song.is_file() and tags.read_tags(song).source_format != "141"
 
 
+def test_a_swap_stopped_after_the_song_made_way_puts_it_back_whatever_comes_next(
+    lib: Library, index: Index, copy_of_an_m4a_rip: Path, swapped_in: Downloads,
+    signed_in: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-23 (a second reading): the engine stopped after the song went to _Replaced/
+    and before its new file was in. The next try carried on from _Replaced/, and when it
+    ended any way but in the new file (not offered at 256 by then, the sign-in, the
+    fingerprints) nothing put the song back. Now that try puts it back first."""
+    song = copy_of_an_m4a_rip
+    real = fileops.commit
+
+    def stopped(b: Any, staged: Any, rel: Any) -> Path:
+        raise KeyboardInterrupt  # the engine stopping, between the two
+
+    monkeypatch.setattr(fileops, "commit", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        swap(lib, index)
+    assert not song.exists() and list(lib.paths.replaced.rglob("*.m4a"))  # made way, then
+    monkeypatch.setattr(fileops, "commit", real)
+    with open_queue(lib.paths, write=True) as store:  # as the queue finds it at its next start
+        for job in store.jobs(state="running"):
+            store.update_job(job["id"], queue._iso(datetime.now(UTC)), state="queued")
+    swapped_in.format_id = "140"  # and by then it isn't offered at 256
+    run_queue(lib)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert (job["state"], job["reason"]) == ("needs_review", "format_256_unavailable")
+    assert song.is_file() and tags.read_tags(song).source_format != "141"
+    assert not list(lib.paths.replaced.rglob("*.m4a"))
+
+
+def test_a_new_file_in_whose_record_failed_isnt_joined_by_the_old_one(
+    lib: Library, index: Index, copy_of_an_m4a_rip: Path, swapped_in: Downloads,
+    signed_in: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """The new file went in, and only then did its commit fail (its journal's last line,
+    on a full disk): the song set aside stays set aside, never put beside it as "(2)"."""
+    song = copy_of_an_m4a_rip
+    real = fileops.commit
+
+    def in_then_failed(b: Any, staged: Any, rel: Any) -> Path:
+        real(b, staged, rel)
+        raise FileOperationError("Couldn't note that Melody.m4a went in: No space left.")
+
+    monkeypatch.setattr(fileops, "commit", in_then_failed)
+    swap(lib, index)  # its next try finds the new file in, and ends the job
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert job["state"] == "done", job["last_error"]
+    assert [p.name for p in song.parent.iterdir() if p.suffix == ".m4a"] == [song.name]
+    assert tags.read_tags(song).source_format == "141"
+    assert len(list(lib.paths.replaced.rglob("*.m4a"))) == 1  # the song, set aside
+
+
 def test_a_rip_no_scan_has_is_linked_and_undo_unlinks_it(
     lib: Library, index: Index, rips: Path, copy_of_a_rip: Path, swapped_in: Downloads,
     signed_in: None,

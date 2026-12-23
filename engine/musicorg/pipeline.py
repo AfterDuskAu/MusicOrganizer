@@ -92,6 +92,7 @@ from musicorg import (
 from musicorg.config import Config, media_folders, song_quality, youtube_sign_in
 from musicorg.errors import (
     AudioError,
+    FileOperationError,
     MusicOrgError,
     NotFoundError,
     PlanOutOfDateError,
@@ -3980,32 +3981,41 @@ def swap_job(ctx: JobContext) -> Outcome:
             _record_swap(ctx, index, op, landed, tags.probe(landed).duration_s)
             return Outcome.done(f"{landed.name} is at 256 kbps, from YouTube Music.")
         path = _same_file(ctx.lib, op)
-        old = path
         if path is None:
-            # The engine stopped after the song went to _Replaced/ and before its new
-            # file, of the same name, was in: the queue runs the job again, and it
-            # carries on from there.
-            old = _swapped_out_by_this_batch(ctx, op)
-            if old is None:
+            # The engine stopped after the song went to _Replaced/ and before its new file,
+            # of the same name, was in: it goes back first, so however this try ends, the
+            # song is in the library (2026-12-23: carried on from _Replaced/, a try that
+            # ended any other way than in the new file left it there).
+            aside = _swapped_out_by_this_batch(ctx, op)
+            if aside is None:
                 return Outcome.needs_review(
                     FILE_CHANGED, "The song has moved or changed since the plan."
                 )
+            if planned.exists():
+                return Outcome.needs_review(
+                    FILE_CHANGED, f"Another file is called {planned.name} now, so the song "
+                    f"stays in _Replaced/ as {aside.name}."
+                )  # fmt: skip
+            fileops.put_back(ctx.batch, aside, _music_rel(ctx.lib, planned))
+            path = _same_file(ctx.lib, op)
+            if path is None:
+                raise FileOperationError(f"{planned.name} didn't come back from _Replaced/.")
+        old = path
         current = tags.read_tags(old)
         if current.source_id != video_id:
             return Outcome.needs_review(
                 FILE_CHANGED, f"{old.name} has another track since the plan, so it stays as it is."
             )  # fmt: skip
-        if path is not None:
-            origin = current.origin_path if isinstance(current.origin_path, str) else None
-            better = _better_than_256(path, origin)
-            if better is not None:
-                return Outcome.done(f"{path.name} is kept: {better}.")
-            target = planned.with_suffix(".m4a")
-            if not _one_name(target, path) and _name_is_taken(target):
-                return Outcome.needs_review(
-                    FILE_CHANGED, f"Another file is called {target.name}, so {path.name} "
-                    "stays as it is."
-                )  # fmt: skip
+        origin = current.origin_path if isinstance(current.origin_path, str) else None
+        better = _better_than_256(path, origin)
+        if better is not None:
+            return Outcome.done(f"{path.name} is kept: {better}.")
+        target = planned.with_suffix(".m4a")
+        if not _one_name(target, path) and _name_is_taken(target):
+            return Outcome.needs_review(
+                FILE_CHANGED, f"Another file is called {target.name}, so {path.name} "
+                "stays as it is."
+            )  # fmt: skip
         sign_in = _premium_for_swap(SignInError)
         new, info = ctx.download(video_id, premium=youtube.Premium(str(sign_in["browser"]), True))
         problem = _check_swap(new, info, old, current)
@@ -4021,21 +4031,24 @@ def swap_job(ctx: JobContext) -> Outcome:
         before_s = tags.probe(old).duration_s
         fileops.write_tags(ctx.batch, new, _swap_tags(current, video_id, info, probe))
         rel = _music_rel(ctx.lib, planned.with_suffix(new.suffix))
-        if path is not None and not _one_name(planned.with_suffix(new.suffix), path):
+        if not _one_name(planned.with_suffix(new.suffix), path):
             # Another name (an MP3 becomes an M4A): the new file goes in first, so the song
             # is never out of the library, whenever the engine stops.
             final = fileops.commit(ctx.batch, new, rel)
             fileops.supersede(ctx.batch, path)
         else:
             # Its own name (an M4A at 128 kbps): the song makes way first.
-            set_aside = fileops.supersede(ctx.batch, path) if path is not None else None
+            set_aside = fileops.supersede(ctx.batch, path)
             try:
                 final = fileops.commit(ctx.batch, new, rel)
             except Exception:
                 # The new file couldn't go in (a full disk): the song goes back at once,
-                # never left only in _Replaced/ (2026-12-23). A crash here is found by the
-                # job's next try (`_swapped_out_by_this_batch`).
-                if set_aside is not None and path is not None:
+                # never left only in _Replaced/ (2026-12-23). Unless the new file is in and
+                # only its record failed: then the next try finds it (`_swapped_in`) and
+                # ends the job, and the song set aside stays set aside, never beside it as
+                # "(2)". A crash here, or a put-back that fails too, is found by the next
+                # try (`_swapped_out_by_this_batch`), which puts the song back first.
+                if not path.exists():
                     _put_back(ctx, set_aside, path)
                 raise
         _move_lyrics(ctx, planned, final)
