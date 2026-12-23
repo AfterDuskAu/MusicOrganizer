@@ -555,10 +555,11 @@ final class AppModel {
             // Put (back) on with its episodes not read since the app opened: read now, as Mark as
             // Watched does, so a series being watched through has its "+N" at once rather than at
             // its next reading, up to six hours on.
+            let profile = profiles.currentId
             Task {
                 guard let found = try? await ask(
                     "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
-                    watchlist.contains(item)
+                    profiles.currentId == profile, watchlist.contains(item)
                 else { return }
                 learn(item, episodes: found.videos)
             }
@@ -782,6 +783,7 @@ final class AppModel {
     func markSeriesWatched(_ series: MediaItem, _ watched: Bool) {
         guard series.type == "series", !markingSeries.contains(series.id) else { return }
         markingSeries.insert(series.id)
+        let profile = profiles.currentId
         Task {
             defer { markingSeries.remove(series.id) }
             var episodes = seriesEpisodes[series.id]
@@ -790,6 +792,7 @@ final class AppModel {
                     "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
                     .videos
             }
+            guard profiles.currentId == profile else { return }  // the mark was the other profile's
             guard let episodes, !episodes.isEmpty else {
                 notice = "\(series.name)'s episodes couldn't be found just now, so nothing was marked. Try again in a moment."
                 return
@@ -916,7 +919,8 @@ final class AppModel {
     /// its plugin when they haven't been — a few at a time, so the app stays its own while fifty
     /// are done, with `told` saying how many are through. It only adds. A paired device is given
     /// it with the rest of the profile's watching, like any other mark. Returns the names of any
-    /// whose episodes couldn't be read.
+    /// whose episodes couldn't be read. With another profile chosen part way, it stops there: the
+    /// list was the first one's (2026-12-23).
     func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [String] {
         var missed: [String] = []
         var done = 0
@@ -926,6 +930,7 @@ final class AppModel {
             done = films.count
         }
         told(done)
+        let profile = profiles.currentId
         // Three series' episodes asked for at once, as the Watchlist's reading does.
         var waiting = items.filter { $0.type == "series" }[...]
         await withTaskGroup(of: (MediaItem, [MediaDetails.Video]?).self) { group in
@@ -944,6 +949,7 @@ final class AppModel {
             // page drawn again, fifty times over for fifty pasted titles.
             var read: [(series: MediaItem, episodes: [MediaDetails.Video])] = []
             for await (one, episodes) in group {
+                guard profiles.currentId == profile else { return }
                 if let episodes, !episodes.isEmpty {
                     read.append((one, episodes))
                     if read.count >= Self.learnTogether {
@@ -957,8 +963,10 @@ final class AppModel {
                 told(done)
                 next()
             }
+            guard profiles.currentId == profile else { return }
             markWatched(read)
         }
+        guard profiles.currentId == profile else { return missed }
         noteMarked(items)
         // Given to the paired devices now, rather than at the ten-second round.
         await giveWatching(all: false)
@@ -1680,7 +1688,7 @@ final class AppModel {
     private func continueSeries(_ series: MediaItem, entry: WatchHistory.Entry?) {
         guard startingEpisode != series.id else { return }
         startingEpisode = series.id
-        let opened = filmsOpened
+        let (opened, profile) = (filmsOpened, profiles.currentId)
         Task {
             defer { if startingEpisode == series.id { startingEpisode = nil } }
             var episodes = seriesEpisodes[series.id]
@@ -1688,6 +1696,7 @@ final class AppModel {
                 episodes = (try? await ask(
                     "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
                     .videos
+                guard profiles.currentId == profile else { return }
                 if let episodes { learn(series, episodes: episodes) }
             }
             guard isStillWanted(series.id, opened: opened) else { return }

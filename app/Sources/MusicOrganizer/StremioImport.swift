@@ -85,6 +85,7 @@ final class StremioImporter {
         guard stage == .ready else { return }
         let taken = items.filter(StremioLibrary.isTaken)
         stage = .fetching(done: 0, total: taken.count)
+        let profile = model.profiles.currentId
         Task {
             var details: [String: MediaDetails] = [:]
             var waiting = taken[...]
@@ -102,12 +103,15 @@ final class StremioImporter {
                 }
                 for _ in 0..<6 { next() }
                 for await (id, found) in group {
+                    guard model.profiles.currentId == profile else { return }
                     if let found { details[id] = found }
                     done += 1
                     stage = .fetching(done: done, total: taken.count)
                     next()
                 }
             }
+            // Another profile was chosen meanwhile (2026-12-23): this import was the first one's.
+            guard model.profiles.currentId == profile else { return }
             let plan = StremioLibrary.plan(items, details: details)
             let added = model.takeStremio(plan, details: details)
             var said = "Imported into “\(model.profiles.current.name)”: \(added) put on your Watchlist, "
