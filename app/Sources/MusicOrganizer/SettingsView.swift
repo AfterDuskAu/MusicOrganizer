@@ -289,7 +289,10 @@ private struct MovingSettings: View {
                     ) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ProfileTransfer.title(part))
-                            if let about = model.profileContents?.about(part), !about.isEmpty {
+                            if let about = model.profileContents?.about(
+                                part, watchlist: model.watchlist.items.count, watched: model.finished.days.count),
+                                !about.isEmpty
+                            {
                                 Text(about).font(.callout).foregroundStyle(.secondary)
                             }
                         }
@@ -344,7 +347,8 @@ private struct MovingSettings: View {
                 SideNote(
                     "An import adds to the profile in use: songs it has already are left out, "
                         + "nothing is written over, and its own playlists and favourites are "
-                        + "kept. To have a profile exactly as it was exported (on a new Mac, "
+                        + "kept. Its Watchlist and what it has watched are joined with the export's, "
+                        + "as a paired device's are: what was taken off since stays off. To have a profile exactly as it was exported (on a new Mac, "
                         + "say), make a new profile first, switch to it, and import there. The "
                         + "export itself is only read.")
             }
