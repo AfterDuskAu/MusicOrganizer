@@ -4592,3 +4592,17 @@ its id is made, each into the file of the day it's written, by the same clock (U
 before is for a clock put back a little over midnight. 14 ms for the owner's latest batch. An id of
 another form is looked for in all of it; recovery after a crash, undo and the lists of batches still
 read all of it.
+
+2026-12-23. **`library.status` and `queue.downloads` ask SQLite.** `library.status` read every track,
+its details and all, to count the only copies, and worked out two figures it never gives (the sources,
+from `state.json`, and the parses of low confidence, from every item): SQLite counts the only copies
+now (`Index.only_copy_count`) and the other two aren't worked out for it (`status.get_status(brief=
+True)`; `musicorg status` gives them as before). `queue.downloads` read all of the owner's 8,559 jobs
+to keep those still under way (none, that day): SQLite finds them by the jobs' index (`jobs(states=)`).
+Measured on copies of the owner's index and queue, each on a disk image attached afresh so nothing of
+it was in memory, on this busy disk (medians of four): `library.status` 45 s as it was, 33 s with the
+count, 15 s with the old code on the tidied index (the day's other change) and 4 s with both;
+`queue.downloads` 19 s to 1.6 s. With the files in memory it's 94 to 71 ms, and 84 to 63 ms. The
+review's third, one look at each album folder for its cover and lyrics in place of a look for each
+(5,406 looks to 2,016 and 1,374 folders), was measured and left out: the same 4.9 s with nothing in
+memory (medians of eight, on a disk image of the library's names) and slower with it (120 to 150 ms).

@@ -679,6 +679,12 @@ class Index:
         rows = self._rows("SELECT COUNT(*) AS n FROM library_tracks")
         return int(rows[0]["n"]) if rows else 0
 
+    def only_copy_count(self) -> int:
+        """How many of the library's tracks are kept as only copies, counted by SQLite
+        (2026-12-23: `library.status` read every track, its details and all, to count them)."""
+        rows = self._rows("SELECT COUNT(*) AS n FROM library_tracks WHERE only_copy != 0")
+        return int(rows[0]["n"]) if rows else 0
+
 
 def _candidate(row: sqlite3.Row) -> dict[str, Any]:
     return {
@@ -913,8 +919,15 @@ class QueueStore:
         batch_id: str | None = None,
         plan_id: str | None = None,
         kind: str | None = None,
+        states: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
+        """Jobs, by id; of a kind, plan, state, batch, or any of `states` (2026-12-23:
+        looked up by the jobs' index, where the downloads asked for were found by reading
+        every job, 8,559 for the owner, and keeping the few still under way)."""
         where, params = [], []
+        if states is not None:
+            where.append(f"state IN ({', '.join('?' for _ in states)})")
+            params.extend(states)
         if kind is not None:
             where.append("kind = ?")
             params.append(kind)

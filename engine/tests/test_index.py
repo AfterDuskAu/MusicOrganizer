@@ -378,3 +378,22 @@ def test_tidying_gives_way_at_once_to_anything_that_wants_the_index(lib: Library
     with open_index(lib.paths, write=False) as reader:
         assert reader.conn is not None
         assert reader.conn.execute("SELECT COUNT(*) FROM search_cache").fetchone()[0] == 2000
+
+
+def test_the_only_copies_are_counted_by_sqlite(lib: Library) -> None:
+    """2026-12-23: `library.status` read every track, its details and all, to count them."""
+
+    def track(n: int, only_copy: int) -> dict[str, Any]:
+        return {"rel_path": f"Music/A/{n}.m4a", "musicorg_id": f"t_{n}", "size": 1,
+                "mtime_ns": 1, "title": "T", "artist": "A", "album": None, "duration_s": 1.0,
+                "source": "rip_copy", "source_id": None, "only_copy": only_copy,
+                "origin_path": None, "details_json": None, "match": None}  # fmt: skip
+
+    with open_index(lib.paths, write=True) as index:
+        assert index.only_copy_count() == 0
+        index.put_library_tracks([track(n, n % 3 == 0) for n in range(10)])
+        assert (
+            index.only_copy_count()
+            == 4
+            == sum(1 for row in index.library_tracks() if row["only_copy"])
+        )

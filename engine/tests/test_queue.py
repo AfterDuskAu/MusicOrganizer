@@ -805,3 +805,26 @@ def test_the_queue_keeps_the_computer_awake(
     enqueue(lib, 1)
     run(lib, clock)
     assert events == ["awake", "may sleep"]
+
+
+def test_the_downloads_under_way_are_found_by_their_state(lib: Library) -> None:
+    """2026-12-23: `queue.downloads` read every job (8,559 for the owner) to keep the few
+    still under way; SQLite finds those by the jobs' index now, oldest last as before."""
+    with fileops.batch(lib, "download") as b:
+        pass
+    jobs = [{"batch_id": b.batch_id, "kind": kind, "payload": {"video_id": f"v{n}"}}
+            for n, kind in enumerate(["download"] * 5 + ["lyrics"])]  # fmt: skip
+    ids = queue.add_jobs(lib, jobs)
+    now = datetime.now(UTC).isoformat()
+    with open_queue(lib.paths, write=True) as store:
+        states = ["done", "failed", "cancelled", "needs_review", "running"]
+        for job_id, state in zip(ids[:5], states, strict=True):
+            store.update_job(job_id, now, state=state)
+        unfinished = store.jobs(kind="download", states=queue.UNFINISHED)
+        assert [job["id"] for job in unfinished] == [ids[1], ids[3], ids[4]]
+        assert unfinished == [
+            job for job in store.jobs(kind="download") if job["state"] in queue.UNFINISHED
+        ]
+    assert [row["state"] for row in queue.downloads(lib.paths)] == [
+        "running", "needs_review", "failed"
+    ]  # fmt: skip

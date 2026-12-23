@@ -1001,7 +1001,7 @@ def downloads(paths: LibraryPaths) -> list[dict[str, Any]]:
     """The downloads the owner asked for (plan kind `download`) that haven't arrived:
     waiting, downloading, or ended without the song. Newest first. Needs no lock."""
     with open_queue(paths, write=False) as store:
-        jobs = [job for job in store.jobs(kind="download") if job["state"] in UNFINISHED]
+        jobs = store.jobs(kind="download", states=UNFINISHED)
     return [_download_row(job) for job in reversed(jobs)]
 
 

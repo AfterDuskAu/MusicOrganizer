@@ -16,7 +16,10 @@ from musicorg.index import Index
 from musicorg.naming import LibraryPaths
 
 
-def get_status(root: Path | None) -> dict[str, Any]:
+def get_status(root: Path | None, *, brief: bool = False) -> dict[str, Any]:
+    """`brief` (2026-12-23, the app's `library.status`): only what the app is given, with
+    how many tracks are only copies (`only_copy`), and not the sources or the parses of low
+    confidence, which it isn't (they read state.json and every item)."""
     exists = root is not None and root.is_dir()
     is_library = root is not None and exists and library.is_library(root)
     result: dict[str, Any] = {
@@ -36,12 +39,16 @@ def get_status(root: Path | None) -> dict[str, Any]:
         return result
     paths = LibraryPaths(library.root_path(root))
     try:
-        result["sources"] = len(state.sources(state.State.load(paths.state_file).data))
+        if not brief:
+            result["sources"] = len(state.sources(state.State.load(paths.state_file).data))
         with Index(paths, write=False) as index:
             counts = index.counts_by_state()
             result["items_by_state"] = counts
             result["items"] = sum(counts.values())
-            result["low_confidence"] = index.low_confidence_count(normalize.LOW_CONFIDENCE)
+            if brief:
+                result["only_copy"] = index.only_copy_count()
+            else:
+                result["low_confidence"] = index.low_confidence_count(normalize.LOW_CONFIDENCE)
             result["tracks"] = index.library_track_count()
         result["queue"] = queue.status(paths)
     except MusicOrgError as exc:

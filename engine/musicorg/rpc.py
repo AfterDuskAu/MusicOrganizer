@@ -933,11 +933,9 @@ class Server:
 
     def library_status(self, params: dict[str, Any]) -> dict[str, Any]:
         lib = self._library()
-        found = status.get_status(lib.root)
-        with self._index() as index:
-            only_copy = sum(1 for t in index.library_tracks() if t.get("only_copy"))
+        found = status.get_status(lib.root, brief=True)
         return {"items_by_state": found["items_by_state"], "tracks": found["tracks"],
-                "only_copy": only_copy, "queue": found["queue"],
+                "only_copy": found.get("only_copy", 0), "queue": found["queue"],
                 "warnings": found["warnings"]}  # fmt: skip
 
     def library_tracks(self, params: dict[str, Any]) -> dict[str, Any]:
