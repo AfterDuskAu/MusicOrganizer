@@ -1473,7 +1473,7 @@ struct MovieView: View {
                         Button("Trailer", systemImage: "movieclapper") {
                             model.playVideos(
                                 [SearchResult(videoId: trailer, title: "\(film.name) (Trailer)", artists: [])],
-                                startAt: 0, remember: false)
+                                startAt: 0, remember: false, apart: apart)
                         }
                         .help("Play the trailer. Switch the player page to Video to see it.")
                     }
@@ -2039,7 +2039,8 @@ struct MovieView: View {
                                             stream, of: film, episode: episode,
                                             year: details?.year ?? film.year, apart: apart)
                                     }
-                                    .disabled(keeping != nil)
+                                    // One that failed can be asked for again.
+                                    .disabled(keeping != nil && keeping?.keepError == nil)
                                     .help(
                                         "Fetch the whole film and save it in your Movies folder"
                                             + (apart ? "'s 18+ folder" : "")

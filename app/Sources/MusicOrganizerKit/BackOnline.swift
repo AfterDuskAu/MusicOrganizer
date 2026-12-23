@@ -2,7 +2,8 @@
 /// network, it answers true once, as it's reachable again after not being. The app starts out
 /// taking it to be there, so a start with everything as it should be isn't a coming back.
 public struct BackOnline: Sendable {
-    private var reachable = true
+    /// Whether macOS says the internet can be reached.
+    public private(set) var reachable = true
 
     public init() {}
 

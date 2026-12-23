@@ -164,6 +164,23 @@ final class CarryOnHereTests: XCTestCase {
 
     // MARK: what couldn't be reached
 
+    func testATitleBeingWatchedAgainStaysInContinueWatchingAfterAnUndo() {
+        // Watched before, and again part way; then marked not watched, and that undone.
+        var history = WatchHistory([
+            .init(id: "tt2", kind: .movie, name: "B", length: 6000),
+            .init(id: "tt1", kind: .movie, name: "A", length: 6000),
+        ])
+        history.place("tt1", seconds: 3000, length: 6000)
+        var finished = Finished()
+        finished.mark("tt1", watched: true)
+        XCTAssertFalse(history.entries.first { $0.id == "tt1" }!.isPartWay(finished: finished))
+        history.stillBeingWatched("tt1")
+        XCTAssertTrue(history.entries.first { $0.id == "tt1" }!.isPartWay(finished: finished))
+        XCTAssertEqual(history.entries.map(\.id), ["tt1", "tt2"])
+        history.stillBeingWatched("tt9")
+        XCTAssertEqual(history.entries.count, 2)
+    }
+
     func testNoWayToPlayIsToldFromPluginsThatCouldntBeAsked() {
         let problem = StreamsAnswer.Problem(addon: "One", message: "It didn't answer.")
         let found = StreamsAnswer.Source(addonId: "two", addon: "Two", streams: [way("720p")])
@@ -221,6 +238,17 @@ final class SubtitleTests: XCTestCase {
         places.watched("b", to: 600, of: 6000)
         XCTAssertEqual(places.placed("a")?.subtitlesLater, 1.5)
         XCTAssertNil(places.placed("b")?.subtitlesLater)
+        // Moved while the film stays where it is: its place keeps its own time, so it isn't newer
+        // than one from another device.
+        let before = try XCTUnwrap(places.placed("a"))
+        places.subtitles(-0.5, for: "a")
+        XCTAssertEqual(places.placed("a")?.subtitlesLater, -0.5)
+        XCTAssertEqual(places.placed("a")?.at, before.at)
+        XCTAssertEqual(places.placed("a")?.seconds, 600)
+        places.subtitles(0, for: "a")
+        XCTAssertNil(places.placed("a")?.subtitlesLater)
+        places.subtitles(1, for: "never opened")
+        XCTAssertNil(places.placed("never opened"))
         // One kept before this still reads.
         let old = #"{"a":{"seconds":600,"at":700000000}}"#
         let read = try JSONDecoder().decode([String: FilmPositions.Place].self, from: Data(old.utf8))

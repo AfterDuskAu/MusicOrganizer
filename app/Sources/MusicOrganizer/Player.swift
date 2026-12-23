@@ -211,7 +211,7 @@ final class Player {
     var screen: AVPlayer { audio }
 
     /// There's a picture to show: a video from YouTube, or a saved video's own.
-    var showsPicture: Bool { video != nil || (current?.isVideo == true && !pictureHidden) }
+    var showsPicture: Bool { video != nil || (current?.isVideo == true && !pictureHidden && !isPutBack) }
 
     /// What the Cover / Video switch says. A saved video counts as "Video" by itself.
     var pictureWanted: Bool { current?.isVideo == true ? !pictureHidden : videoOn }
@@ -291,7 +291,8 @@ final class Player {
     /// touched: the file is open, whatever it's called by now.
     func refresh(with library: Library) {
         var now = queue
-        if now.refresh(with: library) { queue = now }  // only then: Up Next is drawn from it
+        let changed = now.refresh(with: library)
+        if changed || now.isWithoutSome != queue.isWithoutSome { queue = now }  // only then: Up Next is drawn from it
         guard let before = current, let track = library.now(before), track != before else { return }
         current = track
         publishNowPlaying()
@@ -544,7 +545,8 @@ final class Player {
             return
         }
         startSound(track, at: position, playing: true)
-        if videoOn, !track.isVideo {
+        // Still this one: a song whose file is missing has been passed over by now.
+        if videoOn, !track.isVideo, stillOn(track) != nil {
             startVideo(track, at: position, interrupt: false, playing: true)
         }
     }
@@ -562,7 +564,7 @@ final class Player {
         guard let root else { return }
         let url = root.appendingPathComponent(track.path, isDirectory: false)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            let why = "“\(track.title)” isn't where the library says it is. Try File → Reload Library."
+            let why = "“\(track.title)” isn't where the library says it is. Try File → Refresh."
             if playing, goesOn(past: track, because: why) { return }
             if passing.byItself {
                 // The song before has ended: this one is what's showing, and Play tries it again.
@@ -598,7 +600,7 @@ final class Player {
         audio.pause()
         audio.replaceCurrentItem(with: nil)
         itemWatch = nil
-        let changed = current != track
+        let changed = current != track || isPutBack  // put back from last time, it's new now
         current = track
         isPutBack = false
         isPlaying = false
@@ -705,8 +707,9 @@ final class Player {
                 // it's the song second for second. If not, it starts from its beginning,
                 // but by itself only while the song has barely begun (`takesOver`).
                 let soundOn = !isFetching && audio.currentItem != nil
-                let place = interrupt ? position : soundOn ? exactTime : 0
-                let goOn = isFetching ? playsWhenFound : soundOn ? isPlaying : true
+                // One put back from last time waits, paused, where it was left.
+                let place = interrupt ? position : soundOn ? exactTime : isPutBack ? clock.time : 0
+                let goOn = isFetching ? playsWhenFound : soundOn ? isPlaying : !isPutBack
                 let showing = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
                 videoNote = nil
                 guard
@@ -864,7 +867,7 @@ final class Player {
                 toleranceAfter: .zero)
         }
         if playing { audio.play() }
-        let changed = current != track
+        let changed = current != track || isPutBack
         current = track
         isPutBack = false
         isPlaying = playing
@@ -975,6 +978,9 @@ final class Player {
         if let track = queue.advance(finished: true) {
             start(track, byItself: true)
         } else {  // the end of the queue
+            // Stopped, not only said to be: a song from the service is ended by its length while
+            // its stream runs on, and it played again from its start (2026-12-23).
+            audio.pause()
             isPlaying = false
             audio.seek(to: .zero)
             clock.time = 0

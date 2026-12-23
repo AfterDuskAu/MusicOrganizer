@@ -27,11 +27,32 @@ final class QueueRefreshTests: XCTestCase {
         var queue = PlayQueue()
         queue.play(songs, startAt: 2)
         let left = songs.filter { !["t_1", "t_4"].contains($0.trackId) }
+        // Not at the first reading without them: a second one is asked for.
+        XCTAssertFalse(queue.refresh(with: Library(tracks: left)))
+        XCTAssertTrue(queue.isWithoutSome)
+        XCTAssertEqual(queue.upNext.map(\.title), ["Song 4", "Song 5"])
         XCTAssertTrue(queue.refresh(with: Library(tracks: left)))
+        XCTAssertFalse(queue.isWithoutSome)
         XCTAssertEqual(queue.current?.title, "Song 3")
         XCTAssertEqual(queue.upNext.map(\.title), ["Song 5"])
         XCTAssertEqual(queue.back()?.title, "Song 2")
         XCTAssertEqual(queue.back()?.title, "Song 2")  // the first one now
+    }
+
+    func testASongMissedByOneReadingStays() {
+        // Its file was being changed for its new copy (an edit, a 256 swap) as the library was read.
+        var queue = PlayQueue()
+        queue.play(songs, startAt: 0)
+        let without = Library(tracks: songs.filter { $0.trackId != "t_3" })
+        XCTAssertFalse(queue.refresh(with: without))
+        XCTAssertFalse(queue.refresh(with: Library(tracks: songs)))
+        XCTAssertFalse(queue.isWithoutSome)
+        // Missed another time, much later: that's its first time again.
+        XCTAssertFalse(queue.refresh(with: without))
+        XCTAssertEqual(queue.upNext.map(\.title), ["Song 2", "Song 3", "Song 4", "Song 5"])
+        // Another list played: nothing is left over from this one.
+        queue.play(Array(songs[1...3]), startAt: 0)
+        XCTAssertFalse(queue.isWithoutSome)
     }
 
     func testTheOnePlayingStaysAndTakesItsNewNames() {
@@ -39,9 +60,11 @@ final class QueueRefreshTests: XCTestCase {
         queue.play(songs, startAt: 0)
         XCTAssertTrue(queue.refresh(with: Library(tracks: [song(1, title: "Renamed"), song(2)])))
         XCTAssertEqual(queue.current?.title, "Renamed")
-        // Deleted while it plays: it's open already, and what follows isn't lost.
-        XCTAssertFalse(queue.refresh(with: Library(tracks: [song(2)])))
+        // Deleted while it plays: it's open already, and what follows isn't lost. (The three the
+        // first reading was without leave at this one.)
+        XCTAssertTrue(queue.refresh(with: Library(tracks: [song(2)])))
         XCTAssertEqual(queue.current?.title, "Renamed")
+        XCTAssertFalse(queue.isWithoutSome)
         XCTAssertEqual(queue.advance()?.title, "Song 2")
         XCTAssertNil(queue.advance())
     }
@@ -50,7 +73,7 @@ final class QueueRefreshTests: XCTestCase {
         var queue = PlayQueue()
         queue.play(songs, startAt: 0)
         queue.setShuffle(true)
-        _ = queue.refresh(with: Library(tracks: songs.filter { $0.trackId != "t_3" }))
+        for _ in 1...2 { _ = queue.refresh(with: Library(tracks: songs.filter { $0.trackId != "t_3" })) }
         queue.setShuffle(false)
         XCTAssertEqual(queue.upNext.map(\.title), ["Song 2", "Song 4", "Song 5"])
         queue.setShuffle(true)

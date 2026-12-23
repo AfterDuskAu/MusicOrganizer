@@ -12,7 +12,7 @@ final class RereadingTests: XCTestCase {
     func testWhatIsSaidKeepsTheEnginesReason() {
         let words = Rereading.words("The disk is full.")
         XCTAssertTrue(words.contains("as it was before"))
-        XCTAssertTrue(words.contains("File → Reload Library"))
+        XCTAssertTrue(words.contains("File → Refresh"))
         XCTAssertTrue(words.hasSuffix("The disk is full."))
     }
 }

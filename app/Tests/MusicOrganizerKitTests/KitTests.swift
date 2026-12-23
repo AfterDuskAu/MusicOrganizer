@@ -1041,6 +1041,14 @@ final class SongVideoTests: XCTestCase {
             QueueStatus(state: "paused_by_youtube").holdUp(clock: clock)?
                 .contains("for a few hours") == true)
         XCTAssertEqual(QueueStatus(state: "paused").holdUp(clock: clock), "Downloads are paused.")
+        // The queue's own hold says why itself, and can be lifted; the service's refusal can't.
+        let held = QueueStatus(state: "held", reason: "The drive that holds the library is full.")
+        XCTAssertEqual(held.holdUp(clock: clock), "The drive that holds the library is full.")
+        XCTAssertNotNil(QueueStatus(state: "held").holdUp(clock: clock))
+        XCTAssertTrue(held.canResume)
+        XCTAssertTrue(QueueStatus(state: "paused").canResume)
+        XCTAssertFalse(refused.canResume)
+        XCTAssertFalse(limit.canResume)
         // The engine's times, with and without parts of a second.
         XCTAssertNotNil(engineDate("2026-10-03T05:10:00.250000Z"))
         XCTAssertEqual(

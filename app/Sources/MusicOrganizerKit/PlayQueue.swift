@@ -16,6 +16,8 @@ public struct PlayQueue: Sendable {
     /// The songs asked for next (`queueNext`) that haven't had their turn yet: they stay
     /// straight after the one playing whatever shuffle does.
     private var askedNext = Set<Int>()
+    /// Songs the library's last reading didn't have (`refresh`).
+    private var missedOnce = Set<Int>()
     public private(set) var position: Int?
     public private(set) var shuffle = false
     public var repeatMode: Repeat = .off
@@ -37,6 +39,7 @@ public struct PlayQueue: Sendable {
     ) {
         self.tracks = tracks
         askedNext = []
+        missedOnce = []
         list = Array(tracks.indices)
         guard !tracks.isEmpty else {
             order = []
@@ -173,6 +176,7 @@ public struct PlayQueue: Sendable {
         order.removeAll(where: gone.contains)
         list.removeAll(where: gone.contains)
         askedNext.subtract(gone)
+        missedOnce.subtract(gone)
     }
 
     /// The library was read again: each of its songs here as it is now (its names, and where
@@ -182,22 +186,31 @@ public struct PlayQueue: Sendable {
     /// Until 2026-12-23 the queue kept its songs as they were when it was made: one edited
     /// (its file renamed), swapped or deleted since was looked for where it used to be, and the
     /// music stopped there.
+    ///
+    /// A song leaves when two readings running don't have it: a file being changed for its new
+    /// copy (an edit, a 256 swap) isn't there for a moment, and a reading in that moment is
+    /// without it. Until the second it's passed over if its turn comes, as any that can't be
+    /// played is. `isWithoutSome` says a second reading is wanted.
     public mutating func refresh(with library: Library) -> Bool {
         // A library with nothing in it at all says nothing about which songs were deleted.
         guard let position, !library.tracks.isEmpty else { return false }
         var changed = false
-        var gone = Set<Int>()
+        var (gone, missed) = (Set<Int>(), Set<Int>())
         for place in order {
             guard tracks[place].trackId != nil else { continue }  // played from the service
             if let now = library.now(tracks[place]) {
                 if now != tracks[place] { (tracks[place], changed) = (now, true) }
             } else if place != order[position] {
-                gone.insert(place)
+                if missedOnce.contains(place) { gone.insert(place) } else { missed.insert(place) }
             }
         }
         takeOut(gone)
+        missedOnce = missed
         return changed || !gone.isEmpty
     }
+
+    /// The last reading of the library was without some of the songs here.
+    public var isWithoutSome: Bool { !missedOnce.isEmpty }
 
     /// Jump to a song in "up next" (0 is the very next one).
     public mutating func jump(toUpNext offset: Int) -> Track? {

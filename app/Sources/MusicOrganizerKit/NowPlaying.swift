@@ -30,10 +30,12 @@ public struct NowPlaying: Equatable, Sendable {
     public var length: Double
     public var place: Double
     public var playing: Bool
+    /// How fast it plays: a film's own speed.
+    public var speed: Double
 
     public init(
         id: String, title: String, artist: String? = nil, album: String? = nil, length: Double,
-        place: Double, playing: Bool
+        place: Double, playing: Bool, speed: Double = 1
     ) {
         self.id = id
         self.title = title
@@ -42,6 +44,7 @@ public struct NowPlaying: Equatable, Sendable {
         self.length = length
         self.place = place
         self.playing = playing
+        self.speed = speed
     }
 
     /// Whether macOS has to be told again: it was told this `seconds` ago, and `now` is how it
@@ -52,6 +55,6 @@ public struct NowPlaying: Equatable, Sendable {
         var same = now
         (same.place, same.length) = (place, length)
         guard same == self, abs(now.length - length) < 1 else { return true }
-        return abs(now.place - (place + (playing ? seconds : 0))) > 1.5
+        return abs(now.place - (place + (playing ? seconds * speed : 0))) > 1.5
     }
 }

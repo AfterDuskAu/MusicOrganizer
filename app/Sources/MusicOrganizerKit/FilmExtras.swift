@@ -194,6 +194,13 @@ public struct FilmPositions: Equatable, Sendable {
         }
     }
 
+    /// Its subtitles moved while its place stays as it was: only that is noted. The place keeps
+    /// its own time, since moving subtitles isn't watching it (2026-12-23).
+    public mutating func subtitles(_ later: Double, for key: String) {
+        guard let place = places[key] else { return }
+        places[key] = Place(seconds: place.seconds, at: place.at, subtitlesLater: later == 0 ? nil : later)
+    }
+
     /// A file the owner moved to another folder (2026-10-17, its right-click Move To):
     /// where it was left goes with it. A file is remembered by its path.
     public mutating func moved(from old: String, to new: String) {

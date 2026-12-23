@@ -32,6 +32,12 @@ final class NowPlayingTests: XCTestCase {
         XCTAssertTrue(told.isOutOfDate(by: later(160) { $0.title = "Another" }, after: 60))
         XCTAssertTrue(told.isOutOfDate(by: later(160) { $0.length = 6000 }, after: 60))
         XCTAssertFalse(told.isOutOfDate(by: later(160) { $0.length = 5400.4 }, after: 60))
+        // At another speed the place goes on by that much.
+        var fast = told
+        fast.speed = 1.5
+        XCTAssertFalse(fast.isOutOfDate(by: later(190) { $0.speed = 1.5 }, after: 60))
+        XCTAssertTrue(fast.isOutOfDate(by: later(160) { $0.speed = 1.5 }, after: 60))
+        XCTAssertTrue(told.isOutOfDate(by: later(160) { $0.speed = 1.5 }, after: 60))
     }
 
     func testAPausedFilmStaysWhereItIs() {

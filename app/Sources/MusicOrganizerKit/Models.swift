@@ -721,6 +721,7 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
     public var isActive: Bool { state == "queued" || state == "running" }
     public var isRunning: Bool { state == "running" }
     public var isKept: Bool { kept == true }
+    public var isFailed: Bool { state == "failed" }
     public var name: String { title ?? videoId ?? "Download" }
     /// What kind of download it is, for the list: "Song", "Video, 720p", and for one
     /// kept outside the library, "Video, up to 1080p · to Videos".
@@ -798,11 +799,17 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
             return "The service is slowing this Mac down, so downloads are resting\(until). "
                 + "They carry on by themselves after that."
         }
+        // The queue's own hold (2026-12-23): it says why, and when it looks again.
+        if state == "held" { return reason ?? "Downloads are waiting." }
         if state == "paused" { return "Downloads are paused." }
         guard let next = engineDate(dailyResumeAt) else { return nil }
         return "That's \(dailyCap) downloads in 24 hours, your daily limit. The rest carry on "
             + "by themselves from \(clock(next))."
     }
+
+    /// Held by the queue itself, or paused by hand: Resume lets the downloads go on. (Not while
+    /// the service refuses this Mac: going on would only make it refuse for longer.)
+    public var canResume: Bool { state == "held" || state == "paused" }
 }
 
 /// How much of the daily download limit is used: the counter at the bottom of the

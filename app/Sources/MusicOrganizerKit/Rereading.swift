@@ -10,6 +10,6 @@ public enum Rereading {
     /// Said once the last of them has failed too. `why` is the engine's own words.
     public static func words(_ why: String) -> String {
         "Your library couldn't be read again, so what's shown is as it was before. "
-            + "File → Reload Library tries again.\n\n\(why)"
+            + "File → Refresh tries again.\n\n\(why)"
     }
 }

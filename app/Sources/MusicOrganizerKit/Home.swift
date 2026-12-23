@@ -375,6 +375,16 @@ public struct WatchHistory: Equatable, Sendable {
         entries.insert(entry, at: entries.firstIndex { $0.at <= now } ?? entries.endIndex)
     }
 
+    /// It's being watched again, though watched before, and a mark has just been put back on it
+    /// (Edit → Undo, 2026-12-23): its place is newer than the mark, by a second, since devices weigh
+    /// them to the second. So it stays in Continue Watching.
+    public mutating func stillBeingWatched(_ id: String, now: Date = Date()) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var entry = entries.remove(at: index)
+        entry.at = now.addingTimeInterval(1)
+        entries.insert(entry, at: 0)
+    }
+
     public mutating func forget(_ id: String) { entries.removeAll { $0.id == id } }
 
     /// Past this much of something, it has been begun in earnest: the owner's mark

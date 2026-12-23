@@ -251,9 +251,16 @@ struct SongList: View {
         // would otherwise have its table go through every row again.
         if rows != worked.rows { rows = worked.rows }
         if total != worked.total { total = worked.total }
-        if missing != worked.missing { missing = worked.missing }
         if inDownloads != worked.inDownloads { inDownloads = worked.inDownloads }
         if !ready { ready = true }
+        // More missing than there were: said once it has been so for two seconds. A download is in
+        // its playlist a moment before it's among the library's songs, and "1 song's file is
+        // missing", with a button that takes it off, showed for that moment (2026-12-23).
+        if worked.missing > missing {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+        }
+        if missing != worked.missing { missing = worked.missing }
     }
 
     private func counted(_ total: Int) -> String {

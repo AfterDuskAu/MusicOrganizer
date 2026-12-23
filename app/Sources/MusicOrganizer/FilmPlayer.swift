@@ -82,6 +82,7 @@ final class FilmPlayer {
         self.title = title
         remembered = remembering ? key ?? (address.isFileURL ? address.path : address.absoluteString) : nil
         (tracks, looks, ended, noted, carriedOn) = ([], 0, false, nil, nil)
+        (peeking, addedSubtitles, addedShowing) = (false, [], nil)
         (paused, time, duration, buffering, problem) = (false, 0, 0, true, nil)
         guard let made = mpv_create() else {
             problem = "The film player couldn't start."
@@ -168,16 +169,36 @@ final class FilmPlayer {
         guard mpv != nil else { return }
         subtitlesLater = clicks == 0 ? 0 : SubtitleTiming.moved(subtitlesLater, by: clicks)
         set("sub-delay", subtitlesLater)
-        noted = nil  // kept with its place, which may not have moved
-        remember()
+        // Kept with its place, which hasn't moved: only this is noted, so a film left paused
+        // doesn't put its old place over a newer one from another device.
+        guard let remembered else { return }
+        var places = FilmPositions.saved()
+        places.subtitles(subtitlesLater, for: remembered)
+        places.save()
     }
 
     /// Subtitles from a file the owner chose, shown at once. The file is only read, and nothing
     /// of it is kept: another time, it's chosen again.
     func addSubtitles(_ file: URL) {
         guard mpv != nil else { return }
+        if !addedSubtitles.contains(file) { addedSubtitles.append(file) }
         command(["sub-add", file.path, "select", file.deletingPathExtension().lastPathComponent])
         readTracks()
+    }
+
+    /// The subtitle files the owner has added to this film, and which of them was showing when it
+    /// was opened again (`reopen`), which starts it with only its own: they're put back then.
+    @ObservationIgnored private var addedSubtitles: [URL] = []
+    @ObservationIgnored private var addedShowing: String?
+
+    private func addSubtitlesBack() {
+        for file in addedSubtitles {
+            command([
+                "sub-add", file.path, file.path == addedShowing ? "select" : "auto",
+                file.deletingPathExtension().lastPathComponent,
+            ])
+        }
+        addedShowing = nil
     }
 
     /// The mix put on for Clearer voices, if any (`ClearerVoices`).
@@ -198,11 +219,17 @@ final class FilmPlayer {
     /// nearest whole one, ten a second at most. One from the web or a torrent jumps once, when the
     /// bar is let go.
     func peek(at seconds: Double) {
-        guard streamed == nil, mpv != nil, Date().timeIntervalSince(peeked) > 0.1 else { return }
+        guard streamed == nil, mpv != nil else { return }
+        peeking = true
+        guard Date().timeIntervalSince(peeked) > 0.1 else { return }
         peeked = Date()
         command(["seek", String(seconds), "absolute+keyframes"])
     }
     @ObservationIgnored private var peeked = Date.distantPast
+    /// The bar is held: where the picture is now isn't where the film has got to, so it isn't
+    /// noted, nor taken for the film's end (2026-12-23: held past nine tenths, it was marked
+    /// watched, on every device).
+    @ObservationIgnored private var peeking = false
 
     /// How fast it plays (`FilmSpeed`).
     private(set) var speed = 1.0
@@ -247,7 +274,7 @@ final class FilmPlayer {
 
     /// Note where the film has got to, for the next time it's opened.
     private func remember() {
-        guard let remembered, duration > 0, FilmPositions.hasMoved(time, since: noted) else { return }
+        guard let remembered, duration > 0, !peeking, FilmPositions.hasMoved(time, since: noted) else { return }
         noted = time
         onPlace?(time, duration)
         var places = FilmPositions.saved()
@@ -308,6 +335,7 @@ final class FilmPlayer {
     }
 
     func seek(to seconds: Double) {
+        peeking = false
         skipping = Skipping(from: time, to: seconds)
         if paused { pausedAt = Date() }  // moved by hand: newer than any device's place
         time = seconds
@@ -315,6 +343,7 @@ final class FilmPlayer {
     }
 
     func skip(_ seconds: Double) {
+        peeking = false
         skipping = Skipping(from: time, to: time + seconds)
         if paused { pausedAt = Date() }
         command(["seek", String(seconds), "relative"])
@@ -346,7 +375,9 @@ final class FilmPlayer {
         reopened = (time, now, times)
         var options = [String(format: "start=%.2f", time)]
         if let sound = text("aid") { options.append("aid=\(sound)") }
-        if let subtitles = text("sid") { options.append("sid=\(subtitles)") }
+        // A file the owner added isn't in the film: it's added again once it's open (`look`).
+        addedShowing = text("current-tracks/sub/external-filename")
+        if addedShowing == nil, let subtitles = text("sid") { options.append("sid=\(subtitles)") }
         Self.log.notice(
             "A film from a web address was taken for ended at \(Int(self.time), privacy: .public) s of \(Int(self.duration), privacy: .public): opened again there")
         if Bench.isOn { Bench.say("BENCH film: taken for ended at \(Int(time)) s of \(Int(duration)): opened again there") }
@@ -499,6 +530,7 @@ final class FilmPlayer {
                 return
             }
             (self.coming, connectionLost) = (nil, false)
+            addSubtitlesBack()
         }
         if nothing != 0, duration == 0 {
             problem = "This film couldn't be opened."
@@ -509,7 +541,7 @@ final class FilmPlayer {
         // a film whose stream stopped part way is left where it stopped, not taken for
         // finished and shut; and one from a web address is opened again there (`reopen`).
         let nearItsEnd = duration - time <= min(max(60, duration * 0.02), duration * 0.1)
-        if atEnd != 0, duration > 0, nearItsEnd, !ended {
+        if atEnd != 0, duration > 0, nearItsEnd, !ended, !peeking {
             ended = true
             remember()
             onEnded?()

@@ -42,7 +42,8 @@ final class NowPlayingCentre {
         return NowPlaying(
             id: "film", title: model.filmApart ? "Bear Media" : title, length: film.duration,
             place: film.time,
-            playing: !film.paused && !film.buffering && film.duration > 0 && film.problem == nil)
+            playing: !film.paused && !film.buffering && film.duration > 0 && film.problem == nil,
+            speed: film.speed)
     }
 
     /// Told each time a film opens, shuts, or is paused, and then again the next time.
@@ -96,7 +97,7 @@ final class NowPlayingCentre {
             MPMediaItemPropertyTitle: now.title,
             MPMediaItemPropertyPlaybackDuration: now.length,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: now.place,
-            MPNowPlayingInfoPropertyPlaybackRate: now.playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: now.playing ? now.speed : 0.0,
         ]
         if let artist = now.artist { info[MPMediaItemPropertyArtist] = artist }
         if let album = now.album { info[MPMediaItemPropertyAlbumTitle] = album }

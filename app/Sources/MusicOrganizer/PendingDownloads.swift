@@ -16,9 +16,10 @@ struct PendingDownloads: View {
         if !pending.isEmpty {
             let shown = DownloadsShown(pending)
             let waiting = pending.filter { $0.isActive && !$0.isRunning }.count
+            let failed = pending.filter(\.isFailed).count
             VStack(spacing: 0) {
-                if waiting > 1 || model.downloadsHoldUp != nil {
-                    summary(waiting: waiting, of: pending.filter(\.isActive).count)
+                if waiting > 1 || failed > 1 || model.downloadsHoldUp != nil {
+                    summary(waiting: waiting, of: pending.filter(\.isActive).count, failed: failed)
                     Divider()
                 }
                 ForEach(shown.rows) { download in
@@ -51,16 +52,28 @@ struct PendingDownloads: View {
 
     /// How many are on their way, why they aren't moving if they aren't, and a way to
     /// call off the ones that haven't started.
-    private func summary(waiting: Int, of active: Int) -> some View {
+    private func summary(waiting: Int, of active: Int, failed: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(active) \(active == 1 ? "download" : "downloads") on the way")
-                    .fontWeight(.medium)
+                Text(
+                    active > 0
+                        ? "\(active) \(active == 1 ? "download" : "downloads") on the way"
+                        : "\(failed) \(failed == 1 ? "download" : "downloads") didn't arrive"
+                )
+                .fontWeight(.medium)
                 if let holdUp = model.downloadsHoldUp {
                     Text(holdUp).font(.callout).foregroundStyle(.secondary)
                 }
             }
             Spacer()
+            if model.downloadsHoldUp != nil, model.queueStatus?.canResume == true {
+                Button("Resume") { model.resumeDownloads() }
+                    .help("Let the downloads go on now")
+            }
+            if failed > 1 {
+                Button("Try All Again") { model.retryAllDownloads() }
+                    .help("Ask for all \(failed) that didn't arrive again")
+            }
             if waiting > 1 {
                 Button("Cancel Waiting…") { cancelling = true }
                     .help("Call off the \(waiting) downloads that haven't started")
