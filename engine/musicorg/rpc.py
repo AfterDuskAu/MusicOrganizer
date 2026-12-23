@@ -2341,7 +2341,7 @@ class Server:
         (2026-11-06), and the app's profiles it's for (section 3)."""
         self._library()
         try:
-            profiles = sharing.setup_profiles(params.get("profiles"))
+            profiles = sharing.setup_profiles(params.get("profiles"), for_code=True)
         except ValueError as exc:
             raise RpcError(INVALID_PARAMS, str(exc)) from None
         if self._share is None:

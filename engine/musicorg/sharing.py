@@ -1738,14 +1738,16 @@ def profile_name(profile_id: str) -> str:
     return f"pr-{digest[:16]}"
 
 
-def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
+def setup_profiles(given: object, *, for_code: bool = False) -> list[tuple[str, dict[str, Any]]]:
     """The profiles the app gives with a set-up code (`sharing.setup`), checked: each
     profile's id, and what a device is told of it (`profile`, `name`, `child`, for a child's
     kept to them, `ratings`, and `changed`, when those two were last changed on the computer,
-    if the app says and it's a time: 2026-12-23). A child's kept to ratings of which none is
-    known here has no `changed`: without its ratings it reads as a child's with no limit, and a
-    device takes nothing without a `changed`. ValueError, saying what's wrong, for a list that
-    can't be read."""
+    if the app says and it's a time: 2026-12-23). A child's given with ratings of which none is
+    known here (or none at all: `[]`) is never told as one with no limit, which is what a
+    device reads in a child's with no ratings. It has no `changed`, without which a device
+    takes nothing; and `for_code` (a set-up, whose answer a device takes as it is), it's a
+    UserError saying which profile to look at (2026-12-24). ValueError, saying what's wrong,
+    for a list that can't be read."""
     if not isinstance(given, list) or not 0 < len(given) <= MOST_PROFILES:
         raise ValueError(f"profiles should be a list of 1 to {MOST_PROFILES} profiles.")
     checked: list[tuple[str, dict[str, Any]]] = []
@@ -1768,11 +1770,18 @@ def setup_profiles(given: object) -> list[tuple[str, dict[str, Any]]]:
             "child": child is True,
         }
         ratings, untold = one.get("ratings"), False
-        if child is True and isinstance(ratings, list):
-            kept = [rating for rating in RATINGS if rating in ratings]
-            untold = bool(ratings) and not kept
+        if child is True and ratings is not None:
+            known = isinstance(ratings, list)
+            kept = [rating for rating in RATINGS if known and rating in ratings]
             if kept:
                 told["ratings"] = kept
+            untold = not kept
+        if untold and for_code:
+            raise UserError(
+                f"The ratings “{told['name']}” is kept to can't be read, so no device can be set "
+                "up: it would show that profile everything. Choose them again under Films and "
+                "Series Rated, in that profile's menu in Settings → Profile."
+            )
         changed = _moment(one.get("changed"), moment)
         if changed is not None and not untold:
             told["changed"] = changed

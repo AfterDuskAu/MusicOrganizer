@@ -429,12 +429,37 @@ def test_a_child_whose_ratings_arent_known_here_is_never_told_as_one_with_no_lim
     """A device given `child` with no ratings takes every limit off. So with none of the
     ratings known (a word from an app newer than this engine), it's given nothing to take."""
     child = {"id": KID, "name": "Made-up Kid", "child": True, "changed": "2026-12-20T08:00:00Z"}
-    ((_, unknown),) = sharing.setup_profiles([{**child, "ratings": ["TV-Q"]}])
-    assert "ratings" not in unknown and "changed" not in unknown
+    for odd in (["TV-Q"], [], "PG", 7, [["PG"]]):  # (or none told: `[]`; or not a list)
+        ((_, unknown),) = sharing.setup_profiles([{**child, "ratings": odd}])
+        assert "ratings" not in unknown and "changed" not in unknown, odd
     ((_, some),) = sharing.setup_profiles([{**child, "ratings": ["TV-Q", "PG"]}])
     assert some["ratings"] == ["PG"] and some["changed"] == child["changed"]
-    ((_, limitless),) = sharing.setup_profiles([child])
-    assert "ratings" not in limitless and limitless["changed"] == child["changed"]
+    for none in (child, {**child, "ratings": None}):
+        ((_, limitless),) = sharing.setup_profiles([none])
+        assert "ratings" not in limitless and limitless["changed"] == child["changed"]
+
+
+def test_no_device_is_set_up_with_a_child_whose_ratings_cant_be_told(
+    opened: rpc.Server,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """2026-12-24: a set-up's answer is taken as it is, `changed` or none, so the child's
+    account on the new device would have had no limit."""
+    result(opened, "sharing.set", on=True)
+    kid = {"id": KID, "name": "Made-up Kid", "child": True}
+    for odd in (["TV-Q"], []):
+        given = [*PROFILES[:2], {**kid, "ratings": odd}]
+        with caplog.at_level(logging.DEBUG):
+            answer = code(opened, "sharing.setup", profiles=given)
+        assert answer == rpc.USER_ERROR
+        assert result(opened, "sharing.status")["setting_up"] is False
+        with pytest.raises(sharing.UserError, match="“Made-up Kid”.*Settings → Profile"):
+            sharing.setup_profiles(given, for_code=True)
+        assert result(opened, "sharing.profiles", profiles=given) == {"profiles": 3}
+    assert "Made-up Kid" not in caplog.text  # said to the app, never to the log
+    # A child's with no limit, or some known, is set up as ever.
+    for fine in ({}, {"ratings": ["TV-Q", "G"]}):
+        assert result(opened, "sharing.setup", profiles=[{**kid, **fine}])["code"]
 
 
 def test_the_app_gives_the_profiles(
