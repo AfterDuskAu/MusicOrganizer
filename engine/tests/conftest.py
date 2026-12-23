@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from musicorg import artwork, fileops, library, queue, sharing, state, tools
+from musicorg import artwork, config, fileops, library, queue, sharing, state, tools
 
 REQUIRE_TOOLS = os.environ.get("MUSICORG_REQUIRE_TOOLS") == "1"
 RUN_LIVE = os.environ.get("MUSICORG_LIVE") == "1"
@@ -107,6 +107,7 @@ def a_fresh_sync_memory(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sharing, memory, {})
     monkeypatch.setattr(sharing, "_film_titles", {})
     monkeypatch.setattr(sharing, "_places", None)
+    monkeypatch.setattr(config, "_removed", set())
 
 
 @pytest.fixture(autouse=True)

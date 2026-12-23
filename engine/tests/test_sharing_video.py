@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import socket
+import threading
 import time
 import unicodedata
 from collections.abc import Iterator
@@ -1705,6 +1706,151 @@ def test_a_removed_profiles_devices_and_records_go(
     for wrong in ({}, {"profile": ""}, {"profile": None}, {"profile": "../x"}, {"profile": 7}):
         assert code(opened, "sharing.forget_profile", **wrong) == rpc.INVALID_PARAMS
     assert len(config.load_devices()) == 2  # mine, and the one the set-up paired
+
+
+def kept_of(profile: str) -> dict[str, bool]:
+    """What there still is of a profile's, on the disk."""
+    given = written_watching()
+    return {
+        "devices": bool(config.load_all_devices().get(profile)),
+        "films": any(one["profile"] == profile for one in config.load_device_films()),
+        "watching": profile in given["given"]
+        or any(one["profile"] == profile for one in given["sent"]),
+        "uploads": any(profile in note.read_text("utf-8") for note in uploads().glob("*.json")),
+        "copies": bool(config.record_copies(profile)),
+    }
+
+
+@pytest.mark.parametrize("part", ["devices", "films", "watching", "copies"])
+def test_every_part_of_a_removal_is_done_whatever_one_fails_at(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    part: str,
+) -> None:
+    """2026-12-24: a full disk at one part left the ones after it for good; and copies that
+    couldn't be deleted were answered as gone."""
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    theirs = paired_with(share, monkeypatch, KID)
+    result(opened, "watching.set", profile=KID, watching=WATCHING)
+    result(opened, "records.copy", profile=KID, records={"watchlist": "[]"})
+    assert send_watching(share, theirs, {"watchlist": [title(5)]})[0] == 200
+    assert its_films(share, theirs, [device_film("dl-1")])[0] == 200
+    assert put(share, theirs, start(share, theirs)[1]["upload"], 0, FILM[:100])[0] == 200
+    sharing.flush()
+    assert all(kept_of(KID).values())
+
+    def full(*_: Any, **__: Any) -> None:
+        raise ConfigError("Couldn't save it: No space left on device.")
+
+    unlink = Path.unlink
+
+    def held(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith("records-"):
+            raise PermissionError(1, "Operation not permitted")
+        unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patched:
+        if part == "copies":
+            patched.setattr(Path, "unlink", held)
+        else:
+            its = {"devices": "save_devices", "films": "save_device_films",
+                   "watching": "save_watching_text"}  # fmt: skip
+            patched.setattr(config, its[part], full)
+        for _ in range(2):  # asked again while it's still so: still not told it's all gone
+            assert code(opened, "sharing.forget_profile", profile=KID) == rpc.USER_ERROR
+            assert kept_of(KID) == {one: one == part for one in kept_of(KID)}
+        # Its devices aren't paired any more, even while their keys are still in the file.
+        assert ask(share, "/sync/v1/watching", key=theirs)[0] == 401
+    result(opened, "sharing.forget_profile", profile=KID)  # there's room again
+    assert not any(kept_of(KID).values())
+
+
+def test_nothing_under_way_brings_a_removed_profile_back(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a request past its key check as the profile was removed was kept after it:
+    its watching for ever, never taken by an app that has no such profile."""
+    share.films = True
+    theirs = paired_with(share, monkeypatch, KID)
+
+    def meanwhile(name: str) -> None:
+        """The profile's removed as `name` is under way."""
+        real = getattr(sharing, name)
+
+        def then(*given: Any, **more: Any) -> Any:
+            monkeypatch.setattr(sharing, name, real)
+            answer = real(*given, **more)
+            sharing.forget_profile(KID)
+            return answer
+
+        monkeypatch.setattr(sharing, name, then)
+
+    def again() -> str:
+        config.profiles_there([KID])
+        return paired_with(share, monkeypatch, KID)
+
+    meanwhile("check_watching")
+    status, answer = send_watching(share, theirs, WATCHING)
+    assert (status, answer["error"]) == (401, "not_paired") and sharing.sent_watching() == []
+    theirs = again()
+    meanwhile("check_device_films")
+    status, answer = its_films(share, theirs, [device_film("dl-1")])
+    assert (status, answer["error"]) == (401, "not_paired") and config.load_device_films() == []
+    config.profiles_there([KID])
+    shown = share.new_setup_code(sharing.setup_profiles([{"id": KID, "name": "Kid"}]))["code"]
+    setup = ask(share, "/sync/v1/setup", body={"code": shown, "device": "iPad"})[1]
+    meanwhile("_device_kind")
+    said = {"setup": setup["setup"], "profile": sharing.profile_name(KID), "device": "iPad"}
+    assert ask(share, "/sync/v1/pair", body=said)[0] == 403
+    assert config.load_all_devices() == {}
+
+
+def test_a_removed_profile_is_kept_nothing_until_the_app_names_it_again(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    begun, go, real = threading.Event(), threading.Event(), sharing.check_watching
+
+    def slowly(*given: Any, **more: Any) -> Any:
+        begun.set()
+        assert go.wait(10)
+        return real(*given, **more)
+
+    # Its watching is on the way when it's removed: the removal waits its turn behind it, and
+    # the app's other requests don't wait behind the removal.
+    monkeypatch.setattr(sharing, "check_watching", slowly)
+    for number, method, more in ((901, "watching.set", {"watching": WATCHING}),
+                                 (902, "sharing.forget_profile", {})):  # fmt: skip
+        line = {
+            "jsonrpc": "2.0",
+            "id": number,
+            "method": method,
+            "params": {"profile": KID, **more},
+        }
+        opened.handle_line(json.dumps(line).encode("utf-8"))
+    assert begun.wait(5)
+    line = {"jsonrpc": "2.0", "id": 903, "method": "sharing.status"}
+    opened.handle_line(json.dumps(line).encode("utf-8"))
+
+    def answered() -> list[int]:
+        return [one["id"] for one in out.lines() if one.get("id") in (901, 902, 903)]
+
+    assert before_long(lambda: answered() == [903])
+    go.set()
+    assert before_long(lambda: answered() == [903, 901, 902])
+    asked = {"watching": WATCHING, "records": {"watchlist": "[]"}}
+    for method in ("watching.set", "records.copy"):
+        assert code(opened, method, profile=KID, **asked) == rpc.USER_ERROR
+    assert sharing.given_watching(KID) is None and config.record_copies(KID) == []
+    result(opened, "sharing.profiles", profiles=[{"id": "p_other", "name": "Other"}])
+    assert code(opened, "watching.set", profile=KID, **asked) == rpc.USER_ERROR
+    result(opened, "sharing.profiles", profiles=[{"id": KID, "name": "Kid"}])
+    result(opened, "watching.set", profile=KID, **asked)
+    assert result(opened, "records.copy", profile=KID, **asked)["kept"] is True
+    assert sharing.given_watching(KID) is not None
 
 
 # ---- the writer: fileops (2026-10-16) ------------------------------------------------------

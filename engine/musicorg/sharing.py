@@ -131,7 +131,13 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from musicorg import browse, config, costs, fileops, listening, naming, tags, tmdb, tools
 from musicorg import state as state_file
-from musicorg.errors import ConfigError, MusicOrgError, NotFoundError, UserError
+from musicorg.errors import (
+    ConfigError,
+    MusicOrgError,
+    NotFoundError,
+    ProfileRemovedError,
+    UserError,
+)
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.normalize import compare_key
@@ -426,7 +432,8 @@ def _any_device_with(header: str | None) -> tuple[str, dict[str, Any]] | None:
         for device in listed:  # every one is compared, however early a match comes
             if _whole(device) and hmac.compare_digest(given, device[KEY_FIELD]):
                 found = (profile, device)
-    return found
+    # (A removed profile's, whose key couldn't be deleted yet, is paired no more.)
+    return None if found is not None and config.is_removed(found[0]) else found
 
 
 def _add_device(
@@ -451,6 +458,8 @@ def _add_device(
     key = secrets.token_urlsafe(32)
     mark = _digest(its_id) if isinstance(its_id, str) and 0 < len(its_id) <= MAX_ITS_ID else None
     with _devices_lock:
+        if profile is not None:
+            config.not_removed(profile)
         saved = _saved(profile)
         holder = _device_with(header, profile)
         before = [
@@ -1319,9 +1328,10 @@ def set_watching(profile: str, sent: object) -> str:
     """The app gives the engine a profile's watching (`watching.set`), for that profile's
     paired devices to have. It's checked as a device's is. Returns its revision. The same
     watching given again changes nothing (2026-12-23): nothing is written and no waiting
-    device is told."""
+    device is told. ProfileRemovedError for a removed profile's."""
     checked = check_watching(sent)
     with _watching_lock:
+        config.not_removed(profile)
         kept = _watching_kept()
         was = kept["given"].get(profile)
         checked = _hearts_kept(checked, was)
@@ -1486,9 +1496,11 @@ def keep_sent(profile: str, device: dict[str, Any], checked: dict[str, Any]) -> 
 
     None, and nothing kept (2026-12-23), when it's the very sending the app took last
     from this device, and the app hasn't given this profile anything new since: the app
-    has had it. (A device sends all it has at every sync, the same every two minutes.)"""
+    has had it. (A device sends all it has at every sync, the same every two minutes.)
+    ProfileRemovedError when the profile was removed meanwhile."""
     revision = _revision(checked)
     with _watching_lock:
+        config.not_removed(profile)
         kept = _watching_kept()
         waiting = [
             one for one in kept["sent"]
@@ -1839,8 +1851,10 @@ def _changed_at(profile_id: str, given: object, moment: str) -> str | None:
 def set_profiles(profiles: list[tuple[str, dict[str, Any]]]) -> int:
     """Every profile on the computer (`setup_profiles`), from the app (2026-11-06, later).
     Only what a device is called them by is kept, their hashes, and of each its child mark and
-    ratings with when they were changed; never a name."""
+    ratings with when they were changed; never a name. One that was removed and is named
+    again is there again (`forget_profile`)."""
     global _profile_names, _profile_own
+    config.profiles_there(profile for profile, _ in profiles)
     with _profiles_lock:
         _profile_names = [told["profile"] for _, told in profiles]
         _profile_own = {
@@ -2164,26 +2178,73 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
 # ---- a profile that's removed (2026-12-23) ------------------------------------------------------
 
 
-def forget_profile(profile: str) -> int:
+def forget_profile(profile: str, share: Share | None = None) -> int:
     """The owner took a profile out of the app's list: its devices' keys go first, then the
-    films they said they have, its watching (given, and sent and not taken yet), and what
-    had arrived of films they were sending. Until then they stayed paired, were given its
-    old watching for ever, and what they sent was thrown away. How many devices it had; a
-    device of its is told it isn't paired, as when it's removed by hand. Nothing of its
-    library is touched, and nothing of another profile's."""
+    films they said they have, its watching (given, and sent and not taken yet), what had
+    arrived of films they were sending, and the daily copies of its records. Until then they
+    stayed paired, were given its old watching for ever, and what they sent was thrown away.
+    How many devices it had; a device of its is told it isn't paired, as when it's removed
+    by hand. Nothing of its library is touched, and nothing of another profile's.
+
+    **Every part is done, whatever another one failed at** (2026-12-24: a full disk at the
+    second left the rest for good, and the app was told all was well). Then a UserError says
+    what couldn't be, and the app asks again. Nothing of its comes back meanwhile: it's a
+    removed profile (`config.not_removed`) until the app names it again (`set_profiles`).
+
+    `share`: the library being shared, if it is."""
+    config.profile_removed(profile)
     with _devices_lock:
         many = len(_saved(profile))
-        if config.load_devices(profile):
-            config.save_devices([], profile=profile)
+    parts: tuple[Callable[[], object], ...] = (
+        lambda: _forget_its_devices(profile),
+        lambda: _forget_its_films(profile),
+        lambda: _forget_its_watching(profile),
+        lambda: forget_uploads_of(profile, skip=share.leave_out(profile) if share else ()),
+        lambda: config.forget_records(profile),
+    )
+    problems: list[str] = []
+    for part in parts:
+        try:
+            part()
+        except MusicOrgError as exc:
+            log.warning("sharing: as a profile was removed: %s", exc.message)
+            problems.append(exc.message)
+        except Exception as exc:  # noqa: BLE001 - the rest goes all the same
+            log.exception("sharing: as a profile was removed")
+            problems.append(f"Something unexpected went wrong ({type(exc).__name__}).")
+    with _routine_lock:
+        for line in [one for one in _routine_said if one[0] == profile]:
+            del _routine_said[line]
+    if problems:
+        raise UserError(
+            "Some of what was kept for that profile and its devices couldn't be deleted. "
+            + " ".join(dict.fromkeys(problems))
+        )
+    log.info("sharing: a profile was removed, and its %d paired devices with it", many)
+    return many
+
+
+def _forget_its_devices(profile: str) -> None:
+    with _devices_lock:
         for memory in (_synced_at, _synced_saved):
             for its in [one for one in memory if one[0] == profile]:
                 del memory[its]
+        if config.load_devices(profile):
+            config.save_devices([], profile=profile)
+
+
+def _forget_its_films(profile: str) -> None:
     with _device_films_lock:
         said = config.load_device_films()
         left = [entry for entry in said if entry.get("profile") != profile]
         if len(left) != len(said):
             config.save_device_films(left)
-    snapshot = None
+
+
+def _forget_its_watching(profile: str) -> None:
+    """Its watching, given and sent. ConfigError when that couldn't be written: it's gone from
+    what's kept in memory, and is tried again within the minute, and by the app's next asking
+    (so it's never told all's gone while the file still has it)."""
     with _watching_lock:
         kept = _watching_kept()
         gone = [one for one in kept["sent"] if one.get("profile") == profile]
@@ -2193,19 +2254,12 @@ def forget_profile(profile: str) -> int:
             del _watching_taken[its]
         if kept["given"].pop(profile, None) is not None or gone:
             kept["sent"] = [one for one in kept["sent"] if one.get("profile") != profile]
-            snapshot = _watching_snapshot()
+            _watching_file["dirty"] = True
             _watching_news[0] += 1  # a device of its that's waiting for a change stops waiting
             _watching_changed.notify_all()
+        snapshot = _watching_snapshot() if _watching_file["dirty"] else None
     if snapshot is not None:
-        try:
-            _watching_writer.submit(snapshot)
-        except ConfigError as exc:  # it's written again within the minute
-            log.warning("sharing: %s", exc.message)
-    with _routine_lock:
-        for line in [one for one in _routine_said if one[0] == profile]:
-            del _routine_said[line]
-    log.info("sharing: a profile was removed, and its %d paired devices with it", many)
-    return many
+        _watching_writer.submit(snapshot)
 
 
 def _uploads_of(profile: str) -> list[str]:
@@ -2511,7 +2565,10 @@ class Share:
                 return 403, wrong
             self._wrong = 0
         kind = _device_kind(device)
-        key, again = _add_device(kind, header=header, its_id=its_id, profile=profile_id)
+        try:
+            key, again = _add_device(kind, header=header, its_id=its_id, profile=profile_id)
+        except ProfileRemovedError:  # this very moment
+            return 403, wrong
         log.info("sharing: a device was paired by a set-up%s (%s)", " again" if again else "", kind)
         self._tell()
         return 200, {"key": key}
@@ -2709,6 +2766,7 @@ class Share:
         profile, device = owner
         movies = config.media_folders()["movies"]
         with _device_films_lock:
+            config.not_removed(profile)
             kept = config.load_device_films()
             by_id = {film["id"]: film for film in films}
             # Asked for under any account of this device (each account is paired on its own,
@@ -3401,6 +3459,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             share.take_watching(owner, sent)
+        except ProfileRemovedError:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
+            return
         except WatchingError as exc:
             self._answer(exc.status, refusal("bad_request", exc.message))
             return
@@ -3456,6 +3517,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             status, answer = share.take_device_films(owner, asked)
+        except ProfileRemovedError:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
+            return
         except WatchingError as exc:
             self._answer(exc.status, refusal("bad_request", exc.message))
             return

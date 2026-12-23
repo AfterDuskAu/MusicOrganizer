@@ -95,7 +95,6 @@ from musicorg.config import (
     app_dirs,
     copy_records,
     default_media_folders,
-    forget_records,
     is_profile_id,
     media_folders,
     read_records,
@@ -110,7 +109,6 @@ from musicorg.config import (
     youtube_sign_in,
 )
 from musicorg.errors import (
-    ConfigError,
     LibraryLockedError,
     MusicOrgError,
     NotFoundError,
@@ -184,7 +182,11 @@ SLOW_CALL_LOG_S = 1.0  # a request that takes this long is logged (`_note_if_slo
 # (a megabyte, for the owner), and while a film plays the app gives it every ten seconds; on
 # the busy disk each took from ten seconds to over a minute, and the film's own requests
 # waited behind them: a black screen, the film showing two minutes and more later.
-WATCHING_LANE = frozenset({"watching.set", "watching.sent", "watching.done"})
+# A profile's removal is answered in turn with them (2026-12-24): after a watching that's on
+# its way, never before it, and the library's requests don't wait behind what it writes.
+WATCHING_LANE = frozenset(
+    {"watching.set", "watching.sent", "watching.done", "sharing.forget_profile"}
+)
 # The film player's and its downloads' own requests, in the order they came, on a lane of their
 # own too (2026-12-21): Play, and how the film is doing, waited behind whatever the main line
 # was at. In the four days before, `queue.status` had held it for 1 to 20 s sixty-six times,
@@ -2370,18 +2372,14 @@ class Server:
 
     def sharing_forget_profile(self, params: dict[str, Any]) -> dict[str, Any]:
         """A profile was taken out of the app's list (2026-12-23): its devices' keys, its
-        watching and its devices' films go. Works with sharing off too, and needs no open
-        library; one that never had any is no mistake."""
+        watching, its devices' films and the copies of its records go. Works with sharing off
+        too, and needs no open library; one that never had any is no mistake. When some of it
+        couldn't go, the rest has, and it's an error: the app asks again."""
         profile = _profile_of(params)
-        many = sharing.forget_profile(profile)
         try:
-            forget_records(profile)
-        except ConfigError as exc:  # the rest of what was its goes all the same
-            log.warning("records: %s", exc.message)
-        busy = self._share.leave_out(profile) if self._share is not None else []
-        sharing.forget_uploads_of(profile, skip=busy)
-        self.writer.notify("sharing.changed", {})
-        return {"devices": many}
+            return {"devices": sharing.forget_profile(profile, self._share)}
+        finally:
+            self.writer.notify("sharing.changed", {})
 
     def sharing_device_films(self, params: dict[str, Any]) -> dict[str, Any]:
         """The films each paired video app said it has downloaded (2026-11-10, section 3),

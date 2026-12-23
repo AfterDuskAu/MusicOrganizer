@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 import threading
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +26,7 @@ from typing import Any
 import platformdirs
 
 from musicorg import costs
-from musicorg.errors import ConfigError
+from musicorg.errors import ConfigError, ProfileRemovedError
 from musicorg.state import _sync as _sync_file
 from musicorg.state import _sync_folder, _today, copies_to_let_go
 
@@ -311,6 +312,32 @@ def is_profile_id(text: object) -> bool:
     return isinstance(text, str) and _PROFILE_ID.fullmatch(text) is not None
 
 
+# Profiles the app said were removed (`sharing.forget_profile`), for as long as the engine
+# runs: a request that was under way as one was removed, the app's or a device's, brought its
+# watching, its film list or a copy of its records back for good (2026-12-24). What keeps any
+# of those asks `not_removed`, holding the lock its removal takes, so it's either kept before
+# the removal (which deletes it) or not at all.
+_removed: set[str] = set()
+
+
+def profile_removed(profile: str) -> None:
+    _removed.add(profile)
+
+
+def profiles_there(profiles: Iterable[str]) -> None:
+    """The profiles the app names now: one that was removed is there again."""
+    _removed.difference_update(profiles)
+
+
+def is_removed(profile: str) -> bool:
+    return profile in _removed
+
+
+def not_removed(profile: str) -> None:
+    if is_removed(profile):
+        raise ProfileRemovedError()
+
+
 # ---- sign-ins (imports, v0.3) --------------------------------------------------------------
 
 ACCOUNTS_FILE_NAME = "accounts.json"
@@ -576,11 +603,12 @@ def copy_records(profile: str, records: dict[str, str]) -> tuple[bool, str]:
     records-<profile>-<day>.json`, by this computer's clock: (whether it was made now, the
     day). A day that has its copy is left alone, never written over. The newest
     `RECORDS_KEPT` of the profile's are kept. Readable by this user only, as every file here.
-    ValueError for more than `RECORDS_MOST`."""
+    ValueError for more than `RECORDS_MOST`; ProfileRemovedError for a removed profile's."""
     day = _today().isoformat()
     folder = records_folder()
     path = folder / f"records-{profile}-{day}.json"
     with _records_lock:
+        not_removed(profile)
         if path.exists():
             return False, day
         kept = {"format": RECORDS_FORMAT, "profile": profile, "day": day, "records": records}
@@ -641,17 +669,24 @@ def read_records(profile: str, day: str) -> dict[str, str]:
 
 
 def forget_records(profile: str) -> int:
-    """The profile was removed: its copies go with it. How many there were."""
+    """The profile was removed: its copies go with it. How many there were. ConfigError when
+    one couldn't be deleted; the others are."""
+    failed: OSError | None = None
     with _records_lock:
+        _clear_half_written(profile)
         try:
-            copies = _record_copies(profile)
-            for one in copies.values():
-                one.unlink(missing_ok=True)
-            _clear_half_written(profile)
+            copies = list(_record_copies(profile).values())
         except OSError as exc:
-            raise ConfigError(
-                f"Couldn't delete the copies of that profile's records: {exc.strerror or exc}."
-            ) from exc
+            copies, failed = [], exc
+        for one in copies:
+            try:
+                one.unlink(missing_ok=True)
+            except OSError as exc:
+                failed = exc
+    if failed is not None:
+        raise ConfigError(
+            f"Couldn't delete the copies of that profile's records: {failed.strerror or failed}."
+        ) from failed
     return len(copies)
 
 

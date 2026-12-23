@@ -247,6 +247,7 @@ def test_a_wait_ends_when_its_profile_is_removed_or_its_device_unpaired(
     status, given, took = waiting(share, key, revision)
     assert (status, given["error"]) == (401, "not_paired") and took < 7
 
+    config.profiles_there([KID])
     key = paired_with(share, monkeypatch, KID)
     revision = sharing.set_watching(KID, WATCHING)
     (device,) = config.load_devices(KID)
