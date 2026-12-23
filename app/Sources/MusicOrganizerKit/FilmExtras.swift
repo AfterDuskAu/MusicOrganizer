@@ -9,12 +9,15 @@ public struct FilmTrack: Identifiable, Hashable, Sendable {
     public let kind: Kind
     public let label: String
     public let selected: Bool
+    /// The language the film tags it with, as it comes ("eng", "en"), if any.
+    public let language: String?
 
     public init(id: Int, kind: Kind, title: String?, language: String?, selected: Bool) {
         self.id = id
         self.kind = kind
         self.label = Self.label(number: id, title: title, language: language)
         self.selected = selected
+        self.language = language
     }
 
     /// What a menu calls a track: its language in words and what the film says of it

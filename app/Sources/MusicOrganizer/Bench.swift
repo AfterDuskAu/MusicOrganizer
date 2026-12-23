@@ -82,7 +82,7 @@ import os
 /// - `shot`: a picture of the window as the screen has it, a film's picture included (only a
 ///   copy that's seen), saved in the folder `MUSICORG_WINDOW_SHOTS` names
 /// - `key=<name>`: a key pressed, as one on the keyboard arrives: `space`, `up`, `down`,
-///   `left`, `right`, `return` or `esc`
+///   `left`, `right`, `return`, `esc`, or the film player's `f`, `m` and `s`
 /// - `player`: what's in the music player, where it has got to and how loud, and where the
 ///   arrows' highlight is on a page of cards, written out
 /// - `picks`: What's New, Find and Covers & Remixes filled with cards made from the
@@ -579,6 +579,7 @@ enum Bench {
                 "space": (49, " "), "up": (126, "\u{F700}"), "down": (125, "\u{F701}"),
                 "left": (123, "\u{F702}"), "right": (124, "\u{F703}"),
                 "return": (36, "\r"), "esc": (53, "\u{1B}"),
+                "f": (3, "f"), "m": (46, "m"), "s": (1, "s"),
             ]
             guard let (code, letter) = keys[String(name.dropFirst(4))], let window,
                 let press = NSEvent.keyEvent(

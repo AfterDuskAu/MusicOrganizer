@@ -248,6 +248,11 @@ final class AppModel {
     }
 
     private(set) var stuck: Stuck?
+    /// Ways started by themselves in a row after one that couldn't play (`FilmStart.startsAnother`,
+    /// the owner's yes, 2026-12-23): none again once the owner plays something.
+    @ObservationIgnored private var movedOn = 0
+    /// Said under the spinner while a way that started by itself is starting (`FilmStart.trying`).
+    private(set) var trying: String?
     /// Since when the film in the player has been starting (nil once it has, and for a file on
     /// this Mac), and for how many seconds: the player's clock under its spinner.
     private(set) var startingSince: Date?
@@ -2730,6 +2735,7 @@ final class AppModel {
     /// said). With the window showing, the owner has Try Again on the page.
     @ObservationIgnored private var awayRetry: Task<Void, Never>?
     private static let menuBarLog = Logger(subsystem: "org.musicorganizer.app", category: "menubar")
+    private static let filmLog = Logger(subsystem: "org.musicorganizer.app", category: "film")
     private static let downloadLog = Logger(subsystem: "org.musicorganizer.app", category: "download")
     @ObservationIgnored private var awayRetries = 0
 
@@ -3188,6 +3194,13 @@ final class AppModel {
             leaveFilm()
             return
         }
+        // The moon's After This Episode: it pauses on its last picture instead of going on; and
+        // once the moon has gone off, nothing goes on by itself until the owner is back.
+        if sleepTimer?.kind == .afterThisEpisode {
+            sleepTimerGoesOff()
+            return
+        }
+        if asleep { return }
         // Three started by themselves in a row with nothing pressed: the next one waits for the
         // owner's answer, over the last picture (`StillWatching`, `keepWatching`, `stopWatching`).
         if StillWatching.asks(startedByThemselves), nextEpisode != nil {
@@ -3197,7 +3210,7 @@ final class AppModel {
         let opened = filmsOpened
         let count = startedByThemselves
         Task {
-            if await playEpisode(after: now, while: { self.isStillOpen(now) }) {
+            if await playEpisode(after: now, while: { self.isStillOpen(now) && !self.asleep }) {
                 if episodeNow?.episodeId != now.episodeId, film.isOpen { startedByThemselves = count + 1 }
                 return
             }
@@ -3214,10 +3227,66 @@ final class AppModel {
     /// "Are you still watching?" is over the last picture, waiting for the owner's answer.
     private(set) var askingStillWatching = false
 
+    /// The film player's moon (`SleepTimer`, the owner's yes, 2026-12-23): in memory only, never
+    /// remembered. It goes on over the next episode and Play All, and is off once the player shuts.
+    private(set) var sleepTimer: SleepTimer?
+    /// Its seconds left, whole, for the words beside the moon.
+    private(set) var sleepLeft: Double?
+    @ObservationIgnored private var sleepWatch: Task<Void, Never>?
+    /// The moon has gone off and nothing has been pressed since: no episode or way starts by
+    /// itself meanwhile (one whose ways were being asked for when it went off would have played).
+    @ObservationIgnored private var asleep = false
+
+    /// An episode is in the player: After This Episode is offered.
+    var playingAnEpisode: Bool { episodeNow != nil }
+
+    /// The moon's menu: a time chosen, or Off.
+    func setSleepTimer(_ kind: SleepTimer.Kind?) {
+        sleepWatch?.cancel()
+        film.soften(1)
+        asleep = false
+        guard let kind else {
+            (sleepTimer, sleepLeft) = (nil, nil)
+            return
+        }
+        let timer = SleepTimer(kind)
+        sleepTimer = timer
+        if Bench.isOn { Bench.say("BENCH film: sleep timer \(kind)") }
+        sleepWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.sleepTimer == timer else { return }
+                self.lookAtSleepTimer(timer)
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    /// Five times a second while it's on: the time left, the fade in its last five seconds, and
+    /// the pause when it's up.
+    private func lookAtSleepTimer(_ timer: SleepTimer) {
+        guard film.isOpen else { return }
+        let left = timer.left(time: film.time, length: film.duration)
+        let whole = left.map { max($0, 0).rounded(.up) }
+        if whole != sleepLeft { sleepLeft = whole }
+        if !film.paused { film.soften(SleepTimer.loudness(left: left)) }
+        if timer.isDue(left: left) { sleepTimerGoesOff() }
+    }
+
+    /// Time's up: the film pauses where it is (its place noted, as at any pause), at the owner's
+    /// sound level again for when it's played on, and the moon is off.
+    private func sleepTimerGoesOff() {
+        sleepWatch?.cancel()
+        (sleepTimer, sleepLeft) = (nil, nil)
+        asleep = true
+        film.pause()
+        film.soften(1)
+        if Bench.isOn { Bench.say("BENCH film: the sleep timer went off, paused at \(Int(film.time)) s") }
+    }
+
     /// A click or a key in the player: the owner is there, and the count starts again.
     func ownerIsHere() {
         if Bench.isOn { Bench.say("BENCH player: the owner is here") }
-        startedByThemselves = 0
+        (startedByThemselves, asleep) = (0, false)
     }
 
     /// "Are you still watching?" answered yes: the next episode, as Next Episode plays it.
@@ -3636,8 +3705,9 @@ final class AppModel {
         if Bench.isOn { Bench.say("BENCH play: \(title)") }
         // Another series, or a film: Play All is over.
         if episode?.series.id != playingAll { playingAll = nil }
-        // Started by hand (one started by itself sets its own count after: `filmEnded`).
+        // Started by hand (one started by itself sets its own count after: `filmEnded`, `moveOn`).
         (startedByThemselves, askingStillWatching) = (0, false)
+        (movedOn, trying) = (0, nil)
         // Something else played: a next episode being found from Home isn't wanted now.
         startingEpisode = nil
         if stream.kind == "url" || stream.kind == "torrent" {
@@ -3814,7 +3884,7 @@ final class AppModel {
                     return
                 }
             }
-            if filmsOpened == mine { startingSince = nil }
+            if filmsOpened == mine { (startingSince, trying) = (nil, nil) }
         }
     }
 
@@ -3837,9 +3907,12 @@ final class AppModel {
     /// rule for the next episode first, then any other), never one tried already.
     private func giveUp(_ words: String) {
         let mine = filmsOpened
+        // Still starting (not one that had started and was then lost): only then does the next
+        // way start by itself. One lost part way is the owner's to carry on with.
+        let wasStarting = startingSince != nil
         leaveTorrent()
         film.giveUp(words)
-        startingSince = nil
+        (startingSince, trying) = (nil, nil)
         stuck = Stuck(words: words)
         // The episode, or the film, whose ways to play are asked for.
         let what = started?.episode?.series ?? started?.item ?? started?.entry?.item
@@ -3856,11 +3929,51 @@ final class AppModel {
             // kept apart, and of the others for anything else.
             let ways = try? await ask(
                 "addon.streams", ["type": type, "id": id, "adult": started.apart], as: StreamsAnswer.self)
-            let another = ways.flatMap { FilmStart.another(in: $0, tried: tried, like: like) }
+            // A torrent its trackers have just said nobody has all of goes after any other.
+            let nobodyHas: (MediaStream) -> Bool = { [swarmBook] stream in
+                stream.kind == "torrent" && stream.infoHash.flatMap { swarmBook.seeds(of: $0) } == 0
+            }
+            let another = ways.flatMap { FilmStart.another(in: $0, tried: tried, like: like, passOver: nobodyHas) }
             guard filmsOpened == mine, stuck != nil else { return }
             stuck?.another = another
             stuck?.looking = false
+            // Without asking (Settings → Player, on as standard), unless it's from the Finder kept
+            // apart, it had started, the trouble is this Mac's own (its internet included), five
+            // have already, the app is out of sight, or the moon has gone off.
+            if let another, let ways, wasStarting, !started.apart, Self.triesAnotherWayByItself, !isAway,
+                !asleep, FilmStart.startsAnother(words, already: movedOn, online: online.reachable)
+            {
+                moveOn(another, left: FilmStart.ways(in: ways, tried: tried).count - 1)
+            }
         }
+    }
+
+    /// Settings → Player's switch for the next way starting by itself (`FilmStart.byItselfKey`).
+    private static var triesAnotherWayByItself: Bool {
+        UserDefaults.standard.object(forKey: FilmStart.byItselfKey) as? Bool ?? true
+    }
+
+    /// The app is out of sight: its window put away, hidden, in the Dock or covered over. A film
+    /// never starts by itself behind it. (Never in the unseen copy, whose window is never in front.)
+    private var isAway: Bool {
+        if Snapshot.isOn || Bench.isOn { return false }
+        guard let window = film.surface.window ?? mainWindow else { return true }
+        return NSApp.isHidden || !window.isVisible || window.isMiniaturized
+            || !window.occlusionState.contains(.visible)
+    }
+
+    /// The next way to play starts by itself, after one that couldn't (the owner's yes, 2026-12-23).
+    /// It isn't the owner pressing anything, so "Are you still watching?" counts on, and an episode
+    /// that was to start at its beginning still does (`Started.afresh`).
+    private func moveOn(_ way: StreamsAnswer.Way, left: Int) {
+        let row = movedOn + 1
+        let count = startedByThemselves
+        Self.filmLog.notice(
+            "Film: couldn't play; another way starts by itself, \(row, privacy: .public) in a row")
+        if Bench.isOn { Bench.say("BENCH film: another way starts by itself, \(row) in a row") }
+        tryAnotherWay()
+        (startedByThemselves, movedOn) = (count, row)
+        trying = FilmStart.trying(way, row: row, of: FilmStart.most(row: row, left: left))
     }
 
     /// The player's Try Another Way, after a film that didn't start: that way, as a click on
@@ -4692,6 +4805,8 @@ final class AppModel {
         (startedByThemselves, askingStillWatching) = (0, false)
         (nextEpisode, previousEpisode) = (nil, nil)
         (stuck, started, startingSince) = (nil, nil, nil)
+        (movedOn, trying) = (0, nil)
+        setSleepTimer(nil)
         tidyFullScreenTopBar()
         leaveTorrent()
     }
@@ -7658,6 +7773,23 @@ final class AppModel {
             let typing = event.window?.firstResponder is NSText
             let list = Self.listWithKeyboard(in: event.window)
             let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            // The film player's Esc, F, M and S (`FilmKey`, 2026-12-23): in its own window only, never
+            // while typing, never with ⌘, ⌥ or ⌃, never in a sheet or a panel (a menu's keys never
+            // come here). Held down, a key counts once.
+            if let key = FilmKey(keyCode: event.keyCode) {
+                var place = FilmKey.Place()
+                (place.typing, place.elsewhere) = (typing, elsewhere)
+                place.held = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+                let taken = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, self.film.isOpen else { return false }
+                    let window = self.film.surface.window ?? self.mainWindow
+                    place.inFilmWindow = event.window != nil && event.window === window
+                    guard FilmKey.isTaken(at: place) else { return false }
+                    if !event.isARepeat { self.pressFilm(key) }
+                    return true
+                }
+                if taken { return nil }
+            }
             // Esc leaves the video's full screen, whatever has the
             // keyboard's attention (a button's own shortcut wasn't reliable there); on
             // Home it takes the arrows' highlight off the cards.
@@ -7731,6 +7863,22 @@ final class AppModel {
         case .place(let seconds): film.seek(to: seconds)
         }
         keyPresses += 1
+    }
+
+    /// One of the film player's letter keys, or Esc (`FilmKey`).
+    func pressFilm(_ key: FilmKey) {
+        switch key {
+        case .escape:
+            let window = film.surface.window ?? mainWindow
+            switch FilmKey.escape(fullScreen: window?.styleMask.contains(.fullScreen) == true) {
+            case .leaveFullScreen: toggleFilmFullScreen()
+            case .shut: leaveFilm()
+            }
+        case .fullScreen: toggleFilmFullScreen()
+        case .silence: film.silence(!film.silenced)
+        case .subtitles: film.toggleSubtitles()
+        }
+        if key != .escape { keyPresses += 1 }
     }
 
     @ObservationIgnored private var nowPlayingCentre: NowPlayingCentre?

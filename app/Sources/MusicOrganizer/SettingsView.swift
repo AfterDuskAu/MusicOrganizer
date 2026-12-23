@@ -564,6 +564,7 @@ private struct PlaySettings: View {
     @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
     @AppStorage(PageChanges.key) private var changesLast = PageChanges.standard
     @AppStorage(NextEpisode.key) private var playsNextEpisode = false
+    @AppStorage(FilmStart.byItselfKey) private var triesAnotherWay = true
     @AppStorage(FilmLanguage.key) private var filmLanguage = FilmLanguage.standard
     @AppStorage(MostCount.key) private var most = MostCount.standard
     @AppStorage(SubtitleLook.sizeKey) private var subtitleSize = SubtitleLook.standard
@@ -608,7 +609,9 @@ private struct PlaySettings: View {
             }
             Section("Sound") {
                 Toggle("Clearer voices", isOn: $clearerVoices)
-                SideNote("Turns the voices up against the rest, in films with surround sound.")
+                SideNote(
+                    "Turns the voices up against the rest, in films with surround sound. The player's "
+                        + "Sound menu switches it for one film.")
             }
             Section("Series") {
                 Toggle("Play the next episode when one ends", isOn: $playsNextEpisode)
@@ -622,6 +625,15 @@ private struct PlaySettings: View {
                         + "without a click from you: switching this on is your say-so for that. "
                         + "Off: a film stays on its last frame when it ends, and nothing is "
                         + "ever joined that you didn't click.")
+                Toggle("If a movie or an episode won't start, try the next way by itself", isOn: $triesAnotherWay)
+                SideNote(
+                    "On: when the way you chose can't play, the next is tried without asking, as "
+                        + "Try Another Way would: the same quality first, then the next. Up to five "
+                        + "in a row, and the player says which it's trying. If the next way is a "
+                        + "torrent, it's joined without a click from you: leaving this on is your "
+                        + "say-so for that. Never when this Mac's own internet or files are the "
+                        + "trouble, and never in the Finder kept apart. Off: Try Another Way waits "
+                        + "for your click.")
             }
             Section {
                 Picker("A change made on a page lasts", selection: $changesLast) {

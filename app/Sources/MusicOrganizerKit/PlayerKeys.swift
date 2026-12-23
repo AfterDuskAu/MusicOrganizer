@@ -183,3 +183,77 @@ public struct CardFocus: Equatable, Sendable {
         }
     }
 }
+
+/// The film player's letter keys and Esc (the owner's yes, 2026-12-23): Esc leaves full screen,
+/// and shuts the player when it isn't in full screen; F full screen on and off; M silence and back
+/// to the sound it had; S subtitles on and off. Only in the film player's own window, never while
+/// a field is being typed in, never with ⌘, ⌥ or ⌃ held, and never in a sheet, a panel or a menu,
+/// whose own Esc is theirs.
+public enum FilmKey: Equatable, Sendable {
+    case escape
+    case fullScreen
+    case silence
+    case subtitles
+
+    /// The key pressed, by the number macOS gives it (`NSEvent.keyCode`): Esc, F, M and S on any
+    /// layout's place for them, as the space bar and the arrows are.
+    public init?(keyCode: UInt16) {
+        switch keyCode {
+        case 53: self = .escape
+        case 3: self = .fullScreen
+        case 46: self = .silence
+        case 1: self = .subtitles
+        default: return nil
+        }
+    }
+
+    /// Where the keyboard is when it's pressed.
+    public struct Place: Equatable, Sendable {
+        /// The film player is open, and the key was pressed in its window.
+        public var inFilmWindow = false
+        /// A field is being typed in.
+        public var typing = false
+        /// A sheet or a panel has the keyboard.
+        public var elsewhere = false
+        /// ⌘, ⌥ or ⌃ is held (Shift doesn't count: an F is an F).
+        public var held = false
+
+        public init() {}
+    }
+
+    /// Whether the player takes the key at all.
+    public static func isTaken(at place: Place) -> Bool {
+        place.inFilmWindow && !place.typing && !place.elsewhere && !place.held
+    }
+
+    /// What Esc does: full screen is left first; only a player that isn't full is shut.
+    public enum Escape: Equatable, Sendable { case leaveFullScreen, shut }
+
+    public static func escape(fullScreen: Bool) -> Escape {
+        fullScreen ? .leaveFullScreen : .shut
+    }
+
+    /// What S does with the film's subtitles.
+    public enum Subtitles: Equatable, Sendable {
+        /// None are showing: these are put on.
+        case on(FilmTrack)
+        /// Some are showing: they're taken off.
+        case off
+        /// The film has none.
+        case none
+    }
+
+    /// Off when some are showing; otherwise on, in the standard language (Settings → Player:
+    /// `FilmLanguage`) if the film has them in it, else its first.
+    public static func subtitles(_ tracks: [FilmTrack], language: String) -> Subtitles {
+        let subtitles = tracks.filter { $0.kind == .subtitles }
+        guard !subtitles.isEmpty else { return .none }
+        if subtitles.contains(where: \.selected) { return .off }
+        let tags = FilmLanguage.languages.first { $0.code == language }?.tags ?? []
+        let inIt = subtitles.first { track in
+            guard let code = track.language?.lowercased() else { return false }
+            return tags.contains(code)
+        }
+        return .on(inIt ?? subtitles[0])
+    }
+}

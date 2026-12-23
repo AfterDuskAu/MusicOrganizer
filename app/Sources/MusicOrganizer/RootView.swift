@@ -1034,8 +1034,9 @@ struct MainView: View {
                 Bench.say(
                     film.isOpen
                         ? String(
-                            format: "BENCH film: %@, at %.1f s of %.1f, sound %.0f, music %@; %@; %@",
+                            format: "BENCH film: %@, at %.1f s of %.1f, sound %.0f%@%@, music %@; %@; %@",
                             film.paused ? "paused" : "playing", film.time, film.duration, film.volume,
+                            film.silenced ? " (silenced)" : "", film.clearerVoices ? ", clearer voices" : "",
                             model.player.isPlaying ? "playing" : "not playing",
                             FilmTrack.offersChoice(film.soundTracks, of: .sound)
                                 ? "sound menu says \(FilmTrack.chosen(film.soundTracks, of: .sound)) of "
