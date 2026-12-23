@@ -2635,6 +2635,9 @@ struct KeptFolderView: View {
 struct WatchlistView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("watchlistShows") private var shows = "towatch"
+    /// The search box and the genre menu (`WatchlistFilter`, 2026-12-23): kept while the page is,
+    /// never saved.
+    @State private var filter = WatchlistFilter()
 
     var body: some View {
         let _ = Bench.body("row")
@@ -2643,9 +2646,14 @@ struct WatchlistView: View {
         // with that has a new episode. Watched: a movie played to nine tenths, a series
         // whose latest episode has been (the owner, 2026-10-15). Never a title with a thumbs
         // down (2026-11-17): it's still on the list, but not shown here.
-        let movies = model.watchlistPage("movie", watched: watched)
-        let allSeries = model.watchlistPage("series", watched: watched)
+        let allMovies = model.watchlistPage("movie", watched: watched)
+        let everySeries = model.watchlistPage("series", watched: watched)
+        // Narrowed by the box and the genre, once for the page (never in a card).
+        let genres = WatchlistFilter.genres(of: allMovies + everySeries)
+        let movies = filter.kept(allMovies, offered: genres)
+        let allSeries = filter.kept(everySeries, offered: genres)
         let (anime, series) = (allSeries.filter { $0.anime == true }, allSeries.filter { $0.anime != true })
+        let narrowed = movies.isEmpty && allSeries.isEmpty && !(allMovies.isEmpty && everySeries.isEmpty)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Watchlist").font(.title2.weight(.semibold)).heading()
@@ -2661,11 +2669,31 @@ struct WatchlistView: View {
                     ProgressView().controlSize(.small)
                         .help("Looking for new episodes of your series")
                 }
+                if !genres.isEmpty {
+                    Picker(
+                        "Genre",
+                        selection: Binding(
+                            get: { filter.genreChosen(among: genres) }, set: { filter.genre = $0 })
+                    ) {
+                        Text("Every Genre").tag("")
+                        ForEach(genres, id: \.word) { Text($0.name).tag($0.word) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                WatchlistSearchField(words: $filter.words)
+                    .frame(minWidth: 160, idealWidth: 240, maxWidth: 300)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             Divider()
-            if movies.isEmpty, allSeries.isEmpty {
+            if narrowed {
+                Text("Nothing here matches. Empty the search box, or choose Every Genre.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if movies.isEmpty, allSeries.isEmpty {
                 Text(
                     watched
                         ? "Nothing watched yet. A movie you've watched nine tenths of, or a series whose "
@@ -2729,6 +2757,25 @@ struct WatchlistView: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 14)
         }
+    }
+}
+
+/// The Watchlist's search box (2026-12-23): it narrows the page by name as it's typed. What's typed
+/// is the box's own, and goes to the page a moment after the last letter (at once when it's emptied),
+/// so a quick typist's letters never wait behind the page's cards.
+private struct WatchlistSearchField: View {
+    @Binding var words: String
+    @State private var typed = ""
+
+    var body: some View {
+        TextField("Search your Watchlist", text: $typed)
+            .textFieldStyle(.roundedBorder)
+            .onAppear { typed = words }
+            .task(id: typed) {
+                if !typed.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+                guard !Task.isCancelled, words != typed else { return }
+                words = typed
+            }
     }
 }
 
