@@ -290,6 +290,55 @@ def test_a_films_days_are_kept_and_asked_again_until_both_have_come(
     assert "/movie/203/release_dates" not in fake.paths()
 
 
+def test_whats_known_is_given_when_tmdb_cant_be_asked_again(
+    fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a film's days are asked again each week, and when TMDB was away that moment
+    the whole film was left out: one known to be G went from a child's calendar."""
+    set_up()
+    now = datetime(2026, 12, 23, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(tmdb.time, "time", lambda: now)
+    want = ["language", "rating", "days"]
+    for number, releases in ((301, au_releases(("2027-01-14", 3, "G"))),
+                             (302, {"results": []}),  # no Australian rating, nor a day
+                             (303, au_releases(("2027-02-02", 3, "PG")))):  # fmt: skip
+        fake.answers[f"/movie/{number}"] = {"id": number, "original_language": "en"}
+        fake.answers[f"/movie/{number}/release_dates"] = releases
+    asked = [{"id": f"tmdb:{n}", "type": "movie"} for n in (301, 302)]
+    known = {
+        "tmdb:301": {"language": "en", "rating": "G", "days": {"cinema": "2027-01-14"}},
+        "tmdb:302": {"language": "en", "rating": None, "days": {}},
+    }
+    assert tmdb.facts(asked, want) == known
+    rated = [{"id": "tmdb:303", "type": "movie"}]  # known, but for its days: kept from before
+    assert tmdb.facts(rated, ["language", "rating"])["tmdb:303"]["rating"] == "PG"
+    del tmdb._au_days[303]
+
+    def away(path: str, params: dict[str, Any], key: str) -> tuple[int, Any]:
+        raise tmdb.TmdbError("TMDB couldn't be reached.")
+
+    now += tmdb.DAYS_FOR_S + 1
+    monkeypatch.setattr(tmdb, "_http", away)
+    assert tmdb.facts(asked, want) == known
+    # Never "TMDB has no day for it" of one it was never asked about.
+    assert tmdb.facts(rated, want) == {"tmdb:303": {"language": "en", "rating": "PG"}}
+    # Two weeks on, "not rated" isn't believed any more, and can't be asked again: that film
+    # is left out, to be asked again, and is never given as one a child may see.
+    now += tmdb.UNRATED_FOR_S
+    assert tmdb.facts(asked, want) == {"tmdb:301": known["tmdb:301"]}
+    # A key that's refused is still said, and stops everything.
+    monkeypatch.setattr(tmdb, "_http", lambda *_: REFUSED)
+    with pytest.raises(tmdb.TmdbError, match="didn't accept the key"):
+        tmdb.facts(asked, want)
+    # Back again, it's asked; and one TMDB has no more keeps what was said, for a week.
+    monkeypatch.setattr(tmdb, "_http", fake)
+    del fake.answers["/movie/301/release_dates"]
+    fake.asked.clear()
+    assert tmdb.facts(asked[:1], want) == {"tmdb:301": known["tmdb:301"]}
+    assert tmdb.facts(asked[:1], want) == {"tmdb:301": known["tmdb:301"]}
+    assert fake.paths() == ["/movie/301/release_dates"]
+
+
 def test_a_film_is_asked_by_its_imdb_id_in_one_question(fake: FakeTmdb) -> None:
     """2026-11-09: TMDB takes a film's IMDb id in `/movie/{id}`, with its releases appended,
     so a film's id, language and Australian rating come in one question, not two in a row."""

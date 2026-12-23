@@ -623,7 +623,11 @@ def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[s
             if "rating" in wanted:
                 said["rating"] = _rating_of(*found)
             if "days" in wanted and found[1] == "movie":
-                said["days"] = _days_of(found[0])
+                days = _days_of(found[0])
+                if days is None:
+                    del said["days"]  # not known now: never as if TMDB had none
+                else:
+                    said["days"] = days
         except _NotFound:
             return {**said, **nothing}
         except TmdbError as exc:
@@ -727,13 +731,17 @@ def _rating_of(tmdb_id: int, media: str) -> str | None:
     return found
 
 
-def _days_of(tmdb_id: int) -> dict[str, str]:
+def _days_of(tmdb_id: int) -> dict[str, str] | None:
     """The day a film is first in Australia's cinemas (`cinema`) and first at home there
-    (`home`), each only if TMDB has one. Asked again after `DAYS_FOR_S` until both have come."""
+    (`home`), each only if TMDB has one. Asked again after `DAYS_FOR_S` until both have come.
+
+    When TMDB can't be asked again just now, the days it said before; None when it never said
+    any. The film's rating and language are given all the same: they're known (2026-12-24: the
+    whole film was left out, so one known to be G was hidden from a child while TMDB was away)."""
     global _facts_changed
     with _lock:
         _read_facts()
-        known = _au_days.get(tmdb_id)
+        known = before = _au_days.get(tmdb_id)
     if known is not None:
         cinema, home, when = known
         today = datetime.fromtimestamp(time.time(), UTC).date().isoformat()
@@ -741,11 +749,23 @@ def _days_of(tmdb_id: int) -> dict[str, str]:
         if not over and time.time() - when >= DAYS_FOR_S:
             known = None
     if known is None:
-        _keep_releases(tmdb_id, _ask(f"/movie/{tmdb_id}/release_dates"))
-        with _lock:
-            _note_rating((tmdb_id, "movie"), _ratings.get((tmdb_id, "movie")))
-            _facts_changed = True
-            known = _au_days.get(tmdb_id, (None, None, 0.0))
+        try:
+            _keep_releases(tmdb_id, _ask(f"/movie/{tmdb_id}/release_dates"))
+        except _NotFound:  # an answer: TMDB has it no more, and nothing newer to say of it
+            with _lock:
+                known = _au_days[tmdb_id] = (*(before or (None, None))[:2], time.time())
+                _facts_changed = True
+        except TmdbError as exc:
+            if _refused(exc):
+                raise
+            if before is None:
+                return None
+            known = before
+        else:
+            with _lock:
+                _note_rating((tmdb_id, "movie"), _ratings.get((tmdb_id, "movie")))
+                _facts_changed = True
+                known = _au_days.get(tmdb_id, (None, None, 0.0))
     return {name: day for name, day in zip(("cinema", "home"), known[:2], strict=True) if day}
 
 
