@@ -1206,6 +1206,19 @@ def supersede(b: Batch, lib_file: PurePath | str) -> Path:
     return _supersede(b, lib_file, undoes=None)
 
 
+def put_back(b: Batch, replaced: PurePath | str, rel_target: PurePath | str) -> Path:
+    """A file this batch set aside (`supersede`), back from `_Replaced/` to
+    `Music/<rel_target>`, journaled as undo's own restore is (2026-12-23: a swap whose new
+    file couldn't go in left the song only in `_Replaced/`). Returns where it landed; ` (2)`
+    etc. if something of that name came meanwhile. The folders it leaves empty in
+    `_Replaced/` (made by the `supersede`) go, as undo's do."""
+    landed = _restore(b, Path(replaced), PurePath(rel_target), undoes=None)
+    root = b.paths.replaced.resolve()
+    left = Path(replaced).resolve().parent
+    _prune_dirs(b.paths, [d for d in (left, *left.parents) if root in d.parents])
+    return landed
+
+
 def move(b: Batch, lib_file: PurePath | str, rel_target: PurePath | str) -> Path:
     """Move a library file to `Music/<rel_target>`. Returns where it landed."""
     return _move(b, lib_file, rel_target, undoes=None)
@@ -1321,8 +1334,8 @@ def _supersede(b: Batch, lib_file: PurePath | str, *, undoes: int | None) -> Pat
     return _move_op(b, "supersede", src, target, undoes=undoes)
 
 
-def _restore(b: Batch, replaced: Path, rel_target: PurePath, *, undoes: int) -> Path:
-    """Undo of supersede: back from `_Replaced/` to `Music/<rel_target>`."""
+def _restore(b: Batch, replaced: Path, rel_target: PurePath, *, undoes: int | None) -> Path:
+    """Undo of supersede (or `put_back`): back from `_Replaced/` to `Music/<rel_target>`."""
     paths = b.paths
     src = guard(paths, replaced, REPLACED)
     _require_file(src)

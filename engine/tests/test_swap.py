@@ -21,7 +21,7 @@ from index_support import add_candidates, add_item, add_source, candidate
 
 from musicorg import config, fileops, lyrics, pipeline, queue, rpc, state, tags, tools, youtube
 from musicorg.config import Config
-from musicorg.errors import FormatUnavailableError, SignInError, UserError
+from musicorg.errors import FileOperationError, FormatUnavailableError, SignInError, UserError
 from musicorg.index import Index, open_index, open_queue
 from musicorg.library import Library
 from musicorg.youtube import RateLimiter
@@ -295,6 +295,29 @@ def copy_of_a_rip(
 ) -> Path:
     """The owner's MP3 rip, matched and copied into the library with its official details
     (as `plan adopt --matched` does), with lyrics and a cover of its own."""
+    return adopted(lib, index, rips, samples, monkeypatch, ".mp3")
+
+
+@pytest.fixture
+def copy_of_an_m4a_rip(
+    lib: Library,
+    index: Index,
+    rips: Path,
+    samples: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Path:
+    """The same, of an M4A rip: swapped, its new file has the song's own name."""
+    return adopted(lib, index, rips, samples, monkeypatch, ".m4a")
+
+
+def adopted(
+    lib: Library,
+    index: Index,
+    rips: Path,
+    samples: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    ext: str,
+) -> Path:
     monkeypatch.setattr(pipeline, "EXTRAS", [])
     album = {
         "title": "Tunes", "artists": [{"name": "Band", "id": "UC1"}], "year": "2020",
@@ -303,13 +326,13 @@ def copy_of_a_rip(
                     "duration_seconds": SECONDS}],
     }  # fmt: skip
     monkeypatch.setattr(youtube, "_fetch", lambda kind, key, live: album)
-    shutil.copyfile(samples["mp3"], rips / "Band - Melody.mp3")
-    iid = add_item(index, "Band - Melody", state="matched_auto", seconds=SECONDS, ext=".mp3")
+    shutil.copyfile(samples[ext[1:]], rips / f"Band - Melody{ext}")
+    iid = add_item(index, "Band - Melody", state="matched_auto", seconds=SECONDS, ext=ext)
     add_candidates(index, iid, [candidate(VIDEO, "Melody", ("Band",), SECONDS, album="Tunes")])
     plan = pipeline.plan_adopt(lib, index, matched=True)
     pipeline.apply(lib, index, plan.plan_id)
     run_queue(lib)
-    song = lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.mp3"
+    song = lib.paths.music / "Band" / "Tunes (2020)" / f"03 Melody{ext}"
     b = fileops.open_batch(lib, "lyrics")  # found by a lyrics plan, not typed by the owner
     fileops.write_tags(b, song, tags.TrackTags(lyrics="la la la", genre="Rock"))
     fileops.write_sidecar(b, song, ".lrc", b"[00:01.00]la la la\n")
@@ -694,6 +717,39 @@ def test_a_swap_the_engine_stopped_part_way_through_is_finished_once(
     )
     pipeline.undo(lib, batch_id)
     assert copy_of_a_rip.is_file() and not new.exists()
+
+
+def test_a_swap_whose_new_file_cant_go_in_puts_the_song_back(
+    lib: Library, index: Index, copy_of_an_m4a_rip: Path, swapped_in: Downloads,
+    signed_in: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-23 (the audit): a song that's an M4A already makes way for its 256 kbps file
+    of the same name. When that couldn't go in (the disk full, at every try), the song was
+    left only in _Replaced/, and only a failed job said so. Now it's put back at once."""
+    song = copy_of_an_m4a_rip
+    before = tags.read_tags(song)
+    real = fileops.commit
+
+    def full(b: Any, staged: Any, rel: Any) -> Path:
+        raise FileOperationError("Couldn't move Melody.m4a into the library: No space left.")
+
+    monkeypatch.setattr(fileops, "commit", full)
+    _, batch_id = swap(lib, index)
+    (job,) = [j for j in jobs(lib) if j["kind"] == "swap"]
+    assert job["state"] in ("queued", "failed") and "No space left" in job["last_error"]
+    assert song.is_file() and tags.read_tags(song).musicorg_id == before.musicorg_id
+    assert not list(lib.paths.replaced.rglob("*.m4a"))  # nothing of it left set aside
+    assert {t["rel_path"] for t in index.library_tracks()} == {
+        song.relative_to(lib.root).as_posix()}  # fmt: skip
+    # Room again: the swap goes through at its next try, and undo still puts the song back.
+    monkeypatch.setattr(fileops, "commit", real)
+    with open_queue(lib.paths, write=True) as store:
+        store.update_job(job["id"], queue._iso(datetime.now(UTC)), state="queued",
+                         next_attempt_at=None)  # fmt: skip
+    run_queue(lib)
+    assert tags.read_tags(song).source_format == "141"
+    pipeline.undo(lib, batch_id)
+    assert song.is_file() and tags.read_tags(song).source_format != "141"
 
 
 def test_a_rip_no_scan_has_is_linked_and_undo_unlinks_it(

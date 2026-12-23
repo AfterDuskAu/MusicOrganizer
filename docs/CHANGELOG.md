@@ -4728,3 +4728,14 @@ before it was changed.
   job is tried now, and a download more than a minute ahead of the clock isn't counted. A test of
   the CLI that set a pause until 2999 now sets one five hours on. Proved first with the queue's
   stand-in clock: a pause, a retry and three downloads a year ahead held the queue and the count.
+- **A 256 swap that can't finish puts the song back** (`fileops.put_back`, `pipeline.swap_job`). A
+  song that's an M4A already (an iTunes rip, a download at 128 kbps) makes way for its new file of
+  the same name: it was set aside in `_Replaced/` first, and when the new file couldn't go in (the
+  disk full), it was left there, the song gone from the library until a later try went through,
+  and for good if none did. Now it's put back at once, journaled as undo's own restore
+  (`restore`), and the job's next try starts again from the song in its place; the folders it
+  leaves empty in `_Replaced/` go, as undo's do. An MP3 was safe already: its new file has another
+  name and goes in first. `put_back` has the full set of tests each of `fileops`' operations has
+  (it works, a collision, the engine stopping at each point, a refusal, undo). Proved first: a
+  swap of an M4A song whose new file couldn't go in left the song only in `_Replaced/`. Before
+  anybody runs a swap, as asked.

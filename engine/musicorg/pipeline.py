@@ -4028,15 +4028,31 @@ def swap_job(ctx: JobContext) -> Outcome:
             fileops.supersede(ctx.batch, path)
         else:
             # Its own name (an M4A at 128 kbps): the song makes way first.
-            if path is not None:
-                fileops.supersede(ctx.batch, path)
-            final = fileops.commit(ctx.batch, new, rel)
+            set_aside = fileops.supersede(ctx.batch, path) if path is not None else None
+            try:
+                final = fileops.commit(ctx.batch, new, rel)
+            except Exception:
+                # The new file couldn't go in (a full disk): the song goes back at once,
+                # never left only in _Replaced/ (2026-12-23). A crash here is found by the
+                # job's next try (`_swapped_out_by_this_batch`).
+                if set_aside is not None and path is not None:
+                    _put_back(ctx, set_aside, path)
+                raise
         _move_lyrics(ctx, planned, final)
         after_s = probe.duration_s
         moved = _lyrics_follow(ctx, index, final, current, before_s, after_s, gate.offset_s)
         _record_swap(ctx, index, op, final, probe.duration_s)
     kbps = probe.bitrate_kbps
     return Outcome.done(f"{final.name}: now {kbps or 256} kbps, from YouTube Music{moved}.")
+
+
+def _put_back(ctx: JobContext, set_aside: Path, path: Path) -> None:
+    """A song that made way for a swap's new file, back where it was."""
+    try:
+        fileops.put_back(ctx.batch, set_aside, _music_rel(ctx.lib, path))
+    except (MusicOrgError, OSError) as exc:
+        # Left in _Replaced/: the job's next try finds it there and carries on.
+        log.warning("Couldn't put %s back after its swap failed: %s", path.name, exc)
 
 
 def _swapped_in(lib: Library, op: fileops.PlanOp, planned: Path) -> Path | None:

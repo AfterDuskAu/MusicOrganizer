@@ -351,7 +351,6 @@ def test_a_damaged_last_line_is_ignored(lib: Library, rip: Path) -> None:
     assert recover(lib) == []
 
 
-
 def test_a_line_cut_short_doesnt_swallow_the_next(lib: Library, rip: Path, tmp_path: Path) -> None:
     """2026-12-23 (the audit): after a line cut short (a full disk, a power cut mid-line), the
     next record was written on the end of it and both were skipped as damaged: a batch's
@@ -674,6 +673,79 @@ def test_supersede_undo(lib: Library) -> None:
     original = put(music(lib), b"old")
     with fileops.batch(lib, "demo") as b:
         fileops.supersede(b, original)
+    fileops.undo(lib, b.batch_id)
+    assert original.read_bytes() == b"old"
+    assert tree(lib.paths.replaced) == []
+
+
+# ---- put back (2026-12-23: a swap whose new file couldn't go in) ------------------------
+
+
+def test_put_back(lib: Library) -> None:
+    original = put(music(lib), b"old")
+    with fileops.batch(lib, "demo") as b:
+        set_aside = fileops.supersede(b, original)
+        landed = fileops.put_back(b, set_aside, TRACK)
+    assert landed == original and original.read_bytes() == b"old"
+    assert tree(lib.paths.replaced) == []
+    assert [line["op"] for line in lines_of(lib, "intent")] == ["supersede", "restore"]
+
+
+def test_put_back_collision(lib: Library) -> None:
+    original = put(music(lib), b"old")
+    with fileops.batch(lib, "demo") as b:
+        set_aside = fileops.supersede(b, original)
+        put(original, b"came meanwhile")
+        landed = fileops.put_back(b, set_aside, TRACK)
+    assert landed.name == "01 Song (2).m4a" and landed.read_bytes() == b"old"
+    assert original.read_bytes() == b"came meanwhile"
+
+
+@pytest.mark.parametrize(("point", "after", "decision"), [
+    ("_reserve", False, "rolled_back"),
+    ("_replace", False, "rolled_back"),
+    ("_replace", True, "completed"),
+])  # fmt: skip
+def test_put_back_crash(
+    lib: Library, monkeypatch: pytest.MonkeyPatch, point: str, after: bool, decision: str
+) -> None:
+    original = put(music(lib), b"old")
+    with fileops.batch(lib, "demo") as b:
+        set_aside = fileops.supersede(b, original)
+    with monkeypatch.context() as m:
+        crash_in(m, point, after=after)
+        with pytest.raises(SimulatedCrash), fileops.batch(lib, "demo") as b:
+            fileops.put_back(b, set_aside, TRACK)
+    assert decisions(lib) == [decision]
+    if decision == "completed":
+        assert library_files(lib) == [f"Music/{TRACK}"]
+    else:
+        assert library_files(lib) == [f"_Replaced/{TRACK}"]
+
+
+def test_put_back_refuses_what_isnt_set_aside_and_places_outside_music(
+    lib: Library, rip: Path
+) -> None:
+    in_music = put(music(lib), b"a song")
+    set_aside = put(replaced(lib, "Other/02 Song.m4a"), b"old")
+    with fileops.batch(lib, "demo") as b:
+        for attempt in (
+            lambda: fileops.put_back(b, rip, TRACK),  # one of the owner's rips
+            lambda: fileops.put_back(b, in_music, "Artist/x.m4a"),  # not set aside
+            lambda: fileops.put_back(b, set_aside, "../../outside.m4a"),
+        ):
+            with pytest.raises(UserError):
+                attempt()
+    assert in_music.read_bytes() == b"a song" and set_aside.read_bytes() == b"old"
+    assert rip.is_file()
+    assert lines_of(lib, "intent") == []
+
+
+def test_put_back_undo(lib: Library) -> None:
+    """Undoing the batch leaves the song where it was before it: in its place."""
+    original = put(music(lib), b"old")
+    with fileops.batch(lib, "demo") as b:
+        fileops.put_back(b, fileops.supersede(b, original), TRACK)
     fileops.undo(lib, b.batch_id)
     assert original.read_bytes() == b"old"
     assert tree(lib.paths.replaced) == []
