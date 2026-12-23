@@ -454,6 +454,35 @@ def test_a_rebuild_with_no_sources(lib: Library, index: Index) -> None:
     assert (result.library_tracks, result.scan.files) == (0, 0)
 
 
+def test_a_rebuild_stopped_part_way_leaves_the_songs_listed(
+    lib: Library, index: Index, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23 (a second reading): the index was emptied first, then every song read,
+    minutes on a spinning disk, and the songs put in only at the end. Stopped in between
+    (quit, the power), the index was valid and empty: no songs, no error, and "already in
+    the library" missed, so songs downloaded again. Now the songs are read first, and the
+    index is emptied and filled in one go."""
+    for n in (1, 2):
+        place(samples["m4a"], lib.paths.music / "Band" / f"Song {n}.m4a")
+    scan.scan_library(lib, index)
+    real = tags.read_tags
+    read: list[Path] = []
+
+    def stopped(path: Path) -> TrackTags:
+        read.append(path)
+        if len(read) == 2:
+            raise KeyboardInterrupt  # the engine stopping, part way through the songs
+        return real(path)
+
+    monkeypatch.setattr(tags, "read_tags", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        scan.rebuild(lib, index, progress=lambda done, total, said: None)
+    assert len(index.library_tracks()) == 2
+    monkeypatch.setattr(tags, "read_tags", real)
+    assert scan.rebuild(lib, index).library_tracks == 2
+    assert len(index.library_tracks()) == 2
+
+
 # ---- sources ---------------------------------------------------------------------------
 
 

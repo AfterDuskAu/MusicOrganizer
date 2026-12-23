@@ -1502,7 +1502,7 @@ def test_the_queue_waits_while_the_index_is_made_again(
         calls.append("queue")
         return queue.RunResult("empty", "The queue is empty.")
 
-    def rebuild(lib: Any, index: Any, progress: Any = None) -> scan.RebuildResult:
+    def rebuild(lib: Any, index: Any, **kwargs: Any) -> scan.RebuildResult:
         opened.start_queue()  # work given meanwhile: it waits for the rebuild
         alive = opened._queue_thread is not None and opened._queue_thread.is_alive()
         calls.append("rebuild, with the queue running" if alive else "rebuild")

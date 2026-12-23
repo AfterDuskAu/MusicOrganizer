@@ -527,8 +527,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 def _cmd_index_rebuild(args: argparse.Namespace) -> int:
     progress = None if args.json else _Progress("files read")
     with library.open(_library_root(args), write=True) as lib:
+        songs = scan.read_library(lib, progress=progress)  # before the index is touched
         with open_for_rebuild(lib.paths) as index:  # one that can't be read is set aside
-            result = scan.rebuild(lib, index, progress=progress)
+            result = scan.rebuild(lib, index, progress=progress, songs=songs)
     if args.json:
         _print_json(result.to_dict())
         return EXIT_OK

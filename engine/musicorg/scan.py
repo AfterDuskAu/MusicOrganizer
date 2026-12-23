@@ -467,8 +467,16 @@ def _state_deriver(lib: Library, index: Index) -> Callable[[str, Path], str | No
 
 def scan_library(lib: Library, index: Index, *, progress: Progress | None = None) -> int:
     """Index the tracks in Music/ from their tags (paths relative to the library root).
-    Returns how many. `progress` hears of each song read (2026-12-23: a rebuild from the
-    app read every song's tags and length, minutes on a spinning disk, and said nothing)."""
+    Returns how many."""
+    rows = read_library(lib, progress=progress)
+    index.put_library_tracks(rows)
+    return len(rows)
+
+
+def read_library(lib: Library, *, progress: Progress | None = None) -> list[dict[str, Any]]:
+    """The index's rows for the tracks in Music/, from their tags, read without touching
+    the index. `progress` hears of each song read (2026-12-23: a rebuild from the app read
+    every song's tags and length, minutes on a spinning disk, and said nothing)."""
     rows = []
     walk = _Walk(skip=frozenset())
     files = list(_walk(lib.paths.music, walk, videos=True))  # listing is quick; reading isn't
@@ -497,8 +505,7 @@ def scan_library(lib: Library, index: Index, *, progress: Progress | None = None
                 "match": _text(found.match),
             }
         )
-    index.put_library_tracks(rows)
-    return len(rows)
+    return rows
 
 
 @dataclass
@@ -510,13 +517,25 @@ class RebuildResult:
         return {"library_tracks": self.library_tracks, "scan": self.scan.to_dict()}
 
 
-def rebuild(lib: Library, index: Index, *, progress: Progress | None = None) -> RebuildResult:
+def rebuild(
+    lib: Library,
+    index: Index,
+    *,
+    progress: Progress | None = None,
+    songs: list[dict[str, Any]] | None = None,
+) -> RebuildResult:
     """Recreate index.sqlite (contract section 5): library tracks from Music/ tags,
     external items from a fresh scan of the sources (ids are stable, so decisions and
     superseded links from state.json reattach), and `adopted` from MUSICORG_ORIGIN_PATH.
-    queue.sqlite is never touched."""
-    index.reset()
-    tracks = scan_library(lib, index, progress=progress)
+    queue.sqlite is never touched.
+
+    The songs are read first (`songs`, when the caller read them before opening the index:
+    `read_library`), and the index emptied and filled with them in one transaction
+    (2026-12-23: emptied first, a rebuild stopped while it read left an index with no songs
+    and nothing to say so). The sources' files are read after, as a scan reads them."""
+    rows = read_library(lib, progress=progress) if songs is None else songs
+    index.reset(library_tracks=rows)
+    tracks = len(rows)
     if not state.sources(lib.load_state().data):
         return RebuildResult(tracks, ScanResult())
     return RebuildResult(tracks, scan(lib, index, progress=progress))

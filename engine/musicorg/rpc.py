@@ -1026,8 +1026,16 @@ class Server:
                     progress(0, 1, "Waiting for the download under way to finish…")
                     while worker.is_alive() and not self.stopping.is_set():
                         worker.join(1)
+                # The songs are read before the index is touched: stopped meanwhile, it's
+                # as it was (2026-12-23).
+                stopping = "The engine is stopping, so the index wasn't rebuilt."
+                if self.stopping.is_set():
+                    raise MusicOrgError(stopping)
+                songs = scan.read_library(lib, progress=progress)
+                if self.stopping.is_set():
+                    raise MusicOrgError(stopping)
                 with open_for_rebuild(lib.paths) as index:
-                    done = scan.rebuild(lib, index, progress=progress)
+                    done = scan.rebuild(lib, index, progress=progress, songs=songs)
             finally:
                 self._rebuilding.clear()
                 self.start_queue()  # whether it worked or not

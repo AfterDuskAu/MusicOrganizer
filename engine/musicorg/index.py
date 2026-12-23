@@ -306,10 +306,12 @@ class Index:
 
     # ---- rebuilding --------------------------------------------------------------------
 
-    def reset(self) -> None:
-        """Empty the index and recreate its tables (the start of a rebuild). Only
-        index.sqlite is touched; queue.sqlite never is. The answers kept for good
-        (`KEPT_FOR_GOOD`) are kept through it (2026-12-23)."""
+    def reset(self, *, library_tracks: Iterable[dict[str, Any]] = ()) -> None:
+        """Empty the index and recreate its tables (the start of a rebuild), with
+        `library_tracks` put in in the same transaction (2026-12-23). Only index.sqlite is
+        touched; queue.sqlite never is. The answers kept for good (`KEPT_FOR_GOOD`) are kept
+        through it (2026-12-23)."""
+        songs = list(library_tracks)
         conn = self._writable()
         conn.execute("PRAGMA foreign_keys = OFF")  # (it can't be changed within a transaction)
         try:
@@ -329,6 +331,7 @@ class Index:
                     "VALUES (?, ?, ?, ?)",
                     kept,
                 )
+                _put_library_tracks(conn, songs)
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -673,13 +676,8 @@ class Index:
         rows = list(tracks)
         if not rows:
             return
-        columns = list(rows[0])
-        sql = (
-            f"INSERT OR REPLACE INTO library_tracks ({', '.join(columns)}) "
-            f"VALUES ({', '.join('?' for _ in columns)})"
-        )
         with self.transaction() as conn:
-            conn.executemany(sql, [tuple(row[c] for c in columns) for row in rows])
+            _put_library_tracks(conn, rows)
 
     def library_tracks(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self._rows("SELECT * FROM library_tracks ORDER BY rel_path")]
@@ -840,6 +838,18 @@ def _answer(row: sqlite3.Row) -> Any:
         except (zlib.error, UnicodeDecodeError, ValueError):
             return None  # as good as not kept: it's asked for again
     return json.loads(row["response_json"])
+
+
+def _put_library_tracks(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> None:
+    """Library tracks into the table, within the caller's transaction."""
+    if not rows:
+        return
+    columns = list(rows[0])
+    sql = (
+        f"INSERT OR REPLACE INTO library_tracks ({', '.join(columns)}) "
+        f"VALUES ({', '.join('?' for _ in columns)})"
+    )
+    conn.executemany(sql, [tuple(row[c] for c in columns) for row in rows])
 
 
 def open_index(paths: LibraryPaths, *, write: bool) -> Index:
