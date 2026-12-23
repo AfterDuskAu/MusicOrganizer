@@ -23,6 +23,11 @@ struct CalendarView: View {
     @State private var releasesProblem: String?
     /// When each month's were read: asked again after a day (2026-12-23; they were kept for good).
     @State private var releasesAt: [String: Date] = [:]
+    /// The Watchlist's films' first days in Australia, by id (2026-12-23), and the day they were
+    /// asked on, with which films: asked once a day, and for a film put on the Watchlist since.
+    @State private var filmDays: [String: ReleaseDays] = [:]
+    @State private var filmDaysOn = ""
+    @State private var filmDaysAsked: Set<String> = []
 
     private var general: Bool { shows == "general" && model.tmdbHasKey }
     private var monthKey: String { String(format: "%04d-%02d", month.year, month.month) }
@@ -30,6 +35,7 @@ struct CalendarView: View {
     var body: some View {
         let uploads = general ? [:] : CalendarEntry.byDay(CalendarEntry.uploads(model.calendarUploads))
         let today = model.dayNow  // moved on when the day changes (2026-12-23)
+        let films = general ? [:] : watchlistFilmDays
         let shown = general ? generalDays : episodes
         VStack(spacing: 0) {
             if model.tmdbHasKey {
@@ -41,12 +47,12 @@ struct CalendarView: View {
                 .labelsHidden()
                 .fixedSize()
                 .padding(.top, 12)
-                .help("Watchlisted: your series and channels. General: every film coming out in Australia, and new series, from TMDB.")
+                .help("Watchlisted: your series and channels, and the days your Watchlist's films are in Australian cinemas and at home. General: every film coming out in Australia, and new series, from TMDB.")
             }
             header
             if general, let releasesProblem {
                 Text(releasesProblem).foregroundStyle(.secondary).padding(.bottom, 10)
-            } else if !general, model.calendarSeries.isEmpty, model.followedChannels.isEmpty {
+            } else if !general, model.calendarSeries.isEmpty, model.followedChannels.isEmpty, films.isEmpty {
                 Text(
                     "Give a series a heart, put one on your Watchlist, or follow a channel, and its new "
                         + "episodes and videos show here on the day they come out.")
@@ -70,7 +76,7 @@ struct CalendarView: View {
                             let day = number.map(month.day)
                             DayCell(
                                 number: number, isToday: day == today,
-                                entries: day.map { (shown[$0] ?? []) + (uploads[$0] ?? []) } ?? [],
+                                entries: day.map { (shown[$0] ?? []) + (films[$0] ?? []) + (uploads[$0] ?? []) } ?? [],
                                 open: open)
                         }
                     }
@@ -84,6 +90,9 @@ struct CalendarView: View {
         // taken off (2026-11-17): it isn't on the calendar while it has one.
         .task(id: "\(model.seriesRead)|\(model.thumbsDown.ids.count)") { await layOut() }
         .task(id: "\(monthKey)|\(general)|\(model.dayNow)") { if general { await readReleases() } }
+        .task(id: "\(general)|\(model.dayNow)|\(model.tmdbHasKey)|\(model.watchlist.items.count)") {
+            if !general, model.tmdbHasKey { await readFilmDays() }
+        }
         // The day has changed (or the page is shown again after one has): the month that was today's
         // goes with it.
         .onChange(of: model.dayNow) { carryOn() }
@@ -156,6 +165,47 @@ struct CalendarView: View {
         return CalendarEntry.byDay(CalendarEntry.releases(found))
     }
 
+    /// The Watchlist's films on their first days in Australian cinemas and at home (2026-12-23),
+    /// with a TMDB key only; none with a thumbs down; in a child's profile kept to some ratings,
+    /// only those rated so, as on General.
+    private var watchlistFilmDays: [String: [CalendarEntry]] {
+        guard model.tmdbHasKey, !filmDays.isEmpty else { return [:] }
+        let rules = model.titleRules(language: OriginalLanguage.all)
+        let films = model.watchlist.items.filter {
+            $0.type == "movie" && filmDays[$0.id] != nil && !model.thumbsDown.ids.contains($0.id)
+                && model.titles.shows($0, rules, languageToo: false)
+        }
+        return CalendarEntry.byDay(CalendarEntry.filmDays(films, days: filmDays))
+    }
+
+    /// Asks TMDB, through the engine, for the days of the Watchlist's films of this year and next
+    /// (and those with no year) that haven't been asked about today. An engine from before says
+    /// nothing of days, and nothing is shown; a question that fails is asked again the next time the
+    /// page is shown or the Watchlist changes.
+    private func readFilmDays() async {
+        let today = model.dayNow
+        if filmDaysOn != today { (filmDaysOn, filmDaysAsked) = (today, []) }
+        let wanted = ReleaseDays.wanted(model.watchlist.items).filter { !filmDaysAsked.contains($0.id) }
+        guard !wanted.isEmpty else { return }
+        for part in stride(from: 0, to: wanted.count, by: 200).map({ Array(wanted[$0..<min($0 + 200, wanted.count)]) }) {
+            guard
+                let said = try? await model.ask(
+                    "tmdb.facts", ["titles": part.map { ["id": $0.id, "type": $0.type] }, "want": ["days"]],
+                    as: ReleaseDays.Answer.self)
+            else { return }
+            guard !Task.isCancelled, filmDaysOn == today else { return }
+            // A film TMDB couldn't be asked about just now comes back with no `days` (one with none
+            // for Australia has `{}`): it's asked again next time.
+            for one in said.facts {
+                guard let days = one.days else { continue }
+                filmDays[one.id] = days
+                filmDaysAsked.insert(one.id)
+            }
+        }
+        let rules = model.titleRules(language: OriginalLanguage.all)
+        model.titles.look(wanted, rules, languageToo: false, model: model)
+    }
+
     /// A month's releases, kept for the day they were read on (asked again once the day changes);
     /// `again` (⌘R, the internet back) asks now. What's on show stays until the new ones have come.
     private func readReleases(again: Bool = false) async {
@@ -188,6 +238,8 @@ struct CalendarView: View {
     private func open(_ entry: CalendarEntry) {
         if let release = entry.release {
             Task { await model.openFromTMDB(release.item) }
+        } else if let film = entry.film {
+            model.open(film)
         } else if let series = entry.series, let episode = entry.episodeId {
             model.openEpisode(episode, of: series)
         } else if let video = entry.video {

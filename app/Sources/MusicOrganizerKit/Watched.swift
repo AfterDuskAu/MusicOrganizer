@@ -906,6 +906,9 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     public let video: VideoHit?
     /// A film or series from TMDB, on the calendar's General (2026-11-05), to open its page.
     public var release: TMDBRelease?
+    /// A film of the Watchlist on its first day in Australia's cinemas or at home (2026-12-23), to
+    /// open its page.
+    public var film: MediaItem?
 
     /// Every episode of a series that has a time, each on its day.
     public static func episodes(
@@ -944,6 +947,29 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
                 episodeId: nil, video: nil)
             entry.release = one
             return entry
+        }
+    }
+
+    /// The Watchlist's films on their first days in Australia (2026-12-23, the calendar's
+    /// Watchlisted): "In cinemas" and "At home" under its name. A day that isn't one is left out.
+    public static func filmDays(_ films: [MediaItem], days: [String: ReleaseDays]) -> [CalendarEntry] {
+        films.flatMap { film -> [CalendarEntry] in
+            guard let known = days[film.id] else { return [] }
+            return [("cinema", known.cinema, "In cinemas"), ("home", known.home, "At home")].compactMap { kind, day, words in
+                guard let day, isDay(day) else { return nil }
+                var entry = CalendarEntry(
+                    id: "film|\(kind)|\(film.id)", day: day, when: nil, title: film.name, detail: words,
+                    picture: film.poster, series: nil, episodeId: nil, video: nil)
+                entry.film = film
+                return entry
+            }
+        }
+    }
+
+    /// "2026-12-26" and nothing else.
+    static func isDay(_ text: String) -> Bool {
+        text.count == 10 && text.enumerated().allSatisfy { index, character in
+            index == 4 || index == 7 ? character == "-" : character.isASCII && character.isNumber
         }
     }
 
