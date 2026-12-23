@@ -233,7 +233,7 @@ def test_a_film_never_waits_behind_the_main_line(
     result(server, "engine.hello", client="pytest")
     let_go, order = threading.Event(), []
     monkeypatch.setitem(
-        server.methods, "queue.status", lambda _: let_go.wait(10) and {"state": "idle"}
+        server.methods, "library.tracks", lambda _: let_go.wait(10) and {"tracks": []}
     )
     for method in rpc.FILM_LANE:
         said = lambda _, method=method: order.append(method) or {}  # noqa: E731
@@ -246,10 +246,10 @@ def test_a_film_never_waits_behind_the_main_line(
     def answered() -> list[int]:
         return [m["id"] for m in out.lines() if m.get("id") in range(50, 60)]
 
-    # The main line is held by the queue's request; the films' come after it.
+    # The main line is held by the list of songs; the films' come after it.
     films = ["torrent.play", "torrent.status", "torrent.keep", "torrent.stop_keeping",
              "torrent.stop"]  # fmt: skip
-    held = threading.Thread(target=send, args=(50, "queue.status"), daemon=True)
+    held = threading.Thread(target=send, args=(50, "library.tracks"), daemon=True)
     held.start()
     for number, method in enumerate(films, start=51):
         send(number, method)
