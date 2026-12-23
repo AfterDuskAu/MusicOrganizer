@@ -7146,7 +7146,7 @@ final class AppModel {
         // Looked up for now and never saved: a song played from YouTube Music, and a
         // saved video (which keeps no lyrics of its own).
         let lookUpId = track.videoId ?? (track.isVideo ? track.sourceId : nil)
-        guard let connection = engine?.connection, track.lyrics != .none || lookUpId != nil,
+        guard let connection = engine?.connection, track.mayHaveLyrics,
             !(track.videoId.map(apartVideos.contains) ?? false)
         else {
             lyrics.show(.missing, for: track.path)

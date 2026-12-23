@@ -1,5 +1,14 @@
 import Foundation
 
+extension Track {
+    /// Whether to ask for this one's lyrics as it plays. Of a song in the library, always: with no
+    /// words in its file it may have had some found and timed by what's heard in it, kept apart
+    /// from the file (2026-12-23). A saved video keeps none: they're looked up by its id.
+    public var mayHaveLyrics: Bool {
+        !isVideo || lyrics != .none || sourceId != nil || videoId != nil
+    }
+}
+
 /// Lyrics that time themselves (2026-12-21, the owner: "is there anyway to include the
 /// changes that youd make on your own, so the song ... would be able to sync if
 /// downloaded, or when played?"). On 2 October they chose that a video's lyrics are lined

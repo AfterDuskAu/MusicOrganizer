@@ -119,6 +119,13 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertEqual(try saved(#"{"synced": null, "plain": null}"#), "")
     }
 
+    func testASongWithNoWordsInItsFileIsAskedAboutToo() {
+        XCTAssertTrue(Track(path: "a.m4a", title: "A", lyrics: .none).mayHaveLyrics)
+        XCTAssertTrue(Track(path: "a.m4a", title: "A", lyrics: .synced).mayHaveLyrics)
+        XCTAssertFalse(Track(path: "a.mp4", title: "A", lyrics: .none, video: true).mayHaveLyrics)
+        XCTAssertTrue(Track(path: "a.mp4", title: "A", lyrics: .none, sourceId: "v1", video: true).mayHaveLyrics)
+    }
+
     // MARK: Find Missing Lyrics, taken back
 
     func testUndoIsOfferedOnlyWhenSomethingWasSaved() {
