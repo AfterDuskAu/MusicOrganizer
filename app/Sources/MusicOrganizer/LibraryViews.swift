@@ -346,6 +346,9 @@ struct SongActions: View {
 
     var body: some View {
         Button("Play", action: play)
+        Button("Play Next") { model.player.queueNext(songs) }
+        Button("Add to Queue") { model.player.queueLast(songs) }
+        Divider()
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
             if !only.isVideo {
@@ -519,6 +522,11 @@ struct AlbumGrid: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // The menu every list of songs has, for all of the album's.
+                .contextMenu {
+                    SongActions(songs: album.tracks) { model.player.play(album.tracks) }
+                        .environment(model)
+                }
             }
         }
     }

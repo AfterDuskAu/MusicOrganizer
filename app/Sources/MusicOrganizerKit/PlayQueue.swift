@@ -11,8 +11,11 @@ public struct PlayQueue: Sendable {
     public private(set) var order: [Int] = []
     /// The list's own order, which turning shuffle off goes back to: the same positions as
     /// `order` always (and in the same places while shuffle is off), so a song that has left
-    /// one has left both.
+    /// one has left both, and one put next has a place in both.
     private var list: [Int] = []
+    /// The songs asked for next (`queueNext`) that haven't had their turn yet: they stay
+    /// straight after the one playing whatever shuffle does.
+    private var askedNext = Set<Int>()
     public private(set) var position: Int?
     public private(set) var shuffle = false
     public var repeatMode: Repeat = .off
@@ -33,7 +36,7 @@ public struct PlayQueue: Sendable {
         using generator: inout some RandomNumberGenerator
     ) {
         self.tracks = tracks
-        queuedNext = []
+        askedNext = []
         list = Array(tracks.indices)
         guard !tracks.isEmpty else {
             order = []
@@ -55,19 +58,27 @@ public struct PlayQueue: Sendable {
         play(tracks, startAt: start, using: &generator)
     }
 
-    /// Turn shuffle on or off without changing the song that's playing.
+    /// Turn shuffle on or off without changing the song that's playing. What was asked for
+    /// next still comes next, and a song taken out stays out (until 2026-12-23 the order was
+    /// made again from every song there had been: what was put next went anywhere, or to the
+    /// very end, and what was taken out came back). Off, a song that was put next and is
+    /// playing carries on from the place in the list it was put at.
     public mutating func setShuffle(
         _ on: Bool, using generator: inout some RandomNumberGenerator
     ) {
         shuffle = on
         guard let position else { return }
         let playing = order[position]
+        let next: [Int] = order[(position + 1)...].filter(askedNext.contains)
+        let others = list.filter { !askedNext.contains($0) }
         if on {
-            order = [playing] + list.filter { $0 != playing }.shuffled(using: &generator)
+            order = [playing] + next + others.filter { $0 != playing }.shuffled(using: &generator)
             self.position = 0
         } else {
+            let place = others.firstIndex(of: playing) ?? 0
+            list = others[...place] + next + others[(place + 1)...]
             order = list
-            self.position = list.firstIndex(of: playing) ?? 0
+            self.position = place
         }
     }
 
@@ -89,6 +100,7 @@ public struct PlayQueue: Sendable {
         } else {
             self.position = 0
         }
+        moved()
         return current
     }
 
@@ -100,22 +112,47 @@ public struct PlayQueue: Sendable {
         } else if repeatMode == .all {
             self.position = order.count - 1
         }
+        moved()
         return current
     }
 
-    /// Up Next (the YouTube Music page's button): play `track` after the song that's
-    /// playing, and after any others put there the same way, in the order they were put.
-    /// False when nothing is playing: there's nothing to put it after.
-    public mutating func queueNext(_ track: Track) -> Bool {
+    /// Another song is playing: what was asked for next and is playing now, or was gone past,
+    /// has had its turn.
+    private mutating func moved() {
+        guard let position, !askedNext.isEmpty else { return }
+        askedNext.formIntersection(order[(position + 1)...])
+    }
+
+    /// Play Next (and the Queue button beside a song that was found): play these after the song
+    /// that's playing, and after any others put there the same way, in the order they were put.
+    /// False when nothing is playing: there's nothing to put them after.
+    public mutating func queueNext(_ more: [Track]) -> Bool {
         guard let position else { return false }
-        tracks.append(track)
-        var at = position + 1
-        while at < order.count, queuedNext.contains(order[at]) { at += 1 }
-        let playing = order[position]
-        order.insert(tracks.count - 1, at: at)
-        let place = (list.firstIndex(of: playing) ?? position) + at - position
-        list.insert(tracks.count - 1, at: min(place, list.count))
-        queuedNext.insert(tracks.count - 1)
+        let new = tracks.count..<(tracks.count + more.count)
+        tracks += more
+        order.insert(contentsOf: new, at: Self.afterAsked(from: position, in: order, askedNext))
+        // In the list too, shuffled or not: where the one playing is in it.
+        let place = list.firstIndex(of: order[position]) ?? 0
+        list.insert(contentsOf: new, at: Self.afterAsked(from: place, in: list, askedNext))
+        askedNext.formUnion(new)
+        return true
+    }
+
+    public mutating func queueNext(_ track: Track) -> Bool { queueNext([track]) }
+
+    /// The place after the one at `place` and whatever was asked for next straight after it.
+    private static func afterAsked(from place: Int, in order: [Int], _ asked: Set<Int>) -> Int {
+        order[(place + 1)...].firstIndex { !asked.contains($0) } ?? order.count
+    }
+
+    /// Add to Queue: play these after everything else that's to come. False when nothing is
+    /// playing.
+    public mutating func queueLast(_ more: [Track]) -> Bool {
+        guard position != nil else { return false }
+        let new = tracks.count..<(tracks.count + more.count)
+        tracks += more
+        order += new
+        list += new
         return true
     }
 
@@ -135,7 +172,7 @@ public struct PlayQueue: Sendable {
         if let position { self.position = position - order[..<position].filter(gone.contains).count }
         order.removeAll(where: gone.contains)
         list.removeAll(where: gone.contains)
-        queuedNext.subtract(gone)
+        askedNext.subtract(gone)
     }
 
     /// The library was read again: each of its songs here as it is now (its names, and where
@@ -162,13 +199,11 @@ public struct PlayQueue: Sendable {
         return changed || !gone.isEmpty
     }
 
-    /// Songs put there by `queueNext` (positions into `tracks`).
-    private var queuedNext = Set<Int>()
-
     /// Jump to a song in "up next" (0 is the very next one).
     public mutating func jump(toUpNext offset: Int) -> Track? {
         guard let position, offset >= 0, position + 1 + offset < order.count else { return nil }
         self.position = position + 1 + offset
+        moved()
         return current
     }
 }

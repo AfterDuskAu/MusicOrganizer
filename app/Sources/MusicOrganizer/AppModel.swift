@@ -2324,7 +2324,7 @@ final class AppModel {
         } else {
             youtubeQueue.append(result)
             saveYouTubeQueue()
-            player.queueNext(result.track)
+            player.queueNext([result.track])
         }
     }
 

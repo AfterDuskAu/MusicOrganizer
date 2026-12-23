@@ -227,12 +227,15 @@ final class Player {
         start(queue.current)
     }
 
-    /// Up Next: play `track` after the song that's playing (and after others put there
-    /// the same way). With nothing playing, it plays now.
-    func queueNext(_ track: Track) {
-        if !queue.queueNext(track) {
-            play([track])
-        }
+    /// Play Next: play these after the song that's playing (and after others put there the
+    /// same way). With nothing playing, they play now.
+    func queueNext(_ tracks: [Track]) {
+        if !tracks.isEmpty, !queue.queueNext(tracks) { play(tracks) }
+    }
+
+    /// Add to Queue: play these after everything that's to come.
+    func queueLast(_ tracks: [Track]) {
+        if !tracks.isEmpty, !queue.queueLast(tracks) { play(tracks) }
     }
 
     /// The Queue button pressed again: the song doesn't come next after all.
