@@ -346,17 +346,23 @@ public enum SettingsCarrier {
     /// they went with the address, and after an import Continue Watching couldn't go on to the
     /// next episode of anything until each series had been played once by hand).
     static func cleaned(_ key: String, _ data: Data) -> Data {
-        if key == WatchHistory.key, var entries = try? JSONDecoder().decode([WatchHistory.Entry].self, from: data) {
+        if key == WatchHistory.key {
+            // Read entry by entry (2026-12-23, a second reader: read whole, one entry a newer build
+            // wrote failed the lot and it went as it was, addresses and all). One this build can't
+            // read is left out; a history that can't be read at all goes as none.
+            var entries = KeptRecords.list(WatchHistory.Entry.self, from: data) ?? []
             for index in entries.indices {
                 // How it was played (the plugin and the quality), with no address.
                 if entries[index].lastPlayed == nil { entries[index].lastPlayed = entries[index].played }
                 (entries[index].stream, entries[index].playName) = (nil, nil)
             }
-            return (try? JSONEncoder().encode(entries)) ?? Data()
+            return (try? JSONEncoder().encode(entries)) ?? Data("[]".utf8)
         }
-        if key == FilmPositions.key, let places = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if key == FilmPositions.key {
+            // Not a table it can read: none goes, rather than addresses as they were.
+            guard let places = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return Data("{}".utf8) }
             let kept = places.filter { !$0.key.lowercased().hasPrefix("http") }
-            return (try? JSONSerialization.data(withJSONObject: kept)) ?? Data()
+            return (try? JSONSerialization.data(withJSONObject: kept)) ?? Data("{}".utf8)
         }
         return data
     }

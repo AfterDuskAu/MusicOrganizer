@@ -2479,6 +2479,7 @@ final class AppModel {
         guard !appStarted else { return }
         appStarted = true
         Bench.mark("the app's own start")
+        noteRecordsCopy()  // the day's copy, before anything of today's is written
         takeLeftPlace()  // where a film had got to when the app was last stopped hard
         followWatchlist()
         recountWatched()
@@ -2833,9 +2834,91 @@ final class AppModel {
             [weak self] _ in
             MainActor.assumeIsolated {
                 let day = CalendarEntry.day(of: Date())
-                if self?.dayNow != day { self?.dayNow = day }
+                guard let self, self.dayNow != day else { return }
+                self.dayNow = day
+                // The new day's copy of the records: as they stand now, before its first change.
+                self.noteRecordsCopy()
+                Task { await self.giveRecordsCopy() }
             }
         }
+    }
+
+    // MARK: the daily copy of the records (2026-12-23)
+
+    /// Each profile's records as they stood when they were read, waiting to be given to the engine
+    /// as the day's copy (`RecordsCopy`, `records.copy`): taken once a day, after the records are
+    /// read and before the first change to them is written, and **kept until it's given**, so one
+    /// the engine couldn't take yet is never taken again from records changed since (2026-12-23, a
+    /// second reader). The engine dates a copy by the day it's given, so one from a day gone by
+    /// goes unsaid.
+    @ObservationIgnored private var recordsCopies: [String: (day: String, texts: [String: String])] = [:]
+    /// The day each profile's copy was given, while the app runs (the profile's own setting says it
+    /// only for the profile that was open then).
+    @ObservationIgnored private var recordsGiven: [String: String] = [:]
+
+    /// Takes the day's copy of the open profile's records, unless it was taken or given today.
+    private func noteRecordsCopy() {
+        let day = CalendarEntry.day(of: Date())
+        let profile = profiles.currentId
+        recordsCopies = recordsCopies.filter { $0.value.day == day }
+        guard recordsCopies[profile] == nil, recordsGiven[profile] != day,
+            UserDefaults.standard.string(forKey: RecordsCopy.dayKey) != day
+        else { return }
+        saver.flush()  // what's waiting to be written is part of the records as they stand
+        let texts = RecordsCopy.texts()
+        guard !texts.isEmpty, RecordsCopy.size(texts) <= RecordsCopy.most else { return }
+        recordsCopies[profile] = (day, texts)
+    }
+
+    /// Gives the waiting copies to the engine. Once one is kept, or its day had a copy already, the
+    /// day is noted. An engine from before has no `records.copy` (-32601): the copy is let go. One
+    /// that couldn't be written waits for the next engine start or the next profile.
+    private func giveRecordsCopy() async {
+        guard let connection = engine?.connection else { return }
+        let today = CalendarEntry.day(of: Date())
+        for (profile, waiting) in recordsCopies {
+            guard waiting.day == today else {
+                recordsCopies[profile] = nil
+                continue
+            }
+            do {
+                _ = try await connection.call("records.copy", ["profile": profile, "records": waiting.texts])
+                recordsCopies[profile] = nil
+                recordsGiven[profile] = waiting.day
+                if profile == profiles.currentId { UserDefaults.standard.set(waiting.day, forKey: RecordsCopy.dayKey) }
+            } catch let error as RPCError where error.code == -32601 {
+                recordsCopies[profile] = nil
+            } catch {
+                Self.menuBarLog.info(
+                    "The day's copy of the records wasn't kept yet: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// The days the engine has a copy of this profile's records for, the newest first: Settings
+    /// → Profile, What Was Watched, on Another Day. Empty from an engine from before.
+    func recordsCopies() async -> [RecordsCopy.Copies.Day] {
+        guard let connection = engine?.connection else { return [] }
+        return (try? await connection.call(
+            "records.copies", ["profile": profiles.currentId], as: RecordsCopy.Copies.self))?.copies ?? []
+    }
+
+    /// One day's copy, as it was given.
+    func recordsCopy(of day: String) async throws -> [String: String] {
+        try await ask("records.read", ["profile": profiles.currentId, "day": day], as: RecordsCopy.Read.self).records
+    }
+
+    /// What a day's copy held, **added** to this profile's records by the sync's rules, never set in
+    /// their place (the owner's yes, 2026-12-23): as an import adds an export's. The records are
+    /// read again, and the paired devices are given them.
+    func addRecords(from texts: [String: String]) async {
+        saver.flush()  // a late write can't land on top of what's added
+        RecordsCopy.add(texts)
+        readRecords()
+        followWatchlist()
+        changedRecords()
+        recountWatched()
+        await giveWatching(all: false)
     }
 
     func refresh() { refreshAsked += 1 }
@@ -5343,6 +5426,7 @@ final class AppModel {
         // only in memory, the last profile's showed in the next one (the owner, 2026-10-16:
         // a Stremio import into D showed in C), and anything C saved would have written
         // D's records over C's own.
+        noteRecordsCopy()  // the next profile's day's copy, as its records stand before any change
         readRecords()
         followWatchlist()
         seriesEpisodes = [:]
@@ -5406,6 +5490,7 @@ final class AppModel {
             try await load()
             phase = .ready
             tellListening()  // what was held while there was no engine to tell (`stopEngine`)
+            Task { await giveRecordsCopy() }  // taken when the records were read
             // A paired video app's watching: what devices sent while the app was shut is
             // taken before the first page shows (Home's Continue Watching), and the engine is
             // given every profile's at the end.
