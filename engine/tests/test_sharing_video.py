@@ -776,6 +776,36 @@ def test_an_app_that_says_nothing_of_hearts_empties_none(
     assert given is not None and given["hearts"] == []
 
 
+def test_a_series_marked_not_watched_never_pushes_out_what_else_was_taken_off(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: each episode is a line, and a few dozen series' of them pushed out an older
+    heart taken off, or a title off the Watchlist: the next device brought it back."""
+    monkeypatch.setattr(sharing, "MOST_TAKEN_OFF", 50)
+
+    def off(item: str, kind: str, day: int) -> dict[str, str]:
+        return {"id": item, "list": kind, "at": f"2026-11-{day:02d}T00:00:00Z"}
+
+    others = [off("tt-h", "hearts", 1), off("tt-w", "watchlist", 2), off("tt-t", "thumbsDown", 3)]
+    episodes = [off(f"tt9:{season}:{n}", "watched", 10 + season)
+                for season in (1, 2, 3) for n in range(20)]  # fmt: skip
+    cut = sharing.check_watching({"takenOff": [*episodes, *others]})["takenOff"]
+    assert len(cut) == 50 and [one for one in cut if one["list"] != "watched"] == others[::-1]
+    assert [line["at"] for line in cut] == sorted((line["at"] for line in cut), reverse=True)
+    gone = {one["id"] for one in episodes} - {one["id"] for one in cut}
+    assert len(gone) == 13 and all(one.startswith("tt9:1:") for one in gone)  # the oldest
+    # With no more of them to let go of, the oldest of the rest.
+    many = [off(f"tt{n:03}", "watchlist", 1 + n % 28) for n in range(60)]
+    left = sharing.check_watching({"takenOff": [*many, *episodes]})["takenOff"]
+    assert len(left) == 50 and all(one["list"] == "watchlist" for one in left)
+    # Kept so too where an app from before gives a watching with no hearts in it.
+    sharing.set_watching(KID, {"hearts": [], "takenOff": others})
+    sharing.set_watching(KID, {"takenOff": episodes})
+    kept = sharing.given_watching(KID)
+    assert kept is not None and len(kept["takenOff"]) == 50
+    assert others[0] in kept["takenOff"]
+
+
 def test_what_was_taken_off_travels_with_the_watching(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:

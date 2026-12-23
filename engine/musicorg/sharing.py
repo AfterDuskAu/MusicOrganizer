@@ -1030,7 +1030,7 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
 
     WatchingError when it isn't a watching at all (400), or has more in a list than is
     taken at once (413): then nothing of it is kept. The removals and the take-offs are the
-    lists that are cut instead (to the newest MOST_HIDDEN and MOST_TAKEN_OFF), so a device
+    lists that are cut instead (to MOST_HIDDEN and MOST_TAKEN_OFF: `_cut_taken_off`), so a device
     that has taken a great many titles off still syncs.
 
     `hearts` is in the answer only when it was sent: a watching without it is an older app's,
@@ -1094,7 +1094,7 @@ def check_watching(sent: object, *, now: datetime | None = None) -> dict[str, li
                "progress": list(progress.values()),
                "thumbsDown": list(thumbs_down.values()),
                "hidden": _newest(hidden.values(), MOST_HIDDEN),
-               "takenOff": _newest(taken_off.values(), MOST_TAKEN_OFF)}  # fmt: skip
+               "takenOff": _cut_taken_off(taken_off.values())}  # fmt: skip
     if sent.get("hearts") is not None:
         checked["hearts"] = list(hearts.values())
     return checked
@@ -1112,16 +1112,30 @@ def _hearts_kept(
     off = [one for one in was["takenOff"]
            if one.get("list") == "hearts" and (one["id"], one["list"]) not in said]  # fmt: skip
     return {**checked, "hearts": was["hearts"],
-            "takenOff": _newest([*checked["takenOff"], *off], MOST_TAKEN_OFF)}  # fmt: skip
+            "takenOff": _cut_taken_off([*checked["takenOff"], *off])}  # fmt: skip
 
 
-def _newest(lines: Iterable[dict[str, Any]], most: int) -> list[dict[str, Any]]:
+def _newest(lines: Iterable[dict[str, Any]], most: int | None) -> list[dict[str, Any]]:
     """Lines with a list and a time (`hidden`, `takenOff`), the newest first (two at one moment
     by list, then id), so the same lines are always kept in the same order and give the same
     revision; past `most`, the oldest go."""
     newest = sorted(lines, key=lambda line: (line["list"], line["id"]))
     newest.sort(key=lambda line: line["at"], reverse=True)
     return newest[:most]
+
+
+def _cut_taken_off(lines: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The take-offs, the newest first, cut to `MOST_TAKEN_OFF`: the oldest of what was marked
+    Not Watched go first, then the oldest of the rest. One series marked Not Watched is a line
+    for each episode of it, and a few dozen of them pushed out a heart taken off, or a title
+    off the Watchlist, which the next device then brought back (2026-12-24)."""
+    kept = _newest(lines, None)
+    over = len(kept) - MOST_TAKEN_OFF
+    if over <= 0:
+        return kept
+    watched = [n for n, line in enumerate(kept) if line["list"] == "watched"]
+    go = set(watched[-over:])
+    return [line for n, line in enumerate(kept) if n not in go][:MOST_TAKEN_OFF]
 
 
 def _listed(given: list[Any], moment: str) -> dict[str, dict[str, Any]]:
