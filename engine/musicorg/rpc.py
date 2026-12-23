@@ -1101,17 +1101,14 @@ class Server:
 
     def _songs_here(self, video_ids: Iterable[str]) -> dict[str, str]:
         """The track ids of the songs among these video ids that are in the library."""
-        here: dict[str, str] = {}
         with self._index() as index:
-            for video_id in dict.fromkeys(video_ids):
-                rows = [
-                    row
-                    for row in index.library_tracks_with_source_id(video_id)
-                    if isinstance(row.get("musicorg_id"), str)
-                    and not naming.is_video_path(row["rel_path"])
-                ]
-                if rows:
-                    here[video_id] = rows[0]["musicorg_id"]
+            rows = index.library_tracks_of_videos(video_ids)
+        here: dict[str, str] = {}
+        for row in rows:
+            if isinstance(row.get("musicorg_id"), str) and not naming.is_video_path(
+                row["rel_path"]
+            ):
+                here.setdefault(row["source_id"], row["musicorg_id"])
         return here
 
     def library_removed(self, params: dict[str, Any]) -> dict[str, Any]:

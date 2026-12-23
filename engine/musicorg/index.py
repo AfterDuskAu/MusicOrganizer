@@ -336,10 +336,10 @@ class Index:
         self,
         *,
         library_tracks: Iterable[dict[str, Any]] = (),
-        away: Iterable[dict[str, Any]] = (),
+        kept: Iterable[dict[str, Any]] = (),
     ) -> None:
         """Empty the index and recreate its tables (the start of a rebuild), with
-        `library_tracks`, and the rows it had of songs that are `away` (2026-12-24), put in in
+        `library_tracks`, and the rows it had that are `kept` as they were (2026-12-24), put in in
         the same transaction (2026-12-23). Only index.sqlite is
         touched; queue.sqlite never is. The answers kept for good (`KEPT_FOR_GOOD`) are kept
         through it (2026-12-23).
@@ -347,7 +347,7 @@ class Index:
         An index SQLite finds damaged as it's emptied (one that opens, but is damaged
         further in) is set aside beside it and made anew (2026-12-23: every rebuild failed
         on it the same way). Needs the library's lock, as a rebuild does."""
-        songs = [list(library_tracks), list(away)]  # apart: what's kept of each differs
+        songs = [list(library_tracks), list(kept)]  # apart: what's kept of each differs
         try:
             self._reset(songs)
         except sqlite3.DatabaseError as exc:
@@ -772,6 +772,20 @@ class Index:
             "SELECT * FROM library_tracks WHERE source_id = ? ORDER BY rel_path", (source_id,)
         )
         return [dict(row) for row in rows]
+
+    def library_tracks_of_videos(self, video_ids: Iterable[str]) -> list[dict[str, Any]]:
+        """Library tracks from any of these videos: the table is read once for every five
+        hundred, not once for each (2026-12-24: thousands may wait for a playlist)."""
+        wanted = list(dict.fromkeys(video_ids))
+        found: list[dict[str, Any]] = []
+        for start in range(0, len(wanted), 500):
+            some = wanted[start : start + 500]
+            marks = ", ".join("?" * len(some))
+            found += self._rows(
+                f"SELECT * FROM library_tracks WHERE source_id IN ({marks}) ORDER BY rel_path",
+                tuple(some),
+            )
+        return [dict(row) for row in found]
 
     def set_track_details(self, rows: Iterable[dict[str, Any]]) -> set[str]:
         """Store what the app shows for a track (`browse`), with the size and mtime it

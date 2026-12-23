@@ -24,6 +24,7 @@ import sqlite3
 import stat
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -502,7 +503,7 @@ def read_library(lib: Library, *, progress: Progress | None = None) -> list[dict
     the index. `progress` hears of each song read (2026-12-23: a rebuild from the app read
     every song's tags and length, minutes on a spinning disk, and said nothing).
 
-    UserError when a folder or a file in it can't be looked at just now (2026-12-24): these
+    UserError when a folder can't be listed, or a file in it looked at, just now (2026-12-24): these
     rows take the place of all the index has, so the songs there would leave the list, and
     be downloaded again, for a disk that was slow for a moment."""
     walk = _Walk(skip=frozenset())
@@ -580,35 +581,60 @@ def rebuild(
     (2026-12-23: emptied first, a rebuild stopped while it read left an index with no songs
     and nothing to say so). The sources' files are read after, as a scan reads them.
 
-    The songs of a folder that isn't there at all just now (renamed in the Finder, or its
-    disk away) stay as the index had them (`browse.away`, 2026-12-24)."""
+    A song that can't be read just now stays as the index had it (`_with_what_was_known`,
+    2026-12-24)."""
     rows = read_library(lib, progress=progress) if songs is None else songs
-    away = _songs_away(lib, index, rows)
-    if away:
-        log.warning("Rebuild: %d songs whose folder isn't there now were left as they were",
-                    len(away))  # fmt: skip
-    index.reset(library_tracks=rows, away=away)
+    rows, kept = _with_what_was_known(lib, index, rows)
+    if kept:
+        log.warning("Rebuild: %d songs that couldn't be read now were left as they were", len(kept))
+    index.reset(library_tracks=rows, kept=kept)
     tracks = len(rows)
     if not state.sources(lib.load_state().data):
         return RebuildResult(tracks, ScanResult())
     return RebuildResult(tracks, scan(lib, index, progress=progress))
 
 
-def _songs_away(lib: Library, index: Index, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What the index has of songs whose folder is away (`browse.away`), but for the ones
-    read somewhere else now: their folder was given another name. Nothing from an index
-    that can't be read."""
+def _with_what_was_known(
+    lib: Library, index: Index, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The rows read, and the rows the index had of songs that couldn't be read just now, to
+    be kept as they were (2026-12-24):
+
+    - one in a folder that's away, or that came back while the others were read (minutes, on
+      a spinning disk): `browse.not_gone`; but not one read somewhere else now, whose folder
+      was given another name;
+    - one that was listed but whose tags couldn't be read (no permission, a disk's error),
+      while the file is as it was when they last could: read as a song with no id, it lost
+      its place in the playlists and could be downloaded again.
+
+    Nothing from an index that can't be read."""
     try:
         before = index.library_tracks()
     except (sqlite3.DatabaseError, MusicOrgError) as exc:
         log.info("Rebuild: the index had nothing to keep: %s", exc)
-        return []
-    here = {row["rel_path"] for row in rows} | {row["musicorg_id"] for row in rows}
-    return browse.away(
-        lib,
-        [row for row in before if row["rel_path"] not in here
-         and (row["musicorg_id"] is None or row["musicorg_id"] not in here)],
-    )  # fmt: skip
+        return rows, []
+    known = {_same_path(row["rel_path"]): row for row in before if row["musicorg_id"]}
+    read, kept = [], []
+    for row in rows:
+        old = None if row["musicorg_id"] else known.get(_same_path(row["rel_path"]))
+        if old and (old["size"], old["mtime_ns"]) == (row["size"], row["mtime_ns"]):
+            kept.append(old)
+        else:
+            read.append(row)
+    paths = {_same_path(row["rel_path"]) for row in rows}
+    ids = {row["musicorg_id"] for row in read} - {None}
+    missed = [
+        row
+        for row in before
+        if _same_path(row["rel_path"]) not in paths and row["musicorg_id"] not in ids
+    ]
+    return read, kept + browse.not_gone(lib, missed)
+
+
+def _same_path(rel_path: str) -> str:
+    """A path to compare by: however its letters are put together, and in capitals or not
+    (one the disk takes for the same file)."""
+    return unicodedata.normalize("NFC", rel_path).casefold()
 
 
 # ---- helpers ---------------------------------------------------------------------------

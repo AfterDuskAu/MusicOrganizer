@@ -543,6 +543,49 @@ def test_a_rebuild_forgets_the_songs_that_have_gone(
     assert ids(index) == set()
 
 
+def test_a_rebuild_keeps_a_folder_that_comes_back_while_it_reads(
+    lib: Library, index: Index, samples: dict[str, Path]
+) -> None:
+    """2026-12-24 (a third reading): reading takes minutes, and a folder away as the songs were
+    listed and back by the end was in neither the songs read nor the songs away."""
+    two_songs(lib, index, samples)
+    band, elsewhere = lib.paths.music / "Band", lib.root / "Away"
+    band.rename(elsewhere)
+    songs = scan.read_library(lib)
+    elsewhere.rename(band)
+    scan.rebuild(lib, index, songs=songs)
+    assert ids(index) == {"t_1", "t_2"}
+    assert len(index.library_tracks()) == 2
+    # A song given a name in capitals is the same file, not a second one, to a disk that
+    # takes them for the same.
+    index.put_library_tracks([{**row, "musicorg_id": None} for row in index.library_tracks()])
+    named = [{**row, "rel_path": row["rel_path"].upper()} for row in index.library_tracks()]
+    scan.rebuild(lib, index, songs=named)
+    assert len(index.library_tracks()) == 2
+
+
+def test_a_rebuild_keeps_what_was_known_of_a_song_it_cant_read(
+    lib: Library, index: Index, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24 (a third reading): a song listed whose tags couldn't be read (no permission,
+    a disk's error) was put in as a song with no id: out of its playlists, and downloaded again."""
+    two_songs(lib, index, samples)
+    real = tags.read_tags
+    shut = lib.paths.music / "Band" / "Album" / "01 Song.m4a"
+
+    def read(path: Path) -> TrackTags:
+        return TrackTags(warnings=["couldn't read its tags"]) if path == shut else real(path)
+
+    monkeypatch.setattr(tags, "read_tags", read)
+    scan.rebuild(lib, index)
+    assert ids(index) == {"t_1", "t_2"} and len(index.library_tracks()) == 2
+    assert index.library_tracks_with_source_id("aaaaaaaaaaa")
+    # Another file in its place is itself, whatever can be read of it.
+    place(samples["mp3"], shut)
+    scan.rebuild(lib, index)
+    assert ids(index) == {"None", "t_2"}
+
+
 @pytest.mark.parametrize("locked", ["", "Band"])
 def test_a_rebuild_is_refused_while_a_folder_cant_be_read(
     lib: Library,

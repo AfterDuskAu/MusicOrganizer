@@ -582,3 +582,25 @@ def test_two_engines_adding_the_column_at_once_dont_take_the_index_for_damaged(
         assert second.cached_search("lrclib get a", max_age_days=1) == {"body": None}
     first.close()
     assert len(looks) == 2
+
+
+def test_the_songs_of_many_videos_at_once(lib: Library) -> None:
+    """2026-12-24: thousands may wait for a playlist as the library opens, and each was looked
+    for by a reading of the whole table."""
+
+    def track(n: int) -> dict[str, Any]:
+        return {"rel_path": f"Music/A/{n:04}.m4a", "musicorg_id": f"t_{n}", "size": 1,
+                "mtime_ns": 1, "title": "", "artist": "", "album": "", "duration_s": None,
+                "source": "ytm", "source_id": f"v{n}", "only_copy": 0, "origin_path": None,
+                "match": None}  # fmt: skip
+
+    with open_index(lib.paths, write=True) as index:
+        index.put_library_tracks([track(n) for n in range(1100)])
+        asked: list[str] = []
+        assert index.conn is not None
+        index.conn.set_trace_callback(asked.append)
+        found = index.library_tracks_of_videos([f"v{n}" for n in range(0, 2400, 2)])
+        index.conn.set_trace_callback(None)
+        assert {row["source_id"] for row in found} == {f"v{n}" for n in range(0, 1100, 2)}
+        assert len(found) == 550 and len(asked) == 3
+        assert index.library_tracks_of_videos([]) == []
