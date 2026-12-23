@@ -117,7 +117,8 @@ final class ProfileTransferTests: XCTestCase {
         ]).save(in: export)  // fmt: skip
         MediaFavourites([title("tt-heart-there"), title("tt-down-here"), title("tt-heart-here")]).save(in: export)
         var theirDown = ThumbsDown()
-        theirDown.toggle(title("tt-heart-here"), now: at(20))  // hearted here: this profile's word stands
+        // Hearted here with no time: a thumbs down with one is the later word (`Likes`, 2026-12-23).
+        theirDown.toggle(title("tt-heart-here"), now: at(20))
         theirDown.toggle(title("tt-down-there"), now: at(20))
         theirDown.save(in: export)
         FilmPositions([
@@ -138,8 +139,14 @@ final class ProfileTransferTests: XCTestCase {
         let history = WatchHistory.saved(in: here)
         XCTAssertEqual(history.entries.map(\.id), ["tt-both", "tt-only-there"])
         XCTAssertEqual(history.entries.first?.seconds, 900)  // the later of the two
-        XCTAssertEqual(MediaFavourites.saved(in: here).items.map(\.id), ["tt-heart-here", "tt-heart-there"])
-        XCTAssertEqual(Set(ThumbsDown.saved(in: here).items.map(\.id)), ["tt-down-here", "tt-down-there"])
+        // The export's heart for a title with a thumbs down here (at 100) loses to it, as the sync
+        // settles them: the one with a time wins, and the heart's take-off is at its time.
+        let hearts = MediaFavourites.saved(in: here)
+        XCTAssertEqual(hearts.items.map(\.id), ["tt-heart-there"])
+        XCTAssertEqual(hearts.takenOffAt["tt-down-here"], at(100))
+        XCTAssertEqual(hearts.takenOffAt["tt-heart-here"], at(20))
+        XCTAssertEqual(
+            Set(ThumbsDown.saved(in: here).items.map(\.id)), ["tt-down-here", "tt-heart-here", "tt-down-there"])
         let places = FilmPositions.saved(in: here)
         XCTAssertEqual(places.place(of: "/Movies/A.mp4"), 500)  // the newer place
         XCTAssertEqual(places.place(of: "/Movies/B.mp4"), 200)

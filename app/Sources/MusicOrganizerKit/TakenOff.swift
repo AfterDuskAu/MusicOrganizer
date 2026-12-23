@@ -19,6 +19,8 @@ public enum TakenOff {
         case watchlist
         case watched
         case thumbsDown
+        /// A heart taken off (2026-12-23, when hearts began to travel).
+        case hearts
     }
 
     /// At most this many are kept and sent, the newest: what the engine passes on

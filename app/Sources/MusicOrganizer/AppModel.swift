@@ -1362,7 +1362,10 @@ final class AppModel {
          // Which titles have a thumbs down (2026-11-17): a few hundred ids at most.
          thumbsDown.ids.hashValue,
          // The removals from Home's rows (2026-12-12): one more, or one taken out again later.
-         rowRemovals.count, Int(rowRemovals.newest?.timeIntervalSince1970 ?? 0)]
+         rowRemovals.count, Int(rowRemovals.newest?.timeIntervalSince1970 ?? 0),
+         // Which titles have a heart, and when the newest was given or taken off (2026-12-23).
+         mediaFavourites.ids.hashValue, newest(mediaFavourites.added), mediaFavourites.takenOffAt.count,
+         newest(mediaFavourites.takenOffAt)]
     }
 
     /// The giving of the watching under way, or the last (`giveWatching`).
@@ -1421,11 +1424,13 @@ final class AppModel {
         // The records as they are now; written out and encoded off the main thread (2026-11-09:
         // for a profile with two thousand titles watched, a few seconds at each of a paired
         // device's syncs, the window unable to answer meanwhile).
-        var records = [profiles.currentId: (watchlist, finished, history, thumbsDown, rowRemovals)]
+        var records = [profiles.currentId: (watchlist, finished, history, thumbsDown, rowRemovals, mediaFavourites)]
         if all {
             for profile in profiles.profiles where profile.id != profiles.currentId {
                 let away = putAwayWatching(of: profile.id)
-                records[profile.id] = (away.watchlist, away.finished, away.history, away.thumbsDown, away.removals)
+                records[profile.id] = (
+                    away.watchlist, away.finished, away.history, away.thumbsDown, away.removals, away.favourites
+                )
             }
         }
         let given = records
@@ -1440,7 +1445,7 @@ final class AppModel {
                 try? encoder.encode(
                     WatchSync.state(
                         watchlist: record.0, finished: record.1, history: record.2, thumbsDown: record.3,
-                        removals: record.4))
+                        removals: record.4, hearts: record.5))
             }
         }.value
         for (id, data) in encoded {
@@ -1522,15 +1527,22 @@ final class AppModel {
                             keepProgress()
                         }
                     }
-                    // The thumbs downs it sent (2026-11-17), added here and now (a few hundred
-                    // titles at most), so a heart or a thumbs down given meanwhile counts: never
-                    // one hearted here, or taken off here. Put back only when one was added.
-                    var down = thumbsDown
-                    let downs = WatchSync.mergeThumbsDown(one.watching, into: &down, hearted: mediaFavourites)
+                    // The hearts and thumbs downs it sent (2026-11-17, hearts 2026-12-23), added here
+                    // and now (a few hundred titles at most), so a heart or a thumbs down given
+                    // meanwhile counts; a title with both settled as on every side (`Likes`). Put
+                    // back only when something changed.
+                    var (down, hearts) = (thumbsDown, mediaFavourites)
+                    let downs = WatchSync.mergeLikes(one.watching, hearts: &hearts, thumbsDown: &down)
                     if downs {
-                        thumbsDown = down
+                        if down != thumbsDown {
+                            thumbsDown = down
+                            keepThumbsDown()
+                        }
+                        if hearts != mediaFavourites {
+                            mediaFavourites = hearts
+                            keepFavourites()
+                        }
                         watchingMerges += 1
-                        keepThumbsDown()
                     }
                     if merged != nil || downs { recountWatched() }
                     // Its removals from Home's rows (2026-12-12), the later of two kept: added to a
@@ -1547,8 +1559,8 @@ final class AppModel {
                 var records = putAwayWatching(of: one.profile)
                 let watching = WatchSync.merge(
                     one.watching, into: &records.watchlist, finished: &records.finished, history: &records.history)
-                let downs = WatchSync.mergeThumbsDown(
-                    one.watching, into: &records.thumbsDown, hearted: records.favourites)
+                let downs = WatchSync.mergeLikes(
+                    one.watching, hearts: &records.favourites, thumbsDown: &records.thumbsDown)
                 let removals = WatchSync.mergeHidden(one.watching, into: &records.removals)
                 if watching || downs || removals {
                     records.watchlist.seeFirst()
@@ -1677,7 +1689,9 @@ final class AppModel {
                 list(ThumbsDown.key, as: MediaItem.self) ?? [],
                 takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? []), added: times(ThumbsDown.addedKey),
                 takenOffAt: times(ThumbsDown.takenOffAtKey)),
-            favourites: MediaFavourites(list(MediaFavourites.key, as: MediaItem.self) ?? []),
+            favourites: MediaFavourites(
+                list(MediaFavourites.key, as: MediaItem.self) ?? [], added: times(MediaFavourites.addedKey),
+                takenOffAt: times(MediaFavourites.takenOffAtKey)),
             removals: RowRemovals(list(RowRemovals.key, as: RowRemovals.Removal.self) ?? []))
     }
 
@@ -1698,6 +1712,9 @@ final class AppModel {
         stash[ThumbsDown.takenOffKey] = records.thumbsDown.takenOff.sorted()
         stash[ThumbsDown.addedKey] = try? encoder.encode(records.thumbsDown.added)
         stash[ThumbsDown.takenOffAtKey] = try? encoder.encode(records.thumbsDown.takenOffAt)
+        stash[MediaFavourites.key] = try? encoder.encode(records.favourites.items)
+        stash[MediaFavourites.addedKey] = try? encoder.encode(records.favourites.added)
+        stash[MediaFavourites.takenOffAtKey] = try? encoder.encode(records.favourites.takenOffAt)
         stash[RowRemovals.key] = try? encoder.encode(records.removals.all)
         UserDefaults.standard.set(stash, forKey: Self.settingsKey(id))
     }

@@ -14,8 +14,14 @@ import Foundation
 /// (the owner: "yes, taking things off watchlist affect other devices, that rule so that nothing
 /// important was lost in music", and of Mark as Not Watched and a thumbs down taken off: "Yes,
 /// all three"): what's taken off the Watchlist, marked Not Watched, or has its thumbs down taken
-/// off (`takenOff`), the newer word winning both ways (`TakenOff`). Music's sharing is as it was.
+/// off (`takenOff`), the newer word winning both ways (`TakenOff`). **Since 2026-12-23 hearts on
+/// films and series travel too** (the owner's yes: "Hearts on films and series sync, as the
+/// Watchlist does"): `hearts`, with their take-offs, and a heart and a thumbs down for one title
+/// settled the same way on every side (`Likes`). Music's sharing is as it was.
 public enum WatchSync {
+    /// The most hearts given (the engine's limit for the list, as for the thumbs downs).
+    public static let mostHearts = 5_000
+
     /// A film or series, as a list has it.
     public struct Title: Codable, Equatable, Sendable {
         public var id: String
@@ -100,22 +106,26 @@ public enum WatchSync {
         /// engine or a device from before: then there's nothing to add.
         public var hidden: [Hidden]?
         /// What was taken off the Watchlist, marked Not Watched, or had its thumbs down taken off
-        /// (2026-12-20). Nil from an engine or a device from before: then nothing is taken off.
+        /// (2026-12-20), or its heart (2026-12-23). Nil from an engine or a device from before: then
+        /// nothing is taken off.
         public var takenOff: [TakenOff]?
+        /// The films and series given a heart (2026-12-23). Nil from a device or an engine from
+        /// before: that says nothing of hearts, and none is taken away for it. Always given (`[]`).
+        public var hearts: [Title]?
 
         public init(
             watchlist: [Title] = [], watched: [Watched] = [], progress: [Progress] = [], thumbsDown: [Title]? = nil,
-            hidden: [Hidden]? = nil, takenOff: [TakenOff]? = nil
+            hidden: [Hidden]? = nil, takenOff: [TakenOff]? = nil, hearts: [Title]? = nil
         ) {
             (self.watchlist, self.watched, self.progress, self.thumbsDown) = (watchlist, watched, progress, thumbsDown)
-            (self.hidden, self.takenOff) = (hidden, takenOff)
+            (self.hidden, self.takenOff, self.hearts) = (hidden, takenOff, hearts)
         }
     }
 
     /// A profile's (or an account's) watching, to send.
     public static func state(
         watchlist: Watchlist, finished: Finished, history: WatchHistory, thumbsDown: ThumbsDown = ThumbsDown(),
-        removals: RowRemovals = RowRemovals()
+        removals: RowRemovals = RowRemovals(), hearts: MediaFavourites = MediaFavourites()
     ) -> State {
         let watched = finished.days.sorted { $0.key < $1.key }.map { Watched(id: $0.key, at: stamp($0.value)) }
         let progress = history.entries.compactMap { entry -> Progress? in
@@ -128,7 +138,7 @@ public enum WatchSync {
         // Only take-offs with a time (2026-12-20): one kept from before stays on this Mac.
         let off = [
             (MusicOrganizerKit.TakenOff.List.watchlist, watchlist.takenOffAt),
-            (.watched, finished.unmarkedAt), (.thumbsDown, thumbsDown.takenOffAt),
+            (.watched, finished.unmarkedAt), (.thumbsDown, thumbsDown.takenOffAt), (.hearts, hearts.takenOffAt),
         ].flatMap { list, times in times.map { (id: $0.key, list: list, at: $0.value) } }
             .sorted { ($0.at, $0.list.rawValue, $0.id) > ($1.at, $1.list.rawValue, $1.id) }
             .prefix(MusicOrganizerKit.TakenOff.most)
@@ -137,7 +147,10 @@ public enum WatchSync {
             watchlist: watchlist.items.map { Title($0, at: watchlist.added[$0.id]) }, watched: watched,
             progress: progress, thumbsDown: thumbsDown.items.map { Title($0, at: thumbsDown.added[$0.id]) },
             hidden: removals.all.map { Hidden(id: $0.id, list: $0.list.rawValue, at: stamp($0.at)) },
-            takenOff: Array(off))
+            takenOff: Array(off),
+            // Films and series only (the heart on a page is for nothing else), always, `[]` for none.
+            hearts: hearts.items.filter { $0.type == "movie" || $0.type == "series" }.prefix(mostHearts)
+                .map { Title($0, at: hearts.added[$0.id]) })
     }
 
     /// What the other side sent, added to these records: a title not on the Watchlist goes
@@ -221,6 +234,26 @@ public enum WatchSync {
         guard !titles.isEmpty || !off.isEmpty else { return false }
         let loved = Set(hearted.items.map(\.id))
         return thumbsDown.take(titles, takenOff: off, hearted: loved.contains)
+    }
+
+    /// The hearts and the thumbs downs the other side sent, added to these (2026-12-23), each list by
+    /// the newer word, take-offs too (`TakenOff`); then a title with both is settled the same way on
+    /// every side (`Likes`). From a device or an engine from before hearts travelled (no `hearts`),
+    /// the thumbs downs as before, never one for a title hearted here, and the hearts as they are.
+    /// Returns whether anything changed.
+    @discardableResult
+    public static func mergeLikes(
+        _ sent: State, hearts: inout MediaFavourites, thumbsDown: inout ThumbsDown, now: Date = Date()
+    ) -> Bool {
+        guard let given = sent.hearts else { return mergeThumbsDown(sent, into: &thumbsDown, hearted: hearts, now: now) }
+        func moment(_ text: String) -> Date? { Released.date(text).map { min($0, now) } }
+        let (heartsBefore, downBefore) = (hearts, thumbsDown)
+        let off = takenOff(sent, now: now)
+        hearts.take(given.map { ($0.item, $0.at.flatMap(moment)) }, takenOff: off[.hearts] ?? [:])
+        thumbsDown.take(
+            (sent.thumbsDown ?? []).map { ($0.item, $0.at.flatMap(moment)) }, takenOff: off[.thumbsDown] ?? [:])
+        Likes.settle(hearts: &hearts, thumbsDown: &thumbsDown)
+        return hearts != heartsBefore || thumbsDown != downBefore
     }
 
     /// The removals from Home's rows the other side sent, added to these (2026-12-12): one not

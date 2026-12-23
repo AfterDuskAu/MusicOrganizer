@@ -155,6 +155,8 @@ public enum SettingsCarrier {
         // When each was put on and taken off, and first seen here (2026-12-20: taking off travels).
         Watchlist.addedKey, Watchlist.takenOffAtKey, Watchlist.firstSeenKey, Finished.unmarkedAtKey,
         ThumbsDown.addedKey, ThumbsDown.takenOffAtKey,
+        // When each heart was given and taken off (2026-12-23: hearts travel).
+        MediaFavourites.addedKey, MediaFavourites.takenOffAtKey,
     ]
 
     public static var carried: Set<String> { Set(settings + records) }
@@ -209,10 +211,10 @@ public enum SettingsCarrier {
     /// device's watching is added (`WatchSync`): a record the profile has nothing of is taken as
     /// it came; one it has is joined. The Watchlist, what's watched and thumbs downs by the newer
     /// word, take-offs included (`TakenOff`); what's been watched by the later of the two; removals
-    /// from Home's rows by the later; hearts, marked titles and channels' pictures added; each
-    /// film's place the newer. A heart and a thumbs down take each other off, and this profile's
-    /// word stands: an export's heart for a title with a thumbs down here isn't taken, nor its
-    /// thumbs down for a title hearted here. Which episode each series is at is read again from
+    /// from Home's rows by the later; hearts by the newer word too (2026-12-23); marked titles and
+    /// channels' pictures added; each film's place the newer. A heart and a thumbs down for one
+    /// title are settled as the sync settles them (`Likes`): the later word wins, and with no time
+    /// on either, the heart stays. Which episode each series is at is read again from
     /// its plugin, so the export's is taken only into a profile with none.
     static func join(_ export: UserDefaults, into defaults: UserDefaults, now: Date = Date()) {
         func holds(_ keys: [String]) -> Bool { keys.contains { export.object(forKey: $0) != nil } }
@@ -270,34 +272,33 @@ public enum SettingsCarrier {
             }
         }
 
-        // Hearts first: a thumbs down is weighed against the hearts as they'll stand.
-        let downHere = ThumbsDown.saved(in: defaults)
-        if holds([MediaFavourites.key]) {
-            let hearts = MediaFavourites.saved(in: defaults)
-            let fresh = MediaFavourites.saved(in: export).items.filter {
-                !hearts.contains($0) && !downHere.contains($0)
-            }
-            if !fresh.isEmpty { MediaFavourites(hearts.items + fresh).save(in: defaults) }
-        }
+        // Hearts and thumbs downs, each by the newer word, take-offs too; then a title with both is
+        // settled as the sync settles it (`Likes`, 2026-12-23): the later word wins, and with no
+        // time on either, the heart.
+        let heartKeys = [MediaFavourites.key, MediaFavourites.addedKey, MediaFavourites.takenOffAtKey]
         let downKeys = [ThumbsDown.key, ThumbsDown.takenOffKey, ThumbsDown.addedKey, ThumbsDown.takenOffAtKey]
-        if holds(downKeys) {
-            if downHere == ThumbsDown() {
-                // None here: theirs as it came, but never for a title hearted here.
-                var theirs = ThumbsDown.saved(in: export)
-                let loved = Set(MediaFavourites.saved(in: defaults).items.map(\.id))
-                theirs = ThumbsDown(
-                    theirs.items.filter { !loved.contains($0.id) }, takenOff: theirs.takenOff, added: theirs.added,
-                    takenOffAt: theirs.takenOffAt)
-                theirs.save(in: defaults)
-            } else {
-                var down = downHere
-                let theirs = ThumbsDown.saved(in: export)
-                let loved = Set(MediaFavourites.saved(in: defaults).items.map(\.id))
-                down.take(
+        if holds(heartKeys) || holds(downKeys) {
+            var hearts = MediaFavourites.saved(in: defaults)
+            var down = ThumbsDown.saved(in: defaults)
+            if holds(heartKeys) {
+                let theirs = MediaFavourites.saved(in: export)
+                hearts.take(
                     theirs.items.map { ($0, theirs.added[$0.id].map(moment)) },
-                    takenOff: theirs.takenOffAt.mapValues(moment), hearted: loved.contains)
-                down.save(in: defaults)
+                    takenOff: theirs.takenOffAt.mapValues(moment))
             }
+            if holds(downKeys) {
+                let theirs = ThumbsDown.saved(in: export)
+                if down == ThumbsDown() {
+                    down = theirs  // none here: theirs as it came
+                } else {
+                    down.take(
+                        theirs.items.map { ($0, theirs.added[$0.id].map(moment)) },
+                        takenOff: theirs.takenOffAt.mapValues(moment))
+                }
+            }
+            Likes.settle(hearts: &hearts, thumbsDown: &down)
+            hearts.save(in: defaults)
+            down.save(in: defaults)
         }
 
         if holds([RowRemovals.key]) {

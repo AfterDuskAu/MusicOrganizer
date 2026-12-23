@@ -462,35 +462,115 @@ public struct WatchHistory: Equatable, Sendable {
 }
 
 /// The movies and series the owner has marked as favourites (the heart on a film's page).
-/// Kept by the app on this Mac, newest first.
+/// Kept by the app on this Mac, newest first. **Since 2026-12-23 they travel with the sync** (the
+/// owner's yes to "Hearts on films and series sync, as the Watchlist does"): each heart given from
+/// then on has its time (`added`), each taken off is remembered with its time (`takenOffAt`), and the
+/// newer word wins, both ways, as for the Watchlist (`TakenOff`). A heart and a thumbs down for one
+/// title are never both kept (`Likes`). Channels and videos aren't kept here, and never travel.
 public struct MediaFavourites: Equatable, Sendable {
     public private(set) var items: [MediaItem]
+    /// The same, by id.
+    public private(set) var ids: Set<String>
+    /// When each was given its heart, when known (from this version on, or from a device that knew):
+    /// sent as its title's `at`. Newest first by it; those with none after, in the order they had.
+    public private(set) var added: [String: Date]
+    /// When each heart was taken off (by its button, or by a thumbs down given), from this version
+    /// on: sent as `takenOff` lines ("hearts"), so it's taken off on every device.
+    public private(set) var takenOffAt: [String: Date]
 
-    public init(_ items: [MediaItem] = []) { self.items = items }
+    public init(_ items: [MediaItem] = [], added: [String: Date] = [:], takenOffAt: [String: Date] = [:]) {
+        var seen = Set<String>()
+        self.items = items.filter { seen.insert($0.id).inserted }
+        ids = seen
+        self.added = added.filter { seen.contains($0.key) }
+        self.takenOffAt = takenOffAt
+    }
 
-    public func contains(_ item: MediaItem) -> Bool { items.contains { $0.id == item.id } }
+    public func contains(_ item: MediaItem) -> Bool { ids.contains(item.id) }
+    public func contains(_ id: String) -> Bool { ids.contains(id) }
 
-    public mutating func toggle(_ item: MediaItem) {
+    /// Give it a heart, at the front, now; or, if it has one, take it off.
+    public mutating func toggle(_ item: MediaItem, now: Date = Date()) {
         if contains(item) {
-            items.removeAll { $0.id == item.id }
+            remove(item.id, now: now)
         } else {
             items.insert(item, at: 0)
+            ids.insert(item.id)
+            added[item.id] = now
+            takenOffAt[item.id] = nil
         }
     }
 
-    /// Take its heart off, if it has one (a thumbs down given: they take each other off).
-    public mutating func remove(_ id: String) { items.removeAll { $0.id == id } }
+    /// Take its heart off, if it has one (a thumbs down given: they take each other off). It's
+    /// remembered as taken off now, which goes to the other devices.
+    public mutating func remove(_ id: String, now: Date = Date()) {
+        lose(id, at: now)
+    }
+
+    /// Its heart taken off, with a take-off at `at`, or with none when there's no time to date it
+    /// by (`Likes.settle`: a heart and a thumbs down with no time on either).
+    mutating func lose(_ id: String, at: Date?) {
+        guard ids.remove(id) != nil else { return }
+        items.removeAll { $0.id == id }
+        added[id] = nil
+        if let at {
+            takenOffAt[id] = at
+            TakenOff.trim(&takenOffAt)
+        }
+    }
+
+    /// Hearts from a paired video app or an export, with when each was given, and its take-offs, by
+    /// the newer word (`TakenOff`): one not here goes in by its time, as on the Watchlist. Returns
+    /// whether anything changed.
+    @discardableResult
+    public mutating func take(_ others: [(item: MediaItem, at: Date?)], takenOff lines: [String: Date]) -> Bool {
+        TakenOff.take(
+            others, takenOff: lines, items: &items, ids: &ids, added: &added, off: &takenOffAt, before: [],
+            byTime: true)
+    }
 
     public func of(type: String) -> [MediaItem] { items.filter { $0.type == type } }
 
     public static let key = "mediaFavourites"
+    public static let addedKey = "mediaFavouritesAdded"
+    public static let takenOffAtKey = "mediaFavouritesTakenOffAt"
 
     public static func saved(in defaults: UserDefaults = .standard) -> MediaFavourites {
-        MediaFavourites(KeptRecords.list(MediaItem.self, key: key, in: defaults) ?? [])  // entry by entry
+        MediaFavourites(
+            KeptRecords.list(MediaItem.self, key: key, in: defaults) ?? [],  // entry by entry
+            added: TakenOff.decoded(defaults, addedKey), takenOffAt: TakenOff.decoded(defaults, takenOffAtKey))
     }
 
     public func save(in defaults: UserDefaults = .standard) {
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: Self.key) }
+        TakenOff.encode(added, in: defaults, Self.addedKey)
+        TakenOff.encode(takenOffAt, in: defaults, Self.takenOffAtKey)
+    }
+}
+
+/// A heart and a thumbs down for one title are never both kept (2026-12-23, the same on every
+/// device and the engine's docs): **the later wins**, whichever side each came from, and the one that
+/// loses is taken off with a take-off at the winner's time, which travels. If only one has a time,
+/// that one wins; if neither has, or both the same moment, the heart stays (and with neither, the
+/// thumbs down goes with no take-off: there's no time to date one by).
+public enum Likes {
+    /// Returns whether anything changed.
+    @discardableResult
+    public static func settle(hearts: inout MediaFavourites, thumbsDown: inout ThumbsDown) -> Bool {
+        let both = hearts.ids.intersection(thumbsDown.ids)
+        for id in both.sorted() {
+            switch (hearts.added[id], thumbsDown.added[id]) {
+            case let (heart?, down?) where TakenOff.second(down) > TakenOff.second(heart):
+                hearts.lose(id, at: down)
+            case let (heart?, _):
+                thumbsDown.lose(id, at: heart)
+            case let (nil, down?):
+                hearts.lose(id, at: down)
+            case (nil, nil):
+                thumbsDown.lose(id, at: nil)
+            }
+        }
+        return !both.isEmpty
     }
 }
 
@@ -556,11 +636,19 @@ public struct ThumbsDown: Equatable, Sendable {
     /// Take its thumbs down off, if it has one (a heart given: they take each other off). It's
     /// remembered as taken off now, which goes to the other devices (2026-12-20).
     public mutating func remove(_ id: String, now: Date = Date()) {
+        lose(id, at: now)
+    }
+
+    /// Its thumbs down taken off, with a take-off at `at`, or with none when there's no time to
+    /// date it by (`Likes.settle`).
+    mutating func lose(_ id: String, at: Date?) {
         guard ids.remove(id) != nil else { return }
         items.removeAll { $0.id == id }
         added[id] = nil
-        takenOffAt[id] = now
-        TakenOff.trim(&takenOffAt)
+        if let at {
+            takenOffAt[id] = at
+            TakenOff.trim(&takenOffAt)
+        }
     }
 
     /// Thumbs downs from elsewhere with no times: the same as `take` with none. Returns how many
