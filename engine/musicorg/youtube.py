@@ -3278,6 +3278,14 @@ def _fetch(kind: str, key: str, live: Callable[[Any], Any]) -> Any:
     return fetch_live(live)
 
 
+def ytmusic_error() -> type[Exception]:
+    """ytmusicapi's own error, for a module that catches it: only this module imports
+    ytmusicapi (rule 8, held by test_gates.py since 2026-12-23)."""
+    from ytmusicapi.exceptions import YTMusicError
+
+    return YTMusicError
+
+
 def fetch_live(live: Callable[[Any], Any]) -> Any:
     """Run one ytmusicapi call through the rate limiter (also used to record)."""
     return limiter().call(lambda: live(_ytmusic()))

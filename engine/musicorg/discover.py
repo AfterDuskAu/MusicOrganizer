@@ -858,9 +858,7 @@ def _skippable() -> tuple[type[BaseException], ...]:
     """One radio that can't be read (a song that's gone, an answer ytmusicapi can't
     parse) is left out; the others still count. A slow-down isn't one of these: the
     limiter turns it into a pause, which stops the whole request."""
-    from ytmusicapi.exceptions import YTMusicError
-
-    return (YTMusicError, YouTubeError, KeyError, IndexError, TypeError)
+    return (youtube.ytmusic_error(), YouTubeError, KeyError, IndexError, TypeError)
 
 
 def _look_up(start: _Start, index: Index) -> str | None:

@@ -4782,3 +4782,14 @@ before it was changed.
   meanwhile: a download under way finishes first, and the queue starts again when the rebuild
   ends, whether it worked or not. Proved first: `musicorg index rebuild` on an index that isn't
   a database ended with exit code 1 and the same words.
+- **A test holds rule 8 and rule 3's programs** (`test_gates.py`, the audit's section 4). They were
+  true by search, and nothing would have noticed one stop being so. Read with Python's `ast`, as
+  `test_write_rules.py` reads: only `youtube` imports yt-dlp and ytmusicapi; only the queue calls
+  `youtube`'s song and video downloads (with the two the rule names apart: the URL page's video
+  from `fetch`, and a song's sound for its lyrics from `videolyrics`), and every download function
+  `youtube` has is named in the test; only seven named modules run a program, each with what
+  for, and of those only `convert` and `fetch` (ffmpeg, writing the file rule 3 names) and
+  `doctor` (pip) run one that writes: the rest's ffmpeg writes only to its own output, never
+  with `-y`. One thing it found: `discover` imported ytmusicapi for its error, to catch it; it
+  now has it from `youtube` (`youtube.ytmusic_error`). Proved: with `discover` as it was, the
+  test fails.
