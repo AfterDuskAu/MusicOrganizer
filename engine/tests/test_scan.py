@@ -19,7 +19,7 @@ import pytest
 from fileops_support import place, sha256, symlink_or_skip
 from mutagen.id3 import ID3, TSSE
 
-from musicorg import fileops, library, normalize, scan, state, tags
+from musicorg import browse, fileops, library, normalize, scan, state, tags
 from musicorg.errors import NotFoundError, UserError
 from musicorg.index import Index, item_id, open_index
 from musicorg.library import Library
@@ -484,6 +484,88 @@ def test_a_rebuild_stopped_part_way_leaves_the_songs_listed(
     monkeypatch.setattr(tags, "read_tags", real)
     assert scan.rebuild(lib, index).library_tracks == 2
     assert len(index.library_tracks()) == 2
+
+
+def two_songs(lib: Library, index: Index, samples: dict[str, Path]) -> None:
+    for artist, track_id, video in (
+        ("Band", "t_1", "aaaaaaaaaaa"),
+        ("Other", "t_2", "bbbbbbbbbbb"),
+    ):
+        path = lib.paths.music / artist / "Album" / "01 Song.m4a"
+        place(samples["m4a"], path)
+        names = TrackTags(title="Song", artist=artist, musicorg_id=track_id, source_id=video)
+        tags.write_tags(path, names)
+    scan.scan_library(lib, index)
+    browse.tracks(lib, index)
+
+
+def ids(index: Index) -> set[str]:
+    return {str(row["musicorg_id"]) for row in index.library_tracks()}
+
+
+def test_a_rebuild_keeps_the_songs_of_a_folder_thats_away(
+    lib: Library, index: Index, samples: dict[str, Path]
+) -> None:
+    """2026-12-24 (a second reading): Settings says to rebuild when songs are missing, and an
+    artist's folder away just then (renamed in the Finder, a disk slow to come back) lost its
+    songs for good: back again, nothing looked for them, and they'd be downloaded again."""
+    two_songs(lib, index, samples)
+    band, elsewhere = lib.paths.music / "Band", lib.root / "Away"
+    band.rename(elsewhere)
+    assert scan.rebuild(lib, index).library_tracks == 1
+    assert ids(index) == {"t_1", "t_2"}
+    assert index.library_tracks_with_source_id("aaaaaaaaaaa")  # so it isn't downloaded again
+    elsewhere.rename(band)
+    assert len(browse.tracks(lib, index)) == 2
+
+    # Given another name for good, the songs are known where they are now, once.
+    band.rename(lib.paths.music / "The Band")
+    assert scan.rebuild(lib, index).library_tracks == 2
+    where = sorted(str(row["rel_path"]) for row in index.library_tracks())
+    assert where == ["Music/Other/Album/01 Song.m4a", "Music/The Band/Album/01 Song.m4a"]
+
+
+def test_a_rebuild_forgets_the_songs_that_have_gone(
+    lib: Library, index: Index, samples: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A song taken out of a folder that's there, and a folder gone for more than a day."""
+    two_songs(lib, index, samples)
+    (lib.paths.music / "Band" / "Album" / "01 Song.m4a").unlink()
+    scan.rebuild(lib, index)
+    assert ids(index) == {"t_2"}
+    shutil.rmtree(lib.paths.music / "Other")
+    monkeypatch.setattr(browse, "AWAY_FOR_S", 0.0)
+    browse.check(lib, index, lambda: False)  # seen to be gone
+    scan.rebuild(lib, index)
+    assert ids(index) == {"t_2"}
+    monkeypatch.setattr(browse, "STILL_OWNED_S", -1.0)  # a day later
+    scan.rebuild(lib, index)
+    assert ids(index) == set()
+
+
+@pytest.mark.parametrize("locked", ["", "Band"])
+def test_a_rebuild_is_refused_while_a_folder_cant_be_read(
+    lib: Library,
+    index: Index,
+    samples: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    locked: str,
+) -> None:
+    """The index is left as it was, and the folder is named."""
+    two_songs(lib, index, samples)
+    real, shut = os.scandir, lib.paths.music / locked
+
+    def scandir(folder: Any) -> Any:
+        if Path(folder) == shut:
+            raise PermissionError(13, "Permission denied")
+        return real(folder)
+
+    monkeypatch.setattr(scan.os, "scandir", scandir)
+    with pytest.raises(UserError, match=r"^Music(/Band)? can't be read just now") as refused:
+        scan.rebuild(lib, index)
+    assert (locked in refused.value.message) and ids(index) == {"t_1", "t_2"}
+    monkeypatch.undo()
+    assert scan.rebuild(lib, index).library_tracks == 2
 
 
 # ---- sources ---------------------------------------------------------------------------

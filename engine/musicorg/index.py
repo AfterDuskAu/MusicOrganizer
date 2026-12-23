@@ -332,16 +332,22 @@ class Index:
 
     # ---- rebuilding --------------------------------------------------------------------
 
-    def reset(self, *, library_tracks: Iterable[dict[str, Any]] = ()) -> None:
+    def reset(
+        self,
+        *,
+        library_tracks: Iterable[dict[str, Any]] = (),
+        away: Iterable[dict[str, Any]] = (),
+    ) -> None:
         """Empty the index and recreate its tables (the start of a rebuild), with
-        `library_tracks` put in in the same transaction (2026-12-23). Only index.sqlite is
+        `library_tracks`, and the rows it had of songs that are `away` (2026-12-24), put in in
+        the same transaction (2026-12-23). Only index.sqlite is
         touched; queue.sqlite never is. The answers kept for good (`KEPT_FOR_GOOD`) are kept
         through it (2026-12-23).
 
         An index SQLite finds damaged as it's emptied (one that opens, but is damaged
         further in) is set aside beside it and made anew (2026-12-23: every rebuild failed
         on it the same way). Needs the library's lock, as a rebuild does."""
-        songs = list(library_tracks)
+        songs = [list(library_tracks), list(away)]  # apart: what's kept of each differs
         try:
             self._reset(songs)
         except sqlite3.DatabaseError as exc:
@@ -356,7 +362,7 @@ class Index:
         finally:
             self._songs_written()
 
-    def _reset(self, songs: list[dict[str, Any]]) -> None:
+    def _reset(self, songs: list[list[dict[str, Any]]]) -> None:
         conn = self._writable()
         conn.execute("PRAGMA foreign_keys = OFF")  # (it can't be changed within a transaction)
         try:
@@ -376,7 +382,8 @@ class Index:
                     "VALUES (?, ?, ?, ?)",
                     kept,
                 )
-                _put_library_tracks(conn, songs)
+                for rows in songs:
+                    _put_library_tracks(conn, rows)
                 conn.commit()
             except BaseException:
                 conn.rollback()

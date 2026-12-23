@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sqlite3
 import stat
 import sys
 import time
@@ -30,8 +31,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from musicorg import fileops, naming, normalize, state, tags
-from musicorg.errors import AudioError, NotFoundError, UserError
+from musicorg import browse, fileops, naming, normalize, state, tags
+from musicorg.errors import AudioError, MusicOrgError, NotFoundError, UserError
 from musicorg.index import Index, item_id
 from musicorg.library import Library
 
@@ -491,7 +492,7 @@ def _state_deriver(lib: Library, index: Index) -> Callable[[str, Path], str | No
 def scan_library(lib: Library, index: Index, *, progress: Progress | None = None) -> int:
     """Index the tracks in Music/ from their tags (paths relative to the library root).
     Returns how many."""
-    rows = read_library(lib, progress=progress)
+    rows = _read_songs(lib, _Walk(skip=frozenset()), progress)
     index.put_library_tracks(rows)
     return len(rows)
 
@@ -499,10 +500,32 @@ def scan_library(lib: Library, index: Index, *, progress: Progress | None = None
 def read_library(lib: Library, *, progress: Progress | None = None) -> list[dict[str, Any]]:
     """The index's rows for the tracks in Music/, from their tags, read without touching
     the index. `progress` hears of each song read (2026-12-23: a rebuild from the app read
-    every song's tags and length, minutes on a spinning disk, and said nothing)."""
-    rows = []
+    every song's tags and length, minutes on a spinning disk, and said nothing).
+
+    UserError when a folder or a file in it can't be looked at just now (2026-12-24): these
+    rows take the place of all the index has, so the songs there would leave the list, and
+    be downloaded again, for a disk that was slow for a moment."""
     walk = _Walk(skip=frozenset())
-    files = list(_walk(lib.paths.music, walk, videos=True))  # listing is quick; reading isn't
+    listed = list(_walk(lib.paths.music, walk, videos=True))
+    missed = [*walk.unreadable, *walk.unlooked]
+    if missed:
+        where = "/".join(part for part in (naming.MUSIC_DIR, missed[0]) if part)
+        raise UserError(
+            f"{where} can't be read just now, so the list of songs was left as it was. Check "
+            "that its disk is connected and that you may open it in the Finder, then try again."
+        )
+    return _read_songs(lib, walk, progress, listed)
+
+
+def _read_songs(
+    lib: Library,
+    walk: _Walk,
+    progress: Progress | None,
+    listed: list[tuple[str, Path, os.stat_result]] | None = None,
+) -> list[dict[str, Any]]:
+    rows = []
+    # Listing is quick; reading isn't.
+    files = list(_walk(lib.paths.music, walk, videos=True)) if listed is None else listed
     for done, (rel, path, info) in enumerate(files):
         if progress is not None:
             progress(done, len(files), f"Reading the library's songs: {rel}")
@@ -555,13 +578,37 @@ def rebuild(
     The songs are read first (`songs`, when the caller read them before opening the index:
     `read_library`), and the index emptied and filled with them in one transaction
     (2026-12-23: emptied first, a rebuild stopped while it read left an index with no songs
-    and nothing to say so). The sources' files are read after, as a scan reads them."""
+    and nothing to say so). The sources' files are read after, as a scan reads them.
+
+    The songs of a folder that isn't there at all just now (renamed in the Finder, or its
+    disk away) stay as the index had them (`browse.away`, 2026-12-24)."""
     rows = read_library(lib, progress=progress) if songs is None else songs
-    index.reset(library_tracks=rows)
+    away = _songs_away(lib, index, rows)
+    if away:
+        log.warning("Rebuild: %d songs whose folder isn't there now were left as they were",
+                    len(away))  # fmt: skip
+    index.reset(library_tracks=rows, away=away)
     tracks = len(rows)
     if not state.sources(lib.load_state().data):
         return RebuildResult(tracks, ScanResult())
     return RebuildResult(tracks, scan(lib, index, progress=progress))
+
+
+def _songs_away(lib: Library, index: Index, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What the index has of songs whose folder is away (`browse.away`), but for the ones
+    read somewhere else now: their folder was given another name. Nothing from an index
+    that can't be read."""
+    try:
+        before = index.library_tracks()
+    except (sqlite3.DatabaseError, MusicOrgError) as exc:
+        log.info("Rebuild: the index had nothing to keep: %s", exc)
+        return []
+    here = {row["rel_path"] for row in rows} | {row["musicorg_id"] for row in rows}
+    return browse.away(
+        lib,
+        [row for row in before if row["rel_path"] not in here
+         and (row["musicorg_id"] is None or row["musicorg_id"] not in here)],
+    )  # fmt: skip
 
 
 # ---- helpers ---------------------------------------------------------------------------

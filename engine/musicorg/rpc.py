@@ -39,7 +39,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -1084,8 +1084,35 @@ class Server:
             raise RpcError(USER_ERROR, "Another library is already open; restart the engine to "
                            "change libraries.")  # fmt: skip
         self.lib = library.open(root, write=True, command="musicorg serve")
+        self._join_arrived(self.lib)
         self.start_queue()
         return {"status": "open"}
+
+    def _join_arrived(self, lib: library.Library) -> None:
+        """Songs waiting to join a playlist that arrived with nobody to say so (2026-12-24:
+        the engine stopped as one was put in place, or an older version downloaded it) join
+        it as the library opens. It never stops the library opening."""
+        try:
+            waiting = listening.all_waiting(lib)
+            if waiting:
+                listening.arrived_all(lib, self._songs_here(waiting))
+        except MusicOrgError as exc:
+            log.warning("Songs waiting to join a playlist weren't looked for: %s", exc.message)
+
+    def _songs_here(self, video_ids: Iterable[str]) -> dict[str, str]:
+        """The track ids of the songs among these video ids that are in the library."""
+        here: dict[str, str] = {}
+        with self._index() as index:
+            for video_id in dict.fromkeys(video_ids):
+                rows = [
+                    row
+                    for row in index.library_tracks_with_source_id(video_id)
+                    if isinstance(row.get("musicorg_id"), str)
+                    and not naming.is_video_path(row["rel_path"])
+                ]
+                if rows:
+                    here[video_id] = rows[0]["musicorg_id"]
+        return here
 
     def library_removed(self, params: dict[str, Any]) -> dict[str, Any]:
         """The downloads deleted from the library whose files were kept: a log."""
@@ -1347,17 +1374,7 @@ class Server:
         # The waits first, then what's here already: a song that arrives in between is
         # then either taken by the queue's own `arrived` or found here, never missed.
         listening.wait_for(lib, playlist_id, video_ids)  # checks the ids and the playlist
-        here: dict[str, str] = {}
-        with self._index() as index:
-            for video_id in dict.fromkeys(video_ids):
-                rows = [
-                    row
-                    for row in index.library_tracks_with_source_id(video_id)
-                    if isinstance(row.get("musicorg_id"), str)
-                    and not naming.is_video_path(row["rel_path"])
-                ]
-                if rows:
-                    here[video_id] = rows[0]["musicorg_id"]
+        here = self._songs_here(video_ids)
         listening.arrived_all(lib, here)  # one save, however many
         waiting = listening.waiting_for(lib, playlist_id)
         return {

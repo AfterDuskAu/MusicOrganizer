@@ -90,6 +90,21 @@ def owners(
     return theirs, gone
 
 
+def away(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The songs whose whole folder isn't there now, and that aren't known to have gone more
+    than a day ago: they may be back in a moment (2026-12-24). For a rebuild, which would
+    forget them, and nothing would look for them again."""
+    found = []
+    for row in rows:
+        since = (kept_details(row) or {}).get(GONE)
+        if since is not None and not _lately(since, STILL_OWNED_S):
+            continue
+        song = lib.root.joinpath(*row["rel_path"].split("/"))
+        if not is_there(lib, row) and not _folder_there(song):
+            found.append(row)
+    return found
+
+
 def is_there(lib: Library, row: dict[str, Any]) -> bool:
     """Whether a song's file is on the disk now. One that can't be asked about is."""
     try:

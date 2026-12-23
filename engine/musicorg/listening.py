@@ -762,6 +762,11 @@ def arrived_all(lib: Library, here: dict[str, str]) -> int:
     return joined
 
 
+def all_waiting(lib: Library) -> list[str]:
+    """The video ids of the songs waiting to join any playlist."""
+    return list(dict.fromkeys(w["video_id"] for w in _waits(lib.load_state().data)))
+
+
 def waiting_for(lib: Library, playlist_id: str) -> int:
     """How many songs are waiting to join this playlist."""
     return sum(1 for w in _waits(lib.load_state().data) if w["playlist_id"] == playlist_id)

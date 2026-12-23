@@ -33,7 +33,18 @@ from test_rpc import (  # noqa: F401  (fixtures)
     wait_job,
 )
 
-from musicorg import config, imports, listening, pipeline, queue, rpc, scan, tags, youtube
+from musicorg import (
+    config,
+    imports,
+    library,
+    listening,
+    pipeline,
+    queue,
+    rpc,
+    scan,
+    tags,
+    youtube,
+)
 from musicorg.errors import SignInError, UserError, YouTubeError
 from musicorg.index import open_index
 from musicorg.library import Library
@@ -511,6 +522,23 @@ def test_songs_on_their_way_over_rpc(opened: rpc.Server, out: Capture) -> None: 
     assert code(opened, "playlist.add_arriving", **gone) == rpc.NOT_FOUND
     bad = {"playlist_id": listed["id"], "video_ids": [5]}
     assert code(opened, "playlist.add_arriving", **bad) == rpc.INVALID_PARAMS
+
+
+def test_songs_that_arrived_unsaid_join_as_the_library_opens(
+    server: rpc.Server,  # noqa: F811
+    root: Path,  # noqa: F811
+) -> None:
+    """2026-12-24: one downloaded by an older version, or put in place as the engine stopped,
+    was in the library and never joined the playlist waiting for it."""
+    with library.open(root, write=True) as lib:
+        own(lib, ("Here", "Band", "hereAAAAAAA"))
+        (listed,) = listening.create_playlist(lib, "Imported")
+        listening.wait_for(lib, listed["id"], ["hereAAAAAAA", "comingBBBBB"])
+    result(server, "engine.hello", client="pytest", client_version="1")
+    result(server, "library.open", root=str(root))
+    lib = server._library()
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_0"]
+    assert listening.waiting_for(lib, listed["id"]) == 1
 
 
 # ---- a folder of songs copied in (2026-12-23) --------------------------------------------
