@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -29,6 +30,8 @@ from typing import Any
 
 from musicorg.errors import LibraryIndexError
 from musicorg.naming import LibraryPaths
+
+log = logging.getLogger(__name__)
 
 # 2: library_tracks.details_json, for the app's library list (v0.2)
 # 3: library_tracks.match (MUSICORG_MATCH), so an `unconfirmed` copy can be told apart
@@ -842,6 +845,37 @@ def _answer(row: sqlite3.Row) -> Any:
 def open_index(paths: LibraryPaths, *, write: bool) -> Index:
     """The library's index. Open it for writing only while holding the library's lock."""
     return Index(paths, write=write)
+
+
+def open_for_rebuild(paths: LibraryPaths) -> Index:
+    """The index, opened to be made again (`musicorg index rebuild`, `library.rebuild`).
+    One that can't be opened at all (cut short, not a database) is set aside beside it
+    first, never over another, and a new one is made: until 2026-12-23 the rebuild its own
+    message asked for failed on it the same way. Needs the library's lock."""
+    try:
+        return Index(paths, write=True)
+    except LibraryIndexError as exc:
+        aside = _set_aside(paths.index_file)
+        log.warning("The index couldn't be opened (%s): set aside as %s, and made again",
+                    exc.message, aside.name)  # fmt: skip
+        return Index(paths, write=True)
+
+
+def _set_aside(path: Path) -> Path:
+    """`index.sqlite` (and its -wal and -shm) moved to `index.sqlite.damaged-<time>`."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    ends = ("", "-wal", "-shm")
+    n = 1
+    while True:
+        aside = path.with_name(f"{path.name}.damaged-{stamp}" + (f"-{n}" if n > 1 else ""))
+        if not any(aside.with_name(aside.name + end).exists() for end in ends):
+            break
+        n += 1
+    for end in ("-wal", "-shm", ""):  # the database itself last
+        here = path.with_name(path.name + end)
+        if here.exists():
+            os.rename(here, aside.with_name(aside.name + end))
+    return aside
 
 
 # ---- queue.sqlite (step 09a) -----------------------------------------------------------

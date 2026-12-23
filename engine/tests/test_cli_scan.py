@@ -101,6 +101,24 @@ def test_index_rebuild(capsys: pytest.CaptureFixture[str], closed: Library, rips
     assert "3 new" in out
 
 
+def test_an_index_that_cant_be_read_is_set_aside_and_made_again(
+    capsys: pytest.CaptureFixture[str], closed: Library, rips: Path
+) -> None:
+    """2026-12-23 (the audit): the rebuild the damaged index's own message asks for failed on
+    it the same way. Now the file is set aside beside it, and a new one made."""
+    run(capsys, "sources", "add", str(rips))
+    run(capsys, "scan")
+    closed.paths.index_file.write_bytes(b"cut short by a full disk " * 100)
+    code, out, err = run(capsys, "index", "rebuild")
+    assert code == EXIT_OK, err
+    assert "3 new" in out
+    aside = sorted(closed.paths.index_file.parent.glob("index.sqlite.damaged-*"))
+    assert [p.name.endswith(("-wal", "-shm")) for p in aside].count(False) == 1
+    assert next(p for p in aside if not p.name.endswith(("-wal", "-shm"))).read_bytes()[:9] == (
+        b"cut short"
+    )
+
+
 def test_refusals_are_plain_english(
     capsys: pytest.CaptureFixture[str], closed: Library, tmp_path: Path
 ) -> None:

@@ -117,7 +117,7 @@ from musicorg.errors import (
     YouTubeBlockedError,
     YouTubePausedError,
 )
-from musicorg.index import GaveWay, open_index, open_queue
+from musicorg.index import GaveWay, open_for_rebuild, open_index, open_queue
 
 log = logging.getLogger(__name__)
 
@@ -442,6 +442,7 @@ class Server:
         self._queue_thread: threading.Thread | None = None
         # Set when the queue is given work while its worker runs (`start_queue`, `queue.run`).
         self._queue_wake = threading.Event()
+        self._rebuilding = threading.Event()  # the index is being made again: the queue waits
         # The worker's stops on a problem in a row, and what `queue.state` says of the last.
         self._worker_stops = 0
         self._worker_problem: tuple[str, datetime | None] | None = None
@@ -481,6 +482,7 @@ class Server:
             "library.removed": self.library_removed,
             "library.put_back": self.library_put_back,
             "library.tracks": self.library_tracks,
+            "library.rebuild": self.library_rebuild,
             "library.lyrics": self.library_lyrics,
             "listening.get": self.listening_get,
             "listening.favourite": self.listening_favourite,
@@ -832,8 +834,8 @@ class Server:
             if self._queue_thread is not None and self._queue_thread.is_alive():
                 self._queue_wake.set()
                 return
-            if self.stopping.is_set():
-                return
+            if self.stopping.is_set() or self._rebuilding.is_set():
+                return  # (a rebuild starts the queue again when it's done)
 
             told = [0.0]
 
@@ -854,8 +856,8 @@ class Server:
                     self._worker_problem = None  # running again (its stops still counted)
                     self._queue_state()
                     try:
-                        result = queue.run(lib, should_stop=self.stopping.is_set, ended=ended,
-                                           wake=self._queue_wake)  # fmt: skip
+                        result = queue.run(lib, should_stop=self._queue_should_stop,
+                                           ended=ended, wake=self._queue_wake)  # fmt: skip
                     except Exception as exc:
                         log.error("The queue worker stopped: %s", exc, exc_info=exc)
                         self._worker_stopped(exc)
@@ -1009,6 +1011,34 @@ class Server:
         return {"items_by_state": found["items_by_state"], "tracks": found["tracks"],
                 "only_copy": found.get("only_copy", 0), "queue": found["queue"],
                 "warnings": found["warnings"]}  # fmt: skip
+
+    def library_rebuild(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The index made again, as `musicorg index rebuild` does (2026-12-23: the app had no
+        way to mend an index that can't be read). The queue waits meanwhile: the download
+        under way, if one is, finishes first."""
+        lib = self._library()
+
+        def work(progress: Callable[..., None]) -> dict[str, Any]:
+            self._rebuilding.set()
+            try:
+                worker = self._queue_thread
+                if worker is not None and worker.is_alive():
+                    progress(0, 1, "Waiting for the download under way to finish…")
+                    while worker.is_alive() and not self.stopping.is_set():
+                        worker.join(1)
+                with open_for_rebuild(lib.paths) as index:
+                    done = scan.rebuild(lib, index, progress=progress)
+            finally:
+                self._rebuilding.clear()
+                self.start_queue()  # whether it worked or not
+            changed = {"tracks_added": 0, "tracks_changed": done.library_tracks}
+            self.writer.notify("library.changed", changed)
+            return done.to_dict()
+
+        return self._start_job("library.rebuild", work)
+
+    def _queue_should_stop(self) -> bool:
+        return self.stopping.is_set() or self._rebuilding.is_set()
 
     def library_tracks(self, params: dict[str, Any]) -> dict[str, Any]:
         lib = self._library()

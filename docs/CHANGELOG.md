@@ -4772,3 +4772,13 @@ before it was changed.
   job's own operation, in one new batch, the old ones cancelled (taken off the list, as
   `queue.dismiss` does) once the new ones are in, and the queue started. It answers as
   `queue.downloads` does. Proved first: there was no way to try one again but asking anew.
+- **An index that can't be read is made again, from the app too** (`library.rebuild`,
+  `index.open_for_rebuild`). A damaged `index.sqlite` (cut short by a full disk, say) failed every
+  request with "…run `musicorg index rebuild`", and that command failed on it the same way: it
+  opened the file before making it again. Now the rebuild sets a file that can't be opened aside
+  beside it (`index.sqlite.damaged-<time>`, with its `-wal` and `-shm`; never over another) and
+  makes a new one; and `library.rebuild` does it for the app's button, as a job (`job.progress`,
+  `job.finished` with the rebuild's summary, then `library.changed`), the queue waiting
+  meanwhile: a download under way finishes first, and the queue starts again when the rebuild
+  ends, whether it worked or not. Proved first: `musicorg index rebuild` on an index that isn't
+  a database ended with exit code 1 and the same words.

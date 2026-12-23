@@ -41,7 +41,7 @@ from musicorg.errors import (
     MusicOrgError,
     UserError,
 )
-from musicorg.index import open_index
+from musicorg.index import open_for_rebuild, open_index
 
 log = logging.getLogger(__name__)
 
@@ -527,7 +527,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 def _cmd_index_rebuild(args: argparse.Namespace) -> int:
     progress = None if args.json else _Progress("files read")
     with library.open(_library_root(args), write=True) as lib:
-        with open_index(lib.paths, write=True) as index:
+        with open_for_rebuild(lib.paths) as index:  # one that can't be read is set aside
             result = scan.rebuild(lib, index, progress=progress)
     if args.json:
         _print_json(result.to_dict())

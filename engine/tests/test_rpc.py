@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import config, fileops, library, queue, rpc, youtube
+from musicorg import config, fileops, library, queue, rpc, scan, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -1467,3 +1467,45 @@ def test_every_failed_download_can_be_tried_again_at_once(
     assert started == [1]
     assert code(opened, "queue.retry", job_id=ids[0]) == rpc.NOT_FOUND  # cancelled now
     assert "queue.retry" in rpc.QUEUE_LANE
+
+
+def test_an_index_that_cant_be_read_is_made_again_from_the_app(
+    opened: rpc.Server, out: Capture
+) -> None:
+    """2026-12-23 (the audit): the app had no way to mend a damaged index (its page said to
+    run a command in the Terminal). `library.rebuild` makes it again, as a job."""
+    lib = opened._library()
+    lib.paths.index_file.write_bytes(b"cut short by a full disk " * 100)
+    assert code(opened, "library.tracks") != 0  # can't be read
+    result(opened, "library.rebuild")
+    wait_job(opened)
+    (finished,) = out.notes("job.finished")
+    assert finished["ok"], finished
+    assert finished["summary"]["library_tracks"] == 0
+    assert result(opened, "library.tracks")["tracks"] == []
+    assert out.notes("library.changed")
+    assert list(lib.paths.index_file.parent.glob("index.sqlite.damaged-*"))
+    assert not opened._rebuilding.is_set()
+
+
+def test_the_queue_waits_while_the_index_is_made_again(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def run(lib: Any, **kwargs: Any) -> queue.RunResult:
+        calls.append("queue")
+        return queue.RunResult("empty", "The queue is empty.")
+
+    def rebuild(lib: Any, index: Any, progress: Any = None) -> scan.RebuildResult:
+        opened.start_queue()  # work given meanwhile: it waits for the rebuild
+        alive = opened._queue_thread is not None and opened._queue_thread.is_alive()
+        calls.append("rebuild, with the queue running" if alive else "rebuild")
+        return scan.RebuildResult(0, scan.ScanResult())
+
+    monkeypatch.setattr(queue, "run", run)
+    monkeypatch.setattr(scan, "rebuild", rebuild)
+    result(opened, "library.rebuild")
+    wait_job(opened)
+    wait_queue(opened)
+    assert calls == ["rebuild", "queue"]
