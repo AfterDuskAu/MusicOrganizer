@@ -1633,3 +1633,33 @@ def test_nothing_is_joined_once_the_player_has_stopped_for_good(
     with pytest.raises(torrents.TorrentError, match="closing"):
         player.play(HASH, 0, [])
     assert len(session.added) == 1
+
+
+def test_a_film_being_kept_that_gets_nowhere_doesnt_keep_the_computer_awake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr(torrents.time, "monotonic", lambda: now)
+    player = torrents.Player(tmp_path, movies=tmp_path / "Movies")
+    joined, handle = joined_for(tmp_path, 0)
+    told = SimpleNamespace(total_payload_download=0, progress_ppm=0)
+    monkeypatch.setattr(handle, "status", lambda: told, raising=False)
+    player._joined[HASH] = joined
+    assert player.keeping_busy() is None  # it's only being played
+    joined.keep_name = "A Film (1922)"
+    assert player.keeping_busy() is True  # just asked for: it's given its time
+    now += torrents.STALLED_S - 1
+    assert player.keeping_busy() is True
+    now += 2
+    assert player.keeping_busy() is False  # nobody has sent any of it for ten minutes
+    told.total_payload_download = 16384
+    assert player.keeping_busy() is True  # somebody does
+    now += torrents.STALLED_S + 1
+    told.progress_ppm = 10  # looked through from its start: nothing comes, but it gets on
+    assert player.keeping_busy() is True
+    now += torrents.STALLED_S + 1
+    assert player.keeping_busy() is False
+    joined.saving = True  # all here, and being converted or copied: however long that takes
+    assert player.keeping_busy() is True
+    joined.saving, joined.kept_path = False, str(tmp_path / "A Film (1922).mkv")
+    assert player.keeping_busy() is None  # kept

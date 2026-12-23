@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -394,6 +394,68 @@ def keep_awake(platform: str | None = None) -> Iterator[None]:
             yield
     else:
         yield
+
+
+class AwakeWhile:
+    """Keeps the computer awake (`keep_awake`) for as long as there's work going on that
+    isn't the queue's (2026-12-23: a film being downloaded or converted). `at_work` says:
+
+    - True: something is getting on. The computer is kept awake.
+    - False: there's work, but none of it is getting anywhere (a torrent nobody is sharing).
+      The computer may sleep; it's kept awake again if the work gets on.
+    - None: there's none.
+
+    `look` is called whenever work may have begun. It's all done on one thread of its own
+    (Windows ties being kept awake to the thread that asked), which ends with the work."""
+
+    LOOK_S = 15.0  # how often the work is asked about
+    LINGER_S = 60.0  # let go of this long after it ends: the next of a season is asked for then
+
+    def __init__(self, at_work: Callable[[], bool | None], what: str) -> None:
+        self._at_work = at_work
+        self._what = what  # for the log: "a film is being downloaded"
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._asked = False  # work may have begun since the thread last looked
+        self._over = threading.Event()
+
+    def look(self) -> None:
+        with self._lock:
+            self._asked = True
+            if self._thread is None and not self._over.is_set():
+                self._thread = threading.Thread(target=self._stay, name="films-awake", daemon=True)
+                self._thread.start()
+
+    def stop(self) -> None:
+        """The engine is stopping: the computer is let go of at once."""
+        self._over.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(6)
+
+    def _stay(self) -> None:
+        while not self._over.is_set():
+            with self._lock:
+                self._asked = False
+            working = self._at_work()
+            if working:
+                self._hold()
+            elif working is False:
+                self._over.wait(self.LOOK_S)
+            else:
+                with self._lock:
+                    if not self._asked:
+                        self._thread = None
+                        return
+
+    def _hold(self) -> None:
+        log.info("%s, so the computer is kept awake", self._what)
+        with keep_awake():
+            last = time.monotonic()
+            while time.monotonic() - last < self.LINGER_S and not self._over.wait(self.LOOK_S):
+                if self._at_work():
+                    last = time.monotonic()
+        log.info("The computer is no longer kept awake for films")
 
 
 @contextmanager

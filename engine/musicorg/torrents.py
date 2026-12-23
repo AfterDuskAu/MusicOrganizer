@@ -162,6 +162,9 @@ BLOCK_ASKED = 1  # libtorrent's state of a block asked of a sharer and not yet h
 JUMP_BYTES = 2 * 1024 * 1024
 PRIORITY_WAIT_S = 5.0  # how long a film's new file priorities are given to take hold
 IDLE_S = 600  # a film nobody has asked about for this long is closed
+# A film being kept that nothing more has come of for this long isn't getting anywhere: the
+# computer isn't kept awake for it (2026-12-23).
+STALLED_S = 600.0
 # Sharers are reached over TCP first (2026-11-12, the owner: "think of a way to improve
 # download speed from torrents"). Measured that day on open-licence films with libtorrent
 # 2.1: with uTP, which libtorrent tries first for every sharer, nearly everything came over
@@ -995,6 +998,9 @@ class _Joined:
     # (the torrent's state then), its own words for why, how many times it's been started
     # again since anything more of it arrived, how much was here then, and when it may be next.
     trouble: str | None = None
+    # How much had come of it when it last got on, and when that was (`getting_on`).
+    _came: tuple[int, int] | None = field(default=None, repr=False)
+    _came_at: float = field(default=0.0, repr=False)
     file_error: str = ""
     mends: int = 0
     mended_with: int = -1
@@ -1748,6 +1754,21 @@ class _Joined:
         told = self.handle.status()
         return not (told.progress_ppm >= 1_000_000 or told.is_seeding)
 
+    def getting_on(self) -> bool:
+        """Being kept, and getting somewhere: it's being put in the Movies folder, or some of
+        it has come (or been looked through) in the last `STALLED_S`."""
+        if self.saving or self.converting is not None:
+            return True
+        now = time.monotonic()
+        try:
+            told = self.handle.status()
+            here = (int(getattr(told, "total_payload_download", 0)), int(told.progress_ppm))
+        except RuntimeError:  # it has been left meanwhile
+            return False
+        if here != self._came:
+            self._came, self._came_at = here, now
+        return now - self._came_at < STALLED_S
+
     def all_here(self) -> bool:
         """Every byte of the film's file has arrived."""
         if self.path is None or not self.handle.is_valid():
@@ -1914,6 +1935,12 @@ class Player:
             "info_hash": info_hash,
             "url": f"http://127.0.0.1:{port}/{self._key}/{info_hash}{which}",
         }
+
+    def keeping_busy(self) -> bool | None:
+        """Whether films are being kept, for keeping the computer awake (`tools.AwakeWhile`):
+        True while any gets on, False while none does, None with none being kept."""
+        kept = [one for one in list(self._joined.values()) if one.wanted or one.saving]
+        return any([one.getting_on() for one in kept]) if kept else None
 
     def _let_go_of(self, addresses: list[str], *, by: _Joined | None = None) -> None:
         """Turn these sharers away for `LET_GO_FOR_S` (`_Joined._free_stuck`, for the film

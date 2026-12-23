@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -465,3 +466,54 @@ def _wait_for_warm_up() -> None:
         if thread.name == "tools-warm-up":
             thread.join(10)
             assert not thread.is_alive()
+
+
+class Kept:
+    """Stands in for `keep_awake`: how often the computer was kept awake, and let go."""
+
+    def __init__(self) -> None:
+        self.kept = self.let_go = 0
+
+    @contextlib.contextmanager
+    def __call__(self) -> Iterator[None]:
+        self.kept += 1
+        try:
+            yield
+        finally:
+            self.let_go += 1
+
+
+def soon(true: Callable[[], bool]) -> bool:
+    until = time.monotonic() + 5
+    while not true() and time.monotonic() < until:
+        time.sleep(0.005)
+    return true()
+
+
+def test_the_computer_is_kept_awake_while_work_gets_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    kept = Kept()
+    monkeypatch.setattr(tools, "keep_awake", kept)
+    monkeypatch.setattr(tools.AwakeWhile, "LOOK_S", 0.01)
+    monkeypatch.setattr(tools.AwakeWhile, "LINGER_S", 0.05)
+    working: bool | None = True
+    awake = tools.AwakeWhile(lambda: working, "Something is being done")
+    assert kept.kept == 0  # nothing until it's told there may be work
+    awake.look()
+    assert soon(lambda: kept.kept == 1)
+    awake.look()  # more work while it's kept awake: once is enough
+    time.sleep(0.1)
+    assert (kept.kept, kept.let_go) == (1, 0)
+    working = False  # there's work, but it isn't getting anywhere: the computer may sleep
+    assert soon(lambda: kept.let_go == 1) and awake._thread is not None
+    working = True  # and it does again: nobody has to say so
+    assert soon(lambda: kept.kept == 2)
+    working = None  # all done: let go of, and nothing is left looking
+    assert soon(lambda: kept.let_go == 2 and awake._thread is None)
+    working = True
+    awake.look()
+    assert soon(lambda: kept.kept == 3)
+    awake.stop()  # the engine stops: at once
+    assert kept.let_go == 3
+    awake.look()
+    time.sleep(0.03)
+    assert kept.kept == 3

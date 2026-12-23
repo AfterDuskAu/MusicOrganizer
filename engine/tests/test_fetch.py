@@ -528,6 +528,23 @@ def test_the_engine_stopping_stops_every_download(
     assert stopped == [True]
 
 
+def test_a_download_under_way_counts_as_work() -> None:
+    fetching = fetcher()
+    assert fetching.busy() is None
+    job = fetch._Fetch("ab" * 20, "https://films.example/a.mp4", "A Film", (), False, None)
+    fetching._jobs[job.id] = job
+    assert fetching.busy() is True
+    # From the browser window: only while it's sending, then while it's put together.
+    job.browser = True
+    assert fetching.busy() is True
+    job.sent_at -= fetch.BROWSER_QUIET_S + 1
+    assert fetching.busy() is None
+    job.received = True
+    assert fetching.busy() is True
+    job.ended = True
+    assert fetching.busy() is None
+
+
 def test_nothing_of_the_address_is_logged(
     site: tuple[Site, str], mp4: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -603,6 +603,18 @@ class Fetcher:
             job.ended = True
             self._let_go(job)
 
+    def busy(self) -> bool | None:
+        """Whether anything is being fetched, joined or kept, for keeping the computer awake
+        (`tools.AwakeWhile`). One that gets nothing gives up by itself within minutes; one
+        from a browser window that has gone quiet doesn't count."""
+        now = time.monotonic()
+        at_work = any(
+            not job.ended
+            and (not job.browser or job.received or now - job.sent_at < BROWSER_QUIET_S)
+            for job in list(self._jobs.values())
+        )
+        return True if at_work else None
+
     def stop_all(self) -> None:
         """The engine is stopping: every fetch stops at once, and what arrived of each is
         noted, so it carries on when the app asks again."""

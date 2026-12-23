@@ -433,6 +433,13 @@ WAITED_ON = frozenset({
     "artist.search", "artist.info", "artist.songs", "artist.album",
 })  # fmt: skip
 
+# What begins (or goes on with) downloading or converting a film: the computer is kept awake
+# from then until it's done (2026-12-23), as it is while the queue downloads songs.
+AWAKE_AFTER = frozenset({
+    "torrent.keep", "stream.keep", "page.keep", "browser.start", "browser.part",
+    "browser.done", "media.convert",
+})  # fmt: skip
+
 
 class Server:
     """Handles requests; `run()` reads them until stdin closes."""
@@ -472,6 +479,9 @@ class Server:
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
         self._converter: convert.Converter | None = None  # a kept film being converted
+        self._awake = tools.AwakeWhile(
+            self._films_at_work, "A film is being downloaded or converted"
+        )
         self._transfer = transfer.Runner()  # a profile's export or import under way
         self._relay: relay.Relay | None = None  # long videos' playlists, if any were asked for
         # The watching's and the films' own lanes (`LANE_OF`), by name: each one's requests,
@@ -734,6 +744,8 @@ class Server:
                         result = handler(params)
                 else:
                     result = handler(params)
+                if method in AWAKE_AFTER:
+                    self._awake.look()
             finally:
                 ended = time.monotonic()
                 _note_if_slow(method, ended - began)
@@ -770,6 +782,7 @@ class Server:
             self.on_stopping()
         spotify.cancel_sign_in()  # stop listening for a sign-in nobody finished
         self._stop_sharing()  # first of all: nothing is shared once the app has gone
+        self._awake.stop()
         self._stop_films()  # and no torrent is left joined (what arrived stays its day)
         if self._fetcher is not None:
             self._fetcher.stop_all()  # nor any download from an address (what came is noted)
@@ -1716,6 +1729,17 @@ class Server:
             self._keeping_said.set()
             threading.Thread(target=self.sweep_caches, daemon=True, name="film-cache").start()
         return {}
+
+    def _films_at_work(self) -> bool | None:
+        """Whether a film is being downloaded or converted, for keeping the computer awake
+        (`tools.AwakeWhile`). A film that's only playing isn't asked about here."""
+        films, fetcher, converter = self._films, self._fetcher, self._converter
+        said = [
+            films.keeping_busy() if films is not None else None,
+            fetcher.busy() if fetcher is not None else None,
+            True if converter is not None and converter.busy() else None,
+        ]
+        return True if True in said else (False if False in said else None)
 
     def _film_player(self) -> torrents.Player:
         if self._films is None:
