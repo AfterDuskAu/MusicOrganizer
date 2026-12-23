@@ -532,6 +532,7 @@ def test_many_songs_are_hearted_in_one_save(lib: Library, monkeypatch: pytest.Mo
     monkeypatch.setattr(state, "edit", lambda *a, **k: (saves.append(1), real(*a, **k))[1])
     monkeypatch.setattr(listening, "_now", lambda: "2100-01-01T00:00:00Z")
     assert listening.set_favourites(lib, ["t_3", "t_1", "t_2"], True) == ["t_3", "t_1", "t_2"]
+    assert listening.get(lib)["favourites"] == ["t_3", "t_1", "t_2"]  # as they were saved
     assert listening.set_favourites(lib, ["t_1", "t_2", "t_9"], False) == ["t_3"]
     assert saves == [1, 1]
     with pytest.raises(UserError):
