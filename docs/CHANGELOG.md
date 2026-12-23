@@ -4620,3 +4620,16 @@ the repacking reads only what isn't packed yet, so once it's done it's one look.
 a VACUUM waits for nobody (PASSIVE), and the room for one is looked for in the temporary folder too,
 where SQLite makes its copy. An unexpected failure to write `watching.json` leaves what's given
 waiting to be written, at the next change or as the engine stops.
+
+2026-12-23. The owner: "look for ways to improve, cut down memory, resources ... improve functionality, smoothness". Each app was read through by a reviewer of its own; this is the Mac app's part (the engine's is with it).
+
+- **The app no longer grows while it's open.** Left running for 36 hours it held 4.4 GB. The thread that reads the engine's answers never emptied its autorelease pool, so every answer ever read stayed in memory. Each piece read now has a pool of its own (a test sends 5,000 answers and looks at what's kept: 66 MB of the first 1,500 stayed before).
+- **An engine answer is handed over as it came** when nothing in it needs rewording (`RPCConnection.cut`): it was read, written out again and read a third time, a megabyte at each list of the songs. "Add-on" is looked for too now, so its rewording isn't missed.
+- **What's watched is given to the engine only when it has changed** (its bytes were written in no fixed order, so they always looked changed), and at most once a minute while a film plays; at a pause, an end and a close it's given at once, as before. A device's change counts even where it leaves every count and newest time the same, and an engine that's started again is given everything.
+- **A Finder's page does less while it scrolls:** which cards are in sight is no longer something every card's coming and going redraws the page for.
+- **Posters are kept on the disk**, up to 300 MB in the app's cache folder (macOS's own cache, used until now, held 6 MB in all). Never the pictures of the Finder kept apart, of a page opened from it, or of the URL page: those are in memory only.
+- **Put away to the menu bar**, the app lets go of the pictures it had ready and stops asking for the day's download count.
+- **The film player** redraws its bar as the time passes, not the whole of itself, and opens at the volume it was left at (never under a tenth).
+- **Home's rows are read again once they're six hours old**, in their place: the app runs for days now, and a row stayed as it was when the app was opened. A list that can't be had leaves the old one there.
+- Song Quality in Settings asks how the swap is going only while Settings is showing.
+- **A film from a web address whose connection is away is tried again** every ten seconds for three minutes, with a line saying so, and then another way to play it is offered. It had one try, and then nothing would start it.
