@@ -96,12 +96,13 @@ public final class RPCConnection: @unchecked Sendable {
     /// Send a request without waiting for its answer: for the last thing said as the app
     /// closes, when nothing will be left to hear the answer. The engine deals with its
     /// requests in the order they were sent, so one sent before `close()` is done
-    /// before the engine stops.
-    public func tell(_ method: String, _ params: [String: Any] = [:]) {
+    /// before the engine stops. False when it couldn't be sent: the engine has gone already.
+    @discardableResult
+    public func tell(_ method: String, _ params: [String: Any] = [:]) -> Bool {
         lock.lock()
         guard !closed else {
             lock.unlock()
-            return
+            return false
         }
         nextID += 1
         let id = nextID
@@ -109,11 +110,12 @@ public final class RPCConnection: @unchecked Sendable {
         let request: [String: Any] = [
             "jsonrpc": "2.0", "id": id, "method": method, "params": params,
         ]
-        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return }
+        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return false }
         line.append(0x0A)
         writing.lock()
         defer { writing.unlock() }
-        try? input.write(contentsOf: line)
+        do { try input.write(contentsOf: line) } catch { return false }
+        return true
     }
 
     /// Close our end. The engine takes its stdin closing as "shut down cleanly".

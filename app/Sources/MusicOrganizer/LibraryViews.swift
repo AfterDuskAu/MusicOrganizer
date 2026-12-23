@@ -397,11 +397,6 @@ struct SongActions: View {
         Divider()
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
-            if !only.isVideo {
-                // The button is here; what it does is still to be decided (owner,
-                // 2026-10-01: the checks come first).
-                Button("Swap Audio…") { model.explainSwap(of: only) }
-            }
             // The Artists page on this artist: the owner's side, and their page on YouTube Music.
             if let artist = only.artist ?? only.albumArtist {
                 ArtistInfoItems(artists: [artist])

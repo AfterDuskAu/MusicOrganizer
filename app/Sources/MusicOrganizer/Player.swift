@@ -49,6 +49,11 @@ final class Player {
     private(set) var isFetching = false {
         didSet { if !isFetching { stillLooking = nil } }
     }
+    /// While a song is looked for: whether it plays once it's found. Pause, pressed meanwhile,
+    /// says it doesn't (2026-12-23; until then Pause did nothing until the song had begun).
+    private(set) var playsWhenFound = true
+    /// Playing, or about to: what Pause would stop.
+    var isGoing: Bool { isFetching ? playsWhenFound : isPlaying }
     /// Said under the player once a song has been looked for a while (`StillLooking`):
     /// on a busy Mac it can take half a minute, and is slow, not failed.
     private(set) var stillLooking: String?
@@ -133,8 +138,6 @@ final class Player {
     @ObservationIgnored private var videoTicket = 0
     /// Nothing is playing because a video that stopped working is being fetched again.
     @ObservationIgnored private var waitingForVideo = false
-    /// Whether it was playing, not paused, when it stopped working.
-    @ObservationIgnored private var playsWhenBack = true
     /// A tap on the picture being played: it says whether new frames are still coming.
     @ObservationIgnored private var frames: AVPlayerItemVideoOutput?
     @ObservationIgnored private var lastFrame = Date()
@@ -303,7 +306,13 @@ final class Player {
     }
 
     func toggle() {
-        guard let current, !isFetching else { return }
+        guard let current else { return }
+        if isFetching {
+            // Nothing sounds yet: it plays when it's found, or waits there paused.
+            playsWhenFound.toggle()
+            if !playsWhenFound { stillLooking = nil }
+            return
+        }
         if isPlaying {
             audio.pause()
             isPlaying = false
@@ -411,7 +420,7 @@ final class Player {
         videoTicket += 1  // a video still being looked for isn't wanted any more
         videoNote = nil
         if waitingForVideo {  // nothing else is on its way: play the song
-            playSong(track, insteadAt: clock.time, inVideoTime: video != nil, playing: playsWhenBack)
+            playSong(track, insteadAt: clock.time, inVideoTime: video != nil, playing: playsWhenFound)
         } else if loaded == .video, audio.currentItem != nil {
             playSong(track, insteadAt: exactTime, inVideoTime: true, playing: isPlaying)
         } else {
@@ -557,7 +566,7 @@ final class Player {
             if playing, goesOn(past: track, because: why) { return }
             if passing.byItself {
                 // The song before has ended: this one is what's showing, and Play tries it again.
-                wait(for: track, at: position)
+                wait(for: track, at: position, playing: false)
                 isFetching = false
             }
             problem = why
@@ -583,7 +592,8 @@ final class Player {
     }
 
     /// Nothing can play yet: YouTube is being asked where the song or its video is.
-    private func wait(for track: Track, at position: Double) {
+    /// `playing`: whether it plays once it's found.
+    private func wait(for track: Track, at position: Double, playing: Bool) {
         forgetAhead()
         audio.pause()
         audio.replaceCurrentItem(with: nil)
@@ -593,6 +603,7 @@ final class Player {
         isPutBack = false
         isPlaying = false
         isFetching = true
+        playsWhenFound = playing
         problem = passedOver
         clock.time = position
         if changed {
@@ -617,11 +628,11 @@ final class Player {
                 length: (track.durationS ?? 0) > 0 ? nil : ready.length)
             return
         }
-        wait(for: track, at: position)
+        wait(for: track, at: position, playing: playing)
         stillLooking = nil
         Task {
             try? await Task.sleep(for: StillLooking.after)
-            guard ticket == mine, isFetching else { return }  // found, failed or changed
+            guard ticket == mine, isGoing, isFetching else { return }  // found, failed or changed
             stillLooking = StillLooking.note(for: track.title)
         }
         Task {
@@ -638,12 +649,12 @@ final class Player {
                         Spoil.address(url), headers: headers, headersKey: Self.headersKey)
                 begin(
                     track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
-                    playing: playing, length: (track.durationS ?? 0) > 0 ? nil : length)
+                    playing: playsWhenFound, length: (track.durationS ?? 0) > 0 ? nil : length)
             } catch {
                 guard ticket == mine else { return }
                 isFetching = false
                 let why = "“\(track.title)” can't be played from the service: \(error.localizedDescription)"
-                if playing, goesOn(past: track, because: why) { return }
+                if playsWhenFound, goesOn(past: track, because: why) { return }
                 problem = why
             }
         }
@@ -668,9 +679,8 @@ final class Player {
         let mine = videoTicket
         if interrupt {
             ticket += 1
-            wait(for: track, at: position)
+            wait(for: track, at: position, playing: playing)
             waitingForVideo = true
-            playsWhenBack = playing
         }
         videoNote = "Looking for this song's video…"
         let again = retries > 0
@@ -680,7 +690,8 @@ final class Player {
                     guard videoTicket == mine, let track = stillOn(track) else { return }
                     videoNote = "The music service has no official video for this song."
                     if interrupt {
-                        playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
+                        playSong(
+                            track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playsWhenFound)
                     }
                     return
                 }
@@ -695,7 +706,7 @@ final class Player {
                 // but by itself only while the song has barely begun (`takesOver`).
                 let soundOn = !isFetching && audio.currentItem != nil
                 let place = interrupt ? position : soundOn ? exactTime : 0
-                let goOn = interrupt ? playing : soundOn ? isPlaying : true
+                let goOn = isFetching ? playsWhenFound : soundOn ? isPlaying : true
                 let showing = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
                 videoNote = nil
                 guard
@@ -715,14 +726,16 @@ final class Player {
                 if retries < Self.maxRetries {
                     retries += 1
                     startVideo(
-                        track, at: position, interrupt: interrupt, playing: playing,
+                        track, at: position, interrupt: interrupt,
+                        playing: interrupt ? playsWhenFound : playing,
                         inVideoTime: inVideoTime, asked: asked)
                     return
                 }
                 videoNote = "This song's video couldn't be loaded: \(error.localizedDescription)"
                 if interrupt {
                     retries = 0
-                    playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
+                    playSong(
+                        track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playsWhenFound)
                 }
             }
         }

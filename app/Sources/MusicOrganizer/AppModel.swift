@@ -2291,6 +2291,7 @@ final class AppModel {
                 profiles.setCurrentLibrary(root)
                 saveProfiles()
                 player.stop()
+                tellListeningForGood()
                 retry()  // an engine serves one library: a new one is started for it
                 return
             }
@@ -2315,6 +2316,7 @@ final class AppModel {
         profiles.setCurrentLibrary(url.path)
         saveProfiles()
         player.stop()
+        tellListeningForGood()
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 
@@ -2416,7 +2418,7 @@ final class AppModel {
     /// `remembering` false: not even where it was got to is kept (2026-10-17: a film from
     /// the Finder for adults, or Videos → 18+).
     func playFilm(_ address: URL, title: String, key: String? = nil, remembering: Bool = true) {
-        if player.isPlaying { player.toggle() }
+        if player.isGoing { player.toggle() }
         // The next episode, started by itself, starts at its beginning: where it was
         // left another time isn't where anyone expects it to carry on from. Otherwise a
         // film this way to play hasn't been opened by before starts where it was left
@@ -2837,7 +2839,7 @@ final class AppModel {
         inMenuBar = true
         if Bench.isOn { Bench.say("BENCH menubar: closing to the menu bar") }
         // What's playing stops, as it did when closing quit.
-        if player.isPlaying { player.toggle() }
+        if player.isGoing { player.toggle() }
         if film.isOpen { closeFilm() }
         if window.styleMask.contains(.fullScreen) {
             // Out of full screen first: put away there, it would leave an empty space.
@@ -3938,9 +3940,13 @@ final class AppModel {
         player.unqueue(result.track)
     }
 
+    /// Clear on the Queue page: nothing of it plays next either (2026-12-23; until then its
+    /// songs still did).
     func clearYouTubeQueue() {
+        let queued = youtubeQueue
         youtubeQueue = []
         saveYouTubeQueue()
+        for result in queued { player.unqueue(result.track) }
     }
 
     private static func savedYouTubeQueue() -> [SearchResult] {
@@ -4223,6 +4229,7 @@ final class AppModel {
         keepQueue()
         queueIsBack = false  // what's kept now is this profile's; the next one's is put back
         player.stop()
+        tellListeningForGood()
         // Anything waiting to be written belongs to the profile being left: it goes into the
         // settings before they're put away, so nothing of it is lost and nothing of it can
         // land in the next profile's (`Records`).
@@ -4384,10 +4391,40 @@ final class AppModel {
         bearMayGo()
     }
 
-    func reload() async {
+    /// Read the library again. If it can't be, the page stays as it is and it's tried twice
+    /// more (`Rereading`); then it's said once, until a reading works, or each time when the
+    /// owner `asked` for it (File → Reload Library).
+    func reload(asked: Bool = false) async {
         guard phase == .ready else { return }
-        do { try await load() } catch { phase = .failed(error.localizedDescription) }
+        readings += 1
+        let (mine, serving) = (readings, engine)
+        for wait in Rereading.waits.map(Optional.some) + [nil] {
+            do {
+                try await load()
+                readingFailed = false
+                return
+            } catch {
+                Self.libraryLog.error("The library couldn't be read again: \(error.localizedDescription)")
+                // The engine stopped (the window says so), another library is being opened, or
+                // a newer reading has taken over from this one.
+                let stillWanted = { self.phase == .ready && self.engine === serving && self.readings == mine }
+                guard stillWanted() else { return }
+                guard let wait else {
+                    if asked || !readingFailed { notice = Rereading.words(error.localizedDescription) }
+                    readingFailed = true
+                    return
+                }
+                try? await Task.sleep(for: .seconds(wait))
+                guard stillWanted() else { return }
+            }
+        }
     }
+
+    /// How many times the library has been read again: the newest is the one that's tried again.
+    @ObservationIgnored private var readings = 0
+    /// The last reading failed for good, and that has been said.
+    @ObservationIgnored private var readingFailed = false
+    private static let libraryLog = Logger(subsystem: "org.musicorganizer.app", category: "library")
 
     private func load() async throws {
         guard let connection = engine?.connection else { return }
@@ -4752,20 +4789,29 @@ final class AppModel {
         }
     }
 
+    /// Time that couldn't be told is held again, and goes with whatever is told next, or as
+    /// the app quits (2026-12-23: it was let go of before it was told, and lost if that failed).
     private func tellListening() {
         listeningToTell = nil
+        guard !heldListening.isEmpty, let connection = engine?.connection else { return }
         let held = heldListening
         heldListening = [:]
-        guard !held.isEmpty else { return }
-        change { connection in
+        let library = profiles.current.libraryRoot
+        Task {
             for (id, seconds) in held {
-                let total = try await connection.call(
-                    "listening.listened", ["track_id": id, "seconds": seconds],
-                    as: ListenedTotal.self)
-                self.listening.listened = (self.listening.listened ?? [:])
-                    .merging([id: total.seconds]) { _, new in new }
+                do {
+                    let total = try await connection.call(
+                        "listening.listened", ["track_id": id, "seconds": seconds],
+                        as: ListenedTotal.self)
+                    listening.listened = (listening.listened ?? [:])
+                        .merging([id: total.seconds]) { _, new in new }
+                } catch {
+                    // With another library opened meanwhile, this has nowhere to go.
+                    if profiles.current.libraryRoot == library { heldListening[id, default: 0] += seconds }
+                    Self.libraryLog.error("Listening time wasn't kept: \(error.localizedDescription)")
+                }
             }
-            self.listenedVersion += 1
+            listenedVersion += 1
         }
     }
 
@@ -4779,9 +4825,16 @@ final class AppModel {
         if let untold = player.listenedUntold(), let id = untold.track.trackId {
             heldListening[id, default: 0] += untold.seconds
         }
-        for (id, seconds) in heldListening {
-            engine?.connection.tell("listening.listened", ["track_id": id, "seconds": seconds])
+        // Without an engine (it stopped by itself), it's held for the one that's started next.
+        guard let connection = engine?.connection else { return }
+        heldListening = heldListening.filter { id, seconds in
+            !connection.tell("listening.listened", ["track_id": id, "seconds": seconds])
         }
+    }
+
+    /// Another library is about to be opened: what can't be told now has nowhere to go.
+    private func tellListeningForGood() {
+        tellListeningNow()
         heldListening = [:]
     }
 
@@ -6313,21 +6366,6 @@ final class AppModel {
         }
     }
 
-    // MARK: swapping a song's audio (not built yet)
-
-    /// Swap Audio has its button and nothing behind it yet: the owner is deciding which
-    /// checks must pass before a file may be replaced. Nothing is changed.
-    func explainSwap(of track: Track) {
-        info = Info(
-            title: "Swap Audio is coming",
-            text: "This will replace “\(track.title)” with the music service's official audio, "
-                + "keeping its names, cover, lyrics, favourites and playlists, and keeping your "
-                + "old file so it can be undone.\n\nIt isn't switched on yet. The checks that "
-                + "have to pass first are still being decided: that it's the same song, the same "
-                + "version, the same recording, and really the better copy. Nothing has been "
-                + "changed.")
-    }
-
     // MARK: lyrics
 
     private func showLyrics(for track: Track?) {
@@ -6679,7 +6717,7 @@ final class AppModel {
         guard film.isOpen else {
             switch press {
             case .play, .pause, .toggle:
-                if press.startsOrStops(playing: player.isPlaying) { player.toggle() }
+                if press.startsOrStops(playing: player.isGoing) { player.toggle() }
             case .next: player.next()
             case .previous: player.previous()
             case .place(let seconds): player.seek(to: seconds)

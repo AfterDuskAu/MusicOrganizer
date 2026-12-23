@@ -18,6 +18,20 @@ final class LRCTests: XCTestCase {
         XCTAssertEqual(lines.map(\.id), [0, 1, 2, 3, 4])
     }
 
+    /// `[offset:…]` is in thousandths of a second, and more than nothing is sooner (2026-12-23).
+    func testTheLyricsOwnOffsetMovesEveryLine() {
+        let sooner = LRC.parse("[ar:Band]\n[offset:+500]\n[00:10.00]a\n[00:00.20]b")
+        XCTAssertEqual(sooner.map(\.time), [0, 9.5])  // never before the start
+        XCTAssertEqual(sooner.map(\.text), ["b", "a"])
+        let later = LRC.parse("[00:10.00]a\n[Offset: -250 ]")  // wherever it's written
+        XCTAssertEqual(later.map(\.time), [10.25])
+        for nothing in ["[offset:0]", "[offset:]", "[offset:soon]", "[length:03:10]"] {
+            XCTAssertEqual(LRC.parse("\(nothing)\n[00:10.00]a").map(\.time), [10], nothing)
+        }
+        // Tapping along starts from the words alone, so it isn't counted twice.
+        XCTAssertEqual(LRC.words(of: "[offset:500]\n[00:10.00]a"), ["a"])
+    }
+
     func testWordsAndBackToTimedText() {
         let words = LRC.words(of: "[ar:Band]\n[00:12.50]First line\n\n  Second line  \n[00:01.00][01:05]Chorus")
         XCTAssertEqual(words, ["First line", "Second line", "Chorus"])
@@ -555,6 +569,8 @@ final class RPCConnectionTests: XCTestCase {
             XCTAssertEqual(error.code, RPCError.closed)
         }
         await fulfillment(of: [closed], timeout: 5)
+        // Told without waiting, it says that it couldn't be: listening time is held then.
+        XCTAssertFalse(connection.tell("listening.listened", ["track_id": "t_1", "seconds": 42.5]))
         do {
             _ = try await connection.call("library.tracks")
             XCTFail("expected an error")
@@ -568,7 +584,7 @@ final class RPCConnectionTests: XCTestCase {
     func testSomethingToldAsTheAppClosesIsSentWithoutWaiting() throws {
         let (connection, toEngine, fromEngine) = makePair()
         connection.start()
-        connection.tell("listening.listened", ["track_id": "t_1", "seconds": 42.5])
+        XCTAssertTrue(connection.tell("listening.listened", ["track_id": "t_1", "seconds": 42.5]))
         connection.close()
         let request = try readRequest(toEngine)
         XCTAssertEqual(request["method"] as? String, "listening.listened")

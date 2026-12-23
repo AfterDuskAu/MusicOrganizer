@@ -55,7 +55,7 @@ struct MusicOrganizerApp: App {
                 Button("New Playlist…") { model.newPlaylist() }
                     .keyboardShortcut("n")
                     .disabled(model.phase != .ready)
-                Button("Reload Library") { Task { await model.reload() } }
+                Button("Reload Library") { Task { await model.reload(asked: true) } }
                     .keyboardShortcut("r")
                     .disabled(model.phase != .ready)
             }
@@ -87,7 +87,7 @@ struct MusicOrganizerApp: App {
             CommandMenu("Controls") {
                 // The film's while one is open, and the music's otherwise (`AppModel.press`).
                 let film = model.film.isOpen
-                Button((film ? !model.film.paused : model.player.isPlaying) ? "Pause" : "Play") {
+                Button((film ? !model.film.paused : model.player.isGoing) ? "Pause" : "Play") {
                     model.press(.toggle)
                 }
                 .keyboardShortcut("p")
