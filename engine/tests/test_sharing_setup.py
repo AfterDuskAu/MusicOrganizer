@@ -333,9 +333,11 @@ def test_hello_says_a_device_can_be_set_up(share: sharing.Share) -> None:
 @pytest.fixture(autouse=True)
 def no_profiles_known() -> Iterator[None]:
     """Every test starts with the app having given no profiles (they're kept in memory)."""
-    sharing._profile_names = None
+    sharing._profile_names, sharing._profile_own = None, {}
+    sharing._changed_ahead.clear()
     yield
-    sharing._profile_names = None
+    sharing._profile_names, sharing._profile_own = None, {}
+    sharing._changed_ahead.clear()
 
 
 def test_a_paired_device_of_any_profile_is_given_the_plugins(
@@ -423,6 +425,32 @@ def test_when_a_profiles_ratings_were_changed_is_a_time_or_nothing() -> None:
     told = [one.get("changed") for _, one in sharing.setup_profiles(given)]
     assert told[:4] == ["2026-12-20T08:00:00Z", None, None, None]
     assert told[4] is not None and told[4] < "9999"  # later than now counts as now
+
+
+def test_a_change_that_is_ahead_is_told_as_the_same_moment_each_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: it was counted as now at every telling, so later each time: the device took
+    the Mac's ratings again at every sync, over a choice made on it."""
+    now = ["2026-12-24T00:00:00Z"]
+    monkeypatch.setattr(sharing, "_now", lambda: now[0])
+
+    def told(moment: str, changed: str, **more: Any) -> tuple[str, str]:
+        now[0] = moment
+        kid = {"id": KID, "name": "Made-up Kid", "child": True, "changed": changed, **more}
+        sharing.set_profiles(sharing.setup_profiles([kid]))
+        said = sharing.plugins_now(KID)
+        return said["own"]["changed"], said["revision"]
+
+    ahead = "2026-12-26T00:00:00Z"
+    first = told("2026-12-24T00:00:00Z", ahead)
+    assert first[0] == "2026-12-24T00:00:00Z"
+    for later in ("2026-12-24T00:02:00Z", "2026-12-25T00:00:00Z", "2027-01-01T00:00:00Z"):
+        assert told(later, ahead) == first  # once its day has come and gone too
+    # Changed again on the computer: another moment, ahead or not.
+    assert told("2027-01-02T00:00:00Z", "2027-03-01T00:00:00Z")[0] == "2027-01-02T00:00:00Z"
+    assert told("2027-01-03T00:00:00Z", "2027-01-03T00:00:00Z")[0] == "2027-01-03T00:00:00Z"
+    assert told("2027-01-04T00:00:00Z", "2027-01-03T12:00:00Z")[0] == "2027-01-03T12:00:00Z"
 
 
 def test_a_child_whose_ratings_arent_known_here_is_never_told_as_one_with_no_limit() -> None:

@@ -1782,7 +1782,7 @@ def setup_profiles(given: object, *, for_code: bool = False) -> list[tuple[str, 
                 "up: it would show that profile everything. Choose them again under Films and "
                 "Series Rated, in that profile's menu in Settings → Profile."
             )
-        changed = _moment(one.get("changed"), moment)
+        changed = _changed_at(profile_id, one.get("changed"), moment)
         if changed is not None and not untold:
             told["changed"] = changed
         checked.append((profile_id, told))
@@ -1814,6 +1814,26 @@ _profile_names: list[str] | None = None
 # (2026-12-23): told to a device of that very profile and to no other.
 _profile_own: dict[str, dict[str, Any]] = {}
 OWN_FIELDS = ("child", "ratings", "changed")
+# A `changed` later than now, as the app gave it, and the moment it was first counted as: the
+# same each time it's given (`_changed_at`), by the profile's id.
+_changed_ahead: dict[str, tuple[object, str]] = {}
+
+
+def _changed_at(profile_id: str, given: object, moment: str) -> str | None:
+    """When a profile's ratings were changed, never later than now. One that's ahead (the
+    computer's clock was, that day) is the moment it was first given for good (2026-12-24):
+    counted as now each time, it was later at every telling, so a device took the ratings
+    again at every sync, over what had been chosen on it."""
+    at = _moment(given, moment)
+    with _profiles_lock:
+        said, first = _changed_ahead.get(profile_id, (None, ""))
+        if at is not None and said == given:
+            return first
+        if at == moment:
+            _changed_ahead[profile_id] = (given, moment)
+        else:
+            _changed_ahead.pop(profile_id, None)
+    return at
 
 
 def set_profiles(profiles: list[tuple[str, dict[str, Any]]]) -> int:
