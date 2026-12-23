@@ -813,11 +813,46 @@ def test_remix_searches_are_limited_and_a_failure_is_left_out(
         return []
 
     monkeypatch.setattr(youtube, "search_songs", search)
-    heard: list[tuple[int, int]] = []
-    found = remixes(lib, progress=lambda done, of: heard.append((done, of)))
+    heard: list[tuple[int, int, list[Any]]] = []
+    found = remixes(lib, progress=lambda *told: heard.append(told))
     assert len(asked) == discover.MAX_REMIX_SEARCHES == found["radios"]
-    assert heard[-1] == (discover.MAX_REMIX_SEARCHES, discover.MAX_REMIX_SEARCHES)
+    most = discover.MAX_REMIX_SEARCHES
+    assert heard == [(n, most, []) for n in range(1, most + 1)]
     assert "didn't answer" in found["note"]
+
+
+def test_remixes_are_told_of_as_each_search_finds_them(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    searches: dict[str, list[Candidate]],
+) -> None:
+    """2026-12-23: the page had nothing on it until the last search, half a minute on."""
+    lib = opened._library()
+    own(lib, ("Melody", "Band", None))
+    searches["Melody Band remix"] = [
+        song(1, "Melody (Sun Remix)", "Band", is_explicit=False),
+        song(2, "Melody (Moon Remix)", "Band", is_explicit=True),
+    ]
+    searches["Melody cover"] = [song(3, "Melody (Cover)", "Someone", is_explicit=False)]
+
+    def told() -> list[dict[str, Any]]:
+        notes = out.notes("discover.progress")
+        out.data.clear()
+        return notes
+
+    found = result(opened, "discover.remixes", count=10, token="t")
+    first, second = told()
+    assert (first["token"], first["done"], ids(first)) == ("t", 1, ["vid00000001", "vid00000002"])
+    assert (second["done"], ids(second)) == (2, ["vid00000003"])
+    assert first["picks"] + second["picks"] == found["picks"]
+    # No more than were asked for, and a search that gave none says only how far it is.
+    found = result(opened, "discover.remixes", count=1, token="t")
+    first, second = told()
+    assert first["picks"] == found["picks"] and "picks" not in second
+    # A child's page never has an explicit one on it, not even meanwhile.
+    result(opened, "kids.set", on=True, allow_explicit=False)
+    result(opened, "discover.remixes", count=10, token="t")
+    assert [ids(note) for note in told()] == [["vid00000001"], ["vid00000003"]]
 
 
 def test_playlists_around_what_the_owner_plays(

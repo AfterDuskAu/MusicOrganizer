@@ -444,7 +444,7 @@ def remixes(
     *,
     shuffle: str = "",
     exclude: Iterable[str] = (),
-    progress: Progress | None = None,
+    progress: Callable[[int, int, list[dict[str, Any]]], None] | None = None,
 ) -> dict[str, Any]:
     """Remixes and covers of songs the owner has, that they don't have: the answer is
     shaped as `suggest`'s (`{picks, wanted, radios, seeds, note}`; `radios` counts the
@@ -455,7 +455,11 @@ def remixes(
     and names a remix (or bootleg, flip, VIP) or a cover: the same title by someone else
     with no such word may be a different song altogether, and is left. Only official
     audio, as with every pick. `shuffle` decides which songs are started from, leaning
-    to what's been played lately; the searches are kept in the index for 30 days."""
+    to what's been played lately; the searches are kept in the index for 30 days.
+
+    `progress` is told after each search how many have been made, of how many at most, and
+    the picks that one gave (2026-12-23: sixteen take half a minute, and nothing was on the
+    page until the last). Put together they're the answer's picks, in its order."""
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_COUNT:
         raise UserError(f"How many songs should be 1 to {MAX_COUNT}.")
     rows, owned = owned_songs(lib, index)
@@ -489,16 +493,14 @@ def remixes(
         ):
             if searches >= MAX_REMIX_SEARCHES:
                 break
+            told = len(picks)
+            searches += 1
             try:
                 found = youtube.search_songs(words, limit=20, cache=index)
             except _skippable() as exc:
                 log.info("remixes: the search for %r failed: %s", words, exc)
                 notes.append("Some searches didn't answer, so there may be more to find.")
-                continue
-            finally:
-                searches += 1
-                if progress is not None:
-                    progress(searches, MAX_REMIX_SEARCHES)
+                found = []
             for candidate in found:
                 parsed = parse_title(candidate.title)
                 named = {t.partition(":")[0] for t in parsed.version_tokens}
@@ -523,6 +525,8 @@ def remixes(
                         "genre": _genre_tag(row) or None,
                     }
                 )
+            if progress is not None:
+                progress(searches, MAX_REMIX_SEARCHES, picks[told:count])
     if searches and not picks:
         notes.append("No remixes or covers were found for these songs. Try Different Songs.")
     return {

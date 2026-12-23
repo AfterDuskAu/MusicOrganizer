@@ -2699,7 +2699,8 @@ class Server:
 
     def discover_remixes(self, params: dict[str, Any]) -> dict[str, Any]:
         """Remixes and covers of the owner's songs that they don't have (Music Finder,
-        2026-10-08). Lookups only. The answer is `discover.suggest`'s shape."""
+        2026-10-08). Lookups only. The answer is `discover.suggest`'s shape. Its progress
+        carries the picks each search gave, for the page to show meanwhile (2026-12-23)."""
         count = want(params, "count", int, 50)
         shuffle = want(params, "shuffle", str, "") or ""
         token = want(params, "token", str)
@@ -2707,8 +2708,10 @@ class Server:
         if len(exclude) > MAX_EXCLUDE or not all(isinstance(v, str) for v in exclude):
             raise RpcError(INVALID_PARAMS, f"exclude should be at most {MAX_EXCLUDE} video ids.")
 
-        def progress(done: int, total: int) -> None:
-            self.writer.notify("discover.progress", {"token": token, "done": done, "of": total})
+        def progress(done: int, total: int, picks: list[dict[str, Any]]) -> None:
+            note: dict[str, Any] = {"token": token, "done": done, "of": total}
+            new = self._clean({"picks": picks}, "picks")["picks"]  # as a child's page has them
+            self.writer.notify("discover.progress", note | ({"picks": new} if new else {}))
 
         with self._index(write=True) as index:
             found = discover.remixes(
