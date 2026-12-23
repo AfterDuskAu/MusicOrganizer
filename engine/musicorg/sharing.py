@@ -2058,6 +2058,78 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
     return True
 
 
+# ---- a profile that's removed (2026-12-23) ------------------------------------------------------
+
+
+def forget_profile(profile: str) -> int:
+    """The owner took a profile out of the app's list: its devices' keys go first, then the
+    films they said they have, its watching (given, and sent and not taken yet), and what
+    had arrived of films they were sending. Until then they stayed paired, were given its
+    old watching for ever, and what they sent was thrown away. How many devices it had; a
+    device of its is told it isn't paired, as when it's removed by hand. Nothing of its
+    library is touched, and nothing of another profile's."""
+    with _devices_lock:
+        many = len(_saved(profile))
+        if config.load_devices(profile):
+            config.save_devices([], profile=profile)
+        for memory in (_synced_at, _synced_saved):
+            for its in [one for one in memory if one[0] == profile]:
+                del memory[its]
+    with _device_films_lock:
+        said = config.load_device_films()
+        left = [entry for entry in said if entry.get("profile") != profile]
+        if len(left) != len(said):
+            config.save_device_films(left)
+    snapshot = None
+    with _watching_lock:
+        kept = _watching_kept()
+        gone = [one for one in kept["sent"] if one.get("profile") == profile]
+        for one in gone:
+            _sent_revisions.pop(str(one.get("id")), None)
+        for its in [one for one in _watching_taken if one[0] == profile]:
+            del _watching_taken[its]
+        if kept["given"].pop(profile, None) is not None or gone:
+            kept["sent"] = [one for one in kept["sent"] if one.get("profile") != profile]
+            snapshot = _watching_snapshot()
+            _watching_news[0] += 1  # a device of its that's waiting for a change stops waiting
+            _watching_changed.notify_all()
+    if snapshot is not None:
+        try:
+            _watching_writer.submit(snapshot)
+        except ConfigError as exc:  # it's written again within the minute
+            log.warning("sharing: %s", exc.message)
+    with _routine_lock:
+        for line in [one for one in _routine_said if one[0] == profile]:
+            del _routine_said[line]
+    log.info("sharing: a profile was removed, and its %d paired devices with it", many)
+    return many
+
+
+def _uploads_of(profile: str) -> list[str]:
+    """The films this profile's devices were sending that haven't all arrived."""
+    uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
+    try:
+        notes = [path.stem for path in uploads.glob("u-*.json")]
+    except OSError:
+        return []
+    found = ((one, _read_note(uploads, one)) for one in notes)
+    return [one for one, note in found if note is not None and note["profile"] == profile]
+
+
+def forget_uploads_of(profile: str, skip: Iterable[str] = ()) -> None:
+    """Let go of what had arrived of them, but for the ones in use (`skip`: their ids)."""
+    busy = set(skip)
+    cache = config.app_dirs().cache
+    for upload_id in _uploads_of(profile):
+        if upload_id not in busy:
+            _forget_arrived(upload_id, cache)
+
+
+def _forget_arrived(upload_id: str, cache: Path) -> None:
+    for ending in (".part", ".json"):
+        fileops.forget_cached(cache / fileops.UPLOADS_DIR / f"{upload_id}{ending}", cache=cache)
+
+
 def refusal(error: str, message: str) -> dict[str, str]:
     return {"error": error, "message": message}
 
@@ -2232,6 +2304,16 @@ class Share:
             self._setup_until = self._clock() + CODE_LIFE_S
             self._setup_profiles = list(profiles)
             return {"code": self._setup_code, "seconds": CODE_LIFE_S}
+
+    def leave_out(self, profile: str) -> list[str]:
+        """A profile that was removed isn't one a set-up under way can pair with any more.
+        Returns the uploads being worked on this moment, not to be cleared."""
+        with self._lock:
+            self._setup_profiles = [one for one in self._setup_profiles if one[0] != profile]
+            self._pass_left = {
+                told: whose for told, whose in self._pass_left.items() if whose != profile
+            }
+            return list(self._uploading)
 
     def _end_setup(self) -> None:
         """No set-up code showing, and no pass working. Called holding `_lock`."""
@@ -2786,10 +2868,9 @@ class Share:
                 log.warning("sharing: a film that arrived is still asked for: %s", exc.message)
         return why
 
-    def _forget_upload(self, upload_id: str) -> None:
-        cache = config.app_dirs().cache
-        for ending in (".part", ".json"):
-            fileops.forget_cached(cache / fileops.UPLOADS_DIR / f"{upload_id}{ending}", cache=cache)
+    @staticmethod
+    def _forget_upload(upload_id: str) -> None:
+        _forget_arrived(upload_id, config.app_dirs().cache)
 
     def sweep(self) -> int:
         """What has arrived of films devices stopped sending two days ago goes (`sweep_uploads`);
@@ -3172,6 +3253,10 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not changed:
             self._unchanged()
+            return
+        # Unpaired while it waited (`forget`, `forget_profile`): it's told so, and nothing more.
+        if _any_device_with(self.headers.get("Authorization")) is None:
+            self._answer(401, refusal("not_paired", "This device isn't paired with the computer."))
             return
         share.busy()
         self._watching_given(owner)

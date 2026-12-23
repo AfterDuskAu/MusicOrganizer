@@ -236,6 +236,30 @@ def test_only_a_paired_device_may_wait(share: sharing.Share) -> None:
     assert took < 2
 
 
+def test_a_wait_ends_when_its_profile_is_removed_or_its_device_unpaired(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-23: it's told it isn't paired, not given what changed after it was."""
+    monkeypatch.setattr(sharing, "WATCHING_WAIT_S", 8.0)
+    key = paired_with(share, monkeypatch, KID)
+    revision = sharing.set_watching(KID, WATCHING)
+    later(0.5, lambda: sharing.forget_profile(KID))
+    status, given, took = waiting(share, key, revision)
+    assert (status, given["error"]) == (401, "not_paired") and took < 7
+
+    key = paired_with(share, monkeypatch, KID)
+    revision = sharing.set_watching(KID, WATCHING)
+    (device,) = config.load_devices(KID)
+
+    def unpaired_then_changed() -> None:
+        sharing.forget(device["id"], profile=KID)
+        sharing.set_watching(KID, {**WATCHING, "watched": []})
+
+    later(0.5, unpaired_then_changed)
+    status, given, _ = waiting(share, key, revision)
+    assert (status, given["error"]) == (401, "not_paired")
+
+
 # ---- a sync that already has it, and answers squeezed on the way (2026-12-23) ---------------
 
 

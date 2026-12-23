@@ -596,6 +596,7 @@ class Server:
             "sharing.profiles": self.sharing_profiles,
             "sharing.stop_pairing": self.sharing_stop_pairing,
             "sharing.forget": self.sharing_forget,
+            "sharing.forget_profile": self.sharing_forget_profile,
             "sharing.device_films": self.sharing_device_films,
             "sharing.film_titles": self.sharing_film_titles,
             "sharing.want": self.sharing_want,
@@ -2285,6 +2286,19 @@ class Server:
         self._library()
         sharing.forget(need(params, "device_id", str))
         return self.sharing_status({})
+
+    def sharing_forget_profile(self, params: dict[str, Any]) -> dict[str, Any]:
+        """A profile was taken out of the app's list (2026-12-23): its devices' keys, its
+        watching and its devices' films go. Works with sharing off too, and needs no open
+        library; one that never had any is no mistake."""
+        profile = need(params, "profile", str)
+        if not is_profile_id(profile):
+            raise RpcError(INVALID_PARAMS, "profile should be one of the app's profile ids.")
+        many = sharing.forget_profile(profile)
+        busy = self._share.leave_out(profile) if self._share is not None else []
+        sharing.forget_uploads_of(profile, skip=busy)
+        self.writer.notify("sharing.changed", {})
+        return {"devices": many}
 
     def sharing_device_films(self, params: dict[str, Any]) -> dict[str, Any]:
         """The films each paired video app said it has downloaded (2026-11-10, section 3),

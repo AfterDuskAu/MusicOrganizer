@@ -1516,6 +1516,64 @@ def test_nothing_private_is_logged_or_said(
     assert home not in said  # nothing of where anything is kept is said to a device
 
 
+# ---- a profile that's removed (2026-12-23) --------------------------------------------------
+
+
+def test_a_removed_profiles_devices_and_records_go(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Until then its devices stayed paired, were given its old watching for ever, and what
+    they sent was thrown away."""
+    result(opened, "sharing.set", on=True, films=True)
+    share = opened._share
+    assert share is not None
+    mine, theirs = paired(share, "iPad"), paired_with(share, monkeypatch, KID)
+    again = paired_with(share, monkeypatch, KID)
+    profile = config.current_profile()
+    result(opened, "watching.set", profile=KID, watching=WATCHING)
+    result(opened, "watching.set", profile=profile, watching={"watchlist": [title(9)]})
+    for key in (mine, theirs):
+        assert send_watching(share, key, {"watchlist": [title(5)]})[0] == 200
+        assert its_films(share, key, [device_film("dl-1")])[0] == 200
+        assert put(share, key, start(share, key)[1]["upload"], 0, FILM[:100])[0] == 200
+    codes = result(opened, "sharing.setup", profiles=[{"id": KID, "name": "Kid"},
+                                                      {"id": profile, "name": "Me"}])  # fmt: skip
+    setup = ask(share, "/sync/v1/setup", body={"code": codes["code"], "device": "iPad"})[1]
+    writes = counted_watching_writes(monkeypatch)
+
+    assert result(opened, "sharing.forget_profile", profile=KID) == {"devices": 2}
+    assert len(writes) == 1
+    for key in (theirs, again):
+        for path in ("/sync/v1/watching", "/sync/v1/films", "/sync/v1/plugins"):
+            status, answer = ask(share, path, key=key)
+            assert (status, answer["error"]) == (401, "not_paired")
+        assert ask(share, "/sync/v1/hello", key=key)[1]["known"] is False
+    assert config.load_all_devices().keys() == {profile}
+    for text in (config.devices_path().read_text(encoding="utf-8"),
+                 json.dumps(written_watching()),
+                 config.device_films_path().read_text(encoding="utf-8")):  # fmt: skip
+        assert KID not in text and profile in text
+    assert [one["profile"] for one in sharing.sent_watching()] == [profile]
+    notes = [json.loads(note.read_text(encoding="utf-8")) for note in uploads().glob("*.json")]
+    assert [note["profile"] for note in notes] == [profile]
+    assert len(list(uploads().glob("*.part"))) == 1
+    # A set-up under way can't pair with it any more; with the others it still can.
+    for asked, status in ((KID, 403), (profile, 200)):
+        said = {"setup": setup["setup"], "profile": sharing.profile_name(asked), "device": "iPad"}
+        assert ask(share, "/sync/v1/pair", body=said)[0] == status, asked
+
+    # Mine goes on as before.
+    assert ask(share, "/sync/v1/watching", key=mine)[1]["watchlist"][0]["id"] == "tt0000009"
+    # Again, or one that never had any: nothing to do, and no mistake.
+    assert result(opened, "sharing.forget_profile", profile=KID) == {"devices": 0}
+    result(opened, "sharing.set", on=False)
+    assert result(opened, "sharing.forget_profile", profile="p_never") == {"devices": 0}
+    for wrong in ({}, {"profile": ""}, {"profile": None}, {"profile": "../x"}, {"profile": 7}):
+        assert code(opened, "sharing.forget_profile", **wrong) == rpc.INVALID_PARAMS
+    assert len(config.load_devices()) == 2  # mine, and the one the set-up paired
+
+
 # ---- the writer: fileops (2026-10-16) ------------------------------------------------------
 
 
