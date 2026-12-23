@@ -2471,6 +2471,7 @@ def keep_media(
     cache: Path,
     allowed: Iterable[Path],
     forbidden: Iterable[Path] = (),
+    should_stop: Callable[[], bool] | None = None,
 ) -> Path:
     """Copy a finished film or video the owner asked to keep out of the app's cache and
     into one of the places kept media goes (contract section 1: the Movies folder, and
@@ -2491,6 +2492,8 @@ def keep_media(
       (2026-11-10: the name was reserved first, as an empty file, and a copy cut off
       by the engine stopping, minutes into a big film, left that empty file behind,
       which a device sending the film again was told was the film).
+    - `should_stop` is asked as it's copied (2026-12-24): once it says so, what was copied
+      goes, nothing is left by the film's name, and FileOperationError is raised.
     - Not journaled, and needs no library lock: no library file is touched.
     """
     source, cache = Path(source), Path(cache)
@@ -2524,9 +2527,13 @@ def keep_media(
         try:
             with os.fdopen(fd, "wb") as out, source.open("rb") as film:
                 while chunk := film.read(4 * 1024 * 1024):
+                    if should_stop is not None and should_stop():
+                        raise FileOperationError(f"Keeping {clean} was stopped.")
                     out.write(chunk)
                 out.flush()
                 _sync_file(out.fileno())
+            if should_stop is not None and should_stop():
+                raise FileOperationError(f"Keeping {clean} was stopped.")
             placeholder = _reserve(target)
             _replace(tmp, placeholder)
         except BaseException:

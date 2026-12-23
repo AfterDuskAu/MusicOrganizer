@@ -1975,9 +1975,9 @@ def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
         log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
 
 
-def film_leaving(film: Path) -> None:
-    """The owner is moving a film to the Trash, or into another folder (`media.trash`,
-    `media.move`): where it was is remembered first, so no device brings it back there."""
+def film_left(film: Path) -> None:
+    """The owner moved a film to the Trash, or into another folder (`media.trash`,
+    `media.move`): where it was is remembered, so no device brings it back there."""
     place = _place_of(film, config.media_folders()["movies"])
     if place is not None:
         with _device_films_lock:

@@ -1829,10 +1829,10 @@ class Server:
         film = Path(need(params, "path", str))
         self._not_converting(film)
         folders = media_folders()
-        sharing.film_leaving(film)  # so no device brings it back
         gone = fileops.trash_media(
             film, folders["movies"], folders["media"], forbidden=self._not_kept_media()
         )
+        self._film_left(film)  # so no device brings it back
         return {"path": str(gone)}
 
     def media_move(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1855,7 +1855,6 @@ class Server:
             raise RpcError(USER_ERROR, "That isn't part of this profile.")
         self._not_converting(film)
         root = folders["media"] if kind == naming.KEPT_VIDEO else folders["movies"]
-        sharing.film_leaving(film)  # so no device leaves a second copy where it was
         moved = fileops.move_media(
             film,
             root.joinpath(*naming.kept_move_place(kind, film.name)),
@@ -1863,6 +1862,7 @@ class Server:
             folders["media"],
             forbidden=self._not_kept_media(),
         )
+        self._film_left(film)  # so no device leaves a second copy where it was
         return {"path": str(moved)}
 
     @staticmethod
@@ -1874,15 +1874,21 @@ class Server:
         return naming.kept_details(rel)["kind"] == naming.KEPT_ADULT
 
     def _not_converting(self, film: Path) -> None:
-        """Refuse a film that's being converted just now (`media.convert`); one that's only
-        waiting for its turn isn't any more."""
+        """Refuse a film that's being converted just now (`media.convert`)."""
+        if self._converter is not None and self._converter.is_converting(film):
+            raise RpcError(
+                USER_ERROR,
+                f"{film.name} is being converted just now. Try again when that has finished.",
+            )
+
+    def _film_left(self, film: Path) -> None:
+        """A film has been moved, or put in the Trash: where it was is remembered
+        (`sharing.film_left`), and it isn't waiting to be converted any more, nor converted
+        if its turn came meanwhile. Only once it has gone (2026-12-24): done before, a move
+        that was refused had lost it its turn, and a film still there was noted as gone."""
+        sharing.film_left(film)
         if self._converter is not None:
-            if self._converter.is_converting(film):
-                raise RpcError(
-                    USER_ERROR,
-                    f"{film.name} is being converted just now. Try again when that has finished.",
-                )
-            self._converter.not_waiting(film)
+            self._converter.stop_converting(film)
 
     def _not_kept_media(self) -> list[Path]:
         """What's never touched as a kept film, even inside the Movies folder: the open

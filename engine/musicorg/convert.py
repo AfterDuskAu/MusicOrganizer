@@ -390,11 +390,10 @@ class Converter:
                         self._now["progress"] = round(done, 3)
 
             run(path, made, wanted, progress=heard, should_stop=self._should_stop)
-            if self._should_stop():  # just as it finished: it still isn't wanted
-                raise ConvertError("Converting was stopped.")
+            # (Stopped as it's copied, minutes of it for a big film, it still isn't kept.)
             saved = fileops.keep_media(
                 made, path.parent, f"{path.stem}{ENDING}", cache=folder,
-                allowed=[top], forbidden=list(film.forbidden),
+                allowed=[top], forbidden=list(film.forbidden), should_stop=self._should_stop,
             )  # fmt: skip
             ended["saved"] = str(saved)
         except (MusicOrgError, ValueError, OSError) as exc:

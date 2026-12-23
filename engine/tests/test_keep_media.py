@@ -40,6 +40,19 @@ def test_a_film_is_copied_whole_and_the_cache_is_left_alone(places: dict[str, Pa
     assert [p.name for p in places["movies"].iterdir()] == ["The Kid (1921).mkv"]  # no temp left
 
 
+@pytest.mark.parametrize("looks", [1, 2, 3])
+def test_it_can_be_stopped_until_the_film_has_its_name(places: dict[str, Path], looks: int) -> None:
+    """2026-12-24: at each part of it, and once more before it's named; then it's kept."""
+    left = [False] * (looks - 1) + [True]
+    if looks < 3:
+        with pytest.raises(FileOperationError, match="was stopped"):
+            keep(places, should_stop=lambda: left.pop(0))
+        assert list(places["movies"].iterdir()) == []  # nor a half copy by another name
+    else:
+        assert keep(places, should_stop=lambda: left.pop(0)).exists() and left == [True]
+    assert places["film"].exists()
+
+
 def test_it_never_overwrites(places: dict[str, Path]) -> None:
     (places["movies"] / "The Kid (1921).mkv").write_bytes(b"the owner's own copy")
     saved = keep(places)

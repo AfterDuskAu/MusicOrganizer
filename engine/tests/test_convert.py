@@ -15,7 +15,8 @@ import pytest
 from conftest import FakeTrash
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import config, convert, rpc, tools, torrents
+from musicorg import config, convert, fileops, rpc, tools, torrents
+from musicorg.errors import UserError
 
 
 def stream(kind: str, codec: str, index: int, **more: Any) -> dict[str, Any]:
@@ -446,6 +447,78 @@ def test_a_conversion_can_be_stopped(
     until(lambda: len(told()) == 4)
     assert told()[-1] == {"path": str(films[2]), "saved": str(films[2].with_suffix(".mp4"))}
     assert code(opened, "media.stop_converting") == rpc.INVALID_PARAMS
+
+
+def test_a_refused_move_or_trash_changes_nothing(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: the film lost its turn, and was noted as gone, before the move was tried."""
+    ffmpeg = Ffmpeg(monkeypatch)
+    for film in films[:2]:
+        result(opened, "media.convert", path=str(film))
+    until(lambda: ffmpeg.started == [films[0].name])
+
+    def refused(*_: Any, **__: Any) -> Path:
+        raise UserError("The Trash can't be used just now.")
+
+    monkeypatch.setattr(fileops, "trash_media", refused)
+    monkeypatch.setattr(fileops, "move_media", refused)
+    for method, more in (("media.trash", {}), ("media.move", {"to": "series"})):
+        for film in (films[1], films[0].with_name("Never Was (1999).mkv")):
+            assert code(opened, method, path=str(film), **more) == rpc.USER_ERROR
+    assert result(opened, "media.converting")["waiting"] == [str(films[1])]
+    assert out.notes("media.converted") == [] and config.load_film_places() == []
+    ffmpeg.go.release(2)
+    until(lambda: len(out.notes("media.converted")) == 2)
+
+
+def test_a_film_whose_turn_comes_as_it_is_moved_isnt_converted(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ffmpeg, real = Ffmpeg(monkeypatch), fileops.move_media
+    for film in films[:2]:
+        result(opened, "media.convert", path=str(film))
+    until(lambda: ffmpeg.started == [films[0].name])
+
+    def slowly(*given: Any, **more: Any) -> Path:
+        ffmpeg.go.release()  # the one before it ends while this one's on its way
+        until(lambda: ffmpeg.started == [films[0].name, films[1].name])
+        return real(*given, **more)
+
+    monkeypatch.setattr(fileops, "move_media", slowly)
+    result(opened, "media.move", path=str(films[1]), to="series")
+    until(lambda: len(out.notes("media.converted")) == 2)
+    assert out.notes("media.converted")[-1] == {"path": str(films[1]), "stopped": True}
+    assert not films[1].with_suffix(".mp4").exists()
+
+
+def test_a_conversion_stopped_as_its_copy_is_kept_leaves_nothing(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    films: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: the last step, a big film copied into the Movies folder for minutes, went on
+    to its end though the owner had stopped it."""
+    ffmpeg, real = Ffmpeg(monkeypatch), fileops.keep_media
+    folder = films[0].parent
+
+    def stopped_at_the_start(*given: Any, **more: Any) -> Path:
+        result(opened, "media.stop_converting", path=str(films[0]))
+        return real(*given, **more)
+
+    monkeypatch.setattr(fileops, "keep_media", stopped_at_the_start)
+    result(opened, "media.convert", path=str(films[0]))
+    ffmpeg.go.release()
+    until(lambda: len(out.notes("media.converted")) == 1)
+    assert out.notes("media.converted") == [{"path": str(films[0]), "stopped": True}]
+    assert sorted(p.name for p in folder.iterdir()) == [film.name for film in films]
 
 
 def test_the_engine_stopping_lets_the_waiting_go_and_says_nothing(
