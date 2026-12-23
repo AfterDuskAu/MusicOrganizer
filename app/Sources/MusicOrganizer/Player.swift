@@ -243,6 +243,25 @@ final class Player {
         start(queue.current)
     }
 
+    /// The library was read again (2026-12-23): the queue's songs as they are now, the deleted
+    /// ones gone from it, and the one playing under the names it has now. Its sound isn't
+    /// touched: the file is open, whatever it's called by now.
+    func refresh(with library: Library) {
+        var now = queue
+        if now.refresh(with: library) { queue = now }  // only then: Up Next is drawn from it
+        guard let before = current, let track = library.now(before), track != before else { return }
+        current = track
+        publishNowPlaying()
+        publishCover(of: track)
+    }
+
+    /// The song playing, as it is now, when it's still this one: asked after a wait, in which
+    /// the library may have been read again and the song given other names. Nil once another
+    /// song is on.
+    func stillOn(_ track: Track) -> Track? {
+        current.flatMap { $0.isSameSong(as: track) ? $0 : nil }
+    }
+
     func toggle() {
         guard let current, !isFetching else { return }
         if isPlaying {
@@ -388,7 +407,7 @@ final class Player {
             do {
                 // The size on screen plays on until the new one is ready to take over.
                 let item = try await Self.joined(showing.source, wanted, direct: isSendingToAirPlay)
-                guard ticket == mine else { return }
+                guard ticket == mine, let track = stillOn(track) else { return }
                 video = ShowingVideo(
                     source: showing.source, quality: wanted, keepsTime: showing.keepsTime)
                 videoNote = nil
@@ -588,17 +607,17 @@ final class Player {
         Task {
             do {
                 guard let found = try await lookUpVideo(of: track, again: again) else {
-                    guard videoTicket == mine, current == track else { return }
+                    guard videoTicket == mine, let track = stillOn(track) else { return }
                     videoNote = "The music service has no official video for this song."
                     if interrupt {
                         playSong(track, insteadAt: clock.time, inVideoTime: inVideoTime, playing: playing)
                     }
                     return
                 }
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, stillOn(track) != nil else { return }
                 let quality = found.quality(for: wantedQuality)
                 let item = try await Self.joined(found, quality, direct: isSendingToAirPlay)
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, let track = stillOn(track) else { return }
                 let keepsTime = found.keepsTime(with: track.durationS)
                 // The song's sound may still be loading (a song from YouTube): then the
                 // video simply starts. Otherwise it takes over where the song is, if
@@ -621,7 +640,7 @@ final class Player {
                 video = showing
                 begin(track, item, .video, at: start, playing: goOn, length: found.length)
             } catch {
-                guard videoTicket == mine, current == track else { return }
+                guard videoTicket == mine, let track = stillOn(track) else { return }
                 videos[track.id] = nil  // its addresses may be the trouble: ask afresh
                 if retries < Self.maxRetries {
                     retries += 1
@@ -770,6 +789,11 @@ final class Player {
         if changed { onTrackChange?(track) }
         publishNowPlaying()
         lookAhead()
+        publishCover(of: track)
+    }
+
+    /// The song's cover, for the menu bar's Now Playing, once it's been read.
+    private func publishCover(of track: Track) {
         Task {
             let image = await Covers.shared.load(track, root: root, size: .large)
             if current == track { publishNowPlaying(artwork: image) }

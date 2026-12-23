@@ -9,6 +9,10 @@ public struct PlayQueue: Sendable {
     public private(set) var tracks: [Track] = []
     /// The order tracks are played in: positions into `tracks`.
     public private(set) var order: [Int] = []
+    /// The list's own order, which turning shuffle off goes back to: the same positions as
+    /// `order` always (and in the same places while shuffle is off), so a song that has left
+    /// one has left both.
+    private var list: [Int] = []
     public private(set) var position: Int?
     public private(set) var shuffle = false
     public var repeatMode: Repeat = .off
@@ -30,6 +34,7 @@ public struct PlayQueue: Sendable {
     ) {
         self.tracks = tracks
         queuedNext = []
+        list = Array(tracks.indices)
         guard !tracks.isEmpty else {
             order = []
             position = nil
@@ -58,11 +63,11 @@ public struct PlayQueue: Sendable {
         guard let position else { return }
         let playing = order[position]
         if on {
-            order = [playing] + tracks.indices.filter { $0 != playing }.shuffled(using: &generator)
+            order = [playing] + list.filter { $0 != playing }.shuffled(using: &generator)
             self.position = 0
         } else {
-            order = Array(tracks.indices)
-            self.position = playing
+            order = list
+            self.position = list.firstIndex(of: playing) ?? 0
         }
     }
 
@@ -106,7 +111,10 @@ public struct PlayQueue: Sendable {
         tracks.append(track)
         var at = position + 1
         while at < order.count, queuedNext.contains(order[at]) { at += 1 }
+        let playing = order[position]
         order.insert(tracks.count - 1, at: at)
+        let place = (list.firstIndex(of: playing) ?? position) + at - position
+        list.insert(tracks.count - 1, at: min(place, list.count))
         queuedNext.insert(tracks.count - 1)
         return true
     }
@@ -117,9 +125,41 @@ public struct PlayQueue: Sendable {
         guard let position else { return false }
         guard let at = order.indices.first(where: { $0 > position && tracks[order[$0]].id == id })
         else { return false }
-        queuedNext.remove(order[at])
-        order.remove(at: at)
+        takeOut([order[at]])
         return true
+    }
+
+    /// These positions into `tracks` leave the queue, for good. Never the one playing.
+    private mutating func takeOut(_ gone: Set<Int>) {
+        guard !gone.isEmpty else { return }
+        if let position { self.position = position - order[..<position].filter(gone.contains).count }
+        order.removeAll(where: gone.contains)
+        list.removeAll(where: gone.contains)
+        queuedNext.subtract(gone)
+    }
+
+    /// The library was read again: each of its songs here as it is now (its names, and where
+    /// its file is), and the ones that aren't in it any more taken out. The one playing stays
+    /// whatever happened to it, since it's open already. True if anything here changed.
+    ///
+    /// Until 2026-12-23 the queue kept its songs as they were when it was made: one edited
+    /// (its file renamed), swapped or deleted since was looked for where it used to be, and the
+    /// music stopped there.
+    public mutating func refresh(with library: Library) -> Bool {
+        // A library with nothing in it at all says nothing about which songs were deleted.
+        guard let position, !library.tracks.isEmpty else { return false }
+        var changed = false
+        var gone = Set<Int>()
+        for place in order {
+            guard tracks[place].trackId != nil else { continue }  // played from the service
+            if let now = library.now(tracks[place]) {
+                if now != tracks[place] { (tracks[place], changed) = (now, true) }
+            } else if place != order[position] {
+                gone.insert(place)
+            }
+        }
+        takeOut(gone)
+        return changed || !gone.isEmpty
     }
 
     /// Songs put there by `queueNext` (positions into `tracks`).

@@ -524,7 +524,24 @@ struct AlbumGrid: View {
     }
 }
 
+/// An album's page, of the album as the library has it now (2026-12-23): it's looked up again
+/// whenever the library is read, so an edited song has its new name here and plays from where
+/// it is. Until then the page kept the album it was opened with.
 struct AlbumPage: View {
+    let album: Album
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if let now = model.library.now(album) ?? model.everything.now(album) {
+            AlbumSongs(album: now)
+        } else {
+            ContentUnavailableView(
+                "This album isn't in your library any more", systemImage: "square.stack")
+        }
+    }
+}
+
+private struct AlbumSongs: View {
     let album: Album
     @Environment(AppModel.self) private var model
     @State private var selection = Set<Track.ID>()

@@ -4426,6 +4426,20 @@ final class AppModel {
         libraryVersion += 1
         downloaded = sorted.downloads
         videos = sorted.videos
+        refreshPlayer()
+    }
+
+    /// What's playing and what's to come, as the library has them now (2026-12-23). The lyrics
+    /// go by the song's file: with a new place, or lyrics it hadn't, they're asked for again.
+    private func refreshPlayer() {
+        let before = player.current
+        player.refresh(with: everything)
+        guard let before, let now = player.current, now != before, lyrics.trackPath == before.path,
+            now.path != before.path || now.lyrics != before.lyrics
+        else { return }
+        showLyrics(for: now)
+        // Those of the video that's showing were timed to it, and are wanted again.
+        if let showing = player.video { showLyrics(forVideo: showing) }
     }
 
     /// Whether a downloaded song or video has been moved into the main library.
@@ -6351,7 +6365,8 @@ final class AppModel {
         Task {
             let found = try? await connection.call(
                 "lyrics.for_video", asked.params, as: TrackLyrics.self)
-            guard player.video?.source.videoId == videoId, player.current == track else { return }
+            guard player.video?.source.videoId == videoId, let track = player.stillOn(track)
+            else { return }
             let lines = found?.synced.map(LRC.parse) ?? []
             guard !lines.isEmpty else { return }  // nothing known: the song's words stay
             lyrics.show(.synced(lines), for: track.path, forVideo: videoId, how: found?.how)
@@ -6399,7 +6414,7 @@ final class AppModel {
             // Kept for the next time it's played: they're not saved in the library.
             if !lines.isEmpty { timedByItself[track.path] = (lines, words, found?.how) }
             // Another song is on, or its video took over: that has its own timing.
-            guard player.current == track, player.video == nil else { return }
+            guard let track = player.stillOn(track), player.video == nil else { return }
             lyrics.videoTiming = .none
             guard !lines.isEmpty, !lyrics.isSynced else { return }  // the words stay as they were
             lyrics.show(.synced(lines), for: track.path, how: found?.how)
@@ -6424,7 +6439,7 @@ final class AppModel {
                 "lyrics.for_video", asked.params, as: TrackLyrics.self)
             // Fetching the video's sound counted as a download: the counter shows it.
             await refreshQueueStatus()
-            guard player.current == track,
+            guard let track = player.stillOn(track),
                 saved || player.video?.source.videoId == asked.videoId
             else { return }
             let lines = found?.synced.map(LRC.parse) ?? []
@@ -6457,7 +6472,7 @@ final class AppModel {
             let found = await findLyrics(
                 title: track.title, artist: track.artist ?? track.albumArtist ?? "",
                 album: track.album ?? "", for: track)
-            guard player.current == track else { return }
+            guard let track = player.stillOn(track) else { return }
             guard let found else {
                 lyricsNote = "No lyrics were found for this song."
                 return

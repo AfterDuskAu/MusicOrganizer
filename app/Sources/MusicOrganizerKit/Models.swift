@@ -53,6 +53,11 @@ public struct Track: Decodable, Identifiable, Hashable, Sendable {
     public var folder: String {
         path.lastIndex(of: "/").map { String(path[..<$0]) } ?? ""
     }
+    /// The same song, whatever has been changed about it since (its names, its file's place).
+    public func isSameSong(as other: Track) -> Bool {
+        if let trackId, let otherId = other.trackId { return trackId == otherId }
+        return path == other.path
+    }
     public var hasCover: Bool { cover != nil || embeddedCover || artUrl != nil }
     /// Copied in under its own name, still waiting to be identified.
     public var isUnconfirmed: Bool { match == "unconfirmed" }
@@ -1049,6 +1054,19 @@ public struct Library: Sendable {
     /// The songs with these ids, in that order; ids no longer in the library are left out.
     public func tracks(withIDs ids: [String]) -> [Track] {
         ids.compactMap { byID[$0] }
+    }
+
+    /// A song as the library has it now: found by its id, which an edit, a move or a swap of
+    /// its file never changes. Nil once it's gone, and for a song that was never the library's.
+    public func now(_ track: Track) -> Track? {
+        track.trackId.flatMap { byID[$0] }
+    }
+
+    /// An album as the library has it now. Its id is its folder, so one given another name or
+    /// artist is another album: it's followed there by its songs. Nil once none of them is left.
+    public func now(_ album: Album) -> Album? {
+        albums.first { $0.id == album.id }
+            ?? album.tracks.lazy.compactMap { self.now($0) }.first.flatMap { self.album(of: $0) }
     }
 
     /// Newest first: what came into the library most recently.
