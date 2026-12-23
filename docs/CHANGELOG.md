@@ -5003,4 +5003,12 @@ past a child's profile unchecked; these are the edges:
 - **Timed lyrics:** a heading such as `[al:…]` or `[by:…]` is left out instead of refusing the whole set (LRCLIB's, and ones pasted into Edit Details); and when LRCLIB's first answer has no times, its other records of the song are asked for once.
 - **A timing worked out by what's heard is there from the first line**, given by `library.lyrics` with `how`, `source` and `note`. It's kept by the song's id, length and sound's format, so Edit Details doesn't lose it; those kept by a file's name are still found, and filed under their songs while the engine is quiet.
 - **Covers & Remixes** gives its picks as each search finds them (`discover.progress`'s `picks`).
+- **What a second reader found in it, put right the same night:**
+  - **A folder away for a moment loses no song.** With `Music/` or an artist's folder renamed, or its disk slow to come back, a look kept every song in it as gone, and they stayed out of the list, the next engine's too, and could be offered or downloaded again. A look now keeps nothing while `Music/` can't be read, and takes a missing folder's songs as gone only at a second look, 20 seconds later or more. The missed songs are looked for again by themselves (after 30 seconds, then two minutes), and the list asks the disk about those that had gone. So a folder deleted in the Finder leaves the list half a minute later.
+  - **A song that has gone still counts as the owner's for a day** (`browse.owners`), so Download Automatically and What's New never take "gone a moment ago" for "not owned".
+  - Only a cover or a `.lrc` that really isn't there counts as none: a passing fault of the disk was kept as "no cover" or "no lyrics".
+  - LRCLIB failing at the last search costs a song its times, not the words already found.
+  - Songs hearted together keep their order once saved: each `since` is a millionth of a second before the one above it.
+  - Covers & Remixes in a child's profile shows only clean picks while it searches; one let through as it is comes with the answer. Cleaning what's been found so far each time would still have shown an explicit one until a later search found its clean version.
+  - A timing worked out by what's heard is there right after Edit Details, before the list has been asked for again.
 - **Checked** with the engine's tests only, no request made to any service. Not timed on the owner's disk.
