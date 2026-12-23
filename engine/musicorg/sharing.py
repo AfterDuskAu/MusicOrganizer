@@ -1573,14 +1573,16 @@ def done_watching(ids: Iterable[str]) -> int:
 
 
 def _lists(found: object) -> dict[str, list[dict[str, Any]]]:
-    """The seven lists of a kept watching, each always a list (one kept before the thumbs
-    downs travelled, or before the removals from Home's rows, the take-offs or the hearts
-    did, has none: an empty list)."""
+    """The lists of a kept watching, each always a list (one kept before the thumbs downs
+    travelled, or before the removals from Home's rows or the take-offs did, has none: an
+    empty list). All but `hearts`, which is left out where it was never said: an app from
+    before hearts travelled says nothing of them, and an empty list would say it has none."""
     found = found if isinstance(found, dict) else {}
     return {
         field: [one for one in found.get(field) or [] if isinstance(one, dict)]
         if isinstance(found.get(field), list) else []
         for field in WATCHING_LISTS
+        if field != "hearts" or found.get(field) is not None
     }  # fmt: skip
 
 

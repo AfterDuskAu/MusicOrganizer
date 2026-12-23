@@ -9,12 +9,15 @@ public struct FilmTrack: Identifiable, Hashable, Sendable {
     public let kind: Kind
     public let label: String
     public let selected: Bool
+    /// The language the film tags it with, as it comes ("eng", "en"), if any.
+    public let language: String?
 
     public init(id: Int, kind: Kind, title: String?, language: String?, selected: Bool) {
         self.id = id
         self.kind = kind
         self.label = Self.label(number: id, title: title, language: language)
         self.selected = selected
+        self.language = language
     }
 
     /// What a menu calls a track: its language in words and what the film says of it
@@ -213,10 +216,7 @@ public struct FilmPositions: Equatable, Sendable {
     public static let key = "filmPositions"
 
     public static func saved(in defaults: UserDefaults = .standard) -> FilmPositions {
-        guard let data = defaults.data(forKey: key),
-            let places = try? JSONDecoder().decode([String: Place].self, from: data)
-        else { return FilmPositions() }
-        return FilmPositions(places)
+        FilmPositions(KeptRecords.table(Place.self, key: key, in: defaults) ?? [:])  // entry by entry
     }
 
     public func save(in defaults: UserDefaults = .standard) {
@@ -266,6 +266,20 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
         /// knows its file as that title once it's kept (2026-11-05: `KeptTitles`). Nil for
         /// one from the Finder for adults, a page's video, and every keep before then.
         public let film: MediaItem?
+        /// A plugin's web address: the quality of the way it was, and the episode's own id, so the
+        /// plugin can be asked again for its ways when the address has run out (2026-12-23). Nil in
+        /// every keep before then, and for any other.
+        public internal(set) var wayQuality: String?
+        public internal(set) var partId: String?
+        /// The plugin the way came from, so the same plugin's is taken first.
+        public internal(set) var wayAddon: String?
+
+        /// The same keep, noted as from this plugin's way.
+        public func fromAddon(_ addonId: String?) -> Keep {
+            var keep = self
+            keep.wayAddon = addonId
+            return keep
+        }
         /// What it goes by: its address, or its torrent's id; a page's video by its page,
         /// its place there and its quality.
         public var id: String {
@@ -367,6 +381,7 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
                 self.init(
                     infoHash: "", trackers: [], convert: convert, apart: apart, of: item,
                     part: part, year: year, url: url, size: stream.size)
+                (wayQuality, partId) = (stream.quality, part?.id)
             } else if stream.kind == "torrent", let hash = stream.infoHash {
                 self.init(
                     infoHash: hash, trackers: stream.trackers, fileIndex: stream.fileIndex,
@@ -374,6 +389,41 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
             } else {
                 return nil
             }
+        }
+
+        /// A plugin's address that has run out: the plugin turns it away for good (HTTP 401, 403,
+        /// 404 or 410, as the engine's `fetch` words it), and Try Again asking it again never works.
+        public static func hasRunOut(_ error: String?) -> Bool {
+            guard let error else { return false }
+            return ["401", "403", "404", "410"].contains { error.contains("(HTTP \($0))") }
+        }
+
+        /// Whether the plugin can be asked again for this one's ways: a plugin's web address, its
+        /// film known, and for an episode its own id (`partId`).
+        public var canAskAgain: Bool {
+            isAddress && !isPage && film != nil && (show == nil || partId != nil)
+        }
+
+        /// The same film or episode at the plugin's address now (2026-12-23, the second audit): of
+        /// the plugins' ways asked again, a web address of the same quality, as the next episode's
+        /// rule takes one: the same plugin's first (the same size first among them), then another's.
+        /// Nil when there's none, or it's the same address.
+        public func renewed(by answer: StreamsAnswer) -> Keep? {
+            let alike = answer.ways.filter {
+                $0.stream.kind == "url" && $0.stream.url != nil && $0.stream.url != url
+                    && $0.stream.quality == wayQuality
+            }
+            let same = alike.filter { wayAddon != nil && $0.addonId == wayAddon }
+            func sized(_ ways: [StreamsAnswer.Way]) -> StreamsAnswer.Way? {
+                ways.first { size != nil && $0.stream.size == size } ?? ways.first
+            }
+            guard let way = sized(same) ?? sized(alike), let address = way.stream.url else { return nil }
+            var keep = Keep(
+                infoHash: "", trackers: [], title: title, year: year, fileIndex: fileIndex, convert: convert,
+                apart: isApart, kind: kind, show: show, season: season, episode: episode, url: address,
+                size: way.stream.size ?? size, film: film)
+            (keep.wayQuality, keep.partId, keep.wayAddon) = (wayQuality, partId, way.addonId)
+            return keep
         }
 
         /// A video chosen on the URL page, to be saved in `place`.

@@ -296,6 +296,29 @@ public struct KeptShelf: Equatable, Sendable {
     }
 }
 
+extension KeptShelf {
+    /// Whether a Movies folder is on a disk that isn't connected (2026-12-23, the second audit): it's
+    /// on another disk ("/Volumes/<disk>/…") and that disk isn't there. The page said there was
+    /// nothing in it yet.
+    public static func onDiskAway(_ folder: URL, exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) })
+        -> Bool
+    {
+        let parts = folder.standardizedFileURL.pathComponents
+        guard parts.count > 2, parts[1] == "Volumes" else { return false }
+        return !exists("/Volumes/" + parts[2])
+    }
+
+    /// Which title each film here is, for paired video apps (`sharing.film_titles`, 2026-12-23):
+    /// every file of a card whose title is sure (`KeptTitles.sure`), with the title's own id (a
+    /// series' for an episode). The shelf never has the 18+ folder or the videos folder in it.
+    public func filmTitles(_ titles: KeptTitles) -> [[String: String]] {
+        all.flatMap { card -> [[String: String]] in
+            guard let item = card.item, titles.isSure(card.key), titles.item(card.key)?.id == item.id else { return [] }
+            return card.files.map { ["path": $0.file.url.path, "item": item.id] }
+        }
+    }
+}
+
 /// Which plugin title each film and series in the Movies folder is, remembered by the app
 /// on this Mac (not in the library): noted when it's downloaded from its page, or found
 /// once by its name among the plugins (`match`). With it, a little of each title's details
@@ -316,6 +339,12 @@ public struct KeptTitles: Codable, Equatable, Sendable {
     public private(set) var titles: [String: Title] = [:]
     /// Looked for by name and not found: when, so it's asked for again only after a week.
     public private(set) var missed: [String: Date] = [:]
+    /// Whether each card's title is sure (2026-12-23, the second audit): noted when it was
+    /// downloaded from its page, or found by its name with nothing else it could be (true); found
+    /// by its name with another title of that name too (false). Only a sure one is told to paired
+    /// video apps (`filmTitles`). A title noted before this isn't in it, and is looked for once
+    /// more to say (`needsCheck`).
+    public private(set) var sure: [String: Bool]?
 
     public static let key = "keptTitles"
     /// How long a title that wasn't found waits before it's looked for again.
@@ -327,14 +356,29 @@ public struct KeptTitles: Codable, Equatable, Sendable {
     public func title(_ key: String) -> Title? { titles[key] }
 
     /// This card is `item` (downloaded from its page, or found by its name). What was kept
-    /// of it stays when it's the same title.
-    public mutating func note(_ item: MediaItem, for key: String) {
+    /// of it stays when it's the same title. `sure`: downloaded from its page, or the only title
+    /// of its name.
+    public mutating func note(_ item: MediaItem, for key: String, sure isSure: Bool) {
         if titles[key]?.item.id == item.id {
             titles[key]?.item = item
         } else {
             titles[key] = Title(item: item)
         }
         missed[key] = nil
+        sure = (sure ?? [:]).merging([key: isSure]) { _, new in new }
+    }
+
+    /// Whether this card's title is sure (`sure`).
+    public func isSure(_ key: String) -> Bool { titles[key] != nil && sure?[key] == true }
+
+    /// A title noted before it was said whether it's sure: looked for by name once more.
+    public func needsCheck(_ key: String) -> Bool { titles[key] != nil && sure?[key] == nil }
+
+    /// What that look found: sure only if the title noted is the one title of its name.
+    public mutating func checked(_ key: String, found: [MediaItem], for card: KeptShelf.Card) {
+        guard let noted = titles[key]?.item.id else { return }
+        let ids = Set(Self.matches(found, for: card).map(\.id))
+        sure = (sure ?? [:]).merging([key: ids == [noted]]) { _, new in new }
     }
 
     /// What its plugin said of it just now (its page was opened), kept for when the
@@ -372,10 +416,15 @@ public struct KeptTitles: Codable, Equatable, Sendable {
     /// hold (":" is "_") are set aside, and for a film the year in its name (or one either
     /// side). Nil when none is.
     public static func match(_ found: [MediaItem], for card: KeptShelf.Card) -> MediaItem? {
+        matches(found, for: card).first
+    }
+
+    /// Every one of what the plugins found that a card's name could be (`match`), in their order.
+    public static func matches(_ found: [MediaItem], for card: KeptShelf.Card) -> [MediaItem] {
         let wanted = plain(card.searchWords)
-        guard !wanted.isEmpty else { return nil }
+        guard !wanted.isEmpty else { return [] }
         let year = card.year.flatMap { Int($0) }
-        return found.first { item in
+        return found.filter { item in
             guard item.type == card.type, plain(item.name) == wanted else { return false }
             guard let year else { return true }
             guard let made = item.year.flatMap({ Int($0.prefix(4)) }) else { return false }

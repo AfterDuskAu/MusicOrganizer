@@ -265,6 +265,52 @@ final class FilmStartTests: XCTestCase {
         XCTAssertNil(FilmStart.another(in: ways, tried: tried, like: like))
     }
 
+    // MARK: the next way by itself (the owner's yes, 2026-12-23)
+
+    func testAWayItsTrackersSayNobodyHasGoesLast() {
+        let ways = answer([("a", [torrent("1", "720p"), torrent("2", "720p"), torrent("3", "1080p")])])
+        let like = NextEpisode.Played(addonId: "a", quality: "720p")
+        let nobody: Set = [torrent("2", "720p").key]
+        let tried: Set = [torrent("1", "720p").key]
+        // The same quality nobody has goes after any other quality somebody might.
+        XCTAssertEqual(
+            FilmStart.another(in: ways, tried: tried, like: like, passOver: { nobody.contains($0.key) })?.stream.key,
+            torrent("3", "1080p").key)
+        // Nothing else left: it's still tried.
+        XCTAssertEqual(
+            FilmStart.another(
+                in: ways, tried: tried.union([torrent("3", "1080p").key]), like: like,
+                passOver: { nobody.contains($0.key) })?.stream.key,
+            torrent("2", "720p").key)
+    }
+
+    func testFiveInARowAtMostAndNeverWhenTheTroubleIsThisMacsOwn() {
+        XCTAssertTrue(FilmStart.startsAnother(FilmStart.nobody, already: 0))
+        XCTAssertTrue(FilmStart.startsAnother(FilmStart.noDetails, already: 4))
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.noAnswer, already: 5))
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.noInternet, already: 0))
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.unreadable, already: 0))
+        // The film player's own trouble, and this Mac offline: no other way would play either.
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.playerCouldntStart, already: 0))
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.playerCouldntDraw, already: 0))
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.noAnswer, already: 0, online: false))
+    }
+
+    func testTheWordsSayWhichIsTriedAndOutOfHowMany() {
+        let ways = answer([("a", [torrent("1", "720p"), torrent("2", nil)])])
+        let first = ways.ways[0]
+        // The second started by itself, with two ways left after it: of four at most.
+        XCTAssertEqual(FilmStart.most(row: 2, left: 2), 4)
+        XCTAssertEqual(FilmStart.most(row: 1, left: 9), FilmStart.byThemselves)
+        XCTAssertEqual(
+            FilmStart.trying(first, row: 2, of: 4), "That one couldn't play. Trying 720p · A (2 of 4)…")
+        // The only one there can be: no count.
+        XCTAssertEqual(FilmStart.trying(first, row: 1, of: 1), "That one couldn't play. Trying 720p · A…")
+        // A way that says nothing of its quality: its plugin's name.
+        XCTAssertEqual(FilmStart.trying(ways.ways[1], row: 1, of: 2), "That one couldn't play. Trying A (1 of 2)…")
+        XCTAssertEqual(FilmStart.ways(in: ways, tried: [torrent("1", "720p").key]).count, 1)
+    }
+
     func testOnlyWhatTheFilmPlayerPlaysIsOffered() {
         let special = stream("url_special", "720p", url: "http://127.0.0.1/a")
         let video = stream("youtube", "720p", videoId: "abcdefghijk")

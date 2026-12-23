@@ -41,6 +41,7 @@ struct SettingsView: View {
             Part(id: "profiles"), Part(id: "deleted", title: "Deleted Items"),
             Part(id: "paste", title: "Paste a List"),
             Part(id: "moving", title: "Export and Import"),
+            Part(id: "anotherDay", title: "What Was Watched, on Another Day"),
         ]),
         Group(id: "player", title: "Player", parts: [Part(id: "play")]),
         Group(id: "plugins", title: "Plugins", parts: [
@@ -255,6 +256,7 @@ private struct SettingsPart: View {
         case "deleted": DeletedItemsSettings()
         case "paste": PasteListSettings()
         case "moving": MovingSettings()
+        case "anotherDay": AnotherDaySettings()
         case "look":
             Form { LayoutSettings() }
                 .formStyle(.grouped)
@@ -262,6 +264,105 @@ private struct SettingsPart: View {
         case "legal": LegalButtons()
         default: ProfileSettingsTab()
         }
+    }
+}
+
+/// Settings → Profile → What Was Watched, on Another Day (the owner's yes, 2026-12-23, to "A daily
+/// copy of the Watchlist and what's watched"): the days the engine keeps a copy of this profile's
+/// records for (the newest seven), each with how many were on the Watchlist and watched; one
+/// chosen is **added** to the records as they are now, by the sync's rules, after a yes
+/// (`AppModel.addRecords`). Putting a day back exactly as it was isn't offered now. The layout is
+/// mine, made of Settings' own pieces, until the owner draws it.
+private struct AnotherDaySettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var days: [RecordsCopy.Copies.Day]?
+    /// Each day's copy as it was given, and what it held, read when the part is shown.
+    @State private var copies: [String: [String: String]] = [:]
+    @State private var held: [String: RecordsCopy.Summary] = [:]
+    @State private var asking: String?
+    @State private var adding = false
+    @State private var said: String?
+
+    var body: some View {
+        Form {
+            Section {
+                if let days {
+                    if days.isEmpty {
+                        Text("No day has a copy yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(days) { day in
+                        LabeledContent {
+                            Button("Add What It Held…") { asking = day.day }
+                                .disabled(copies[day.day] == nil || adding)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Self.shown(day.day, today: model.dayNow))
+                                if let summary = held[day.day] {
+                                    Text("\(summary.watchlist) on the Watchlist · \(summary.watched) watched")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                if let said { Text(said).foregroundStyle(.secondary) }
+                SideNote(
+                    "Each day Bear Media is open, a copy of this profile's Watchlist, what's watched, its "
+                        + "hearts and thumbs downs is kept on this Mac, the newest seven. What a day held is "
+                        + "added to what's here now, as a paired device's watching is: nothing here is taken "
+                        + "away, and what you've changed since stays as you left it.")
+            }
+        }
+        .formStyle(.grouped)
+        .scrollContentBackground(Theme.current.listBackground)
+        .task { await look() }
+        .confirmationDialog(
+            asking.map { "Add what was here on \(Self.shown($0, today: model.dayNow))?" } ?? "",
+            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+            presenting: asking
+        ) { day in
+            Button("Add") { Task { await add(day) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { day in
+            if let summary = held[day] {
+                Text(
+                    "\(summary.watchlist) on the Watchlist and \(summary.watched) watched are added to what's "
+                        + "here now. Nothing here is taken away.")
+            }
+        }
+    }
+
+    /// The days, then each day's copy and what it held, worked out away from the window.
+    private func look() async {
+        let found = await model.recordsCopies()
+        days = found
+        for day in found where copies[day.day] == nil {
+            guard let texts = try? await model.recordsCopy(of: day.day) else { continue }
+            let summary = await Task.detached(priority: .userInitiated) { RecordsCopy.summary(of: texts) }.value
+            copies[day.day] = texts
+            held[day.day] = summary
+        }
+    }
+
+    private func add(_ day: String) async {
+        guard let texts = copies[day] else { return }
+        adding = true
+        await model.addRecords(from: texts)
+        adding = false
+        said = "What was here on \(Self.shown(day, today: model.dayNow)) was added."
+    }
+
+    /// "Monday 21 December", or "Today".
+    static func shown(_ day: String, today: String) -> String {
+        if day == today { return "Today" }
+        let reading = DateFormatter()
+        (reading.dateFormat, reading.locale) = ("yyyy-MM-dd", Locale(identifier: "en_US_POSIX"))
+        guard let date = reading.date(from: day) else { return day }
+        let showing = DateFormatter()
+        showing.setLocalizedDateFormatFromTemplate("EEEE d MMMM")
+        return showing.string(from: date)
     }
 }
 
@@ -290,7 +391,10 @@ private struct MovingSettings: View {
                     ) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ProfileTransfer.title(part))
-                            if let about = model.profileContents?.about(part), !about.isEmpty {
+                            if let about = model.profileContents?.about(
+                                part, watchlist: model.watchlist.items.count, watched: model.finished.days.count),
+                                !about.isEmpty
+                            {
                                 Text(about).font(.callout).foregroundStyle(.secondary)
                             }
                         }
@@ -345,7 +449,8 @@ private struct MovingSettings: View {
                 SideNote(
                     "An import adds to the profile in use: songs it has already are left out, "
                         + "nothing is written over, and its own playlists and favourites are "
-                        + "kept. To have a profile exactly as it was exported (on a new Mac, "
+                        + "kept. Its Watchlist and what it has watched are joined with the export's, "
+                        + "as a paired device's are: what was taken off since stays off. To have a profile exactly as it was exported (on a new Mac, "
                         + "say), make a new profile first, switch to it, and import there. The "
                         + "export itself is only read.")
             }
@@ -561,6 +666,7 @@ private struct PlaySettings: View {
     @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
     @AppStorage(PageChanges.key) private var changesLast = PageChanges.standard
     @AppStorage(NextEpisode.key) private var playsNextEpisode = false
+    @AppStorage(FilmStart.byItselfKey) private var triesAnotherWay = true
     @AppStorage(FilmLanguage.key) private var filmLanguage = FilmLanguage.standard
     @AppStorage(MostCount.key) private var most = MostCount.standard
     @AppStorage(SubtitleLook.sizeKey) private var subtitleSize = SubtitleLook.standard
@@ -605,7 +711,9 @@ private struct PlaySettings: View {
             }
             Section("Sound") {
                 Toggle("Clearer voices", isOn: $clearerVoices)
-                SideNote("Turns the voices up against the rest, in films with surround sound.")
+                SideNote(
+                    "Turns the voices up against the rest, in films with surround sound. The player's "
+                        + "Sound menu switches it for one film.")
             }
             Section("Series") {
                 Toggle("Play the next episode when one ends", isOn: $playsNextEpisode)
@@ -619,6 +727,15 @@ private struct PlaySettings: View {
                         + "without a click from you: switching this on is your say-so for that. "
                         + "Off: a film stays on its last frame when it ends, and nothing is "
                         + "ever joined that you didn't click.")
+                Toggle("If a movie or an episode won't start, try the next way by itself", isOn: $triesAnotherWay)
+                SideNote(
+                    "On: when the way you chose can't play, the next is tried without asking, as "
+                        + "Try Another Way would: the same quality first, then the next. Up to five "
+                        + "in a row, and the player says which it's trying. If the next way is a "
+                        + "torrent, it's joined without a click from you: leaving this on is your "
+                        + "say-so for that. Never when this Mac's own internet or files are the "
+                        + "trouble, and never in the Finder kept apart. Off: Try Another Way waits "
+                        + "for your click.")
             }
             Section {
                 Picker("A change made on a page lasts", selection: $changesLast) {
@@ -979,8 +1096,9 @@ private struct ProfileSettingsTab: View {
         let place = profile.libraryRoot.map { ", in \($0)" } ?? ""
         return "Its music stays where it is\(place), with its playlists, and the profile can be made again "
             + "from that folder. What only Bear Media keeps goes for good: its Watchlist, what it has "
-            + "watched, its hearts for movies and series, and its settings. To keep those, switch to it and "
-            + "export them first (Settings → Profile)."
+            + "watched, its hearts for movies and series, and its settings. Its devices are unpaired, and "
+            + "will have to be paired again. To keep those, switch to it and export them first "
+            + "(Settings → Profile)."
     }
 
     private func row(_ profile: Profile, inUse: Bool) -> some View {

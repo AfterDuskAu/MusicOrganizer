@@ -37,6 +37,22 @@ final class HomeWatchingTests: XCTestCase {
         XCTAssertNil(entries.first?.playName)
     }
 
+    func testAVideoStartedAgainKeepsItsPlaceUnlessItWasWatched() {
+        func video(_ seconds: Double) -> WatchHistory.Entry {
+            WatchHistory.Entry(id: "v1", kind: .video, name: "A Podcast", seconds: seconds, length: 7200)
+        }
+        var history = WatchHistory()
+        history.watched(video(0))
+        history.place("v1", seconds: 3600, length: 7200)
+        // Clicked again on its channel's page: it comes with its length, and no place.
+        history.watched(video(0))
+        XCTAssertEqual(history.entries.first?.seconds, 3600)
+        // Watched past nine tenths, it starts afresh.
+        history.place("v1", seconds: 7000, length: 7200)
+        history.watched(video(0))
+        XCTAssertEqual(history.entries.first?.seconds, 0)
+    }
+
     func testBegunIsPastAQuarter() {
         var history = WatchHistory()
         history.watched(film("quarter", seconds: 1500, length: 6000))

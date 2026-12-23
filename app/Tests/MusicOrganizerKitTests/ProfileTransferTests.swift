@@ -61,6 +61,169 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(Array(kept.keys), ["/Movies/A Film.mp4"])
     }
 
+    // MARK: an import adds to the watching here (2026-12-23, the second audit)
+
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+    private func title(_ id: String, _ type: String = "movie") -> MediaItem {
+        MediaItem(
+            id: id, type: type, name: "Title \(id)", poster: nil, posterShape: "poster", year: nil, rating: nil,
+            genres: [])
+    }
+
+    /// Packs `from`'s records as an export does, and unpacks them into `into`.
+    private func carry(_ from: UserDefaults, into: UserDefaults) {
+        SettingsCarrier.unpack(SettingsCarrier.pack(from: from), into: into, now: at(10_000))
+    }
+
+    func testAnImportAddsToTheWatchingHereAndNeverReplacesIt() throws {
+        // Here: what's been watched since the export was made.
+        let here = try scratch()
+        var list = Watchlist()
+        list.toggle(title("tt-old-c"), now: at(40))  // put on before the export took it off
+        list.toggle(title("tt-here"), now: at(300))
+        list.toggle(title("tt-gone"), now: at(50))
+        list.toggle(title("tt-gone"), now: at(400))  // taken off here after the export put it on
+        list.save(in: here)
+        var done = Finished()
+        done.mark("tt-here:1:1", watched: true, now: at(300))
+        done.mark("tt-unmarked", watched: true, now: at(10))
+        done.mark("tt-unmarked", watched: false, now: at(500))  // marked Not Watched since
+        done.save(in: here)
+        WatchHistory([WatchHistory.Entry(id: "tt-both", kind: .movie, name: "Both", seconds: 900, length: 6000,
+                                         at: at(600))]).save(in: here)  // fmt: skip
+        MediaFavourites([title("tt-heart-here")]).save(in: here)
+        var down = ThumbsDown()
+        down.toggle(title("tt-down-here"), now: at(100))
+        down.save(in: here)
+        FilmPositions(["/Movies/A.mp4": .init(seconds: 500, at: at(700))]).save(in: here)
+
+        // The export, made in October.
+        let export = try scratch()
+        var theirs = Watchlist()
+        theirs.toggle(title("tt-export"), now: at(20))
+        theirs.toggle(title("tt-gone"), now: at(60))
+        theirs.toggle(title("tt-old-c"), now: at(30))
+        theirs.toggle(title("tt-old-c"), now: at(80))  // taken off there, later than put on here
+        theirs.save(in: export)
+        var theirDone = Finished()
+        theirDone.mark("tt-export:1:1", watched: true, now: at(20))
+        theirDone.mark("tt-unmarked", watched: true, now: at(30))
+        theirDone.save(in: export)
+        WatchHistory([
+            WatchHistory.Entry(id: "tt-both", kind: .movie, name: "Both", seconds: 100, length: 6000, at: at(20)),
+            WatchHistory.Entry(id: "tt-only-there", kind: .movie, name: "There", seconds: 60, length: 6000,
+                               at: at(25)),
+        ]).save(in: export)  // fmt: skip
+        MediaFavourites([title("tt-heart-there"), title("tt-down-here"), title("tt-heart-here")]).save(in: export)
+        var theirDown = ThumbsDown()
+        // Hearted here with no time: a thumbs down with one is the later word (`Likes`, 2026-12-23).
+        theirDown.toggle(title("tt-heart-here"), now: at(20))
+        theirDown.toggle(title("tt-down-there"), now: at(20))
+        theirDown.save(in: export)
+        FilmPositions([
+            "/Movies/A.mp4": .init(seconds: 100, at: at(20)), "/Movies/B.mp4": .init(seconds: 200, at: at(20)),
+        ]).save(in: export)
+
+        carry(export, into: here)
+
+        let after = Watchlist.saved(in: here)
+        XCTAssertEqual(Set(after.items.map(\.id)), ["tt-here", "tt-export"])
+        XCTAssertEqual(after.added["tt-export"], at(20))
+        XCTAssertNotNil(after.takenOffAt["tt-old-c"])  // the export's take-off was newer: it's off
+        XCTAssertEqual(after.takenOffAt["tt-gone"], at(400))  // taken off here later: it stays off
+        let watched = try XCTUnwrap(Finished.saved(in: here))
+        XCTAssertTrue(watched.contains("tt-here:1:1"))
+        XCTAssertTrue(watched.contains("tt-export:1:1"))
+        XCTAssertFalse(watched.contains("tt-unmarked"))  // Not Watched here, later than watched there
+        let history = WatchHistory.saved(in: here)
+        XCTAssertEqual(history.entries.map(\.id), ["tt-both", "tt-only-there"])
+        XCTAssertEqual(history.entries.first?.seconds, 900)  // the later of the two
+        // The export's heart for a title with a thumbs down here (at 100) loses to it, as the sync
+        // settles them: the one with a time wins, and the heart's take-off is at its time.
+        let hearts = MediaFavourites.saved(in: here)
+        XCTAssertEqual(hearts.items.map(\.id), ["tt-heart-there"])
+        XCTAssertEqual(hearts.takenOffAt["tt-down-here"], at(100))
+        XCTAssertEqual(hearts.takenOffAt["tt-heart-here"], at(20))
+        XCTAssertEqual(
+            Set(ThumbsDown.saved(in: here).items.map(\.id)), ["tt-down-here", "tt-heart-here", "tt-down-there"])
+        let places = FilmPositions.saved(in: here)
+        XCTAssertEqual(places.place(of: "/Movies/A.mp4"), 500)  // the newer place
+        XCTAssertEqual(places.place(of: "/Movies/B.mp4"), 200)
+    }
+
+    func testAnImportIntoAProfileWithNothingOfItsOwnTakesItAsItCame() throws {
+        let export = try scratch()
+        var theirs = Watchlist()
+        theirs.toggle(title("tt2"), now: at(10))
+        theirs.toggle(title("tt1"), now: at(20))
+        theirs.toggle(title("tt-off"), now: at(5))
+        theirs.toggle(title("tt-off"), now: at(30))
+        theirs.save(in: export)
+        var theirDone = Finished()
+        theirDone.mark("tt1", watched: true, now: at(20))
+        theirDone.save(in: export)
+        let progress = Data(#"{"tt1":{"latest":"tt1:1:2"}}"#.utf8)
+        export.set(progress, forKey: SeriesProgress.key)
+
+        let fresh = try scratch()
+        carry(export, into: fresh)
+        XCTAssertEqual(Watchlist.saved(in: fresh), Watchlist.saved(in: export))
+        XCTAssertEqual(Finished.saved(in: fresh), Finished.saved(in: export))
+        XCTAssertEqual(fresh.data(forKey: SeriesProgress.key), progress)
+
+        // Into one that has its own: which episode each series is at is read again here.
+        let own = try scratch()
+        let mine = Data(#"{"tt9":{"latest":"tt9:3:1"}}"#.utf8)
+        own.set(mine, forKey: SeriesProgress.key)
+        carry(export, into: own)
+        XCTAssertEqual(own.data(forKey: SeriesProgress.key), mine)
+    }
+
+    /// Songs not to be suggested (2026-12-24: carried by an export, and dropped by the import, which
+    /// joins each record by name and had no line for this one).
+    func testSongsNotToBeSuggestedAreAddedByAnImport() throws {
+        let (export, here) = (try scratch(), try scratch())
+        var theirs = NotSuggested()
+        theirs.add(["one", "both"])
+        theirs.save(in: export)
+        var mine = NotSuggested()
+        mine.add(["both", "mine"])
+        mine.save(in: here)
+        carry(export, into: here)
+        XCTAssertEqual(NotSuggested.saved(in: here).ids, ["one", "both", "mine"])
+
+        // A day's copy of the records brings them back the same way.
+        let fresh = try scratch()
+        RecordsCopy.add(RecordsCopy.texts(from: here), into: fresh)
+        XCTAssertEqual(NotSuggested.saved(in: fresh).ids, ["one", "both", "mine"])
+    }
+
+    func testTheEpisodeASeriesIsAtAndHowItWasPlayedTravelWithoutTheAddress() throws {
+        let here = try scratch()
+        let said = #"{"kind":"url","url":"https://films.invalid/key/e2.mp4","quality":"1080p","trackers":[]}"#
+        var entry = WatchHistory.Entry(id: "tt5", kind: .series, name: "A Series", seconds: 30, length: 100)
+        entry.stream = try JSONDecoder().decode(MediaStream.self, from: Data(said.utf8))
+        (entry.episodeId, entry.source) = ("tt5:1:2", "org.plugin.one")
+        here.set(try JSONEncoder().encode([entry]), forKey: WatchHistory.key)
+
+        let there = try scratch()
+        carry(here, into: there)
+        let back = try XCTUnwrap(WatchHistory.saved(in: there).entries.first)
+        XCTAssertNil(back.stream)
+        XCTAssertEqual(back.episodeId, "tt5:1:2")
+        XCTAssertEqual(back.played, NextEpisode.Played(addonId: "org.plugin.one", quality: "1080p"))
+    }
+
+    func testTheSettingsPartSaysHowMuchWatchingItCarries() throws {
+        let said = #"{"parts":{"settings":{"addons":6}}}"#
+        let contents = try JSONDecoder().decode(ProfileContents.self, from: Data(said.utf8))
+        XCTAssertEqual(
+            contents.about("settings", watchlist: 300, watched: 5200),
+            "your choices in Settings, 6 plugins, 300 on the Watchlist, 5,200 watched")
+        XCTAssertEqual(contents.about("settings", watchlist: 0, watched: 0), "your choices in Settings, and 6 plugins")
+    }
+
     func testWhatAnImportBringsIsSaidInPlainWords() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

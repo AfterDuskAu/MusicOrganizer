@@ -152,4 +152,18 @@ final class MenuBarSyncTests: XCTestCase {
         // Which build added it was the computer's: a profile switched to doesn't bring back its own.
         XCTAssertFalse(ProfileSettings.belongsToProfile(MenuBarSync.addedByKey))
     }
+
+    func testItSaysWhenThisProfileHasSyncingOffAndOthersHaveItOn() {
+        XCTAssertNil(MenuBarSync.offHere(othersOn: []))
+        XCTAssertEqual(
+            MenuBarSync.offHere(othersOn: ["D"]),
+            "Syncing is off in this profile, so no device syncs while it's open. D has it on.")
+        XCTAssertEqual(
+            MenuBarSync.offHere(othersOn: ["D", "C", "Kids"]),
+            "Syncing is off in this profile, so no device syncs while it's open. D, C and Kids have it on.")
+    }
+
+    func testProfilesStillToBeForgottenAreTheComputers() {
+        XCTAssertFalse(ProfileSettings.belongsToProfile(ProfileSettings.profilesToForgetKey))
+    }
 }

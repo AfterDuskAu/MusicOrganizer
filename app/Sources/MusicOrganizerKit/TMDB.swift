@@ -129,6 +129,40 @@ public struct FactsAnswer: Decodable, Sendable {
     public let facts: [TitleFacts]
 }
 
+/// A film's first days in Australia (2026-12-23, the owner's yes to "Watchlist films on the
+/// calendar"): in its cinemas and at home (digital or on disc), each "2026-12-26", either missing
+/// when TMDB has none for Australia. `tmdb.facts` with `want` ["days"]; an engine from before gives
+/// none, and nothing is shown.
+public struct ReleaseDays: Decodable, Equatable, Sendable {
+    public let cinema: String?
+    public let home: String?
+
+    public init(cinema: String?, home: String?) { (self.cinema, self.home) = (cinema, home) }
+
+    /// The answer to `tmdb.facts` asked for `days`.
+    public struct Answer: Decodable, Sendable {
+        public struct One: Decodable, Sendable {
+            public let id: String
+            public let days: ReleaseDays?
+        }
+        public let facts: [One]
+    }
+
+    /// The Watchlist's films worth asking about: of this year or next, or with no year (those that
+    /// aren't out yet, or have only just come out), each once.
+    public static func wanted(_ items: [MediaItem], now: Date = Date(), in timeZone: TimeZone = .current) -> [MediaItem] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let year = calendar.component(.year, from: now)
+        var seen = Set<String>()
+        return items.filter { item in
+            guard item.type == "movie", seen.insert(item.id).inserted else { return false }
+            guard let said = item.year.flatMap({ Int($0.prefix(4)) }) else { return true }
+            return said == year || said == year + 1
+        }
+    }
+}
+
 /// What a page shows of the titles it lists: by the original language chosen in Settings
 /// (Movie Finder and Series Finder only), and in a child's profile by the ratings allowed.
 public struct TitleRules: Equatable, Sendable {

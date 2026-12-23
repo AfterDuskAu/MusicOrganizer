@@ -113,12 +113,16 @@ public struct SharingStatus: Decodable, Equatable, Sendable {
 /// every new device to each account, and it grabs the plugins, etc from that account?").
 /// What the engine is given of each profile with the code (`sharing.setup`): its id, its
 /// name, whether it's a child's, and the Australian ratings a child's is kept to. The
-/// engine tells a device only the name, the mark and the ratings, and keeps none of it.
+/// engine tells a device only the name, the mark and the ratings, and keeps none of it. Since
+/// 2026-12-23, also when the mark or the ratings were last changed here (`changed`), given with the
+/// profiles (`sharing.profiles`) too: a device paired with one takes its own profile's change
+/// (the owner's yes: "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs").
 public enum DeviceSetup {
     public static func profiles(_ list: ProfileList) -> [[String: Any]] {
         list.profiles.map { profile in
             var told: [String: Any] = ["id": profile.id, "name": profile.name, "child": profile.isChild]
             if profile.isChild, let ratings = profile.allowedRatings, !ratings.isEmpty { told["ratings"] = ratings }
+            if let changed = profile.ratingsChanged { told["changed"] = WatchSync.stamp(changed) }
             return told
         }
     }

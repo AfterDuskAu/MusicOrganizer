@@ -37,6 +37,9 @@ public enum FilmStart {
     public static let noAnswer = "This one didn't start: its address didn't answer."
     /// Its file couldn't be opened, read or written, tried again and again (2026-12-21).
     public static let unreadable = "This one couldn't be read or written on this Mac, so it can't start."
+    /// The film player's own trouble, which no other way would get past either.
+    public static let playerCouldntStart = "The film player couldn't start."
+    public static let playerCouldntDraw = "The film player couldn't draw on this Mac."
     /// Nobody found, and none of its trackers answered either (2026-12-21): that's more likely
     /// this Mac's internet than nobody sharing it, and another way wouldn't start either.
     public static let noInternet = "None of the servers that list who's sharing it answered, so it can't "
@@ -118,15 +121,61 @@ public enum FilmStart {
     /// the next plugin in their list: `NextEpisode.way`), then any other way, in the order its
     /// page lists them. Ways already tried (`tried`, by `MediaStream.key`) are passed over, and
     /// only what the film player plays is taken (a web address or a torrent).
+    /// Ways `passOver` says yes to (a torrent its trackers have just said nobody has all of)
+    /// come only after every other: by the same rule among themselves, when nothing else is left.
     public static func another(
-        in answer: StreamsAnswer, tried: Set<String>, like played: NextEpisode.Played?
+        in answer: StreamsAnswer, tried: Set<String>, like played: NextEpisode.Played?,
+        passOver: (MediaStream) -> Bool = { _ in false }
     ) -> StreamsAnswer.Way? {
-        let open = answer.ways.filter { playsInFilmPlayer($0.stream) && !tried.contains($0.stream.key) }
-        if let played {
-            let alike = open.filter { $0.stream.quality == played.quality }
-            if let found = alike.first(where: { $0.addonId == played.addonId }) ?? alike.first { return found }
+        let open = ways(in: answer, tried: tried)
+        func pick(_ among: [StreamsAnswer.Way]) -> StreamsAnswer.Way? {
+            if let played {
+                let alike = among.filter { $0.stream.quality == played.quality }
+                if let found = alike.first(where: { $0.addonId == played.addonId }) ?? alike.first { return found }
+            }
+            return among.first
         }
-        return open.first
+        return pick(open.filter { !passOver($0.stream) }) ?? pick(open)
+    }
+
+    /// The ways still to try: what the film player plays, and not tried yet.
+    public static func ways(in answer: StreamsAnswer, tried: Set<String>) -> [StreamsAnswer.Way] {
+        answer.ways.filter { playsInFilmPlayer($0.stream) && !tried.contains($0.stream.key) }
+    }
+
+    /// Settings → Player's switch for the next way starting by itself (the owner's yes, 2026-12-23,
+    /// as on Android since 2026-12-21: "if it happens that the one selected couldnt be played on
+    /// the selected torrent, move to the next best option without asking"). On as standard.
+    public static let byItselfKey = "triesAnotherWayByItself"
+
+    /// Ways that start by themselves in a row, after one that couldn't play, before the owner is
+    /// asked: a torrent nobody answers for takes 45 s to give up on, so five is a few minutes.
+    public static let byThemselves = 5
+
+    /// Whether the next way (`another`) starts by itself after one that couldn't play, `already`
+    /// having done so in a row. Not when what's wrong is this Mac's own, its internet or its files,
+    /// where no other way would play either: that's said, and Try Another Way is the owner's to
+    /// press. (Nor in the Finder kept apart, nor once the player or the app was left: the app's.)
+    public static func startsAnother(_ words: String, already: Int, online: Bool = true) -> Bool {
+        online && already < byThemselves
+            && ![unreadable, noInternet, playerCouldntStart, playerCouldntDraw].contains(words)
+    }
+
+    /// How many can start by themselves at most, counting the one starting now: those started so
+    /// far (`row`, this one too) and the ways left after it, five at most.
+    public static func most(row: Int, left: Int) -> Int {
+        min(byThemselves, row + max(left, 0))
+    }
+
+    /// Under the spinner while a way that started by itself is starting: "That one couldn't play.
+    /// Trying 720p · <plugin> (2 of 4)…". No count when it can only be one; "another way" for one
+    /// that says nothing of itself ("Unknown" isn't something to be trying).
+    public static func trying(_ way: StreamsAnswer.Way, row: Int, of most: Int) -> String {
+        var said = describe(way)
+        if said.hasPrefix("Unknown") { said = String(said.dropFirst("Unknown".count)) }
+        if said.hasPrefix(" · ") { said = String(said.dropFirst(3)) }
+        let count = most > 1 ? " (\(row) of \(most))" : ""
+        return "That one couldn't play. Trying \(said.isEmpty ? "another way" : said)\(count)…"
     }
 
     /// The way to play as the button that offers it says it: its quality and its plugin's

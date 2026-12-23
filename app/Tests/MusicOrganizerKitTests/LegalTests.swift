@@ -32,4 +32,17 @@ final class LegalTests: XCTestCase {
         // The privacy policy doesn't name a service the app's words never name.
         XCTAssertFalse((Legal.terms + Legal.privacy).contains { $0.text.contains("YouTube") })
     }
+
+    /// What leaves the computer is said (2026-12-23): hearts travel with the watching, and so do
+    /// their take-offs; a paired device is told its own profile's child mark and ratings, and which
+    /// title each film it can copy is.
+    func testThePrivacyPolicySaysHeartsAndAChildsRatingsGoToPairedDevices() throws {
+        let sync = try XCTUnwrap(Legal.privacy.first { $0.heading == "Sync with your devices" }).text
+        XCTAssertTrue(sync.contains("given a heart or a thumbs down"))
+        XCTAssertTrue(sync.contains("take a heart or a thumbs down off"))
+        XCTAssertTrue(sync.contains("whether its own profile here is a child's"))
+        XCTAssertTrue(sync.contains("Recently Watched"))
+        // Which title each film in the Movies folder is (`sharing.film_titles`).
+        XCTAssertTrue(sync.contains("which film or series each one is"))
+    }
 }

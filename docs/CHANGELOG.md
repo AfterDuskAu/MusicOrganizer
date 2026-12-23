@@ -5122,3 +5122,202 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
 - **Undo beside what Find Missing Lyrics found** (Settings → Lyrics), for as long as that's shown there: every song's lyrics as they were before that run, one that stopped part way too. It, Rebuild and copying a folder in wait for each other.
 - **Covers & Remixes shows its songs as they're found**, with how far it has got under them; the finished answer puts them in order, and what was ticked meanwhile stays ticked.
 - **Settings → Deleted Items** says that a song put back has its heart, plays, listening time and places in playlists again.
+
+### 2026-12-23, night: A1, the second audit's films and devices (the Mac app)
+
+- **An import adds, and never replaces** (`SettingsCarrier.join`). Bringing back a profile's
+  export used to write its Watchlist, what's watched, the history, hearts, thumbs downs and
+  removals over the profile's own. They're now joined by the sync's own rules: the newer word wins
+  to the second; what was taken off since stays off; a title hearted here keeps its heart. A profile
+  with nothing of its own takes the export as it came. An episode a series is at, and how it was
+  played (the plugin and quality, never the address), now travel in an export (`cleaned()`). The
+  settings part says how much watching it carries ("300 on the Watchlist, 5,200 watched").
+- **A playing film notes its place in one small file** (`PlaceNow`, `place-now.json` in the app's
+  cache folder). Until now every ten seconds of a film rewrote the whole history, and with it
+  macOS's copy of every setting. The history takes the note:
+  - at a pause, the end, a close, a quit or a profile switch;
+  - once a minute, and before the watching is given to a device;
+  - after a crash, at the next start or the next time that profile is opened.
+- **A title arriving from a device goes on the Watchlist by when it was put on**, the newest first
+  (`TakenOff.place`, `Watchlist.putInOrder`), word for word the rule the iPad and Android apps
+  build. Until then it went first on the device it was added on and last everywhere else. A list
+  that has already landed at the bottom is put in that order once.
+- **Series known here only by their watched episodes are named** (`UnnamedWatched`). A series
+  marked watched on another device came only as its episodes' ids, so here it had no green check,
+  wasn't in Watched and was still recommended. The app now looks each one up:
+  - by its id, among the plugins: forty at most a round, one at a time, never while a film plays;
+  - after each sync, and hourly;
+  - only Cinemeta's and Kitsu's ids, so nothing of a plugin for adults.
+  Each one found is kept by name, as a pasted list's titles are. One not found is looked for again
+  a week later. Nothing new is sent between devices.
+- **What can't be read isn't empty, and is never saved over** (`KeptRecords`, the iPad's rule):
+  - The history, Watchlist, watched, hearts, thumbs downs, removals, marked titles, places and
+    series are read entry by entry, and so are the profiles.
+  - A record that isn't a list or table at all is put aside as "<key>.unreadable", never over one
+    put aside before.
+  - The same holds for a profile that's put away.
+  Until now one entry a newer build wrote emptied a whole record, and the next save made it so.
+- **Paired video apps are told which title each film here is** (`sharing.film_titles`,
+  `KeptShelf.filmTitles`). The whole set is given when the engine starts and whenever the notes
+  change. It includes only titles the app is sure of: noted when downloaded from their page, or
+  found by name with nothing else they could be (`KeptTitles.sure`). A title noted before this is
+  looked up once more to say. 18+ is never included.
+- **What a second reader found in these, put right before they were committed:**
+  - The next video or episode in a queue folds the last one's place into the history first; its
+    last minute was lost.
+  - A file played with no title known (Open File…, a kept film not yet looked up) keeps its place
+    every ten seconds, as before, and a film still open when the app quits is noted as if shut.
+  - A series not found is looked for again a week later whenever the internet was there, not only
+    when something else was found in the same round (it was asked for every hour for good).
+  - Titles named this way go only in the room left beside the owner's pasted titles, never in
+    place of one (`MarkedTitles.noteSpare`).
+  - A profile list whose open profile can't be read is put aside whole. It isn't taken with
+    another profile open, which would have put that profile's records away over its own. A list
+    put aside stays the computer's.
+  - What's watched, made again from the history, keeps the Not Watched marks beside it.
+  - A second record put aside in a profile that's put away goes beside the first
+    ("….unreadable2"), not in place of it.
+- **Move Watched Episodes to Trash…** (a series' card in Videos → Movies/Series): every episode of
+  it here that's watched by the owner's own rule goes to the Trash after a yes, which names how
+  many and how much room they free. **Move to Trash…** is on an episode's row of its series' page
+  too, for one at a time. The page's top line says how much room is left on the Movies folder's
+  disk. Which files go is worked out on the click, never in the card (`KeptShelf.Card.watchedFiles`,
+  `KeptFile.episodesHeld`: a file holding two episodes goes only when both are watched).
+- **The calendar knows the day** (`AppModel.dayNow`, from macOS's own day-changed note). Left open
+  overnight, it showed yesterday ringed as today, and the month it was on stayed, a month behind
+  on the first. Now today moves at midnight and the month comes with it when it was showing the
+  month that just ended (`MonthGrid.carriedOn`). ⌘R reads its General list again; that list is
+  kept for a day, not for good, and is read again when the internet comes back.
+- **A video goes on from its place.** A channel's video played to half way started again from the
+  beginning the next time (only a film kept its place). Now a video opened again starts where it
+  was left, unless it was watched to the end. The history keeps the place it had when the same
+  video is played again from its start and stopped at once (`WatchHistory.watched`). Each row of
+  a channel's videos shows how far it was watched, with a green check once it's watched.
+- **New videos from every followed channel, in turn** (`ChannelNews`). The calendar read only the
+  first eight channels by name, Home's New Videos the first six, so a channel further down the
+  list was never read. Now one reader serves both: each round reads the eight read longest ago (a
+  channel never read first), at most once an hour or at ⌘R. What it finds is kept with when, in
+  the app's cache folder for each profile, so both show it at once when the app opens. A round in
+  which nothing could be read (the internet away) isn't taken for one.
+- **Settings → Sync and the bear's menu say when this profile has syncing off and others have it
+  on** (`MenuBarSync.offHere`). The switch is each profile's own, so leaving the Mac on a child's
+  or a new profile stopped every device's sync with nothing said. The sentence under the switch now
+  says it works "as long as the profile that's open has syncing switched on". Nothing else changes:
+  making the switch the computer's waits for the owner's yes.
+- **A profile removed has its devices unpaired** (`sharing.forget_profile`): its keys stopped
+  working only for lack of a profile, and its devices stayed paired in `devices.json` for good.
+  Asked again at the next start if the engine wasn't running (`profilesToForget`, the computer's).
+  The question before a profile is removed says so.
+- **The browser window's Stop stops.** WebKit tells only the one who cancels a download that it
+  ended, never its delegate, so a whole file being saved stayed at "Saving: 43%" for good after
+  Stop. Going to another page while a stream is being saved from this one now asks first, since the
+  stream's parts come from the page's own frames.
+- **An episode is out by its own moment, not its day in London** (`isOut(by:)`, the iPad's). Next
+  Episode, Play All and Download Season offered an episode coming out that evening from the morning
+  of its day in Australia, and Next Episode ended on a page with nothing to play.
+- **A Movies folder on a disk that isn't connected says so** with its path, where it said there
+  was nothing in it yet (`KeptShelf.onDiskAway`).
+- **Try Again on a film from a plugin's own web address that has run out** (HTTP 401, 403, 404 or
+  410) asks the plugin once more for its ways and takes the one of the same quality, the same size
+  first. A keep now remembers the way's quality and the episode's id for this; one remembered
+  before goes on asking the same address.
+- **Stop Converting** in a kept film's menu while it's converted or waiting its turn
+  (`media.stop_converting`). A film asked for while another converts says "Waiting to convert",
+  and a row's note goes when the engine no longer knows of it (it stayed at "Converting… 42%" for
+  good after the engine started again).
+- **Recently Watched has Remove From This Row**, as Continue Watching and New Episodes do
+  (`RowRemovals` list `recentlyWatched`). It travels with the sync; it isn't the history's Forget.
+  A video still has Forget, since videos don't sync.
+- **A series that ended over a year ago is read about once a week, not every six hours**
+  (`SeriesProgress.Known.newest`), spread over the week by its id. Its page, ⌘R and Mark as Watched
+  still read it at once.
+- **The film player holds less of a film on this Mac or from a torrent** (`FilmMemory`: 64 MB ahead
+  and 16 behind, not mpv's own 150 and 50). A torrent's film is on this disk already, so it was held
+  twice. One from the web keeps mpv's own.
+- **Small copies of covers not read in 90 days are cleared**, once a month, a minute after the app
+  opens (`CoverCopies`). A changed cover got a new copy and the old one stayed for good. A copy read
+  has its date moved on at most once a month.
+- **What a second reader found in groups 3 and 4, put right before they were committed:**
+  - Leaving a page asks only while a stream's parts are still being fetched from it. It asked,
+    and Leave and Stop threw the save away, while a whole file was being put together, or once
+    every part was with the engine.
+  - A whole file's download is cancelled once, and a cancel nobody waits for is kept for nobody, so
+    a later download can't find itself ended before it begins. A reload asks too.
+  - A list of followed channels that couldn't be had never empties what's kept of them, and a
+    channel just followed is read at once rather than at the next round.
+  - The unplugged-disk check is made off the main thread.
+  - The calendar's General list is kept for the day it was read on.
+  - Try Again takes the same plugin's address first (a keep remembers its plugin).
+- **The URL page's player from another site that couldn't be read has Try Again**, which reads
+  that player again on its own; it took reading the whole page again.
+
+### 2026-12-23, night: the owner's yes-list, the Mac's half
+
+The owner said "All of them" to the second audit's ideas. These are the Mac's. Those that need the
+engine's half (hearts, a child's ratings, the films' days, the daily copy) ask for it and change
+nothing with an engine from before.
+
+- **The film player's keys** (`FilmKey`): Esc leaves full screen, and shuts the player when it isn't
+  in full screen; F goes in and out of full screen; M silences the sound and brings it back as it
+  was; S turns subtitles on (the standard language's, else the first) and off. They never act while
+  a field is being typed in, with ⌘, ⌥ or ⌃, or outside the film's window, so a menu's or a sheet's
+  own Esc stays theirs. The speaker beside the sound slider silences too.
+- **The Watchlist has the Finders' search box and a genre menu** (`WatchlistFilter`): the box narrows
+  To Watch and Watched by name as it's typed, and the menu lists only the genres its own titles have.
+  Worked out once per change, never in a card. Kept while the page is kept, empty at the next start.
+- **When a film or an episode won't start, the next way is tried by itself** (`FilmStart.startsAnother`,
+  the rule the Android app has): five in a row at most since the click, never when the trouble is
+  this Mac's own (no internet, a film the player can't read), never while the window is away, and a
+  way its trackers say nobody has goes last. The player says which: "That one couldn't play. Trying
+  720p · Plugin (2 of 4)…". Settings → Player → Series has the switch, on as standard.
+- **The moon** (`SleepTimer`): the player's menu has Off, After This Episode (an episode only), In
+  30 Minutes and In 60 Minutes, showing the time left. When it's time, the sound fades over five
+  seconds and the film pauses where it is, its place kept; the Mac itself is not put to sleep. It
+  goes on over Play All and the next episode, and the clock goes on while paused. It's off once it
+  has gone off or the player is shut, and it's never remembered.
+- **Clearer Voices is in the player's Sound menu**, for this film only, even for a film with one
+  sound track. Settings → Player keeps the standing choice.
+- **Hearts on films and series travel with the sync** (`hearts` in `watching.set`, always given,
+  `[]` for none): each heart given from now on has its time, and each taken off is remembered
+  (`takenOff`, list `hearts`), so the newer word wins both ways, as for the Watchlist. **A heart and
+  a thumbs down for one title are settled the same way on every side** (`Likes`): the later wins,
+  and the other is taken off at the winner's time; if only one has a time, it wins; if neither has,
+  or both share a moment, the heart stays. A heart is never taken away because a list came without
+  it, and a device from before (no `hearts`) changes no heart. An import joins hearts the same way.
+  *Deviation:* until now an import kept this profile's word when its heart met the export's thumbs
+  down; it now goes by the same rule as the sync. The privacy policy says hearts travel (`Legal`,
+  `docs/PRIVACY.md`, held together by their test).
+- **A child's ratings changed on the Mac reach the paired devices**: each profile in
+  `sharing.profiles` and `sharing.setup` says when its child mark or ratings last changed here
+  (`changed`), noted from this version on (`Profile.ratingsChanged`). The privacy policy says so.
+- **The Watchlist's films are on the calendar's Watchlisted**, with a TMDB key: "In cinemas" and "At
+  home" on their first days in Australia (`tmdb.facts` with `days`). Asked once a day, for films of
+  this year and next and those with no year; none with a thumbs down; a child's profile only those
+  its ratings allow.
+- **A daily copy of the records** (`records.copy`): the Watchlist, what's watched, hearts, thumbs
+  downs and the rest an export carries, cleaned as an export is (no address a film was played from),
+  given once a day after the records are read and before anything changes them, and again at
+  midnight. **Settings → Profile → What Was Watched, on Another Day** lists the days the engine kept
+  (the newest seven), each with how many were on the Watchlist and watched, and adds a day's to what's
+  here now, by the sync's rules, after a yes. Putting a day back exactly as it was isn't offered now.
+- **What a second reader found, put right before it was committed:**
+  - Once the moon has gone off, no episode or way starts by itself until something is pressed: an
+    episode whose ways were being asked for at that moment opened playing.
+  - The next way starts by itself only for a film that never started, never for one lost part way
+    (an episode would have started again at 0:00), and never while this Mac is offline or when
+    the film player itself couldn't start or draw.
+  - The moon's menu starts a time already on again from now; choosing it did nothing.
+  - The calendar asks again for a film TMDB couldn't answer just then, rather than the next day.
+  - The day's copy is kept until the engine takes it, so it's never taken again from records
+    changed since. What's been watched is cleaned entry by entry, for exports too: one entry a newer
+    build wrote made the whole history go as it was, with the addresses films were played from.
+- **The privacy policy also says which title each film in the Movies folder is goes to a paired
+  video app** (`sharing.film_titles`, built earlier tonight), when films are shared.
+
+### 2026-12-24: the two halves of the Mac app put together, and what that showed
+
+- **An import, and a day's copy added back, bring the songs not to be suggested too**: each record is
+  joined by name, and this one, new the same night, had no line there, so it was dropped.
+- **A watching with no `hearts` is handed on without them** (`watching.sent`, `GET
+  /sync/v1/watching`): the engine wrote an empty list for a device from before hearts travelled, so
+  the app took it for one that has none, and a thumbs down from it could take a heart off everywhere.

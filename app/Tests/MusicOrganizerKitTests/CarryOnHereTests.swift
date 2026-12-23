@@ -43,8 +43,8 @@ final class CarryOnHereTests: XCTestCase {
 
     private func shelf() -> (KeptShelf, KeptTitles) {
         var titles = KeptTitles()
-        titles.note(silo, for: "show:silo")
-        titles.note(item("tt2", "movie", "Parasite"), for: "film:parasite (2019)")
+        titles.note(silo, for: "show:silo", sure: true)
+        titles.note(item("tt2", "movie", "Parasite"), for: "film:parasite (2019)", sure: true)
         return (
             KeptShelf([file("Series/Silo/Season 1/Silo S01E02.mkv"), file("Parasite (2019).mp4")], titles: titles),
             titles

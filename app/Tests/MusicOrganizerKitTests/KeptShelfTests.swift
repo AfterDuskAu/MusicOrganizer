@@ -125,7 +125,7 @@ final class KeptShelfTests: XCTestCase {
 
     func testATitleNotedForACardIsItsItem() {
         var titles = KeptTitles()
-        titles.note(item("tt1", "series", "Silo"), for: "show:silo")
+        titles.note(item("tt1", "series", "Silo"), for: "show:silo", sure: true)
         let shelf = KeptShelf([file("Series/Silo/Season 1/Silo S01E01.mkv")], titles: titles)
         XCTAssertEqual(shelf.series[0].item?.id, "tt1")
         XCTAssertEqual(shelf.card(for: item("tt1", "series", "Silo"))?.key, "show:silo")
@@ -158,15 +158,65 @@ final class KeptShelfTests: XCTestCase {
         titles.notFound("film:x", at: now)
         XCTAssertFalse(titles.shouldLookUp("film:x", now: now.addingTimeInterval(3600)))
         XCTAssertTrue(titles.shouldLookUp("film:x", now: now.addingTimeInterval(KeptTitles.missWait + 1)))
-        titles.note(item("tt9", "movie", "X"), for: "film:x")
+        titles.note(item("tt9", "movie", "X"), for: "film:x", sure: true)
         XCTAssertFalse(titles.shouldLookUp("film:x", now: now.addingTimeInterval(KeptTitles.missWait + 1)))
+    }
+
+    // MARK: which title each film is, for paired video apps (2026-12-23)
+
+    func testOnlyATitleThatsSureIsGivenWithEachOfItsFiles() {
+        var titles = KeptTitles()
+        titles.note(item("tt1", "series", "Silo"), for: "show:silo", sure: true)  // downloaded from its page
+        titles.note(item("tt2", "movie", "Nosferatu"), for: "film:nosferatu (2024)", sure: false)  // a remake too
+        let shelf = KeptShelf(
+            [
+                file("Series/Silo/Season 1/Silo S01E01.mkv"), file("Series/Silo/Season 1/Silo S01E02.mkv"),
+                file("Nosferatu (2024).mp4"), file("Parasite (2019).mp4"),
+            ], titles: titles)
+        let given = shelf.filmTitles(titles)
+        XCTAssertEqual(given.map { $0["item"] }, ["tt1", "tt1"])
+        XCTAssertEqual(
+            given.map { $0["path"] },
+            ["/Scratch/Movies/Series/Silo/Season 1/Silo S01E01.mkv", "/Scratch/Movies/Series/Silo/Season 1/Silo S01E02.mkv"])
+    }
+
+    func testATitleFoundByItsNameIsSureOnlyWithNothingElseItCouldBe() {
+        let card = KeptShelf([file("Nosferatu (2024).mp4")], titles: KeptTitles()).movies[0]
+        let one = [item("tt5", "movie", "Nosferatu", year: "2024"), item("tt5", "movie", "Nosferatu", year: "2024")]
+        let two = [item("tt5", "movie", "Nosferatu", year: "2024"), item("tt6", "movie", "Nosferatu", year: "2023")]
+        XCTAssertEqual(Set(KeptTitles.matches(one, for: card).map(\.id)), ["tt5"])  // two plugins, one title
+        XCTAssertEqual(Set(KeptTitles.matches(two, for: card).map(\.id)), ["tt5", "tt6"])
+        // One noted before it was said: looked for once more, and sure only if it's the one.
+        var titles = KeptTitles()
+        let old = #"{"titles":{"film:nosferatu (2024)":{"item":{"id":"tt5","type":"movie","name":"Nosferatu","posterShape":"poster","genres":[]}}},"missed":{}}"#
+        titles = try! JSONDecoder().decode(KeptTitles.self, from: Data(old.utf8))
+        XCTAssertTrue(titles.needsCheck(card.key))
+        XCTAssertFalse(titles.isSure(card.key))
+        var checked = titles
+        checked.checked(card.key, found: two, for: card)
+        XCTAssertFalse(checked.needsCheck(card.key))
+        XCTAssertFalse(checked.isSure(card.key))
+        checked = titles
+        checked.checked(card.key, found: one, for: card)
+        XCTAssertTrue(checked.isSure(card.key))
+        // A title noted again later (downloaded from its page) is sure from then on.
+        checked.note(item("tt5", "movie", "Nosferatu"), for: card.key, sure: true)
+        XCTAssertTrue(checked.isSure(card.key))
+    }
+
+    func testAMoviesFolderOnADiskThatIsntConnectedIsSaidSo() {
+        let away = URL(fileURLWithPath: "/Volumes/Films Disk/Movies")
+        XCTAssertTrue(KeptShelf.onDiskAway(away, exists: { _ in false }))
+        XCTAssertFalse(KeptShelf.onDiskAway(away, exists: { $0 == "/Volumes/Films Disk" }))
+        // On the Mac's own disk, a folder not made yet is only empty.
+        XCTAssertFalse(KeptShelf.onDiskAway(URL(fileURLWithPath: "/Users/someone/Movies"), exists: { _ in false }))
     }
 
     func testTitlesAreKeptInTheirOwnSetting() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "KeptShelfTests"))
         defaults.removePersistentDomain(forName: "KeptShelfTests")
         var titles = KeptTitles()
-        titles.note(item("tt1", "series", "Silo").asAnime, for: "show:silo")
+        titles.note(item("tt1", "series", "Silo").asAnime, for: "show:silo", sure: false)
         titles.save(in: defaults)
         let back = KeptTitles.load(from: defaults)
         XCTAssertEqual(back, titles)
@@ -184,7 +234,7 @@ final class KeptShelfTests: XCTestCase {
 
     func testOfflineAPageHasOnlyTheEpisodesHereWithWhatWasKept() {
         var titles = KeptTitles()
-        titles.note(item("tt1", "series", "Silo"), for: "show:silo")
+        titles.note(item("tt1", "series", "Silo"), for: "show:silo", sure: true)
         let files = [file("Series/Silo/Season 1/Silo S01E02 - Holston.mkv"), file("Series/Silo/Season 2/Silo S02E01.mkv")]
         let card = KeptShelf(files, titles: titles).series[0]
         // Its page was opened while the plugins answered: what they said is kept.
@@ -217,7 +267,7 @@ final class KeptShelfTests: XCTestCase {
 
     func testDetailsOfAnotherTitleAreNotKept() {
         var titles = KeptTitles()
-        titles.note(item("tt1", "series", "Silo"), for: "show:silo")
+        titles.note(item("tt1", "series", "Silo"), for: "show:silo", sure: true)
         let card = KeptShelf([file("Series/Silo/Season 1/Silo S01E01.mkv")], titles: titles).series[0]
         XCTAssertFalse(titles.keep(details("tt2", videos: []), here: card))
     }

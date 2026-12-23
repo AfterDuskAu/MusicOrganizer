@@ -1034,8 +1034,9 @@ struct MainView: View {
                 Bench.say(
                     film.isOpen
                         ? String(
-                            format: "BENCH film: %@, at %.1f s of %.1f, sound %.0f, music %@; %@; %@",
+                            format: "BENCH film: %@, at %.1f s of %.1f, sound %.0f%@%@, music %@; %@; %@",
                             film.paused ? "paused" : "playing", film.time, film.duration, film.volume,
+                            film.silenced ? " (silenced)" : "", film.clearerVoices ? ", clearer voices" : "",
                             model.player.isPlaying ? "playing" : "not playing",
                             FilmTrack.offersChoice(film.soundTracks, of: .sound)
                                 ? "sound menu says \(FilmTrack.chosen(film.soundTracks, of: .sound)) of "
@@ -2046,6 +2047,22 @@ private struct DeletingQuestions: ViewModifier {
                 Text(
                     "The files themselves go to the Trash, and leave the app's lists. The Finder can "
                         + "put them back from the Trash.")
+            }
+            // A series' watched episodes (2026-12-23): only files whose every episode is watched.
+            .confirmationDialog(
+                model.trashingWatched?.question ?? "",
+                isPresented: Binding(
+                    get: { model.trashingWatched != nil },
+                    set: { if !$0 { model.trashingWatched = nil } })
+            ) {
+                Button("Move to Trash", role: .destructive) {
+                    if let watched = model.trashingWatched { model.trashKept(watched.card, only: watched.files) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    (model.trashingWatched?.staying ?? "") + " The files themselves go to the Trash; the Finder can "
+                        + "put them back from there.")
             }
             .confirmationDialog(
                 Self.question(model.removingDownloads ?? [], fromLibrary: true),

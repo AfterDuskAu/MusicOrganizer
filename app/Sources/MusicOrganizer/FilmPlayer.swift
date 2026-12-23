@@ -27,6 +27,7 @@ final class FilmPlayer {
     var volume = (UserDefaults.standard.object(forKey: FilmPlayer.volumeKey) as? Double).map { min(max($0, 10), 100) } ?? 100 {
         didSet {
             set("volume", volume)
+            if silenced { silence(false) }  // moving the sound brings it back
             if !Snapshot.isOn { UserDefaults.standard.set(volume, forKey: Self.volumeKey) }
         }
     }
@@ -41,8 +42,12 @@ final class FilmPlayer {
     /// What this film is remembered by, for opening where it was left.
     @ObservationIgnored private var remembered: String?
     @ObservationIgnored private var looks = 0
-    /// Hears where the film is (seconds, of how many) whenever that's noted.
-    @ObservationIgnored var onPlace: ((Double, Double) -> Void)?
+    /// Hears where the film is (seconds, of how many) whenever that's noted, and whether it's a
+    /// full note (a pause, its end, the film shut: `full`) or one in passing, every ten seconds
+    /// while it plays (2026-12-23: one in passing is a small note, not the whole history).
+    /// Answers whether the app keeps that place itself (a film or an episode it knows the title of,
+    /// in its small note); a file played with no title known is kept here every ten seconds, as before.
+    @ObservationIgnored var onPlace: ((_ seconds: Double, _ length: Double, _ full: Bool) -> Bool)?
     /// Hears that the film has played to its end: once for each film opened. The app
     /// shuts the player then (`AppModel.filmEnded`).
     @ObservationIgnored var onEnded: (() -> Void)?
@@ -77,7 +82,7 @@ final class FilmPlayer {
     ) {
         close()
         if !sameSeries { speed = 1 }
-        voices = nil
+        (voices, silenced, voicesHere, softened) = (nil, false, nil, 1)
         subtitlesLater = 0
         self.title = title
         remembered = remembering ? key ?? (address.isFileURL ? address.path : address.absoluteString) : nil
@@ -85,7 +90,7 @@ final class FilmPlayer {
         (peeking, addedSubtitles, addedShowing) = (false, [], nil)
         (paused, time, duration, buffering, problem) = (false, 0, 0, true, nil)
         guard let made = mpv_create() else {
-            problem = "The film player couldn't start."
+            problem = FilmStart.playerCouldntStart
             return
         }
         mpv = made
@@ -104,7 +109,7 @@ final class FilmPlayer {
             ("sub-use-margins", "no"), ("sub-ass-force-margins", "no"),
             // A film from a torrent may take a while to start arriving.
             ("network-timeout", "180"),
-        ] + FilmLanguage.playerOptions(for: Self.language) + Self.subtitleLook {
+        ] + FilmLanguage.playerOptions(for: Self.language) + Self.subtitleLook + FilmMemory.options(for: address) {
             mpv_set_option_string(made, name, value)
         }
         mpv_request_log_messages(made, "no")
@@ -115,17 +120,18 @@ final class FilmPlayer {
             mpv_set_option_string(made, "msg-time", "yes")
         }
         guard mpv_initialize(made) >= 0 else {
-            problem = "The film player couldn't start."
+            problem = FilmStart.playerCouldntStart
             shut()
             return
         }
         guard surface.attach(made) else {
-            problem = "The film player couldn't draw on this Mac."
+            problem = FilmStart.playerCouldntDraw
             shut()
             return
         }
         set("volume", volume)
         if speed != 1 { set("speed", speed) }
+        (noted, notedFully) = (nil, nil)  // nothing of the film before is this one's
         // Its subtitles where they were put by hand, when it's carried on with.
         if !fromStart, let remembered, let later = FilmPositions.saved().placed(remembered)?.subtitlesLater {
             subtitlesLater = later
@@ -138,7 +144,7 @@ final class FilmPlayer {
                 own: remembered.flatMap(FilmPositions.saved().placed), history: otherwiseAt)
         {
             mpv_set_property_string(made, "start", String(Int(place)))
-            noted = place.rounded(.down)
+            (noted, notedFully) = (place.rounded(.down), place.rounded(.down))
         }
         let location = address.isFileURL ? address.path : address.absoluteString
         (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
@@ -203,12 +209,24 @@ final class FilmPlayer {
 
     /// The mix put on for Clearer voices, if any (`ClearerVoices`).
     @ObservationIgnored private var voices: String?
+    /// Clearer Voices switched in the Sound menu, for this film only (the owner's yes, 2026-12-23);
+    /// nil: as Settings → Player has it, which stays the standing choice.
+    private(set) var voicesHere: Bool?
+
+    /// Whether Clearer Voices is on for the film that's open.
+    var clearerVoices: Bool { voicesHere ?? UserDefaults.standard.bool(forKey: ClearerVoices.key) }
+
+    /// The Sound menu's line: this film only. The film plays on from where it is.
+    func setClearerVoices(_ on: Bool) {
+        voicesHere = on
+        tuneVoices()
+    }
 
     /// Clearer voices, on or off as Settings → Player has it, for the sound track that's playing:
     /// looked at with the tracks, once a second, so a change of either is heard at once.
     private func tuneVoices() {
         let wanted = ClearerVoices.filter(
-            on: UserDefaults.standard.bool(forKey: ClearerVoices.key),
+            on: clearerVoices,
             channels: text("audio-params/channel-count").flatMap(Int.init) ?? 0)
         guard wanted != voices, let mpv else { return }
         voices = wanted
@@ -239,6 +257,10 @@ final class FilmPlayer {
         set("speed", wanted)
     }
 
+    /// The app is quitting with the film open (Quit Completely, a logout, a shutdown): where it is is
+    /// noted in full, as if it were shut.
+    func noteBeforeQuitting() { remember() }
+
     func close() {
         remember()
         title = nil
@@ -267,16 +289,69 @@ final class FilmPlayer {
         readTracks()
     }
 
+    /// How loud it plays of its own sound while the moon fades it out (`SleepTimer.loudness`): the
+    /// owner's sound level isn't touched, and comes back with 1.
+    @ObservationIgnored private var softened = 1.0
+
+    func soften(_ loudness: Double) {
+        guard loudness != softened else { return }
+        softened = loudness
+        set("volume", volume * loudness)
+    }
+
+    /// Paused, if it's playing.
+    func pause() {
+        if !paused { togglePause() }
+    }
+
+    /// Silenced by M (`FilmKey`, 2026-12-23): the sound it had comes back with the next M, or as soon
+    /// as the sound is moved. Never remembered: every film opens with its sound.
+    private(set) var silenced = false
+
+    func silence(_ on: Bool) {
+        silenced = on
+        if let mpv { mpv_set_property_string(mpv, "mute", on ? "yes" : "no") }
+    }
+
+    /// S (`FilmKey`): the subtitles that are showing taken off, or with none showing, the standard
+    /// language's put on, else the film's first.
+    func toggleSubtitles() {
+        switch FilmKey.subtitles(tracks, language: Self.language) {
+        case .on(let track): chooseSubtitles(track)
+        case .off: chooseSubtitles(nil)
+        case .none: break
+        }
+    }
+
     /// The place last noted: one that hasn't moved since is never noted again (2026-12-23). A film
     /// left paused was noted every ten seconds, and as it was shut, each time as watched just now:
     /// so what had been watched of it on another device since was lost here, and then everywhere.
     @ObservationIgnored private var noted: Double?
+    /// The place last noted in full (`remember(full:)`): what the history and the film's own place
+    /// have. A note in passing doesn't count for it, so a pause just after one is still noted.
+    @ObservationIgnored private var notedFully: Double?
 
-    /// Note where the film has got to, for the next time it's opened.
-    private func remember() {
-        guard let remembered, duration > 0, !peeking, FilmPositions.hasMoved(time, since: noted) else { return }
-        noted = time
-        onPlace?(time, duration)
+    /// Note where the film has got to, for the next time it's opened. In full (a pause, its end,
+    /// the film shut or opened again) the history and the film's own place take it; in passing,
+    /// every ten seconds while it plays, only the app's small note does (`PlaceNow`, 2026-12-23:
+    /// each was the whole history and every film's place written out, a megabyte and more).
+    private func remember(full: Bool = true) {
+        guard let remembered, duration > 0, !peeking else { return }
+        guard full else {
+            guard FilmPositions.hasMoved(time, since: noted) else { return }
+            noted = time
+            // A file with no title known has no note of the app's to cover it (a quit that doesn't
+            // shut the player, or a crash, would lose up to the last pause): kept here, as before.
+            if onPlace?(time, duration, false) != true {
+                var places = FilmPositions.saved()
+                places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
+                places.save()
+            }
+            return
+        }
+        guard FilmPositions.hasMoved(time, since: notedFully) else { return }
+        (noted, notedFully) = (time, time)
+        _ = onPlace?(time, duration, true)
         var places = FilmPositions.saved()
         places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
         places.save()
@@ -318,7 +393,7 @@ final class FilmPlayer {
     func togglePause() {
         if paused, let place = onPlayingOn?(time, pausedAt), place < duration {
             seek(to: place)
-            noted = place
+            (noted, notedFully) = (place, place)
             let words = FilmPositions.carriedOn(from: place)
             carriedOn = words
             Task { [weak self] in
@@ -551,7 +626,7 @@ final class FilmPlayer {
         // Once a second: its tracks (they arrive with the film). Every ten: where it is.
         looks += 1
         if looks % 4 == 0 { readTracks() }
-        if looks % 40 == 0 { remember() }
+        if looks % 40 == 0 { remember(full: false) }
     }
 
     private func set(_ name: String, _ value: Double) {
@@ -700,6 +775,10 @@ struct FilmPlayerView: View {
     /// who's been found (`FilmStart.line`, the owner, 2026-11-11: "finding film" for minutes with
     /// nothing to say why), once a second.
     @ViewBuilder private var startingLine: some View {
+        // The way that couldn't play, and the one starting by itself in its place (2026-12-23).
+        if model.startingSince != nil, let trying = model.trying {
+            Text(trying).font(.callout).foregroundStyle(.white.opacity(0.8))
+        }
         if model.startingSince != nil, model.filmTorrent != nil {
             Text(FilmStart.line(model.filmStatus, waited: model.startingWaited))
                 .font(.callout).monospacedDigit().foregroundStyle(.white.opacity(0.8))
@@ -721,7 +800,7 @@ struct FilmPlayerView: View {
             if stuck.trying || stuck.looking {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(stuck.trying ? "Trying another way…" : "Looking for another way to play it…")
+                    Text(stuck.trying ? model.trying ?? "Trying another way…" : "Looking for another way to play it…")
                 }
                 .foregroundStyle(.white.opacity(0.8))
             } else if stuck.another == nil {
@@ -822,12 +901,18 @@ struct FilmPlayerView: View {
                 HStack(spacing: 18) {
                 // Each menu is there only when the film has something to choose between
                 // (two sound tracks or more; any subtitles), and says which is chosen.
-                if FilmTrack.offersChoice(film.soundTracks, of: .sound) {
+                // With one sound track too, for Clearer Voices (2026-12-23).
+                if !film.soundTracks.isEmpty {
                     Menu {
-                        ForEach(film.soundTracks) { track in
-                            Toggle(track.label, isOn: Binding(
-                                get: { track.selected }, set: { _ in film.chooseSound(track) }))
+                        if FilmTrack.offersChoice(film.soundTracks, of: .sound) {
+                            ForEach(film.soundTracks) { track in
+                                Toggle(track.label, isOn: Binding(
+                                    get: { track.selected }, set: { _ in film.chooseSound(track) }))
+                            }
+                            Divider()
                         }
+                        Toggle("Clearer Voices", isOn: Binding(
+                            get: { film.clearerVoices }, set: { film.setClearerVoices($0) }))
                     } label: {
                         Label(FilmTrack.chosen(film.soundTracks, of: .sound), systemImage: "waveform")
                     }
@@ -836,7 +921,7 @@ struct FilmPlayerView: View {
                     .labelStyle(.titleAndIcon)
                     .font(.callout)
                     .fixedSize()
-                    .help("The sound track that's playing. Click to choose another.")
+                    .help("The sound track that's playing. Click to choose another, or for Clearer Voices.")
                 }
                 if FilmTrack.offersChoice(film.subtitleTracks, of: .subtitles) {
                     Menu {
@@ -860,7 +945,11 @@ struct FilmPlayerView: View {
                     .fixedSize()
                     .help("The subtitles that are showing. Click to choose others, or none.")
                 }
-                Image(systemName: "speaker.wave.2.fill")
+                SleepTimerMenu(model: model)
+                Button(film.silenced ? "Sound" : "Silence",
+                    systemImage: film.silenced ? "speaker.slash.fill" : "speaker.wave.2.fill"
+                ) { film.silence(!film.silenced) }
+                .help(film.silenced ? "Bring the sound back (M)" : "Silence the film (M)")
                 Slider(value: Bindable(film).volume, in: 0...100).levelTint().frame(width: 110)
                 Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
                     model.toggleFilmFullScreen()
@@ -894,6 +983,49 @@ struct FilmPlayerView: View {
     /// number: `Int()` of one, as this did by itself until 2026-11-16, stops the app.
     static func clock(_ seconds: Double) -> String {
         clockTime(max(seconds, 0))
+    }
+}
+
+/// The moon among the player's buttons (`SleepTimer`, 2026-12-23): Off, After This Episode (an
+/// episode only), In 30 Minutes, In 60 Minutes; while it's on, the time left beside it.
+private struct SleepTimerMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        let timer = model.sleepTimer
+        let menu = Menu {
+            choice("Off", on: timer == nil) { model.setSleepTimer(nil) }
+            if model.playingAnEpisode {
+                choice("After This Episode", on: timer?.kind == .afterThisEpisode) {
+                    model.setSleepTimer(.afterThisEpisode)
+                }
+            }
+            ForEach(SleepTimer.choices, id: \.self) { minutes in
+                choice("In \(minutes) Minutes", on: timer?.kind == .minutes(minutes)) {
+                    model.setSleepTimer(.minutes(minutes))
+                }
+            }
+        } label: {
+            if let timer {
+                Label(timer.label(left: model.sleepLeft), systemImage: "moon.fill").monospacedDigit()
+            } else {
+                Label("Sleep Timer", systemImage: "moon")
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(timer == nil ? "Pause the film later: after this episode, or in 30 or 60 minutes" : "The sleep timer")
+        if timer == nil {
+            menu.labelStyle(.iconOnly)
+        } else {
+            menu.labelStyle(.titleAndIcon).font(.callout)
+        }
+    }
+
+    /// Ticked when it's the one on; chosen again, a time starts again from now.
+    private func choice(_ words: String, on: Bool, _ choose: @escaping () -> Void) -> some View {
+        Toggle(words, isOn: Binding(get: { on }, set: { _ in choose() }))
     }
 }
 

@@ -32,8 +32,11 @@ public struct ProfileContents: Decodable, Sendable {
 
     public let parts: [String: Part]
 
-    /// What a part amounts to, beside its tick-box: "1,013 files · 4.2 GB".
-    public func about(_ part: String) -> String {
+    /// What a part amounts to, beside its tick-box: "1,013 files · 4.2 GB". The Settings part
+    /// carries the profile's Watchlist and what's watched too (`SettingsCarrier.records`), so it
+    /// says how many when it's told (2026-12-23, the second audit: it said only "your choices in
+    /// Settings, and 6 plugins").
+    public func about(_ part: String, watchlist: Int? = nil, watched: Int? = nil) -> String {
         guard let found = parts[part] else { return "" }
         if let files = found.files {
             guard files > 0 else { return "nothing yet" }
@@ -47,7 +50,11 @@ public struct ProfileContents: Decodable, Sendable {
                 + "\(hearts.formatted()) favourite\(hearts == 1 ? "" : "s"), and what's been played"
         }
         let plugins = found.addons ?? 0
-        return "your choices in Settings, and \(plugins) plugin\(plugins == 1 ? "" : "s")"
+        var said = ["your choices in Settings", "\(plugins) plugin\(plugins == 1 ? "" : "s")"]
+        if let watchlist, watchlist > 0 { said.append("\(watchlist.formatted()) on the Watchlist") }
+        if let watched, watched > 0 { said.append("\(watched.formatted()) watched") }
+        guard said.count > 2 else { return "your choices in Settings, and \(said[1])" }
+        return said.joined(separator: ", ")
     }
 }
 
@@ -148,6 +155,8 @@ public enum SettingsCarrier {
         // When each was put on and taken off, and first seen here (2026-12-20: taking off travels).
         Watchlist.addedKey, Watchlist.takenOffAtKey, Watchlist.firstSeenKey, Finished.unmarkedAtKey,
         ThumbsDown.addedKey, ThumbsDown.takenOffAtKey,
+        // When each heart was given and taken off (2026-12-23: hearts travel).
+        MediaFavourites.addedKey, MediaFavourites.takenOffAtKey,
         NotSuggested.key,
     ]
 
@@ -169,37 +178,199 @@ public enum SettingsCarrier {
     }
 
     /// Put back what an export held. Only the carried settings are ever taken, whatever
-    /// the export says. Returns how many were set.
+    /// the export says. The settings are set; **the records are added to the profile's own,
+    /// never set in their place** (`join`). Returns how many were taken.
     @discardableResult
-    public static func unpack(_ packed: [String: Any], into defaults: UserDefaults = .standard) -> Int {
+    public static func unpack(
+        _ packed: [String: Any], into defaults: UserDefaults = .standard, now: Date = Date()
+    ) -> Int {
         guard let values = packed["values"] as? [String: Any] else { return 0 }
+        // The export's records, read on their own first, then joined with the profile's.
+        let name = "org.musicorganizer.import-\(UUID().uuidString)"
+        guard let export = UserDefaults(suiteName: name) else { return 0 }
+        defer { export.removePersistentDomain(forName: name) }
+        let kept = Set(records)
         var set = 0
         for (key, held) in values where carried.contains(key) {
             guard let held = held as? [String: Any] else { continue }
+            let into = kept.contains(key) ? export : defaults
             if let text = held["data"] as? String, let data = Data(base64Encoded: text) {
-                defaults.set(cleaned(key, data), forKey: key)
+                into.set(cleaned(key, data), forKey: key)
                 set += 1
             } else if let value = held["value"] {
-                defaults.set(value, forKey: key)
+                into.set(value, forKey: key)
                 set += 1
             }
         }
+        join(export, into: defaults, now: now)
         return set
     }
 
-    /// A record without what mustn't travel: what's been watched without the ways it
-    /// was played, and where films were left without the ones known by a web address.
-    static func cleaned(_ key: String, _ data: Data) -> Data {
-        if key == WatchHistory.key, var entries = try? JSONDecoder().decode([WatchHistory.Entry].self, from: data) {
-            for index in entries.indices {
-                (entries[index].stream, entries[index].playName) = (nil, nil)
-                (entries[index].episodeId, entries[index].source) = (nil, nil)
+    /// An export's records added to the profile's own (2026-12-23, the second audit: an import
+    /// set them in place of the profile's, so an export from October imported in December, for
+    /// some songs, brought back October's watching, with no word and no Undo). As a paired
+    /// device's watching is added (`WatchSync`): a record the profile has nothing of is taken as
+    /// it came; one it has is joined. The Watchlist, what's watched and thumbs downs by the newer
+    /// word, take-offs included (`TakenOff`); what's been watched by the later of the two; removals
+    /// from Home's rows by the later; hearts by the newer word too (2026-12-23); marked titles,
+    /// channels' pictures and songs not to be suggested added; each film's place the newer. A heart and a thumbs down for one
+    /// title are settled as the sync settles them (`Likes`): the later word wins, and with no time
+    /// on either, the heart stays. Which episode each series is at is read again from
+    /// its plugin, so the export's is taken only into a profile with none.
+    static func join(_ export: UserDefaults, into defaults: UserDefaults, now: Date = Date()) {
+        func holds(_ keys: [String]) -> Bool { keys.contains { export.object(forKey: $0) != nil } }
+        func copy(_ keys: [String]) {
+            for key in keys {
+                if let value = export.object(forKey: key) { defaults.set(value, forKey: key) }
             }
-            return (try? JSONEncoder().encode(entries)) ?? Data()
         }
-        if key == FilmPositions.key, let places = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        func moment(_ time: Date) -> Date { min(time, now) }
+
+        let listKeys = [
+            Watchlist.key, Watchlist.takenOffKey, Watchlist.addedKey, Watchlist.takenOffAtKey,
+            Watchlist.firstSeenKey,
+        ]
+        if holds(listKeys) {
+            var list = Watchlist.saved(in: defaults)
+            if list == Watchlist() {
+                copy(listKeys)
+            } else {
+                let theirs = Watchlist.saved(in: export)
+                list.take(
+                    theirs.items.map { ($0, theirs.added[$0.id].map(moment)) },
+                    takenOff: theirs.takenOffAt.mapValues(moment))
+                // When this Mac first saw each title with no time, as the export has it for one
+                // that came from it.
+                let seen = theirs.firstSeen.merging(list.firstSeen) { _, here in here }
+                list = Watchlist(
+                    list.items, takenOff: list.takenOff, added: list.added, takenOffAt: list.takenOffAt,
+                    firstSeen: seen.filter { list.added[$0.key] == nil })
+                list.save(in: defaults)
+            }
+        }
+
+        let finishedKeys = [Finished.key, Finished.unmarkedKey, Finished.unmarkedAtKey]
+        if holds(finishedKeys) {
+            if var done = Finished.saved(in: defaults), done != Finished() {
+                let theirs = Finished.saved(in: export) ?? Finished()
+                for (id, at) in theirs.unmarkedAt { done.take(unmarked: id, at: moment(at)) }
+                for (id, at) in theirs.days { done.take(watched: id, at: moment(at)) }
+                done.trim()
+                done.trimUnmarked()
+                done.save(in: defaults)
+            } else {
+                copy(finishedKeys)
+            }
+        }
+
+        if holds([WatchHistory.key]) {
+            var history = WatchHistory.saved(in: defaults)
+            if history.entries.isEmpty {
+                copy([WatchHistory.key])
+            } else {
+                history.merge(WatchHistory.saved(in: export).entries)
+                history.save(in: defaults)
+            }
+        }
+
+        // Hearts and thumbs downs, each by the newer word, take-offs too; then a title with both is
+        // settled as the sync settles it (`Likes`, 2026-12-23): the later word wins, and with no
+        // time on either, the heart.
+        let heartKeys = [MediaFavourites.key, MediaFavourites.addedKey, MediaFavourites.takenOffAtKey]
+        let downKeys = [ThumbsDown.key, ThumbsDown.takenOffKey, ThumbsDown.addedKey, ThumbsDown.takenOffAtKey]
+        if holds(heartKeys) || holds(downKeys) {
+            var hearts = MediaFavourites.saved(in: defaults)
+            var down = ThumbsDown.saved(in: defaults)
+            if holds(heartKeys) {
+                let theirs = MediaFavourites.saved(in: export)
+                hearts.take(
+                    theirs.items.map { ($0, theirs.added[$0.id].map(moment)) },
+                    takenOff: theirs.takenOffAt.mapValues(moment))
+            }
+            if holds(downKeys) {
+                let theirs = ThumbsDown.saved(in: export)
+                if down == ThumbsDown() {
+                    down = theirs  // none here: theirs as it came
+                } else {
+                    down.take(
+                        theirs.items.map { ($0, theirs.added[$0.id].map(moment)) },
+                        takenOff: theirs.takenOffAt.mapValues(moment))
+                }
+            }
+            Likes.settle(hearts: &hearts, thumbsDown: &down)
+            hearts.save(in: defaults)
+            down.save(in: defaults)
+        }
+
+        if holds([RowRemovals.key]) {
+            var removals = RowRemovals.saved(in: defaults)
+            if removals.add(RowRemovals.saved(in: export).all) { removals.save(in: defaults) }
+        }
+
+        if holds([MarkedTitles.key]) {
+            let marked = MarkedTitles.saved(in: defaults)
+            let ids = Set(marked.items.map(\.id))
+            let fresh = MarkedTitles.saved(in: export).items.filter { !ids.contains($0.id) }
+            if !fresh.isEmpty {
+                MarkedTitles(Array((marked.items + fresh).prefix(MarkedTitles.most))).save(in: defaults)
+            }
+        }
+
+        if holds([FilmPositions.key]) {
+            var places = FilmPositions.saved(in: defaults).places
+            for (key, place) in FilmPositions.saved(in: export).places
+            where places[key].map({ $0.at < place.at }) ?? true {
+                places[key] = place
+            }
+            let newest = places.sorted { $0.value.at > $1.value.at }.prefix(FilmPositions.most)
+            FilmPositions(Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })).save(in: defaults)
+        }
+
+        if holds([ChannelPictures.key]) {
+            var pictures = ChannelPictures.saved(in: defaults)
+            for (id, found) in ChannelPictures.saved(in: export).found where pictures.address(for: id) == nil {
+                pictures.remember(found.address, for: id, at: Date(timeIntervalSince1970: found.at))
+            }
+            pictures.save(in: defaults)
+        }
+
+        // Songs not to be suggested: this profile's own are the newest, so the last to be forgotten.
+        if holds([NotSuggested.key]) {
+            var kept = NotSuggested.saved(in: export)
+            kept.add(NotSuggested.saved(in: defaults).ids)
+            kept.save(in: defaults)
+        }
+
+        // Read again from the plugins here: only a profile with none takes the export's.
+        if holds([SeriesProgress.key]), defaults.object(forKey: SeriesProgress.key) == nil {
+            copy([SeriesProgress.key])
+        }
+    }
+
+    /// A record without what mustn't travel: what's been watched without the ways it
+    /// was played (an address, which a plugin's own set-up may have written a key into), and
+    /// where films were left without the ones known by a web address. Which episode a series
+    /// is at, the plugin it was played from and the quality stay (2026-12-23, the second audit:
+    /// they went with the address, and after an import Continue Watching couldn't go on to the
+    /// next episode of anything until each series had been played once by hand).
+    static func cleaned(_ key: String, _ data: Data) -> Data {
+        if key == WatchHistory.key {
+            // Read entry by entry (2026-12-23, a second reader: read whole, one entry a newer build
+            // wrote failed the lot and it went as it was, addresses and all). One this build can't
+            // read is left out; a history that can't be read at all goes as none.
+            var entries = KeptRecords.list(WatchHistory.Entry.self, from: data) ?? []
+            for index in entries.indices {
+                // How it was played (the plugin and the quality), with no address.
+                if entries[index].lastPlayed == nil { entries[index].lastPlayed = entries[index].played }
+                (entries[index].stream, entries[index].playName) = (nil, nil)
+            }
+            return (try? JSONEncoder().encode(entries)) ?? Data("[]".utf8)
+        }
+        if key == FilmPositions.key {
+            // Not a table it can read: none goes, rather than addresses as they were.
+            guard let places = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return Data("{}".utf8) }
             let kept = places.filter { !$0.key.lowercased().hasPrefix("http") }
-            return (try? JSONSerialization.data(withJSONObject: kept)) ?? Data()
+            return (try? JSONSerialization.data(withJSONObject: kept)) ?? Data("{}".utf8)
         }
         return data
     }
