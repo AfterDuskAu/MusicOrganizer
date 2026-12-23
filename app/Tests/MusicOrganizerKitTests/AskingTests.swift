@@ -59,6 +59,7 @@ final class DiscoverPageTests: XCTestCase {
         struct Asked {
             let count: Int
             let shuffle: String
+            let token: String
             let exclude: [String]
             let answer: CheckedContinuation<DiscoverAnswer, Error>
         }
@@ -72,9 +73,10 @@ final class DiscoverPageTests: XCTestCase {
     private func page() -> DiscoverPage {
         let page = DiscoverPage(named: "whatsNew")
         page.today = { [weak self] in self?.day ?? "" }
-        page.ask = { [engine] _, count, shuffle, _, exclude in
+        page.ask = { [engine] _, count, shuffle, token, exclude in
             try await withCheckedThrowingContinuation { answer in
-                engine.asked.append(.init(count: count, shuffle: shuffle, exclude: exclude, answer: answer))
+                engine.asked.append(
+                    .init(count: count, shuffle: shuffle, token: token, exclude: exclude, answer: answer))
             }
         }
         return page
@@ -265,5 +267,97 @@ final class DiscoverPageTests: XCTestCase {
         let late = DiscoverAnswer(picks: [pick("a"), pick("c")], wanted: 2, radios: 1, note: "n", seeds: nil)
         XCTAssertEqual(late.without(["a"]).picks.map(\.id), ["c"])
         XCTAssertEqual(late.without(["a"]).note, "n")
+    }
+
+    // MARK: shown as they're found
+
+    private func found(_ page: DiscoverPage, _ which: Int, _ ids: [String]) {
+        page.progress(engine.asked[which].token, done: 1, of: 4, found: ids.map(pick))
+    }
+
+    func testSongsAreShownAsTheyreFoundAndTheAnswerPutsThemInOrder() async {
+        let page = page()
+        page.find([.library], count: 50)
+        await settle()
+        XCTAssertFalse(page.arriving)
+        found(page, 0, ["b"])
+        found(page, 0, ["b", "c"])
+        XCTAssertTrue(page.arriving)
+        XCTAssertTrue(page.working)
+        XCTAssertEqual(page.picks.map(\.id), ["b", "c"])
+        page.selected = ["b", "c"]
+        await answer(0, ["a", "b"])
+        XCTAssertFalse(page.arriving)
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b"])
+        XCTAssertEqual(page.selected, ["b"])  // ticked meanwhile, and still here
+    }
+
+    func testTheFirstFoundTakeTheLastAskingsPlaceAndItsTicks() async {
+        let page = await filled()
+        page.selected = ["a"]
+        page.find([.library], count: 50, different: true)
+        await settle()
+        page.progress(engine.asked[1].token, done: 1, of: 4)
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b"])  // nothing found yet
+        XCTAssertFalse(page.arriving)
+        found(page, 1, ["c"])
+        XCTAssertEqual(page.picks.map(\.id), ["c"])
+        XCTAssertEqual(page.selected, [])
+    }
+
+    func testWhatWasFoundStaysWhenTheAskingFailsPartWay() async {
+        let page = page()
+        page.find([.library], count: 50)
+        await settle()
+        found(page, 0, ["a"])
+        await fail(0)
+        XCTAssertEqual(page.picks.map(\.id), ["a"])
+        XCTAssertFalse(page.working)
+        XCTAssertFalse(page.arriving)
+        XCTAssertNil(page.problem)
+        XCTAssertEqual(page.problemWithMore, "No.")
+        // It isn't all there is: come to again, the page asks again.
+        page.renew([.library], count: 50)
+        await settle()
+        XCTAssertEqual(engine.waiting, 2)
+    }
+
+    func testOnlyTheOwnersOwnNewestAskingShowsWhatItFinds() async {
+        let page = await filled()
+        found(page, 0, ["z"])  // it has ended
+        day = "2026-12-24"
+        page.renew([.library], count: 50)
+        await settle()
+        found(page, 1, ["y"])  // a quiet one
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b"])
+        page.find([.library], count: 50, different: true)
+        await settle()
+        found(page, 1, ["y"])  // the quiet one again, which isn't the newest any more
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b"])
+        XCTAssertFalse(page.arriving)
+    }
+
+    func testShowMoreAddsWhatItFindsAndKnowsItFoundSomething() async {
+        let page = await filled()
+        page.more()
+        await settle()
+        found(page, 1, ["a", "c"])
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b", "c"])
+        await answer(1, ["c"])
+        XCTAssertEqual(page.picks.map(\.id), ["a", "b", "c"])
+        XCTAssertFalse(page.noMore)
+        page.more()
+        await settle()
+        await answer(2, [])
+        XCTAssertTrue(page.noMore)
+    }
+
+    func testTheSongsInAProgressNoteAreRead() {
+        let song: [String: Any] = [
+            "video_id": "v1", "title": "One", "artists": ["A"], "why": "a remix of yours", "hits": 1,
+        ]
+        XCTAssertEqual(DiscoverPick.found(in: ["done": 1, "picks": [song]]).map(\.videoId), ["v1"])
+        XCTAssertEqual(DiscoverPick.found(in: ["done": 1]).count, 0)  // an engine from before
+        XCTAssertEqual(DiscoverPick.found(in: ["picks": "?"]).count, 0)
     }
 }

@@ -8,6 +8,8 @@ public struct NewestAsked: Equatable, Sendable {
 
     public init() {}
 
+    var latest: Int { count }
+
     /// A new question: its number.
     public mutating func next() -> Int {
         count += 1

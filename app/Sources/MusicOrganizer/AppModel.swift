@@ -2421,7 +2421,8 @@ final class AppModel {
                     if method == "discover.progress" {
                         let page = params["token"] as? String
                         let (done, of) = (params["done"] as? Int ?? 0, params["of"] as? Int ?? 0)
-                        Task { @MainActor in self?.discoverSaid(page, done: done, of: of) }
+                        let found = DiscoverPick.found(in: params)
+                        Task { @MainActor in self?.discoverSaid(page, done: done, of: of, found: found) }
                         return
                     }
                     if method == "job.progress" || method == "job.finished" {
@@ -5156,9 +5157,10 @@ final class AppModel {
         }
     }
 
-    private func discoverSaid(_ name: String?, done: Int, of: Int) {
-        for page in [whatsNew, find, remixes] where page.name == name {
-            page.progress(done: done, of: of)
+    private func discoverSaid(_ token: String?, done: Int, of: Int, found: [DiscoverPick]) {
+        let wanted = found.filter { !notSuggested.ids.contains($0.videoId) }
+        for page in [whatsNew, find, remixes] {
+            page.progress(token, done: done, of: of, found: wanted)  // one asking's, by its token
         }
     }
 

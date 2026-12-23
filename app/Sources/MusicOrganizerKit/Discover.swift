@@ -482,6 +482,18 @@ public struct NotSuggested: Equatable, Sendable {
     public func save(in defaults: UserDefaults = .standard) { defaults.set(ids, forKey: Self.key) }
 }
 
+extension DiscoverPick {
+    /// The picks a progress note carries: those found since the last one (Covers & Remixes).
+    public static func found(in params: [String: Any]) -> [DiscoverPick] {
+        guard let given = params["picks"], JSONSerialization.isValidJSONObject(given),
+            let data = try? JSONSerialization.data(withJSONObject: given)
+        else { return [] }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return (try? decoder.decode([DiscoverPick].self, from: data)) ?? []
+    }
+}
+
 extension DiscoverAnswer {
     /// Without these songs: said not to be wanted while the answer was on its way.
     public func without(_ ids: [String]) -> DiscoverAnswer {

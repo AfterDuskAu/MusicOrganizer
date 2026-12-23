@@ -329,7 +329,7 @@ struct PicksView: View {
     @State private var showingQueue = false
 
     var body: some View {
-        if page.working {
+        if page.working, !page.arriving {
             VStack(spacing: 12) {
                 if page.of > 0 {
                     ProgressView(value: Double(page.done), total: Double(page.of)).levelTint()
@@ -385,7 +385,7 @@ struct PicksView: View {
     @ViewBuilder
     private var showMore: some View {
         VStack(spacing: 8) {
-            if page.loadingMore {
+            if page.loadingMore || page.working {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(

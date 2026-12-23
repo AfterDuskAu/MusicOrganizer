@@ -7,17 +7,20 @@ import Observation
 @Observable
 public final class DiscoverPage {
     public typealias Ask = (
-        _ seeds: [DiscoverSeed], _ count: Int, _ shuffle: String, _ page: String,
+        _ seeds: [DiscoverSeed], _ count: Int, _ shuffle: String, _ token: String,
         _ exclude: [String]
     ) async throws -> DiscoverAnswer
 
     /// How many more songs Show More asks for.
     public static let moreStep = 25
 
-    /// Names this page in the engine's progress notes.
+    /// Names this page's askings in the engine's progress notes, each with a number of its own.
     public let name: String
     public private(set) var picks: [DiscoverPick] = []
     public private(set) var working = false
+    /// The songs being asked for are shown as they're found, and some are here (2026-12-23:
+    /// Covers & Remixes showed nothing for the half minute its searches take).
+    public private(set) var arriving = false
     /// Asked again by itself (`renew`): the songs here stay until the new ones have come.
     public private(set) var renewing = false
     /// Radios asked for so far, and how many are expected to be needed.
@@ -76,7 +79,7 @@ public final class DiscoverPage {
         problem = nil
         let day = today()
         do {
-            let answer = try await ask(seeds, count, "\(day) \(round)", name, [])
+            let answer = try await ask(seeds, count, "\(day) \(round)", token(mine), [])
             guard newest.isNewest(mine) else { return false }
             working = false
             show(answer, PicksAsked(day: day, count: count))
@@ -84,15 +87,19 @@ public final class DiscoverPage {
         } catch {
             guard newest.isNewest(mine) else { return false }
             (working, after) = (false, nil)
-            problem = error.localizedDescription
+            if arriving {  // what was found before it stays, and isn't all there is
+                (arriving, asked, problemWithMore) = (false, nil, error.localizedDescription)
+            } else {
+                problem = error.localizedDescription
+            }
             return false
         }
     }
 
     /// The page is come to again: asked again, quietly, when what's here is from an earlier day,
-    /// was asked for as fewer than `count`, or is only why the last asking failed. The songs here stay until the new ones come, and one
-    /// that fails says nothing and is asked again next time. Not with songs ticked, which would be
-    /// lost, and not before the page's own first asking.
+    /// was asked for as fewer than `count`, or is only why the last asking failed. The songs here
+    /// stay until the new ones come, and one that fails says nothing and is asked again next time.
+    /// Not with songs ticked, which would be lost, and not before the page's own first asking.
     public func renew(_ seeds: [DiscoverSeed], count: Int) {
         guard hasAsked, !loadingMore, selected.isEmpty, let ask else { return }
         if working || renewing {
@@ -107,7 +114,7 @@ public final class DiscoverPage {
         let mine = start(seeds, count)
         renewing = true
         Task {
-            let answer = try? await ask(seeds, count, "\(day) \(round)", name, [])
+            let answer = try? await ask(seeds, count, "\(day) \(round)", token(mine), [])
             guard newest.isNewest(mine) else { return }
             renewing = false
             // Ticked meanwhile, or nothing at all came: what's here stays.
@@ -123,10 +130,12 @@ public final class DiscoverPage {
     /// A new asking takes over from any before it.
     private func start(_ seeds: [DiscoverSeed], _ count: Int) -> Int {
         (last, asking, after) = ((seeds, count), count, nil)
-        (renewing, loadingMore) = (false, false)
+        (renewing, loadingMore, arriving) = (false, false, false)
         (done, of) = (0, 0)
         return newest.next()
     }
+
+    private func token(_ asking: Int) -> String { "\(name) \(asking)" }
 
     private func show(_ answer: DiscoverAnswer, _ asked: PicksAsked) {
         self.asked = asked
@@ -134,7 +143,9 @@ public final class DiscoverPage {
         (noMore, problemWithMore) = (false, nil)
         note = answer.note
         seeds = answer.seeds ?? []
-        selected = []
+        // Ticked while they were arriving: still ticked.
+        selected = arriving ? selected.intersection(picks.map(\.id)) : []
+        arriving = false
         if let next = after {
             after = nil
             renew(next.seeds, count: next.count)
@@ -152,7 +163,7 @@ public final class DiscoverPage {
     public func reset() {
         newest.putAway()
         (picks, problem, note, seeds, hasAsked, selected, last) = ([], nil, nil, [], false, [], nil)
-        (working, renewing, asked, after) = (false, false, nil, nil)
+        (working, arriving, renewing, asked, after) = (false, false, false, nil, nil)
         (loadingMore, noMore, problemWithMore) = (false, false, nil)
         (done, of, round) = (0, 0, 0)
     }
@@ -169,11 +180,11 @@ public final class DiscoverPage {
         let shown = picks.map(\.videoId)
         Task {
             do {
-                let answer = try await ask(last.seeds, Self.moreStep, "\(today()) \(round)", name, shown)
+                let answer = try await ask(
+                    last.seeds, Self.moreStep, "\(today()) \(round)", token(mine), shown)
                 guard newest.isNewest(mine) else { return }
-                let new = answer.picks.filter { pick in !picks.contains { $0.id == pick.id } }
-                picks += new
-                noMore = new.isEmpty
+                add(answer.picks)
+                noMore = Set(picks.map(\.id)).subtracting(shown).isEmpty
             } catch {
                 guard newest.isNewest(mine) else { return }
                 problemWithMore = error.localizedDescription
@@ -188,8 +199,21 @@ public final class DiscoverPage {
         find(last.seeds, count: last.count, different: different)
     }
 
-    public func progress(done: Int, of: Int) {
-        guard working || loadingMore else { return }
+    /// The engine says how an asking is going, by its token, and may give what it has `found` since
+    /// it last did. Only the owner's own askings show it: a quiet one changes nothing till its end.
+    public func progress(_ token: String?, done: Int, of: Int, found: [DiscoverPick] = []) {
+        guard working || loadingMore, token == self.token(newest.latest) else { return }
         (self.done, self.of) = (done, of)
+        guard !found.isEmpty else { return }
+        if working, !arriving {  // the first of them take the place of the last asking's
+            (arriving, picks, note, selected) = (true, [], nil, [])
+            (noMore, problemWithMore) = (false, nil)
+        }
+        add(found)
+    }
+
+    private func add(_ more: [DiscoverPick]) {
+        var here = Set(picks.map(\.id))
+        picks += more.filter { here.insert($0.id).inserted }
     }
 }
