@@ -919,8 +919,12 @@ struct MainView: View {
         Bench.say(String(format: "BENCH ready %.2f s after the app was started", Bench.sinceLaunch()))
         try? await Task.sleep(for: .seconds(3))
         Bench.report("launch")  // everything since the app started
-        for step in Bench.steps {
+        // Started again when a library has opened (a profile switched to), the steps carry on
+        // after the last one begun, never from the first again (2026-12-24: a `profile=` step
+        // ended the steps and they began again with it, for ever).
+        for (index, step) in Bench.steps.enumerated() where index >= Bench.nextStep {
             if Task.isCancelled { return }
+            Bench.nextStep = index + 1
             Bench.begin()
             if step.name.hasPrefix("search=") {
                 let words = String(step.name.dropFirst(7))
@@ -1047,7 +1051,11 @@ struct MainView: View {
                                     + film.subtitleTracks.map(\.label).joined(separator: ", ")
                                 : "no subtitles menu")
                             + (film.problem.map { "; says: \($0)" } ?? "")
-                        : "BENCH film: none open")
+                            + (model.sleepTimer.map { "; moon \($0.label(left: model.sleepLeft))" } ?? "")
+                            + (model.trying.map { "; trying: \($0)" } ?? "")
+                            + (model.stuck.map { "; won't start: \($0.words)" } ?? "")
+                        : "BENCH film: none open" + (model.trying.map { "; trying: \($0)" } ?? "")
+                            + (model.stuck.map { "; won't start: \($0.words)" } ?? ""))
             } else if step.name == "picks" {
                 // What's New, Find and Covers & Remixes filled with cards made from the
                 // library's own songs, with no look-up (the unseen copy never asks the
@@ -1175,6 +1183,107 @@ struct MainView: View {
                         + "\(model.watchlist.firstSeen.count), taken off \(model.watchlist.takenOffAt.keys.sorted()), "
                         + "Not Watched \(model.finished.unmarkedAt.count), thumbs downs given "
                         + "\(model.thumbsDown.added.count), taken off \(model.thumbsDown.takenOffAt.keys.sorted())")
+            } else if step.name.hasPrefix("switches=") {
+                // Profiles switched to one after another, `@<seconds>` apart (`switches=b+a+b+a@1.5`),
+                // as a hand clicks fast in Settings → Profile, none waited for to open: done apart
+                // from these steps, which a switch ends; they carry on when the last one's library
+                // has opened.
+                let asked = step.name.dropFirst("switches=".count).split(separator: "@")
+                let apart = asked.count > 1 ? Double(asked[1]) ?? 1 : 1
+                let ids = asked.first.map { $0.split(separator: "+").map(String.init) } ?? []
+                Task { @MainActor in
+                    for id in ids {
+                        Bench.say("BENCH switches: to \(id), the phase was \(model.phase)")
+                        model.switchProfile(to: id)
+                        try? await Task.sleep(for: .seconds(apart))
+                    }
+                }
+            } else if step.name == "bigplayer" {
+                // A click on the cover in the player bar: the big player opened, or put away.
+                showNowPlaying.toggle()
+                Bench.say("BENCH bigplayer: \(showNowPlaying ? "open" : "put away")")
+            } else if step.name == "library" {
+                // The songs listed, which of their files are there, and what the index's rebuild says.
+                let tracks = model.library.tracks
+                let missing = tracks.filter { track in
+                    let file = model.root?.appendingPathComponent(track.path, isDirectory: false)
+                    return !(file.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+                }
+                Bench.say(
+                    "BENCH library: \(tracks.count) songs (\(missing.map(\.title)) not there); "
+                        + "rebuilding \(model.rebuilding.map { "\($0.done)/\($0.total) \($0.message)" } ?? "no"); "
+                        + "rebuilt: \(model.rebuilt ?? "-"); says: \(model.notice ?? "-")")
+            } else if step.name.hasPrefix("playkept=") {
+                // A card on Videos → Movies/Series clicked: its first file played, silently, as its
+                // title when that's known.
+                let name = String(step.name.dropFirst("playkept=".count))
+                if let card = model.keptShelf.all.first(where: { $0.name == name }), let file = card.files.first {
+                    model.film.volume = 0
+                    model.playKept(file, of: card)
+                    Bench.say("BENCH playkept: \(name), as \(card.item.map { "\($0.name) (\($0.id))" } ?? "a plain file")")
+                } else {
+                    Bench.say("BENCH playkept: no card \(name) of \(model.keptShelf.all.map(\.name))")
+                }
+            } else if step.name == "rebuildnow" {
+                // Settings → Downloads → Library index: Rebuild pressed.
+                model.rebuildIndex()
+            } else if step.name.hasPrefix("sleep=") {
+                // The moon's menu: `sleep=30`, `sleep=episode` (After This Episode), `sleep=off`.
+                let what = String(step.name.dropFirst("sleep=".count))
+                model.setSleepTimer(what == "episode" ? SleepTimer.Kind.afterThisEpisode : Int(what).map { SleepTimer.Kind.minutes($0) })
+            } else if step.name == "voices" {
+                // The Sound menu's Clearer Voices, ticked or unticked.
+                model.film.setClearerVoices(!model.film.clearerVoices)
+            } else if step.name.hasPrefix("watchlist=") {
+                // A title put on the Watchlist or taken off, as its page's button does:
+                // `watchlist=movie:tt0000001:Name:Genre`.
+                let named = step.name.dropFirst("watchlist=".count).split(separator: ":").map(String.init)
+                if named.count >= 3 {
+                    model.toggleWatchlist(MediaItem(
+                        id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster",
+                        year: nil, rating: nil, genres: Array(named.dropFirst(3))))
+                    Bench.say("BENCH watchlist: \(model.watchlist.items.map(\.id))")
+                }
+            } else if step.name.hasPrefix("trashwatched=") {
+                // A series' card, Move Watched Episodes to Trash…: what it says, written out; the
+                // question is put away again, never answered.
+                let name = String(step.name.dropFirst("trashwatched=".count))
+                if let card = model.keptShelf.all.first(where: { $0.name == name }) {
+                    model.notice = nil
+                    model.askTrashWatched(card)
+                    Bench.say("BENCH trashwatched: " + (model.trashingWatched.map { "\($0.question) \($0.staying)" }
+                        ?? "says: \(model.notice ?? "nothing")"))
+                    model.trashingWatched = nil
+                } else {
+                    Bench.say("BENCH trashwatched: no card \(name) of \(model.keptShelf.all.map(\.name))")
+                }
+            } else if step.name.hasPrefix("watched=") {
+                // An episode or a film marked watched, or not, as its right-click does.
+                let id = String(step.name.dropFirst("watched=".count))
+                model.markWatched([id], !model.finished.contains(id))
+                Bench.say("BENCH watched: \(id) is \(model.finished.contains(id) ? "" : "not ")watched")
+            } else if step.name.hasPrefix("removerow=") {
+                // Home's Recently Watched, Remove From This Row.
+                let id = String(step.name.dropFirst("removerow=".count))
+                model.removeFromRow(id, .recentlyWatched)
+                Bench.say("BENCH removerow: \(id)")
+            } else if step.name.hasPrefix("rating=") {
+                // A child's profile's rating ticked or unticked, as Settings → Profile does:
+                // `rating=kid+PG`.
+                let asked = step.name.dropFirst("rating=".count).split(separator: "+").map(String.init)
+                if asked.count == 2, let profile = model.profiles.profile(asked[0]) {
+                    let on = profile.allowedRatings?.contains(asked[1]) ?? false
+                    model.setRating(asked[0], asked[1], allowed: !on)
+                    let now = model.profiles.profile(asked[0])
+                    Bench.say("BENCH rating: \(asked[0]) \(now?.allowedRatings ?? []), changed \(now?.ratingsChanged.map { "\($0)" } ?? "never")")
+                }
+            } else if step.name.hasPrefix("nosuggest=") {
+                // Don't Suggest This on What's New's nth card (`picks` first).
+                if let at = Int(step.name.dropFirst("nosuggest=".count)), at >= 1, at <= model.whatsNew.picks.count {
+                    let pick = model.whatsNew.picks[at - 1]
+                    model.dontSuggest([pick.videoId])
+                    Bench.say("BENCH nosuggest: \(pick.title) gone; What's New has \(model.whatsNew.picks.map(\.title))")
+                }
             } else if step.name.hasPrefix("open=") {
                 // A title's page opened over the page showing, as a click on its card does: one of
                 // the profile's records by its id; or one named with its kind and name,

@@ -110,6 +110,22 @@ import os
 /// - `go=<page>`: a page of the sidebar shown, as a click on its row does (`go=watchlist`,
 ///   `go=home`, `go=calendar`): its own work then runs, so the Watchlist and Home read the
 ///   series' episodes again and what's watched and the "+2" are worked out
+/// - `switches=<id>+<id>…@<seconds>`: profiles switched to one after another, that far apart, none
+///   waited for to open, as fast clicks in Settings → Profile do; the steps after it carry on once
+///   the last one's library has opened (only with a scratch copy's own profiles)
+/// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
+/// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
+/// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
+/// - `rebuildnow`: Settings → Downloads → Library index: Rebuild pressed (only a scratch library)
+/// - `sleep=<minutes>`, `sleep=episode`, `sleep=off`: the film player's moon menu
+/// - `voices`: the Sound menu's Clearer Voices ticked or unticked
+/// - `watchlist=<kind>:<id>:<name>[:<genre>…]`: that title put on the Watchlist, or taken off
+/// - `trashwatched=<series name>`: what a series' Move Watched Episodes to Trash… asks, written
+///   out, and never answered
+/// - `watched=<id>`: that episode or film marked watched, or not, as its right-click does
+/// - `removerow=<id>`: Home's Recently Watched, Remove From This Row
+/// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
+/// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
 /// - `profile=<id>`: another profile switched to, as Settings → Profile does (only with a
 ///   scratch copy's own profiles)
 /// - `records`: the profile in use, and how much of what's watched and liked it has (and what has
@@ -160,6 +176,9 @@ enum Bench {
             return Step(name: String(step), wait: 4)
         }
     static var isOn: Bool { !steps.isEmpty }
+    /// The step to take next: the steps started again when a library has opened carry on from
+    /// here (`RootView.bench`).
+    static var nextStep = 0
     /// The app isn't to quit when its last window closes (`windownet`).
     static var holdsOpen = false
     private static let meter = BusyMeter()
