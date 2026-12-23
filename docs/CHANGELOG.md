@@ -4928,3 +4928,38 @@ YouTube playlists, and SoundCloud playlist links.
 - **The visualizer is gone from the Mac app** (the owner: "Remove visualizer from bear media mac, and all that comes along with it. things in settings, the visualizers themselves, etc"): the three moving visuals, Settings → Player → Custom Visualizer (which one, in place of the cover, quality), the listener that heard the music for them, the Particle Accelerator package they came from, and the Visualizer button in the top bar with its page. Music plays with nothing listening to it, and the app is one package smaller.
 - **What else that page did is kept, in the big player:** the song that's playing with its cover or its video, its lyrics, the heart, Karaoke and the downloads, opened by a click on the cover in the bar at the bottom, as before. Its switch is now Song | Video, and a video can still have the whole screen. Its options are under Settings → Player → Big Player, and what was chosen there still counts.
 - The plan for it (`docs/roadmap/0.2-visualizer.md`) went with it; git and the Particle Accelerator project have it.
+
+2026-12-23, night, later. **What two second readers found in the imports, put right.** Each was
+shown by a test first where it could be.
+
+- **Spotify's "Most Played" kept songs in other scripts apart.** Plays were added up by a name
+  cut down to a to z and digits, so every song named wholly in Japanese, Russian and the like
+  was one song (five songs came out as three). Names are now compared in any script
+  (`playlistfile._name`), which also tells a Music app M3U's title from its artist for them.
+- **A song arriving while a playlist was imported can't miss it.** `playlist.add_arriving`
+  looked for what was here, then recorded the waits: a song that arrived in between joined
+  nothing. The waits are recorded first now, and what's here joins in one save
+  (`listening.arrived_all`), however many.
+- **One SoundCloud track that won't come leaves only that one out.** A refusal or a timeout on
+  one track ended the whole playlist's reading.
+- **A private SoundCloud playlist's private tracks** are read by the address the playlist gives
+  them, and are looked for by their names, since a download wouldn't have the playlist's secret
+  part.
+- **The owner's own YouTube lists:** a music video's length is left out (it isn't its song's,
+  and made every music video "unsure"), and a playlist neither way shows says the public read's
+  reason, not a word about the sign-in.
+- **The app's Import page:** Try Again asks for what was asked last (on YouTube it read the
+  link box after a failed "Your own" list, on Spotify the data zip after a failed playlist);
+  each place is asked for its playlists on its own (the Music app waiting on macOS's question
+  held up Spotify's list); one default button on the YouTube tab; the owner's own playlists are
+  forgotten when the sign-in changes; a folder being copied in no longer keeps its spinner for
+  good when the profile or the library changes or the engine starts again (it says to choose
+  the folder again, which carries on where it stopped); and Rebuild in Settings and copying a
+  folder in refuse each other while one runs (their progress came in the same notes, and a
+  folder's end could be taken for the index's).
+
+2026-12-23, night. **The song downloader is the newest one** (the owner: "Update it"): yt-dlp
+2026.12.12 with yt-dlp-ejs 0.9.0 in the `.venv`, in place of the nightly of 27 September. The
+whole engine suite passed with it (2,803). It wasn't the cause of that evening's refusals: the
+music service had put a hold on the connection, and that lifts by itself. `musicapp` (osascript)
+is named among the modules that start another program (`test_gates.py`).

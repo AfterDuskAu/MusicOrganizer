@@ -2112,6 +2112,11 @@ final class AppModel {
         }
         importing.startFolder = { [weak self] path in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
+            if self.rebuilding != nil {
+                throw RPCError(
+                    code: 0,
+                    message: "The library's index is being made again. Copy the folder in once that's done.")
+            }
             _ = try await self.ask("import.folder", ["path": path], as: Empty.self)
         }
         importing.copyIn = { [weak self] found in
@@ -2467,6 +2472,7 @@ final class AppModel {
 
     private func stopEngine() {
         rebuilding = nil
+        importing.engineStopped()  // a folder being read won't say it's finished now
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
         stopping = true
@@ -2478,6 +2484,7 @@ final class AppModel {
         guard !stopping, let closed, closed === engine else { return }
         engine = nil
         rebuilding = nil
+        importing.engineStopped()
         announcer.stop()
         (sharing, pairingCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
@@ -2504,6 +2511,11 @@ final class AppModel {
     /// fewer songs, or none (`reload`).
     func rebuildIndex() {
         guard rebuilding == nil, engine != nil else { return }
+        // The engine does one long piece of work at a time, and the two would share its notes.
+        guard !importing.folderIsWorking else {
+            notice = "A folder of songs is being copied in (Import Playlists). Rebuild once it's done."
+            return
+        }
         (rebuilding, rebuilt) = (IndexRebuild(), nil)
         Task {
             do {
@@ -2722,6 +2734,7 @@ final class AppModel {
         saveProfiles()
         player.stop()
         tellListeningForGood()
+        importing.reset()  // what was read and found was the other library's
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 

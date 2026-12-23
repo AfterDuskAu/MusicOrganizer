@@ -62,7 +62,9 @@ final class ImportPage {
     /// The playlists each place listed, to choose one from: the signed-in Spotify
     /// account's, the Music app's, the owner's own on the music service.
     private(set) var playlists: [PlaylistLister: [SpotifyPlaylist]] = [:]
-    private(set) var listingFrom: PlaylistLister?
+    /// The places being asked for their playlists now: each on its own, so one that waits
+    /// (the Music app on macOS's question) doesn't hold up another.
+    private(set) var listingFrom: Set<PlaylistLister> = []
     private(set) var listProblems: [PlaylistLister: String] = [:]
 
     /// A folder of song files being copied in.
@@ -75,6 +77,8 @@ final class ImportPage {
     @ObservationIgnored var download: Download?
     @ObservationIgnored var startFolder: StartFolder?
     @ObservationIgnored var copyIn: CopyIn?
+    /// What was asked for last, for Try Again.
+    private(set) var lastAsked: ImportRequest?
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var chunkStart = 0
@@ -82,7 +86,7 @@ final class ImportPage {
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
     var toDownload: [ImportCandidate] { Imports.toDownload(rows, ticked: ticked) }
-    var listing: Bool { listingFrom != nil }
+    func isListing(_ place: PlaylistLister) -> Bool { listingFrom.contains(place) }
 
     /// While a folder is read and looked for, the engine's job notes are its.
     var folderIsWorking: Bool {
@@ -100,17 +104,27 @@ final class ImportPage {
         run += 1
         (phase, rows, name, ticked, note, done, problem) = (.idle, [], "", [], nil, 0, nil)
         (tooLong, downloading, filePlaylists, readDone, readOf) = (false, false, [], 0, 0)
-        (playlists, listProblems) = ([:], [:])
-        if !folderIsWorking { (folder, folderName) = (.idle, "") }
+        (playlists, listProblems, lastAsked) = ([:], [:], nil)
+        // The engine is started again for the other library, and a folder's job ends with it.
+        (folder, folderName) = (.idle, "")
+    }
+
+    /// The engine stopped (it's being started again, or it ended by itself): a folder it
+    /// was reading won't say it has finished, so the page says so and can be asked again.
+    func engineStopped() {
+        guard folderIsWorking else { return }
+        folder = .failed(
+            "Bear Media's engine was started again before the folder was finished. Choose the "
+                + "folder again: it carries on where it stopped.")
     }
 
     /// Ask a place which playlists the owner has there.
     func listPlaylists(from place: PlaylistLister) {
-        guard listingFrom == nil, let list else { return }
-        listingFrom = place
+        guard !listingFrom.contains(place), let list else { return }
+        listingFrom.insert(place)
         listProblems[place] = nil
         Task {
-            defer { listingFrom = nil }
+            defer { listingFrom.remove(place) }
             do {
                 playlists[place] = try await list(place)
             } catch {
@@ -133,6 +147,7 @@ final class ImportPage {
     /// Read a playlist from where it lives, then look for each of its songs.
     func open(_ what: ImportRequest) {
         guard !isBusy, let read else { return }
+        lastAsked = what
         run += 1
         let mine = run
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)

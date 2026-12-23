@@ -117,7 +117,12 @@ struct ImportView: View {
         }
         // Whether Last.fm and the sign-ins are set up is asked for when the page opens.
         .onAppear { if model.accounts == nil { model.loadAccounts() } }
+        // Another browser or account, or none: the playlists listed were the old one's.
+        .onChange(of: model.accounts?.youtube) { page.forgetPlaylists(of: .youtube) }
     }
+
+    private var linkIsEmpty: Bool { link.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var youtubeSignedIn: Bool { model.accounts?.youtube?.signedIn == true }
 
     /// Copy In Song Files has its own lower half: what the folder would bring.
     private var showsFolder: Bool { source == .apple && appleWay == .folder }
@@ -133,7 +138,7 @@ struct ImportView: View {
             Button("Read Playlist", systemImage: "list.bullet.rectangle") {
                 page.open(.youtube(link: link))
             }
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(linkIsEmpty && youtubeSignedIn ? nil : .defaultAction)
             .disabled(page.isBusy || link.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         if let account = model.accounts?.youtube, account.signedIn {
@@ -142,7 +147,7 @@ struct ImportView: View {
                 listed(
                     page, from: .youtube, choice: $youtubeChoice,
                     asking: "Asking for your playlists…", show: "Show My Playlists",
-                    read: { .youtubeAccount(playlistId: $0) })
+                    isDefault: linkIsEmpty, read: { .youtubeAccount(playlistId: $0) })
             }
             caption(
                 "A playlist by its link has to be Public or Unlisted. Your own playlists and "
@@ -437,16 +442,16 @@ struct ImportView: View {
     @ViewBuilder
     private func listed(
         _ page: ImportPage, from place: PlaylistLister, choice: Binding<String>, asking: String,
-        show: String?, read: @escaping (String) -> ImportRequest
+        show: String?, isDefault: Bool = true, read: @escaping (String) -> ImportRequest
     ) -> some View {
         let lists = page.playlists[place]
-        if page.listingFrom == place {
+        if page.isListing(place) {
             ProgressView().controlSize(.small)
             Text(asking).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         } else if lists == nil, let show {
             Button(show, systemImage: "music.note.list") { page.listPlaylists(from: place) }
-                .disabled(page.listing || page.isBusy)
+                .disabled(page.isListing(place) || page.isBusy)
             Spacer(minLength: 0)
         } else if let lists, !lists.isEmpty {
             Picker("Playlist", selection: choice) {
@@ -461,18 +466,18 @@ struct ImportView: View {
             Button("Read Playlist", systemImage: "list.bullet.rectangle") {
                 page.open(read(choice.wrappedValue))
             }
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(isDefault ? .defaultAction : nil)
             .disabled(page.isBusy || lists.first { $0.id == choice.wrappedValue }?.readable != true)
             Spacer(minLength: 0)
             Button("Refresh", systemImage: "arrow.clockwise") { page.listPlaylists(from: place) }
-                .disabled(page.listing || page.isBusy)
+                .disabled(page.isListing(place) || page.isBusy)
                 .help("Ask for the playlists again")
         } else {
             Text(page.listProblems[place] ?? "No playlists were found.")
                 .foregroundStyle(page.listProblems[place] == nil ? Color.secondary : Color.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Refresh", systemImage: "arrow.clockwise") { page.listPlaylists(from: place) }
-                .disabled(page.listing || page.isBusy)
+                .disabled(page.isListing(place) || page.isBusy)
                 .help("Ask for the playlists again")
         }
     }
@@ -599,26 +604,7 @@ struct ImportView: View {
     }
 
     private func again(_ page: ImportPage) {
-        if let path = filePaths[source], fileFrom == source,
-            source == .file || source == .spotify || (source == .apple && appleWay == .file)
-        {
-            page.open(.file(path: path, playlist: fileChoice))
-            return
-        }
-        switch source {
-        case .youtube: page.open(.youtube(link: link))
-        case .spotify: page.open(.spotify(playlistId: spotifyChoice))
-        case .apple:
-            switch appleWay {
-            case .musicApp: page.open(.musicApp(playlistId: musicAppChoice))
-            case .link: page.open(.appleMusic(link: appleLink))
-            case .file, .folder: break
-            }
-        case .soundcloud: page.open(.soundcloud(link: soundcloudLink))
-        case .deezer: page.open(.deezer(link: deezerLink))
-        case .file: break
-        case .lastfm: page.open(.lastfm(list: lastfmList.rawValue))
-        }
+        if let asked = page.lastAsked { page.open(asked) }
     }
 
     /// The playlist's name, the sums, and the one button.
