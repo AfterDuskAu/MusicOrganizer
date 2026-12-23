@@ -634,6 +634,24 @@ def test_removals_from_homes_rows_travel_with_the_watching(
     assert sharing.sent_watching()[0]["watching"]["hidden"] == []
 
 
+def test_a_removal_from_recently_watched_travels_too(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A third row a title can be taken out of (2026-12-23): kept beside the same title's
+    removals from the other two, given and taken as they are."""
+    theirs = paired_with(share, monkeypatch, KID)
+    sent = [
+        {"id": "tt0000007", "list": "recentlyWatched", "at": "2026-12-11T08:00:00Z"},
+        {"id": "tt0000007", "list": "continueWatching", "at": "2026-12-10T08:00:00Z"},
+        {"id": "tt0000007", "list": "recentlyWatched", "at": "2026-12-01T08:00:00Z"},
+    ]
+    sharing.set_watching(KID, {**WATCHING, "hidden": sent})
+    assert ask(share, "/sync/v1/watching", key=theirs)[1]["hidden"] == sent[:2]
+    assert send_watching(share, theirs, {"hidden": sent[:1]})[0] == 200
+    (one,) = sharing.sent_watching()
+    assert one["watching"]["hidden"] == sent[:1]
+
+
 def test_thumbs_downs_travel_with_the_watching(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -50,7 +50,7 @@ What the owner was promised, and where each promise is kept:
   docs/ENGINE_API.md section 3). A paired device of **any** profile on this computer
   may hand over its own watching (its Watchlist, what it watched, where it got to,
   since 2026-11-17 the titles it gave a thumbs down, and since 2026-12-12 the titles it
-  took out of Continue Watching or New Episodes) and ask for its profile's
+  took out of Continue Watching, New Episodes or Recently Watched) and ask for its profile's
   (`watching.json`, through `config`: never the library or `state.json`; the app adds
   what came to its own records, and nothing is ever taken away); list the films in the
   Movies folder and fetch one; and send a film of its own, which arrives a part at a
@@ -228,11 +228,11 @@ MAX_DEVICE_FILMS_BODY = 2 * 1024 * 1024  # 2 MB: a device's whole list of films
 MOST_TITLES = 5000  # on a Watchlist
 MOST_WATCHED = 75_000  # films and episodes watched (the owner, 2026-11-14)
 MOST_PROGRESS = 5000  # places got to
-# Titles taken out of Continue Watching or New Episodes (2026-12-12): one line a title and a row,
-# so twice a Watchlist's. More is cut to the newest, not refused.
+# Titles taken out of Continue Watching, New Episodes or (2026-12-23) Recently Watched: one
+# line a title and a row. More is cut to the newest, not refused.
 MOST_HIDDEN = 2 * MOST_TITLES
 # The rows a title can be taken out of (`hidden`'s `list`).
-HIDDEN_ROWS = ("continueWatching", "newEpisodes")
+HIDDEN_ROWS = ("continueWatching", "newEpisodes", "recentlyWatched")
 # What was taken off a list (2026-12-20, the owner: "yes, taking things off watchlist affect
 # other devices", and of Not Watched and a thumbs down taken off, "Yes, all three"): one line a
 # title (or a film or episode watched) and a list, with when. Cut to the newest, never refused.
