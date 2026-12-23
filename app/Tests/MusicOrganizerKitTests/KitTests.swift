@@ -617,6 +617,73 @@ final class RPCConnectionTests: XCTestCase {
             """.utf8))
         try fromEngine.close()
     }
+
+    /// 2026-12-24: once our end is closed (the engine stopped, as a profile is switched to), a
+    /// request still on its way says it couldn't be sent. It was written to the closed handle,
+    /// which Foundation answers with an exception no `try` catches, and the app stopped.
+    func testNothingIsWrittenOnceOurEndIsClosed() async throws {
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        connection.close()
+        XCTAssertFalse(connection.tell("listening.listened", ["track_id": "t_1", "seconds": 1]))
+        do {
+            _ = try await connection.call("torrent.keeping", ["hashes": []])
+            XCTFail("expected an error")
+        } catch let error as RPCError {
+            XCTAssertEqual(error.code, RPCError.closed)
+        }
+        XCTAssertTrue(toEngine.availableData.isEmpty)  // the engine is told to stop, and nothing else
+        try fromEngine.close()
+    }
+
+    /// Our end closed while requests are being written, from other threads, as a profile is
+    /// switched to while the app asks the engine things: each says it couldn't be sent, or was,
+    /// and nothing stops the app (2026-12-24: one stopped it, the handle closed inside
+    /// Foundation's own write).
+    func testOurEndClosedWhileRequestsAreWrittenStopsNothing() throws {
+        signal(SIGPIPE, SIG_IGN)  // as the app has it (`EngineProcess`)
+        for _ in 0..<400 {
+            let (connection, toEngine, fromEngine) = makePair()
+            connection.start()
+            DispatchQueue.concurrentPerform(iterations: 8) { which in
+                if which == 3 {
+                    connection.close()
+                } else {
+                    for _ in 0..<12 { _ = connection.tell("torrent.keeping", ["hashes": [String(which)]]) }
+                }
+            }
+            try fromEngine.close()
+            try toEngine.close()
+        }
+    }
+
+    /// A long request being written when our end is closed is written whole, then our end is
+    /// closed by its writer; `close()` doesn't wait for it meanwhile (an engine that has stopped
+    /// reading would keep the window waiting).
+    func testARequestBeingWrittenIsFinishedBeforeOurEndCloses() async throws {
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        let long = String(repeating: "a", count: 1_000_000)  // far more than a pipe holds
+        let call = Task { try await connection.call("watching.set", ["watching": long]) }
+        try await Task.sleep(for: .milliseconds(300))  // it's writing now, waiting for the engine to read
+        let began = Date()
+        connection.close()
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.2)
+        let request = try readRequest(toEngine)
+        XCTAssertEqual(request["method"] as? String, "watching.set")
+        XCTAssertEqual((request["params"] as? [String: Any])?["watching"] as? String, long)
+        let ended = expectation(description: "our end closed once it was written")
+        let handle = toEngine
+        DispatchQueue.global().async { if handle.availableData.isEmpty { ended.fulfill() } }
+        await fulfillment(of: [ended], timeout: 5)
+        try fromEngine.close()  // the engine goes without answering
+        do {
+            _ = try await call.value
+            XCTFail("expected an error")
+        } catch let error as RPCError {
+            XCTAssertEqual(error.code, RPCError.closed)
+        }
+    }
 }
 
 final class ListeningTimeTests: XCTestCase {

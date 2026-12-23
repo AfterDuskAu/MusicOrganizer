@@ -45,6 +45,13 @@ public final class RPCConnection: @unchecked Sendable {
     private var nextID = 0
     private var waiting: [Int: CheckedContinuation<Data, Error>] = [:]
     private var closed = false
+    /// `close()` was asked (held under `lock`), and our end really is closed (held under
+    /// `writing`). Apart, so a request already on its way when the engine is stopped is never
+    /// written to a closed handle: Foundation answers that with an Objective-C exception, which
+    /// no `try` catches, and the app stopped (2026-12-24, switching profiles quickly: a request
+    /// asked of the engine just before it was stopped went on to be written just after).
+    private var closeAsked = false
+    private var inputClosed = false
     private var onNotification: Notification?
     private var onClose: (@Sendable () -> Void)?
 
@@ -81,9 +88,7 @@ public final class RPCConnection: @unchecked Sendable {
             do {
                 var line = try JSONSerialization.data(withJSONObject: request)
                 line.append(0x0A)
-                writing.lock()
-                defer { writing.unlock() }
-                try input.write(contentsOf: line)
+                try write(line)
             } catch {
                 if let waiter = take(id) { waiter.resume(throwing: Self.closedError) }
             }
@@ -119,14 +124,43 @@ public final class RPCConnection: @unchecked Sendable {
         ]
         guard var line = try? JSONSerialization.data(withJSONObject: request) else { return false }
         line.append(0x0A)
-        writing.lock()
-        defer { writing.unlock() }
-        do { try input.write(contentsOf: line) } catch { return false }
+        do { try write(line) } catch { return false }
         return true
     }
 
-    /// Close our end. The engine takes its stdin closing as "shut down cleanly".
+    /// Close our end. The engine takes its stdin closing as "shut down cleanly". A request being
+    /// written meanwhile is finished first, and its writer closes it then: this never waits for
+    /// it (a long one to an engine that has stopped reading could keep the window waiting).
     public func close() {
+        lock.lock()
+        closeAsked = true
+        lock.unlock()
+        guard writing.try() else { return }
+        closeIfAsked()
+        writing.unlock()
+    }
+
+    /// One line written, never once our end has been closed or asked to be: `closedError` then.
+    private func write(_ line: Data) throws {
+        writing.lock()
+        defer {
+            closeIfAsked()
+            writing.unlock()
+        }
+        lock.lock()
+        let asked = closeAsked
+        lock.unlock()
+        if asked { throw Self.closedError }
+        try input.write(contentsOf: line)
+    }
+
+    /// Our end closed, if that's been asked and it isn't yet. Only under `writing`.
+    private func closeIfAsked() {
+        lock.lock()
+        let asked = closeAsked
+        lock.unlock()
+        guard asked, !inputClosed else { return }
+        inputClosed = true
         try? input.close()
     }
 
