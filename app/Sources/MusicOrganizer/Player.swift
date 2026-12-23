@@ -29,7 +29,15 @@ struct ShowingVideo: Equatable {
 @MainActor
 @Observable
 final class Player {
-    private(set) var queue = PlayQueue()
+    private(set) var queue = PlayQueue() {
+        didSet { onQueueChange?() }
+    }
+    /// The queue changed, or the song was paused: what's kept of them for the next time the
+    /// app is opened is out of date.
+    @ObservationIgnored var onQueueChange: (() -> Void)?
+    /// The song is as it was left when the app was closed (`putBack`), and hasn't been played
+    /// since: nothing of it is open yet.
+    private(set) var isPutBack = false
     private(set) var current: Track? {
         // Another song (or none) has taken over: the time the one before was heard is told.
         didSet { if oldValue != current { tellListened(of: oldValue) } }
@@ -250,6 +258,33 @@ final class Player {
         start(queue.current)
     }
 
+    /// Up Next's ✕ and Clear: these lines of it won't be played.
+    func remove(coming ids: Set<Int>) { queue.remove(coming: ids) }
+
+    /// Lines of Up Next dragged to another place in it.
+    func move(coming offsets: IndexSet, to place: Int) { queue.move(coming: offsets, to: place) }
+
+    /// The queue as it was left when the app was last closed, paused where it was. Nothing is
+    /// opened or looked up until Play is pressed, and the menu bar's Now Playing isn't told of
+    /// it either: it hasn't played here yet.
+    func putBack(_ kept: PlayQueue, at seconds: Double) {
+        guard current == nil, !isFetching else { return }
+        queue = kept
+        guard let track = kept.current else { return }
+        isPutBack = true
+        current = track
+        clock.time = seconds
+        clock.duration = track.durationS ?? 0
+        onTrackChange?(track)
+    }
+
+    /// How far into the song it is, for keeping: a place in the song, when it's its video
+    /// that's playing.
+    var placeToKeep: Double {
+        guard loaded == .video, let video else { return clock.time }
+        return video.placeInSong(at: clock.time, songLength: current?.durationS)
+    }
+
     /// The library was read again (2026-12-23): the queue's songs as they are now, the deleted
     /// ones gone from it, and the one playing under the names it has now. Its sound isn't
     /// touched: the file is open, whatever it's called by now.
@@ -278,8 +313,11 @@ final class Player {
             // A device the player sends to itself pauses when it's told. Only the Mac's
             // own output needs muting to stop at once.
             if !isSendingToAirPlay { pauseSilence.paused() }
+            onQueueChange?()
         } else if audio.currentItem == nil || audio.currentItem?.status == .failed {
-            start(current)  // it never got going (YouTube refused it): ask afresh
+            // Put back from last time, or it never got going (YouTube refused it): asked for
+            // afresh, from where it was.
+            start(current, at: clock.time)
             return
         } else {
             lastFrame = Date()
@@ -336,6 +374,7 @@ final class Player {
         audio.replaceCurrentItem(with: nil)
         queue.play([])
         current = nil
+        isPutBack = false
         isPlaying = false
         isFetching = false
         video = nil
@@ -473,7 +512,9 @@ final class Player {
 
     /// `byItself`: it follows on from the song before, with nobody having asked for it.
     /// `why`: the song before it couldn't be played, and this is said while this one is.
-    private func start(_ track: Track?, byItself: Bool = false, passedOver why: String? = nil) {
+    private func start(
+        _ track: Track?, at position: Double = 0, byItself: Bool = false, passedOver why: String? = nil
+    ) {
         guard let track else { return }
         passing.starting(byItself: byItself)
         passedOver = why
@@ -492,12 +533,12 @@ final class Player {
         let playWhileLoading =
             UserDefaults.standard.object(forKey: Self.playWhileVideoLoadsKey) as? Bool ?? true
         if videoOn, !track.isVideo, !playWhileLoading {
-            startVideo(track, at: 0, interrupt: true, playing: true)
+            startVideo(track, at: position, interrupt: true, playing: true)
             return
         }
-        startSound(track, at: 0, playing: true)
+        startSound(track, at: position, playing: true)
         if videoOn, !track.isVideo {
-            startVideo(track, at: 0, interrupt: false, playing: true)
+            startVideo(track, at: position, interrupt: false, playing: true)
         }
     }
 
@@ -551,6 +592,7 @@ final class Player {
         itemWatch = nil
         let changed = current != track
         current = track
+        isPutBack = false
         isPlaying = false
         isFetching = true
         problem = passedOver
@@ -813,6 +855,7 @@ final class Player {
         if playing { audio.play() }
         let changed = current != track
         current = track
+        isPutBack = false
         isPlaying = playing
         clock.time = position
         clock.duration = length ?? track.durationS ?? 0
@@ -845,7 +888,7 @@ final class Player {
     }
 
     private func tick(_ seconds: Double) {
-        guard current != nil, !isFetching, seconds.isFinite else { return }
+        guard current != nil, !isFetching, !isPutBack, seconds.isFinite else { return }
         played.moved(to: seconds)
         if loaded == .youtubeSound {
             // YouTube's stream claims to be twice as long as the song (its second half is
@@ -1024,7 +1067,7 @@ final class Player {
 
     private func publishNowPlaying(artwork image: NSImage? = nil) {
         let center = MPNowPlayingInfoCenter.default()
-        guard let current else {
+        guard let current, !isPutBack else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
             return

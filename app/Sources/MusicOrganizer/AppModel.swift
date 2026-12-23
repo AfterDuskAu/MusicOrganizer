@@ -1985,6 +1985,7 @@ final class AppModel {
         }
         player.onVideoChange = { [weak self] showing in self?.showLyrics(forVideo: showing) }
         player.onFinished = { [weak self] track in self?.countPlay(of: track) }
+        player.onQueueChange = { [weak self] in self?.keepQueueSoon() }
         player.onListened = { [weak self] track, seconds in
             self?.countListening(of: track, seconds)
         }
@@ -2038,6 +2039,7 @@ final class AppModel {
             MainActor.assumeIsolated {
                 // Whatever the records are waiting to write goes now, before macOS stops
                 // the app (`Records`): nothing is lost by the wait.
+                self?.keepQueue()
                 self?.saver.flush()
                 self?.stopEngine()
             }
@@ -4214,6 +4216,8 @@ final class AppModel {
     /// Its downloads still waiting carry on when it's switched back to.
     func switchProfile(to id: String) {
         guard id != profiles.currentId, profiles.profile(id) != nil else { return }
+        keepQueue()
+        queueIsBack = false  // what's kept now is this profile's; the next one's is put back
         player.stop()
         // Anything waiting to be written belongs to the profile being left: it goes into the
         // settings before they're put away, so nothing of it is lost and nothing of it can
@@ -4432,6 +4436,7 @@ final class AppModel {
     /// What's playing and what's to come, as the library has them now (2026-12-23). The lyrics
     /// go by the song's file: with a new place, or lyrics it hadn't, they're asked for again.
     private func refreshPlayer() {
+        if !queueIsBack { putQueueBack() }
         let before = player.current
         player.refresh(with: everything)
         guard let before, let now = player.current, now != before, lyrics.trackPath == before.path,
@@ -4440,6 +4445,56 @@ final class AppModel {
         showLyrics(for: now)
         // Those of the video that's showing were timed to it, and are wanted again.
         if let showing = player.video { showLyrics(forVideo: showing) }
+    }
+
+    // MARK: the queue, kept between openings of the app (2026-12-23)
+
+    /// What was kept for this profile has been put back (or something was already playing by
+    /// then): from there on what's in the player is what's kept.
+    @ObservationIgnored private var queueIsBack = false
+    @ObservationIgnored private var queueToKeep: Task<Void, Never>?
+
+    /// The queue changed, or was paused: kept in a few seconds, with whatever else has changed
+    /// by then.
+    private func keepQueueSoon() {
+        guard queueIsBack, queueToKeep == nil else { return }
+        queueToKeep = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { self?.keepQueue() }
+        }
+    }
+
+    /// The queue, its place, shuffle and repeat go into the profile's settings (written off the
+    /// main thread, as the records are). A video watched as itself isn't kept: it's in Home's
+    /// Continue Watching.
+    private func keepQueue() {
+        queueToKeep?.cancel()
+        queueToKeep = nil
+        guard queueIsBack else { return }
+        let kept = player.queue.kept(at: player.placeToKeep) { !isOwnVideo($0.videoId) }
+        saver.save(KeptQueue.key) { kept.save() }
+    }
+
+    /// As it was left, paused: once the library has been read, since its songs come from there.
+    private func putQueueBack() {
+        guard player.current == nil, let kept = KeptQueue.saved() else {
+            queueIsBack = true
+            return
+        }
+        // A library with nothing in it (its drive not there yet, say): what's kept waits.
+        if kept.needsLibrary, everything.tracks.isEmpty { return }
+        queueIsBack = true
+        let back = PlayQueue.putBack(kept, from: everything)
+        player.putBack(back.queue, at: back.seconds)
+    }
+
+    /// Up Next's ✕ and Clear. A song put there with a Queue button leaves the Queue page too.
+    func takeOutOfUpNext(_ lines: [PlayQueue.Coming]) {
+        player.remove(coming: Set(lines.map(\.id)))
+        let found = Set(lines.compactMap(\.track.videoId))
+        guard youtubeQueue.contains(where: { found.contains($0.videoId) }) else { return }
+        youtubeQueue.removeAll { found.contains($0.videoId) }
+        saveYouTubeQueue()
     }
 
     /// Whether a downloaded song or video has been moved into the main library.
@@ -6637,7 +6692,8 @@ final class AppModel {
         var place = ArrowKeys.Place()
         place.elsewhere = elsewhere
         place.watching = film.isOpen || pictureFullScreen || playerPageShowing
-        place.somethingPlaying = player.current != nil
+        // A song put back from last time isn't playing yet: the arrows are the sidebar's.
+        place.somethingPlaying = player.current != nil && !player.isPutBack
         place.cardsShowing = cardKeys != nil
         place.pageListHasKeyboard = list == .page
         place.arrowingSidebar = list == .sidebar && arrowingSidebar

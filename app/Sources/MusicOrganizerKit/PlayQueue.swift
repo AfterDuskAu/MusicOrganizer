@@ -207,3 +207,154 @@ public struct PlayQueue: Sendable {
         return current
     }
 }
+
+// MARK: Up Next, changed by hand
+
+extension PlayQueue {
+    /// One line of Up Next. Its id is its own: the queue may hold a song twice.
+    public struct Coming: Identifiable, Hashable, Sendable {
+        public let id: Int
+        public let track: Track
+    }
+
+    /// The songs to come, the first `most` of them, as Up Next shows them.
+    public func coming(_ most: Int) -> [Coming] {
+        guard let position else { return [] }
+        return order[(position + 1)...].prefix(most).map { Coming(id: $0, track: tracks[$0]) }
+    }
+
+    /// Take these lines out of Up Next, for good.
+    public mutating func remove(coming ids: Set<Int>) {
+        guard let position else { return }
+        takeOut(ids.intersection(order[(position + 1)...]))
+    }
+
+    /// Lines of Up Next (0 is the very next song) dragged to above another, or to the end.
+    /// Dragged to the front, or in among what was asked for next, a song counts as asked for
+    /// next itself; and one dragged away from there no longer does.
+    public mutating func move(coming offsets: IndexSet, to destination: Int) {
+        guard let position else { return }
+        let before = Array(order[(position + 1)...])
+        guard !offsets.isEmpty, offsets.allSatisfy(before.indices.contains),
+            (0...before.count).contains(destination)
+        else { return }
+        let dragged = offsets.map { before[$0] }
+        let stays = { (one: Int) in !dragged.contains(one) }
+        let after: [Int] = before[..<destination].filter(stays) + dragged + before[destination...].filter(stays)
+        guard after != before else { return }
+        order.replaceSubrange((position + 1)..., with: after)
+        if !shuffle { list = order }
+        askedNext = Set(after.prefix { askedNext.contains($0) || dragged.contains($0) })
+    }
+}
+
+// MARK: kept between openings of the app
+
+/// The queue as the app keeps it for the next time it's opened (2026-12-23): its songs, their
+/// order, the one playing and how far into it, shuffle and repeat. A profile's own.
+public struct KeptQueue: Codable, Equatable, Sendable {
+    public static let key = "playQueue"
+
+    /// One song: the library's own by its id, one played from the service as it was found.
+    struct Song: Codable, Equatable, Sendable {
+        var id: String?
+        var found: SearchResult?
+
+        init?(_ track: Track) {
+            if let videoId = track.videoId {
+                found = SearchResult(
+                    videoId: videoId, title: track.title, artists: track.artist.map { [$0] } ?? [],
+                    album: track.album, durationS: track.durationS, isExplicit: track.explicit,
+                    thumbnail: track.artUrl)
+            } else if let trackId = track.trackId {
+                id = trackId
+            } else {
+                return nil
+            }
+        }
+
+        /// The song as it is now. Nil when it's no longer in the library.
+        func track(in library: Library) -> Track? {
+            found?.track ?? id.flatMap { library.tracks(withIDs: [$0]).first }
+        }
+    }
+
+    /// In the list's own order.
+    var songs: [Song]
+    /// The order they're played in: places in `songs`.
+    var order: [Int]
+    /// Which of that order was playing.
+    var place: Int
+    /// Those asked for next that hadn't had their turn: places in `songs`.
+    var next: [Int]
+    var shuffle: Bool
+    var repeats: String
+    /// How far into the song it was.
+    var seconds: Double
+
+    /// Some of the songs are the library's, and can only be put back from it.
+    public var needsLibrary: Bool { songs.contains { $0.id != nil } }
+
+    public static func saved(in defaults: UserDefaults = .standard) -> KeptQueue? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(KeptQueue.self, from: $0) }
+    }
+
+    public func save(in defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+}
+
+extension PlayQueue {
+    /// The queue as it's kept, with the song playing `seconds` in. `keeping` says which songs
+    /// are: a video watched as itself isn't a song to come back to.
+    public func kept(at seconds: Double, keeping: (Track) -> Bool = { _ in true }) -> KeptQueue {
+        var places: [Int: Int] = [:]
+        var songs: [KeptQueue.Song] = []
+        for one in list where keeping(tracks[one]) {
+            guard let song = KeptQueue.Song(tracks[one]) else { continue }
+            places[one] = songs.count
+            songs.append(song)
+        }
+        var kept = KeptQueue(
+            songs: songs, order: order.compactMap { places[$0] }, place: 0,
+            next: askedNext.compactMap { places[$0] }.sorted(), shuffle: shuffle,
+            repeats: repeatMode.rawValue, seconds: 0)
+        // The one playing, or the next one that's kept.
+        guard let position, let from = order[position...].first(where: { places[$0] != nil }) else {
+            (kept.songs, kept.order, kept.next) = ([], [], [])
+            return kept
+        }
+        kept.place = kept.order.firstIndex { $0 == places[from] } ?? 0
+        if from == order[position], seconds.isFinite { kept.seconds = max(0, seconds) }
+        return kept
+    }
+
+    /// The queue put back from what was kept, with the songs as the library has them now and
+    /// without the ones it hasn't any more; and how far into its song it was (from the start,
+    /// if that song has gone and it's the next one).
+    public static func putBack(_ kept: KeptQueue, from library: Library) -> (queue: PlayQueue, seconds: Double) {
+        var queue = PlayQueue()
+        queue.shuffle = kept.shuffle
+        queue.repeatMode = Repeat(rawValue: kept.repeats) ?? .off
+        var places: [Int: Int] = [:]
+        for (place, song) in kept.songs.enumerated() {
+            guard let track = song.track(in: library) else { continue }
+            places[place] = queue.tracks.count
+            queue.tracks.append(track)
+        }
+        // Every song once: anything else isn't an order this app wrote.
+        let whole = kept.order.sorted() == Array(kept.songs.indices)
+        let order = whole ? kept.order : Array(kept.songs.indices)
+        guard !queue.tracks.isEmpty, order.indices.contains(kept.place) else { return (queue, 0) }
+        let there = { (place: Int) in places[place] != nil }
+        guard let from = order[kept.place...].first(where: there) ?? order[..<kept.place].last(where: there)
+        else { return (queue, 0) }
+        queue.list = Array(queue.tracks.indices)
+        queue.order = order.compactMap { places[$0] }
+        let position = queue.order.firstIndex { $0 == places[from] } ?? 0
+        queue.position = position
+        queue.askedNext = Set(kept.next.compactMap { places[$0] })
+            .intersection(queue.order[(position + 1)...])
+        return (queue, from == order[kept.place] ? max(0, kept.seconds) : 0)
+    }
+}
