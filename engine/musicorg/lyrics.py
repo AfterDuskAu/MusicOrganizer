@@ -329,7 +329,13 @@ def _lrclib(query: Query, cache: Any | None) -> _Records:
     known = [*([record] if record is not None else []), *results]
     song = parse_title(query.title).title or query.title
     if compare_key(song) != compare_key(query.title):
-        known += _search(song, query.artist, cache)
+        try:
+            known += _search(song, query.artist, cache)
+        except YouTubeError as exc:
+            if record is None or timed:
+                raise
+            log.info("lyrics: the other records of a song weren't all looked for: %s", exc)
+            return _Records(record, complete=False)
     ids: set[Any] = set()
     same = []
     for other in known:

@@ -111,6 +111,24 @@ def test_a_record_with_no_times_doesnt_hide_one_that_has_them(
     found = lyrics.find(QUERY)
     assert (found.status, found.synced, found.source) == ("synced", SYNCED, "LRCLIB")
 
+    # Nor does the last question failing, about the song's own name, cost it the words.
+    named = replace(QUERY, title=f"{QUERY.title} (feat. Guest)")
+    answers = {
+        "get": lrclib_record(trackName=named.title, syncedLyrics=None),
+        named.title: [lrclib_record(id=2, trackName=named.title, duration=260.0)],
+    }
+
+    def failing(path: str, params: dict[str, Any], cache: Any) -> Any:
+        found = answers.get(path if path == "get" else params["track_name"])
+        if found is None:
+            raise YouTubeError("LRCLIB couldn't be reached")
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(lyrics, "_call", failing)
+        found = lyrics.find(named)
+        assert (found.status, found.plain, found.complete) == ("plain", PLAIN, False)
+
     # The others can't be asked for just now: the words are shown meanwhile, and what's said
     # isn't taken for all there is.
     def unreachable(*_: Any) -> Any:
