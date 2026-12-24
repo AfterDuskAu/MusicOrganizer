@@ -93,7 +93,8 @@ def owners(
 def not_gone(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The songs that are there after all, or whose whole folder isn't there now and that
     aren't known to have gone more than a day ago: they may be back in a moment (2026-12-24).
-    For a rebuild, which would forget them, and nothing would look for them again."""
+    For a rebuild, which would forget them, and nothing would look for them again; and for a
+    song asked for (`songs_of`)."""
     found = []
     for row in rows:
         since = (kept_details(row) or {}).get(GONE)
@@ -103,6 +104,14 @@ def not_gone(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ):
             found.append(row)
     return found
+
+
+def songs_of(lib: Library, index: Index, video_id: str) -> list[dict[str, Any]]:
+    """The library's songs and saved videos from this video, without those deleted in the
+    Finder: their rows stay (`GONE`), and a song asked for again was "already in the
+    library" for good (2026-12-24). On a drive or in a folder that's away, they're still
+    the library's (`not_gone`)."""
+    return not_gone(lib, index.library_tracks_with_source_id(video_id))
 
 
 def is_there(lib: Library, row: dict[str, Any]) -> bool:
@@ -306,13 +315,18 @@ def _seen(lib: Library, row: dict[str, Any], folders: _Folders) -> _Seen | None:
     path = lib.root.joinpath(*rel.split("/"))
     before = kept_details(row) or {}
     now = {name: row[name] for name in ("size", "mtime_ns", "title", "artist", "album")}
+    sure = True
     try:
         info = path.stat()
         details = _stored(row, info.st_size, info.st_mtime_ns)
         if details is None:
             details = _details(path, video=naming.is_video_path(rel))
-            now = {"size": info.st_size, "mtime_ns": info.st_mtime_ns,
-                   **{name: details[name] for name in ("title", "artist", "album")}}  # fmt: skip
+            if details["v"] is None:  # not just now: as it was, and read again next time
+                sure = False
+                details = before if before.get("v") == DETAILS_VERSION else details
+            else:
+                now = {name: details[name] for name in ("title", "artist", "album")}
+                now |= {"size": info.st_size, "mtime_ns": info.st_mtime_ns}
         beside = {TIMED: _is_file(path.with_suffix(".lrc")),
                   FOLDER_COVER: folders.cover(path.parent)}  # fmt: skip
         if any(before.get(name) is True and there is False for name, there in beside.items()):
@@ -328,7 +342,6 @@ def _seen(lib: Library, row: dict[str, Any], folders: _Folders) -> _Seen | None:
         log.info("browse: a song couldn't be looked at: %s", exc)
         return None
     details = {name: value for name, value in details.items() if name != GONE}
-    sure = True
     for name, there in beside.items():
         if there is None:  # it couldn't be asked just now: as it was, when that's known
             sure = sure and isinstance(before.get(name), bool)
@@ -465,7 +478,7 @@ def typed_titles(lib: Library) -> dict[str, set[str]]:
 
 def _typed_titles(lib: Library) -> dict[str, set[str]]:
     typed: dict[str, set[str]] = {}
-    journal = fileops.read_journal(lib)
+    journal = fileops.read_edits(lib)
     for record in journal.values():
         if record.kind != "edit":
             continue
@@ -500,7 +513,7 @@ def owner_lyrics(lib: Library) -> set[str]:
 
 def _owner_lyrics(lib: Library) -> set[str]:
     owned: set[str] = set()
-    journal = fileops.read_journal(lib)
+    journal = fileops.read_edits(lib)
     for record in journal.values():
         if record.kind != "edit":
             continue
@@ -655,7 +668,11 @@ def _stored(row: dict[str, Any], size: int, mtime_ns: int) -> dict[str, Any] | N
 
 
 def _details(path: Path, *, video: bool = False) -> dict[str, Any]:
+    """What a song's file says. Its `v` is None when its tags couldn't be read, so that
+    nothing keeps them (2026-12-25: a disk's error while a song was read left it with no
+    name and no artist until its file changed)."""
     found = tags.read_tags(path)
+    read = not any(tags.NOT_READ in warning for warning in found.warnings)
     height = None
     if video:
         try:
@@ -670,7 +687,7 @@ def _details(path: Path, *, video: bool = False) -> dict[str, Any]:
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     return {
-        "v": DETAILS_VERSION,
+        "v": DETAILS_VERSION if read else None,
         "title": text(found.title),
         "artist": text(found.artist),
         "album_artist": text(found.album_artist),

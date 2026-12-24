@@ -34,8 +34,6 @@ struct ImportView: View {
     @State private var fileChoice: String?
     /// The place whose file was read last: the page's list of its playlists is that one's.
     @State private var fileFrom: Source?
-    /// The folder of song files last chosen to copy in.
-    @State private var folderPath: String?
 
     enum Source: String, CaseIterable, Identifiable {
         // "amazon" is what the file's place was saved as before it was named "A File".
@@ -243,7 +241,7 @@ struct ImportView: View {
             case .folder:
                 Button("Choose Folder…", systemImage: "folder") { chooseFolder(page) }
                     .disabled(page.folderIsWorking)
-                if let folderPath {
+                if let folderPath = page.folderPath {
                     Text(URL(fileURLWithPath: folderPath).lastPathComponent)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -397,7 +395,6 @@ struct ImportView: View {
         panel.message = "Choose the folder that holds your song files. It's only read."
         panel.prompt = "Read Folder"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        folderPath = url.path
         page.readFolder(url.path)
     }
 
@@ -507,6 +504,7 @@ struct ImportView: View {
                 text: "Choose the folder that holds them above. You'll see what was found, and how "
                     + "they'd come in, before anything is copied."
             ) {}
+            .task { await page.findCopying() }
         case .working(let said):
             VStack(spacing: 12) {
                 if let share = said.share {
@@ -531,7 +529,10 @@ struct ImportView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready(let found), .copying(let found):
             let copying = page.folder == .copying(found)
-            Message(symbol: "folder.badge.plus", title: page.folderName, text: found.words) {
+            Message(
+                symbol: "folder.badge.plus", title: page.folderName,
+                text: [found.words, found.wontFit].compactMap { $0 }.joined(separator: "\n\n")
+            ) {
                 Button("Choose Another Folder") { page.closeFolder() }
                     .disabled(copying)
                 Button("Copy In (\(found.copies.formatted()))", systemImage: "square.and.arrow.down") {
@@ -544,17 +545,67 @@ struct ImportView: View {
                     "Copies these \(found.copies) songs into your library, about "
                         + "\(Int(found.megabytes.rounded())) MB. The folder isn't changed.")
             }
-        case .started(let words):
+        case .copied(let stands):
+            VStack(spacing: 0) {
+                Message(
+                    symbol: stands.failed > 0 ? "exclamationmark.triangle" : "checkmark.circle",
+                    title: page.folderName,
+                    text: stands.words
+                        + (page.someWaitInReview
+                            ? " Those under their own names wait in Review, where you can say what "
+                                + "they are." : "")
+                ) {
+                    if stands.isOver, stands.failed > 0, let folderPath = page.folderPath {
+                        Button("Try Again") { page.readFolder(folderPath) }
+                            .help("Reads the folder again, and shows what's left to copy in.")
+                    }
+                    Button(stands.isOver ? "Done" : "Choose Another Folder") { page.closeFolder() }
+                }
+                if !stands.problems.isEmpty { notCopied(stands) }
+            }
+            .task(id: stands.batchId) {
+                // Only while this is the page showing: a page out of sight keeps its work going.
+                while !Task.isCancelled {
+                    if model.pageShowing == .importPlaylists, !model.inMenuBar {
+                        await page.lookAgain()
+                    }
+                    try? await Task.sleep(for: .seconds(4), tolerance: .seconds(1))
+                }
+            }
+        case .nothingNew(let words):
             Message(symbol: "checkmark.circle", title: page.folderName, text: words) {
                 Button("Done") { page.closeFolder() }
             }
         case .failed(let why):
             Message(symbol: "exclamationmark.triangle", title: "That didn't work", text: why) {
-                if let folderPath {
+                if let folderPath = page.folderPath {
                     Button("Try Again") { page.readFolder(folderPath) }
                 }
             }
         }
+    }
+
+    /// The songs that couldn't be copied in, each with why.
+    private func notCopied(_ stands: CopiedIn) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                ForEach(stands.problems) { problem in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(problem.name).lineLimit(1).truncationMode(.middle)
+                        Text(problem.why).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .textSelection(.enabled)
+                }
+                if stands.failed > stands.problems.count {
+                    Text("And \((stands.failed - stands.problems.count).formatted()) more.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+        }
+        .frame(maxHeight: 260)
     }
 
     // MARK: what was read

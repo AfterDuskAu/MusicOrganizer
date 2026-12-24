@@ -26,7 +26,9 @@ final class ImportPage {
         /// Ready to copy in: what it would bring.
         case ready(FolderCopy)
         case copying(FolderCopy)
-        case started(String)
+        /// In the queue: how many are in, and which couldn't be (2026-12-24).
+        case copied(CopiedIn)
+        case nothingNew(String)
         case failed(String)
     }
 
@@ -38,7 +40,8 @@ final class ImportPage {
         _ name: String, _ owned: [String], _ songs: [ImportCandidate], _ onTheirWay: [String]
     ) async throws -> String
     typealias StartFolder = (_ path: String) async throws -> Void
-    typealias CopyIn = (_ found: FolderCopy) async throws -> String
+    typealias CopyIn = (_ found: FolderCopy) async throws -> CopiedIn
+    typealias LookAtCopying = (_ batch: String?) async throws -> CopiedIn
 
     private(set) var phase = Phase.idle
     /// The playlist's name where it came from: the owner's playlist gets the same one.
@@ -71,6 +74,12 @@ final class ImportPage {
     /// A folder of song files being copied in.
     private(set) var folder = FolderPhase.idle
     private(set) var folderName = ""
+    /// Where that folder is, to read it again.
+    private(set) var folderPath: String?
+    /// Whether some of its songs came in under their own names, which wait in Review.
+    private(set) var someWaitInReview = false
+    /// The copying the owner has closed the page on: it isn't shown by itself again.
+    @ObservationIgnored private var putAway: String?
 
     @ObservationIgnored var read: Read?
     @ObservationIgnored var list: List?
@@ -78,6 +87,7 @@ final class ImportPage {
     @ObservationIgnored var download: Download?
     @ObservationIgnored var startFolder: StartFolder?
     @ObservationIgnored var copyIn: CopyIn?
+    @ObservationIgnored var lookAtCopying: LookAtCopying?
     /// What was asked for last, for Try Again.
     private(set) var lastAsked: ImportRequest?
     /// Goes up with each new playlist read: an older one's answers are dropped.
@@ -110,7 +120,7 @@ final class ImportPage {
         (tooLong, downloading, filePlaylists, readDone, readOf) = (false, false, [], 0, 0)
         (playlists, listProblems, lastAsked) = ([:], [:], nil)
         // The engine is started again for the other library, and a folder's job ends with it.
-        (folder, folderName) = (.idle, "")
+        (folder, folderName, folderPath, putAway) = (.idle, "", nil, nil)
     }
 
     /// The engine stopped (it's being started again, or it ended by itself): a folder it
@@ -273,7 +283,7 @@ final class ImportPage {
     /// come to `folderSaid`. Nothing is copied yet.
     func readFolder(_ path: String) {
         guard !folderIsWorking, let startFolder else { return }
-        folderName = URL(fileURLWithPath: path).lastPathComponent
+        (folderName, folderPath) = (URL(fileURLWithPath: path).lastPathComponent, path)
         folder = .working(IndexRebuild(message: "Starting…"))
         Task {
             do {
@@ -291,7 +301,7 @@ final class ImportPage {
         case nil: folder = .working(said)
         case .failed(let why): folder = .failed(why)
         case .read(let found):
-            folder = found.copies > 0 ? .ready(found) : .started(Self.nothingNew(found))
+            folder = found.copies > 0 ? .ready(found) : .nothingNew(Self.nothingNew(found))
         }
     }
 
@@ -306,15 +316,38 @@ final class ImportPage {
         folder = .copying(found)
         Task {
             do {
-                folder = .started(try await copyIn(found))
+                folder = .copied(try await copyIn(found))
+                someWaitInReview = found.ownNames > 0
             } catch {
                 folder = .failed(error.localizedDescription)
             }
         }
     }
 
+    /// Ask the engine how the copying stands, while it's going on.
+    func lookAgain() async {
+        guard case .copied(let was) = folder, !was.isOver, let lookAtCopying,
+            let now = try? await lookAtCopying(was.batchId),
+            case .copied(let still) = folder, still.batchId == was.batchId, now != still
+        else { return }
+        folder = .copied(now)
+    }
+
+    /// A folder still being copied in when the app was closed goes on by itself once it's
+    /// opened again: the page says how it stands.
+    func findCopying() async {
+        guard folder == .idle, let lookAtCopying, let now = try? await lookAtCopying(nil),
+            folder == .idle, !now.isOver, now.batchId != putAway
+        else { return }
+        folderPath = now.folder
+        folderName = now.folder.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Your song files"
+        (folder, someWaitInReview) = (.copied(now), false)
+    }
+
     func closeFolder() {
-        if !folderIsWorking { (folder, folderName) = (.idle, "") }
+        if folderIsWorking { return }
+        if case .copied(let stands) = folder { putAway = stands.batchId }
+        (folder, folderName) = (.idle, "")
     }
 
     static func nothingNew(_ found: FolderCopy) -> String {

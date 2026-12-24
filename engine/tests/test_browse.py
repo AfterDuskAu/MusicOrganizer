@@ -211,8 +211,8 @@ def test_the_journal_is_read_again_only_when_theres_more_in_it(
     lib: Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reads: list[int] = []
-    real = fileops.read_journal
-    monkeypatch.setattr(fileops, "read_journal", lambda of: (reads.append(1), real(of))[1])
+    real = fileops.read_edits
+    monkeypatch.setattr(fileops, "read_edits", lambda of: (reads.append(1), real(of))[1])
     journal = lib.paths.journal
     journal.mkdir(parents=True, exist_ok=True)
     month = journal / "2026-01-01.jsonl"
@@ -592,3 +592,94 @@ def test_rpc_methods(server: rpc.Server, filled: Library) -> None:  # noqa: F811
     assert code(server, "library.lyrics", path="../x.mp3") == rpc.OUTSIDE
     assert code(server, "library.lyrics", path="Music/none.mp3") == rpc.NOT_FOUND
     assert code(server, "library.lyrics") == rpc.INVALID_PARAMS
+
+
+def test_a_song_whose_tags_couldnt_be_read_once_is_read_again(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk's error while a song was read left it nameless until its file changed: what
+    couldn't be read was kept as what the file says (2026-12-25)."""
+    failing = [True]
+    real = tags.mutagen.File
+
+    def read(path: Path, *args: Any, **kw: Any) -> Any:
+        if failing[0]:
+            raise tags.mutagen.MutagenError(OSError(errno.EIO, "made-up disk error"))
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(tags.mutagen, "File", read)
+    assert listed(filled)[SONG]["genre"] is None  # never read yet: listed by what's known
+    failing[0] = False
+    assert listed(filled)[SONG]["genre"] == "Rock"
+
+    # Read once, then changed while the disk fails: it's as it was meanwhile.
+    song = filled.root.joinpath(*SONG.split("/"))
+    tags.write_tags(song, tags.TrackTags(genre="Jazz", title="Song Two"))
+    failing[0] = True
+    with open_index(filled.paths, write=True) as index:
+        browse.check(filled, index, lambda: False)
+    assert (listed(filled)[SONG]["title"], listed(filled)[SONG]["genre"]) == ("Song", "Rock")
+    failing[0] = False
+    with open_index(filled.paths, write=True) as index:
+        browse.check(filled, index, lambda: False)
+    assert (listed(filled)[SONG]["title"], listed(filled)[SONG]["genre"]) == ("Song Two", "Jazz")
+
+
+def test_only_what_is_new_in_the_journal_is_read_for_the_owners_edits(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each job of a long lyrics run adds to the journal and asks for the owner's edits, and
+    read all of the journal again for them (2026-12-25)."""
+    journal = lib.paths.journal
+    journal.mkdir(parents=True, exist_ok=True)
+
+    def lines(batch: str, title: str, **start: Any) -> str:
+        records = [
+            {"type": "batch_start", "batch_id": batch, "kind": "edit", **start},
+            {"type": "intent", "batch_id": batch, "op_id": 1, "op": "write_tags",
+             "before": {"title": "Old"}, "after": {"title": title, "musicorg_id": "t_1"}},
+            {"type": "done", "batch_id": batch, "op_id": 1},
+        ]  # fmt: skip
+        return "".join(json.dumps(record) + "\n" for record in records)
+
+    def grow(day: str, text: str) -> None:
+        with open(journal / f"{day}.jsonl", "a", encoding="utf-8", newline="") as file:
+            file.write(text)
+
+    read: list[int] = []
+    real = fileops._keep_edits
+    monkeypatch.setattr(
+        fileops, "_keep_edits", lambda known, data: (read.append(len(data)), real(known, data))[1]
+    )
+    first, other = lines("b_1", "One"), lines("b_2", "Two", kind="lyrics")
+    grow("2026-01-01", first + other)
+    grow("2026-01-02", other)
+    assert browse.typed_titles(lib) == {"t_1": {"One"}}
+    assert read == [len(first + other), len(other)]
+
+    # Only what's new, and a line that isn't all there yet is read once it is.
+    third = lines("b_3", "Three")
+    read.clear()
+    grow("2026-01-02", third[:-20])
+    assert browse.typed_titles(lib) == {"t_1": {"One"}}
+    grow("2026-01-02", third[-20:])
+    assert browse.typed_titles(lib) == {"t_1": {"One", "Three"}}
+    assert read[0] == len(third) - 20 and sum(read) < 2 * len(third)
+
+    # An undo written on a later day takes the title back; the days before aren't read again.
+    undo = [{"type": "batch_start", "batch_id": "b_4", "kind": "undo", "undo_of": "b_1"},
+            {"type": "intent", "batch_id": "b_4", "op_id": 1, "op": "write_tags", "undoes": 1},
+            {"type": "done", "batch_id": "b_4", "op_id": 1}]  # fmt: skip
+    text = "".join(json.dumps(record) + "\n" for record in undo)
+    read.clear()
+    grow("2026-01-03", text)
+    assert browse.typed_titles(lib) == {"t_1": {"Three"}}
+    assert sum(read) == len(text)
+
+    # A journal that isn't the one read before (a file gone, or shorter) is read whole.
+    (journal / "2026-01-01.jsonl").unlink()
+    (journal / "2026-01-02.jsonl").write_text(first, encoding="utf-8", newline="")
+    (journal / "2026-01-03.jsonl").unlink()
+    assert browse.typed_titles(lib) == {"t_1": {"One"}}
+    whole, edits = fileops.read_journal(lib), fileops.read_edits(lib)
+    assert edits == whole

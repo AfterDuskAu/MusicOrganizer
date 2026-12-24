@@ -557,6 +557,8 @@ def _print_scan(result: scan.ScanResult) -> None:
     )
     if result.unreadable:
         print(f"  {result.unreadable:,} files had audio that couldn't be read (flagged).")
+    if result.left_out:
+        print(f"  {result.left_out:,} songs of a kind that isn't read (AIFF, WMA) were left out.")
     if result.skipped_links:
         print(f"  {result.skipped_links:,} links were skipped (never followed).")
     for folder in result.skipped_libraries:

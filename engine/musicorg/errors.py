@@ -122,6 +122,12 @@ class YouTubeError(UserError):
     """YouTube Music gave an answer the engine couldn't use (not a slow-down)."""
 
 
+class PictureServerError(YouTubeError):
+    """The server a picture is on is in trouble of its own (HTTP 5xx), asked three times
+    (2026-12-24). It isn't the music service refusing us, so nothing pauses for it, and the
+    picture isn't remembered as one that can't be had."""
+
+
 # ---- downloads (step 09a) --------------------------------------------------------------
 
 

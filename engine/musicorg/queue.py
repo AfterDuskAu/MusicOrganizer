@@ -38,6 +38,10 @@ one queue, it survives quitting, and it goes slowly:
   browser, its cookies unreadable, or no Premium on it) → the job goes back to the queue
   uncounted and the queue pauses, saying why, as the owner's own pause: every song after
   it would fail the same way. Resuming tries again.
+- **What can go goes on** (2026-12-24): while downloads can't go, a folder copied in, an
+  edit or a tidy goes on, and at the daily limit lyrics and covers too. In a pause by
+  YouTube, its rest or a hold, nothing that asks a service anything goes. Songs are also
+  copied in during the pause between two downloads.
 - `queue pause` / `resume` flip a flag in queue.sqlite without the library lock; `queue
   run` checks it between jobs. A YouTube pause isn't lifted by `resume`.
 - On start, jobs left `running` by a crash go back to `queued`, and their staging
@@ -59,9 +63,9 @@ import signal
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -79,10 +83,11 @@ from musicorg.errors import (
     SignInError,
     UserError,
     VideoUnavailableError,
+    YouTubeBlockedError,
     YouTubePausedError,
     YouTubeRefusedError,
 )
-from musicorg.index import LOCAL_FIRST_KINDS, QueueStore, open_queue
+from musicorg.index import QueueStore, open_queue
 from musicorg.library import Library
 from musicorg.naming import LibraryPaths
 
@@ -109,13 +114,15 @@ DAY = timedelta(hours=24)
 # writes one was written while the clock was wrong (a year ahead, say), and is let go of
 # rather than waited for. A minute's difference is only the clock being set.
 CLOCK_SLACK = timedelta(minutes=1)
-LONGEST_RETRY = max(*BACKOFF, REFUSED_RETRY, OFFLINE_WAIT)  # no job waits longer to retry
+# No job waits longer to retry: a day, for lyrics that need a download at the day's limit.
+LONGEST_RETRY = max(*BACKOFF, REFUSED_RETRY, OFFLINE_WAIT, DAY)
 # Downloads held by the queue itself (2026-12-23, the audit): a change at the service fails
 # every song the same way, and so does a full drive, and a long list burnt down to `failed`
 # song by song, each try counted in the day's limit.
 SAME_FAILURES_TO_HOLD = 3  # different songs in a row failing the same way:
 SAME_FAILURE_HOLD = timedelta(hours=1)  # downloads wait this long, then one song tries again
-ROOM_TO_DOWNLOAD = 1000**3  # bytes free on the library's drive before a download
+ROOM_TO_DOWNLOAD = 1000**3  # bytes free on the library's drive before a download,
+COPY_KINDS = ("adopt", "share")  # or before a song is copied in by these (2026-12-24)
 NO_ROOM_WAIT = timedelta(minutes=10)  # looked at again this often
 LONGEST_HOLD = max(SAME_FAILURE_HOLD, NO_ROOM_WAIT)
 
@@ -272,10 +279,18 @@ class JobContext:
         self.batch = batch
         self.job = job
         self.downloaded = 0
+        self.refused: YouTubeBlockedError | None = None
 
     @property
     def payload(self) -> dict[str, Any]:
         return self.job["payload"]
+
+    def went_without(self, exc: YouTubeBlockedError) -> None:
+        """A song that's here is kept without its lyrics or cover, which couldn't be asked
+        for (2026-12-24: a finished download was thrown away over them). If that was
+        YouTube refusing us, the queue still pauses for it, once the job has ended."""
+        if isinstance(exc, YouTubeRefusedError | YouTubePausedError):
+            self.refused = exc
 
     def staging(self) -> Path:
         """This job's own empty folder in `_Staging/<batch_id>/`."""
@@ -461,6 +476,7 @@ class _Runner:
 
     def loop(self, should_stop: Callable[[], bool]) -> RunResult:
         self.should_stop = should_stop
+        downloads = tuple(name for name, kind in self.kinds.items() if kind.network)
         while True:
             if should_stop():
                 return self._result("stopped", "Stopped after the current job, as asked.")
@@ -471,26 +487,46 @@ class _Runner:
             if self.wake is not None:
                 self.wake.clear()  # what's come so far is chosen from now
             now = self.clock.now()
-            held = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
-            job = self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held)
-            # A pause by YouTube stops what reaches YouTube. Work on files here goes on.
-            if job is None or job["kind"] not in LOCAL_FIRST_KINDS:
-                until = self.youtube_pause()
-                if until is not None:
-                    return self._youtube_result(until)
-                until = self.download_hold()
-                if until is not None:
-                    return self._hold_result(until)
+            no_sign_in = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
+            held = no_sign_in
+            # Why downloads can't go now, if they can't. What can go goes on all the same
+            # (2026-12-24: a folder copied in, or lyrics looked up, waited days behind a
+            # long list of songs): in a pause, a rest or a hold only the work that asks
+            # nothing of anyone (`here`); at the day's limit everything but downloads.
+            stopped = self._pause_or_hold()
+            full = _no_room(self.lib.root)
+            if full is not None:
+                needs_room = [k for k in (*downloads, *COPY_KINDS) if k not in held]
+                if stopped is None and self.store.count_queued(needs_room):
+                    stopped = self._hold_result(self.hold_downloads(full, NO_ROOM_WAIT))
+                held = (*held, *COPY_KINDS)
+            here = stopped is not None
+            job = self._next(now, held, here=here)
+            if job is not None and not here and job["kind"] in downloads:
+                cap = self._cap_reached()
+                if cap is not None:
+                    stopped = self._cap_result(cap)
+                    held = (*held, *downloads)
+                    job = self._next(now, held)
             if job is None:
-                retry = _parse(self.store.next_retry_at(held=held))
-                if retry is None and held and self.store.count_queued(held):
+                retry = _parse(self.store.next_retry_at(held=held, here=here))
+                if retry is not None and retry - now > LONGEST_RETRY + CLOCK_SLACK:
+                    self._clock_was_ahead(now, retry)
+                    continue
+                if stopped is not None:
+                    # Sooner than the downloads can go, if something else can by then.
+                    times = [stopped.resume_at, retry]
+                    if full is not None and self.store.count_queued(COPY_KINDS):
+                        times.append(now + NO_ROOM_WAIT)
+                    return replace(stopped, resume_at=min(t for t in times if t is not None))
+                if retry is None and no_sign_in and self.store.count_queued(no_sign_in):
                     problem = self.store.meta(SIGN_IN_PROBLEM)
                     return self._result("held", f"The swap is waiting. {problem}")
                 if retry is None:
                     return self._result("empty", "The queue is empty.")
-                if retry - now > LONGEST_RETRY + CLOCK_SLACK:
-                    self._clock_was_ahead(now, retry)
-                    continue
+                cap = self._cap_reached()
+                if cap is not None and retry >= cap:
+                    return self._cap_result(cap)  # all that's left waits for room in the day
                 if retry - now > RETRY_WAIT_LIMIT:
                     return self._result(
                         "waiting",
@@ -502,27 +538,25 @@ class _Runner:
                 # stopped, paused or woken: the loop says which
                 self._sleep_until(retry, longest=RETRY_WAIT_LIMIT)
                 continue
+            if job["kind"] in downloads and self._until_turn() > 0:
+                # In the pause between two downloads, a song is copied in.
+                job = self._next(now, held, here=True) or job
             kind = self.kinds.get(job["kind"])
             if kind is None:
                 self._end(job, "failed", error=f"No handler for jobs of kind {job['kind']!r}.")
                 continue
             if kind.network:
-                cap = self._cap_reached()
-                if cap is not None:
-                    return self._cap_result(cap)
                 if not self._wait_for_turn_between_jobs():
                     continue  # stopped, paused or woken while waiting: the loop says which
-                no_room = _no_room(self.lib.root)
-                if no_room is not None:
-                    return self._hold_result(self.hold_downloads(no_room, NO_ROOM_WAIT))
+                if _no_room(self.lib.root) is not None:
+                    continue  # it filled up meanwhile: held, by the loop
             try:
                 self._run_job(job, kind)
-            except _DailyCapReached as cap:
-                return self._cap_result(cap.resume_at)
             except _YouTubePause as pause:
-                return self._youtube_result(pause.until)
+                if pause.until <= self.clock.now():  # (a pause set to no hours at all)
+                    return self._youtube_result(pause.until)
             except _DownloadHold as hold:
-                return self._hold_result(hold.until)
+                log.debug("Downloads are held until %s; what else can go goes on", hold.until)
             except _SignInHold as problem:
                 # Only the swap waits for the sign-in; the rest of the queue goes on.
                 self.store.set_meta(SIGN_IN_PROBLEM, problem.message)
@@ -530,11 +564,33 @@ class _Runner:
                 log.warning("The swap is waiting: %s", problem.message)
                 self.report(f"The swap is waiting: {problem.message}")
 
+    def _pause_or_hold(self) -> RunResult | None:
+        """The pause by YouTube, its rest or the queue's own hold that's on, if one is."""
+        until = self.youtube_pause()
+        if until is not None:
+            return self._youtube_result(until)
+        until = self.download_hold()
+        return self._hold_result(until) if until is not None else None
+
+    def _next(
+        self, now: datetime, held: Sequence[str], *, here: bool = False
+    ) -> dict[str, Any] | None:
+        return self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held, here=here)
+
     def _run_job(self, job: dict[str, Any], kind: Kind) -> None:
         now = self.clock.now()
         try:
             batch = fileops.resume_batch(self.lib, job["batch_id"])
-        except (NotFoundError, UserError) as exc:
+        except NotFoundError as exc:
+            if job["kind"] == "download":
+                # `cancelled` left it out of the app's list, with nothing said (2026-12-24).
+                gone = ("The library's journal has no record of this download being asked for, "
+                        "so it wasn't started. Try it again.")  # fmt: skip
+                self._end(job, "failed", error=gone)
+            else:
+                self._end(job, "cancelled", error=exc.message)
+            return
+        except UserError as exc:
             self._end(job, "cancelled", error=exc.message)
             return
         attempts = job["attempts"] + 1
@@ -545,12 +601,20 @@ class _Runner:
             try:
                 with youtube.own_requests():
                     outcome = kind.handler(ctx)
+            except Exception as exc:
+                if not isinstance(exc, OfflineError):
+                    _forget_offline(self.lib, job["id"])
+                raise
             finally:
                 with _progress_lock:
                     _progress.pop(job["id"], None)
-        except _DailyCapReached:
-            self._requeue(job, attempts=job["attempts"])
-            raise
+        except _DailyCapReached as cap:
+            # A download waits with the others (`loop`). Work that only sometimes needs one
+            # (lyrics, for a song that has to be listened to) is put back to the hour there's
+            # room, and the rest of its kind goes on (2026-12-24: chosen first again, one such
+            # song held up the hundreds behind it that needed no download).
+            self._requeue(job, attempts=job["attempts"],
+                          until=None if kind.network else cap.resume_at)  # fmt: skip
         except OfflineError as exc:
             self._offline(job, attempts, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
@@ -611,6 +675,8 @@ class _Runner:
                     self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
                     raise _SignInHold(NOT_AT_256)
             self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
+            if ctx.refused is not None:
+                raise _YouTubePause(self.pause_for_youtube(ctx.refused.message))
 
     def _clock_was_ahead(self, now: datetime, retry: datetime) -> None:
         """Jobs to retry later than any wait the queue gives were dated by a clock that was
@@ -677,6 +743,7 @@ class _Runner:
             job["id"], _iso(self.clock.now()), state=state, reason=reason, last_error=error,
             next_attempt_at=None,
         )  # fmt: skip
+        _forget_offline(self.lib, job["id"])
         self.counts[state] = self.counts.get(state, 0) + 1
         why = f" ({reason})" if reason else ""
         self.report(f"Job {job['id']} ({job['kind']}): {state.replace('_', ' ')}{why}.")
@@ -752,11 +819,20 @@ class _Runner:
         self.report(f"Job {job['id']} ({job['kind']}): will retry at {_clock(at)}. {error}")
         self._clean(job)
 
-    def _requeue(self, job: dict[str, Any], *, attempts: int, error: str | None = None) -> None:
-        """Back to the queue, the attempt not counted: it wasn't the job's fault."""
+    def _requeue(
+        self,
+        job: dict[str, Any],
+        *,
+        attempts: int,
+        error: str | None = None,
+        until: datetime | None = None,
+    ) -> None:
+        """Back to the queue, the attempt not counted: it wasn't the job's fault. With
+        `until`, not before then."""
+        when = {"next_attempt_at": _iso(until)} if until is not None else {}
         self.store.update_job(
             job["id"], _iso(self.clock.now()), state="queued", attempts=attempts,
-            last_error=error or job["last_error"],
+            last_error=error or job["last_error"], **when,
         )  # fmt: skip
         self._clean(job)
 
@@ -809,6 +885,15 @@ class _Runner:
         """Wait for the pause between downloads. False if stopped, paused or given new work
         meanwhile (`wake`): then the next job is chosen again, and a download chosen waits
         for the same time as before."""
+        wait = self._until_turn()
+        if self.next_download_at is None:
+            return True
+        if wait > 0:
+            self.report(f"Waiting {wait:.0f} s before the next download.")
+        return self._sleep_until(self.next_download_at, longest=self._longest_pace())
+
+    def _until_turn(self) -> float:
+        """How many seconds until the next download may start (0 or less: now)."""
         if self.next_download_at is None:
             # A run that has just started. The pause counts from this computer's last
             # download, whenever that was: closing the app and opening it again isn't a
@@ -816,12 +901,9 @@ class _Runner:
             # seconds on 2026-10-09, the very thing YouTube had been refusing.)
             recent = self._recent_downloads(self.clock.now())
             if not recent:
-                return True
+                return 0.0
             self.next_download_at = recent[-1] + timedelta(seconds=self._gap())
-        wait = (self.next_download_at - self.clock.now()).total_seconds()
-        if wait > 0:
-            self.report(f"Waiting {wait:.0f} s before the next download.")
-        return self._sleep_until(self.next_download_at, longest=self._longest_pace())
+        return (self.next_download_at - self.clock.now()).total_seconds()
 
     def wait_for_download_turn(self) -> None:
         """Inside a job (a second download in the same job): wait, and check the cap."""
@@ -1249,6 +1331,43 @@ def _download_row(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+COPY_PROBLEMS = 200  # how many of the songs that couldn't be copied in are named
+
+
+def copied(paths: LibraryPaths, batch_id: str | None = None) -> dict[str, Any]:
+    """How a folder of songs being copied in stands (`queue.copied`, 2026-12-24: nothing
+    ever said how it ended, and twelve of three hundred could fail without a word): how
+    many are in, how many are still to come and what holds them, and those that couldn't
+    be, each with why. The newest such batch, or `batch_id`. Needs no lock."""
+    with open_queue(paths, write=False) as store:
+        if batch_id is None:
+            batch_id, _ = store.tally("adopt")
+        if batch_id is None:
+            return {"batch_id": None, "copied": 0, "waiting": 0, "held": None, "failed": 0,
+                    "problems": [], "item_id": None}  # fmt: skip
+        done, waiting = store.copies(batch_id)
+        ended = store.jobs(batch_id=batch_id, states=TRIED_AGAIN)
+        held = _no_room(paths.root) if waiting else None
+        first = store.first_waiting(batch_id) if waiting else None
+    if first is not None and held is None:
+        held = first["last_error"]  # why it's to be tried again, if it has been tried
+    some = first or (ended[0] if ended else None)
+    return {
+        "batch_id": batch_id, "copied": done, "waiting": waiting, "held": held,
+        "failed": len(ended), "item_id": some["item_id"] if some else None,
+        "problems": [{"job_id": job["id"], "name": _file_name(job), "message": job["last_error"]}
+                     for job in ended[:COPY_PROBLEMS]],
+    }  # fmt: skip
+
+
+def _file_name(job: dict[str, Any]) -> str:
+    """The name of the file a job copies in."""
+    ops = job["payload"].get("ops") if isinstance(job.get("payload"), dict) else None
+    op = ops[0] if isinstance(ops, list) and ops and isinstance(ops[0], dict) else {}
+    params = op.get("params") if isinstance(op.get("params"), dict) else {}
+    return Path(str(params.get("rip") or "")).name
+
+
 def dismiss_download(lib: Library, job_id: int) -> None:
     """Take one of the owner's downloads off the list: one still waiting is cancelled
     before it starts, one that ended without the song is just no longer shown. One
@@ -1389,14 +1508,22 @@ def _iso(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def room_to_copy(root: Path) -> int | None:
+    """How many bytes of songs can be copied into the library before the queue holds them
+    for want of room (`_no_room`). None if the drive can't say."""
+    free = _free_bytes(root)
+    return None if free is None else max(0, free - ROOM_TO_DOWNLOAD)
+
+
 def _no_room(root: Path) -> str | None:
-    """Words for a drive with too little room to download into, else None."""
+    """Words for a drive with too little room to download or copy into, else None."""
     free = _free_bytes(root)
     if free is None or free >= ROOM_TO_DOWNLOAD:
         return None  # can't tell: a download that can't be written says so itself
     return (
         f"The drive that holds the library is full: {free / 1000**3:.1f} GB free, and "
-        "downloads need at least 1 GB. They carry on by themselves once there's room."
+        "downloads and songs copied in need at least 1 GB. They carry on by themselves once "
+        "there's room."
     )
 
 
@@ -1425,6 +1552,14 @@ def _reached_since_offline(lib: Library, job_id: int) -> bool:
             _OFFLINE_FIRST[key] = (id(limiter), limiter.reached)
             return False
         return limiter.reached > seen[1]
+
+
+def _forget_offline(lib: Library, job_id: int) -> None:
+    """The job met something else since, or ended: the next time it meets no internet is a
+    first time again (2026-12-24: once remembered for good, every later cut of the internet
+    counted as the song's own trouble, and five ended it)."""
+    with _OFFLINE_LOCK:
+        _OFFLINE_FIRST.pop((str(lib.root), job_id), None)
 
 
 def _job_video_id(job: dict[str, Any]) -> str | None:

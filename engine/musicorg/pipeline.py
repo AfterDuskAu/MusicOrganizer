@@ -236,13 +236,18 @@ def _owner_versions(title: object) -> list[str]:
     return list(normalize.parse_owner_title(title).version_tokens)
 
 
-def _extras(query: ExtrasQuery) -> Extras:
+def _extras(ctx: JobContext, query: ExtrasQuery) -> Extras:
     """Everything the hooks give. A hook that fails only costs its extra: missing lyrics
-    never fail a job."""
+    never fail a job, nor does no internet or a refusal while they're asked for: the song
+    is here, and Find Missing Lyrics finds them later (2026-12-24)."""
     found = Extras()
     for hook in EXTRAS:
         try:
             got = hook(query)
+        except YouTubeBlockedError as exc:
+            log.warning("%s is kept without what %s gives: %s", query.candidate.video_id, hook, exc)
+            ctx.went_without(exc)
+            continue
         except (UserError, OSError) as exc:
             log.warning("No extras for %s from %s: %s", query.candidate.video_id, hook, exc)
             continue
@@ -507,7 +512,7 @@ def plan_adopt(
         linked: list[fileops.PlanOp] = []
         for video_id, group in wanted.items():
             group.sort(key=lambda g: _rip_quality(g[0], g[3]), reverse=True)
-            in_library = bool(index.library_tracks_with_source_id(video_id))
+            in_library = bool(browse.songs_of(lib, index, video_id))
             for n, (item, chosen, rip, source) in enumerate(group):
                 if n == 0 and not in_library:
                     details += 1
@@ -1045,6 +1050,13 @@ def replace_job(ctx: JobContext) -> Outcome:
         if existing is not None and not payload.get("stage_only"):
             return _link_to_existing(ctx, index, live, video_id, existing)
 
+        names = state.names(ctx.lib.load_state().data)
+        candidate = _preferred(candidate, names)
+        # Asked for before the download: what can stop the queue here does it before one of
+        # the day's downloads is spent, and never costs a finished one (2026-12-24).
+        album = AlbumInfo()
+        if not payload.get("stage_only"):
+            album = _preferred_album(_album(candidate, index), names)
         premium = _song_premium()
         path, info = ctx.download(video_id, premium=premium)
         problem = _check_download(path, info, candidate, premium=premium is not None)
@@ -1075,12 +1087,9 @@ def replace_job(ctx: JobContext) -> Outcome:
             first = results[0][1]
             return Outcome.needs_review(first.reason, first.why)
 
-        names = state.names(ctx.lib.load_state().data)
-        candidate = _preferred(candidate, names)
-        album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
-        extras = _extras(ExtrasQuery(candidate, album, probe.duration_s,
-                                     _versions(passed[0]), index, its_own=True))  # fmt: skip
+        extras = _extras(ctx, ExtrasQuery(candidate, album, probe.duration_s,
+                                          _versions(passed[0]), index, its_own=True))  # fmt: skip
         new_tags = _download_tags(
             candidate, album, extras, info, probe, passed[0], float(passed[0].params["score"])
         )
@@ -1403,6 +1412,15 @@ def adopt_job(ctx: JobContext) -> Outcome:
         if item["state"] in DONE_STATES:
             return Outcome.done("Already in the library.")
         rip = Path(str(op.params.get("rip") or ""))
+        landed = _put_in_by_this_batch(ctx, "origin_path", str(rip))
+        if landed is not None:
+            _index_again(ctx, index, landed)
+            if op.action == "adopt_unconfirmed":
+                return Outcome.done(f"Copied in, still to be reviewed, as {landed.name}.")
+            if op.action == "adopt_details":
+                _sidecars_again(ctx, index, op, landed)
+            index.set_state(item_id, "adopted", [])
+            return Outcome.done(f"Copied in as {landed.name}.")
         # The rip's copy to upgrade, for a rip decided since it was copied in.
         upgrade = _copy_to_upgrade(ctx, index, rip) if op.action == "adopt" else None
         check = op
@@ -1466,6 +1484,58 @@ def adopt_job(ctx: JobContext) -> Outcome:
     return Outcome.done(f"Copied in as {final.name}.")
 
 
+def _put_in_by_this_batch(
+    ctx: JobContext, tag: str, value: str, *, video: bool = False
+) -> Path | None:
+    """The file this job already put in the library, when it's run again: the engine
+    stopped, or the index couldn't be written, after the file went in and before the job's
+    end. Without this the song was fetched or copied again and landed as " (2)", or was
+    left without its `.lrc` and cover (2026-12-25).
+
+    From the journal: the batch's commit of a file it had tagged with this song's own
+    `tag` (the video it came from, or the rip). A job that's never been tried before has
+    put nothing in, and the journal isn't read for it."""
+    if not (ctx.job["attempts"] or ctx.job["last_error"]):
+        return None
+    record = fileops.read_batch(ctx.lib, ctx.batch.batch_id)
+    staged: set[str] = set()  # the paths in _Staging that hold this song
+    path = None
+    for done in record.ops if record else []:
+        if done.status != "done":
+            continue
+        if done.op == "write_tags":
+            where = str(done.intent.get("path"))
+            mine = (done.intent.get("after") or {}).get(tag) == value
+            (staged.add if mine else staged.discard)(where)
+        elif done.op == "commit" and done.intent.get("src") in staged and done.result_path:
+            if naming.is_video_path(done.result_path) == video:
+                path = _library_path(ctx.lib, done.result_path)
+    if path is None or not path.is_file() or getattr(tags.read_tags(path), tag) != value:
+        return None
+    return path
+
+
+def _index_again(ctx: JobContext, index: Index, landed: Path) -> str | None:
+    """The index's row for a file that's in already (`_put_in_by_this_batch`), from its own
+    tags; its MUSICORG_ID."""
+    written = tags.read_tags(landed)
+    index.put_library_tracks([_track_row(ctx.lib, landed, written, tags.probe(landed).duration_s)])
+    return written.musicorg_id if isinstance(written.musicorg_id, str) else None
+
+
+def _sidecars_again(
+    ctx: JobContext, index: Index, op: fileops.PlanOp, landed: Path, *, its_own: bool = False
+) -> None:
+    """The `.lrc` and `cover.jpg` of a file that's in already: looked up again,
+    and written unless it's there."""
+    names = state.names(ctx.lib.load_state().data)
+    candidate = _preferred(Candidate.from_dict(op.params["candidate"]), names)
+    album = _preferred_album(_album(candidate, index), names)
+    duration = tags.probe(landed).duration_s
+    query = ExtrasQuery(candidate, album, duration, _versions(op), index, its_own=its_own)
+    _write_sidecars(ctx, landed, _extras(ctx, query))
+
+
 def _adopt_with_details(ctx: JobContext, index: Index, op: fileops.PlanOp) -> Outcome:
     """Step 09c: the rip's own audio, with its match's official details. Nothing is
     downloaded; YouTube Music is asked only for the album (once per album, cached)."""
@@ -1477,7 +1547,7 @@ def _adopt_with_details(ctx: JobContext, index: Index, op: fileops.PlanOp) -> Ou
     prior, was_at = upgrade if upgrade is not None else (None, None)
     staged = prior if prior is not None else fileops.stage_copy(ctx.batch, rip)
     probe = tags.probe(staged)
-    extras = _extras(ExtrasQuery(candidate, album, probe.duration_s, _versions(op), index))
+    extras = _extras(ctx, ExtrasQuery(candidate, album, probe.duration_s, _versions(op), index))
     current = tags.read_tags(staged)
     change = _details_tags(op, candidate, album, extras, current, probe, rip)
     fileops.write_tags(ctx.batch, staged, change)
@@ -2272,15 +2342,17 @@ def plan_download(
             if isinstance(genre, str) and 0 < len(genre.strip()) <= MAX_GENRE_CHARS:
                 genres[candidate.video_id] = " ".join(genre.split())
 
-    def look_up(video_id: object) -> Candidate | None:
+    def look_up(video_id: object, *, as_video: bool = False) -> Candidate | None:
         soundcloud = youtube.is_soundcloud(video_id)
         known_kind = soundcloud or (
             isinstance(video_id, str) and youtube.VIDEO_ID.fullmatch(video_id) is not None
         )
         if not isinstance(video_id, str) or not known_kind:
             raise UserError(f"{video_id!r} isn't a YouTube video id or a SoundCloud track's.")
-        if index.library_tracks_with_source_id(video_id):
-            skipped["already_in_library"] = skipped.get("already_in_library", 0) + 1
+        here = browse.songs_of(lib, index, video_id)
+        if here:
+            why = "already_in_library" + _other_kind(here, as_video)
+            skipped[why] = skipped.get(why, 0) + 1
             return None
         if video_id in given:
             return given[video_id]
@@ -2311,7 +2383,7 @@ def plan_download(
         if video_id in seen:
             continue
         seen.add(str(video_id))
-        found = look_up(video_id)
+        found = look_up(video_id, as_video=True)
         if found is None:
             continue
         ops.append(
@@ -2477,15 +2549,23 @@ def download_job(ctx: JobContext) -> Outcome:
     video_id = str(op.params["video_id"])
     candidate = Candidate.from_dict(op.params["candidate"])
     with open_index(ctx.lib.paths, write=True) as index:
-        have = [
-            row
-            for row in index.library_tracks_with_source_id(video_id)
-            if not naming.is_video_path(row["rel_path"])
-        ]
-        if index.library_tracks_with_source_id(video_id):
+        landed = _put_in_by_this_batch(ctx, "source_id", video_id)
+        if landed is not None:
+            track_id = _index_again(ctx, index, landed)
+            _join_playlist(ctx.lib, op, track_id)
+            _sidecars_again(ctx, index, op, landed, its_own=True)
+            return Outcome.done(f"Downloaded as {landed.name}.")
+        here = browse.songs_of(ctx.lib, index, video_id)
+        have = [row for row in here if not naming.is_video_path(row["rel_path"])]
+        if here:
             if have:  # it arrived another way meanwhile: the playlist still gets it
                 _join_playlist(ctx.lib, op, have[0].get("musicorg_id"))
-            return Outcome.done("Already in the library.")
+            kind = _other_kind(here, False).replace("_", " ")
+            return Outcome.done(f"Already in the library{kind}.")
+        names = state.names(ctx.lib.load_state().data)
+        candidate = _preferred(candidate, names)
+        # Before the download, as `replace_job` does and for the same reason.
+        album = _preferred_album(_album(candidate, index), names)
         from_soundcloud = youtube.is_soundcloud(video_id)
         premium = None if from_soundcloud else _song_premium()
         path, info = ctx.download(video_id, premium=premium)
@@ -2495,13 +2575,10 @@ def download_job(ctx: JobContext) -> Outcome:
         )  # fmt: skip
         if problem is not None:
             return Outcome.needs_review(*problem)
-        names = state.names(ctx.lib.load_state().data)
-        candidate = _preferred(candidate, names)
-        album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
         versions = _versions(op)  # what the official title names: a remix's lyrics are its own
         extras = _extras(
-            ExtrasQuery(candidate, album, probe.duration_s, versions, index, its_own=True)
+            ctx, ExtrasQuery(candidate, album, probe.duration_s, versions, index, its_own=True)
         )
         new_tags = tags.TrackTags(
             title=candidate.title,
@@ -2558,6 +2635,15 @@ def _join_playlist(lib: Library, op: fileops.PlanOp, track_id: object) -> None:
         listening.arrived(lib, video_id, track_id)
 
 
+def _other_kind(here: list[dict[str, Any]], as_video: bool) -> str:
+    """What to add to "already in the library" when what's here isn't what was asked for:
+    a song with its video's id keeps that video out, and the other way round (2026-12-25)."""
+    videos = [naming.is_video_path(row["rel_path"]) for row in here]
+    if as_video in videos:
+        return ""
+    return "_as_a_song" if as_video else "_as_a_video"
+
+
 def _download_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
     """Save a video whole: `Music/Videos/<Artist>/<Title>.mp4`, tagged like a song, with
     the video's own picture as its cover. No lyrics and no folder cover: those belong
@@ -2566,15 +2652,21 @@ def _download_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
     candidate = Candidate.from_dict(op.params["candidate"])
     height = int(op.params["height"])
     with open_index(ctx.lib.paths, write=True) as index:
-        if index.library_tracks_with_source_id(video_id):
-            return Outcome.done("Already in the library.")
+        landed = _put_in_by_this_batch(ctx, "source_id", video_id, video=True)
+        if landed is not None:
+            _index_again(ctx, index, landed)
+            return Outcome.done(f"Saved the video as {landed.name}.")
+        here = browse.songs_of(ctx.lib, index, video_id)
+        if here:
+            kind = _other_kind(here, True).replace("_", " ")
+            return Outcome.done(f"Already in the library{kind}.")
         path, info = ctx.download_video(video_id, height, op.params.get("fps"))
         problem = _check_video(path, info, candidate, height)
         if problem is not None:
             return Outcome.needs_review(*problem)
         candidate = _preferred(candidate, state.names(ctx.lib.load_state().data))
         probe = tags.probe(path)
-        cover = _video_cover(candidate)
+        cover = _video_cover(ctx, candidate)
         artist = ", ".join(candidate.artists) or None
         first = candidate.artists[0] if candidate.artists else None
         new_tags = tags.TrackTags(
@@ -2634,12 +2726,16 @@ def _check_video(
     return None
 
 
-def _video_cover(candidate: Candidate) -> artwork.Art | None:
+def _video_cover(ctx: JobContext, candidate: Candidate) -> artwork.Art | None:
     """The video's own picture, as its cover. A video without one is still saved."""
     if not candidate.thumbnail:
         return None
     try:
         return artwork.art_from_url(candidate.thumbnail)
+    except YouTubeBlockedError as exc:
+        log.warning("The video %s is kept without its cover: %s", candidate.video_id, exc)
+        ctx.went_without(exc)
+        return None
     except (UserError, OSError) as exc:
         log.warning("No cover for the video %s: %s", candidate.video_id, exc)
         return None
@@ -2763,7 +2859,18 @@ def edit_job(ctx: JobContext) -> Outcome:
     (op,) = _ops(ctx.payload)
     path = _same_file(ctx.lib, op)
     if path is None:
-        return Outcome.needs_review(FILE_CHANGED, "The file has moved or changed since the plan.")
+        # Run again after the engine stopped: this batch may have moved the file already,
+        # the last thing an edit does to it. The rest is its `.lrc`, the cover and the
+        # index, which still had it at its old place (2026-12-25).
+        landed = _moved_by_this_batch(ctx, op)
+        if landed is None or op.source is None:
+            return Outcome.needs_review(
+                FILE_CHANGED, "The file has moved or changed since the plan."
+            )
+        with open_index(ctx.lib.paths, write=True) as index:
+            moved = _rename(ctx, index, replace(op, params={**op.params, "changes": {}}), landed,
+                            was_at=_library_path(ctx.lib, op.source.path))  # fmt: skip
+        return Outcome.done(f"Edited: {moved.message}")
     change = tags.TrackTags(
         **{k: tags.REMOVE if v is None else v for k, v in op.params["changes"].items()}
     )
@@ -2860,25 +2967,34 @@ def plan_remove(
 def remove_job(ctx: JobContext) -> Outcome:
     (op,) = _ops(ctx.payload)
     path = _same_file(ctx.lib, op)
+    here = path is not None
     if path is None:
-        return Outcome.needs_review(FILE_CHANGED, "The file has moved or changed since the plan.")
-    found = tags.read_tags(path)
-    if found.source not in tags.DOWNLOAD_SOURCES or found.match is not None:
-        return Outcome.needs_review(FILE_CHANGED, "It isn't a download any more.")
+        # Run again after the engine stopped: this batch may have taken the song already,
+        # and its `.lrc`, its row and its places in playlists are left (2026-12-25).
+        path = _taken_by_this_batch(ctx, op)
+        if path is None:
+            return Outcome.needs_review(
+                FILE_CHANGED, "The file has moved or changed since the plan."
+            )
+    else:
+        found = tags.read_tags(path)
+        if found.source not in tags.DOWNLOAD_SOURCES or found.match is not None:
+            return Outcome.needs_review(FILE_CHANGED, "It isn't a download any more.")
     rel = _rel_path(ctx.lib, path)
     folder = path.parent
     lrc = path.with_suffix(".lrc")
     # Out of the library and kept (set aside in `_Replaced/`), or to the Trash.
     keep = op.params.get("keep") is True
     gone = fileops.supersede if keep else fileops.trash
-    gone(ctx.batch, path)
+    if here:
+        gone(ctx.batch, path)
     if lrc.is_file():
         gone(ctx.batch, lrc)
     # The album's cover goes with its last song; a folder with nothing left goes too.
     cover = folder / naming.COVER_NAME
-    others = [
-        entry for entry in folder.iterdir() if entry.is_file() and naming.is_audio_name(entry.name)
-    ]
+    others = folder.is_dir() and any(
+        entry.is_file() and naming.is_audio_name(entry.name) for entry in folder.iterdir()
+    )
     if not others and cover.is_file():
         gone(ctx.batch, cover)
     fileops.remove_empty_folders(ctx.lib, folder)
@@ -2891,6 +3007,21 @@ def remove_job(ctx: JobContext) -> Outcome:
     if keep:
         return Outcome.done(f"{path.name} is out of the library, kept in {naming.REPLACED_DIR}.")
     return Outcome.done(f"{path.name} is in the Trash.")
+
+
+def _taken_by_this_batch(ctx: JobContext, op: fileops.PlanOp) -> Path | None:
+    """Where the song was, if this job's batch has already sent it to the Trash or set it
+    aside, as the journal tells it, and nothing has taken its place. None otherwise."""
+    assert op.source is not None
+    record = fileops.read_batch(ctx.lib, ctx.batch.batch_id)
+    taken = any(
+        done.op in ("trash", "supersede")
+        and done.status == "done"
+        and (done.intent.get("src") or done.intent.get("path")) == op.source.path
+        for done in (record.ops if record else [])
+    )
+    was = _library_path(ctx.lib, op.source.path)
+    return was if taken and not was.exists() else None
 
 
 # ---- the downloads deleted from the library and kept: a log, and a way back -------------
@@ -3262,13 +3393,14 @@ def plan_lyrics(
         if track["musicorg_id"] in owned:
             skipped["owner_lyrics"] = skipped.get("owner_lyrics", 0) + 1
             continue
-        current = tags.read_tags(path)
-        has = bool(current.lyrics) or path.with_suffix(".lrc").exists()
+        # The .lrc first: only a song without one has its tags read (2026-12-25).
+        timed = path.with_suffix(".lrc").exists()
+        if untimed and timed:
+            skipped["timed"] = skipped.get("timed", 0) + 1
+            continue
+        has = untimed or timed or bool(tags.read_tags(path).lyrics)
         if missing and has:
             skipped["has_lyrics"] = skipped.get("has_lyrics", 0) + 1
-            continue
-        if untimed and path.with_suffix(".lrc").exists():
-            skipped["timed"] = skipped.get("timed", 0) + 1
             continue
         if recheck and not has:
             skipped["no_lyrics"] = skipped.get("no_lyrics", 0) + 1

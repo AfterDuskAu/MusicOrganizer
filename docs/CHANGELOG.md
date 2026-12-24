@@ -5776,3 +5776,49 @@ General, and one closed row. Opened, it comes to the top of the window with the 
   still being added then are no longer said to have been marked in the next profile.
 - Stop, then Find These again, no longer shows the second look as finished when the first one ends.
 - The page's groups and their order are in the Kit now (`SettingsGroup`), so a test holds them.
+
+2026-12-24, night. **The queue goes on with what it can, and a finished download is kept.**
+  - **A folder copied in doesn't wait for downloads that can't go.** While the music service has paused us, or
+    downloads are held, songs are still copied in, edited and tidied; at the daily limit lyrics and covers are
+    looked up too. Songs are also copied in during the pause between two downloads. Nothing that asks the
+    service anything goes ahead of a pause, and its pace is the same.
+  - **A download that has arrived is kept when its lyrics or cover can't be asked for** (the internet gone, a
+    refusal, an answer that can't be read). It was thrown away and downloaded again, each time one of the
+    day's. Find Missing Lyrics finds them later. A refusal still pauses the queue. The album is asked for
+    before the download, so what stops the queue there costs none.
+  - An answer from the service that can't be read is a plain error now. Raw, it ended a whole folder's
+    matching; now that song comes in under its own name, and three in a row stop the matching, saying so. A
+    cover's server in trouble of its own (HTTP 5xx) is asked three times and pauses nothing.
+  - **Timed lyrics are asked for by a client of their own** (`_timed_lyrics`). For that request ytmusicapi
+    1.12.3 turns its client into the phone app's, and two at once could leave every later search asked as the
+    phone app until the engine stopped. A search that found nothing isn't kept for 30 days any more.
+  - **An MP3 with two genres or two artists in one field can be copied in and edited** (`tags._save`): written
+    to ID3v2.3 they came back joined another way, and the write was refused.
+  - **A song deleted in the Finder can be downloaded again**, and its rip copied in. It was "already in the
+    library" until the index was rebuilt. One on a drive that's away still counts as the library's.
+  - One song whose lyrics need a download, met at the daily limit, waits for room and lets the hundreds behind
+    it go on. With the internet gone, Find Missing Lyrics waits for it instead of failing its songs. A job that
+    met no internet once isn't failed for it days later. A full drive holds what's copied in too, not only
+    downloads. A download the journal knows nothing of stays in the list, saying so.
+
+2026-12-25. **A folder copied in says how it ended, and a job stopped part way is finished.**
+  - **The Import page follows a folder being copied in** (`queue.copied`): how many are in so far, then how many
+    came and which couldn't, each with why. It said they were "being copied" and nothing more. Try Again reads
+    the folder again and offers what's left. A copying still under way when the app was closed is shown again.
+  - **It says before anything is copied when the songs won't all fit** (`room_mb`). What fits is copied, and the
+    rest waits until there's room: at least 1 GB of the drive stays free. The songs show up in the lists as they
+    arrive, every half a minute, not once all are in.
+  - **A song whose job stopped once it was in isn't fetched or copied again** (`_put_in_by_this_batch`). The engine
+    stopping, or the index busy, between the two landed it twice, the second as " (2)"; one step later it never
+    got its `.lrc` and cover. Run again, the job finds its file in the journal and does what's left.
+  - **An edit or a delete stopped part way is finished too.** The song had its new name, or was gone, and the
+    lists still had the old one until the index was rebuilt; a deleted song's `.lrc`, heart and places in
+    playlists stayed.
+  - AIFF, WMA and protected `.m4p` files in the folder are counted as left out. The page named AIFF and counted
+    none.
+  - Find Missing Lyrics looks for a song's `.lrc` before it opens the song, and each of its jobs reads only
+    what's new in the journal (`fileops.read_edits`), not all of it.
+  - A song whose tags couldn't be read once, for a disk's error, is read again. It stayed nameless until its file
+    changed.
+  - A song that can't be downloaded because its video is saved, or the other way round, says which one is here.
+    What can be kept is as it was.

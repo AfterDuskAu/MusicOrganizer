@@ -552,10 +552,92 @@ def _id_day(made_id: str) -> date | None:
 def read_journal(lib: LibraryPaths | _HasPaths, *, since: str = "") -> dict[str, BatchRecord]:
     """Every batch in the journal, oldest first; with `since`, only those begun in the files
     of that day and after (`read_batch`). Needs no lock."""
+    return _batches_of(_journal_lines(_paths_of(lib), since))
+
+
+@dataclass
+class _EditsRead:
+    """How far `read_edits` has read a journal, and what it kept of it."""
+
+    files: list[tuple[str, int]] = field(default_factory=list)  # each with its size then
+    read_to: int = 0  # how far the last of them was read: to the end of a line
+    ids: set[str] = field(default_factory=set)
+    records: list[dict[str, Any]] = field(default_factory=list)
+
+    def goes_on(self, files: list[tuple[str, int]]) -> bool:
+        """Whether these files are the ones read, the last one longer or not, and new ones."""
+        if not self.files:
+            return True
+        last = len(self.files) - 1
+        return (
+            len(files) > last
+            and files[:last] == self.files[:last]
+            and files[last][0] == self.files[last][0]
+            and files[last][1] >= self.files[last][1]
+        )
+
+
+_edits_read: dict[Path, _EditsRead] = {}
+_edits_lock = threading.Lock()
+
+
+def read_edits(lib: LibraryPaths | _HasPaths) -> dict[str, BatchRecord]:
+    """The journal's `edit` batches and what undid them, as `read_journal` tells them.
+
+    The journal is only ever added to, so what was read of it is kept, and only what's new
+    is read (2026-12-25: each job of a long lyrics run adds to it and asks for the owner's
+    edits, and read all of it again, 22 MB for the owner, some 1,400 times). Needs no lock."""
     paths = _paths_of(lib)
+    with _edits_lock:
+        files = [(name, size) for name, size, _ in journal_stamp(paths)]
+        known = _edits_read.get(paths.journal)
+        if known is None or not known.goes_on(files):
+            known = _EditsRead()
+        for name, size in files[max(len(known.files) - 1, 0) :]:
+            again = bool(known.files) and known.files[-1][0] == name
+            start = known.read_to if again else 0
+            try:
+                with open(paths.journal / name, "rb") as file:
+                    file.seek(start)
+                    data = file.read()
+            except OSError as exc:
+                log.warning("Couldn't read the journal file %s: %s", name, exc)
+                _edits_read.pop(paths.journal, None)  # all of it is read again next time
+                return _batches_of(_journal_lines(paths))
+            known.read_to = start + _keep_edits(known, data)
+            known.files = [*(known.files[:-1] if again else known.files), (name, size)]
+        _edits_read[paths.journal] = known
+        return _batches_of(known.records)
+
+
+def _keep_edits(known: _EditsRead, data: bytes) -> int:
+    """Keep the lines of `edit` batches and their undoing; how many bytes were read, up to
+    a last line that isn't all there yet."""
+    lines = data.split(b"\n")
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            if number == len(lines):
+                return len(data) - len(raw)
+            continue  # damaged: `read_journal` says so
+        if not isinstance(record, dict):
+            continue
+        batch_id = record.get("batch_id")
+        if record.get("type") == "batch_start" and isinstance(batch_id, str):
+            if record.get("kind") == "edit" or record.get("undo_of") in known.ids:
+                known.ids.add(batch_id)
+        if isinstance(record.get("type"), str) and batch_id in known.ids:
+            known.records.append(record)
+    return len(data)
+
+
+def _batches_of(records: Iterable[dict[str, Any]]) -> dict[str, BatchRecord]:
     batches: dict[str, BatchRecord] = {}
     ops: dict[tuple[str, int], OpRecord] = {}
-    for record in _journal_lines(paths, since):
+    for record in records:
         kind = record["type"]
         batch_id = record.get("batch_id")
         if not isinstance(batch_id, str):

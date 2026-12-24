@@ -67,6 +67,7 @@ from musicorg.errors import (
     DownloadError,
     FormatUnavailableError,
     OfflineError,
+    PictureServerError,
     ReplayMissError,
     SignInError,
     ToolMissingError,
@@ -211,7 +212,8 @@ def search_songs(
     query: str, limit: int = 10, *, cache: SearchCache | None = None, refresh: bool = False
 ) -> list[Candidate]:
     """YouTube Music's song search. A cached response younger than 30 days is used
-    unless `refresh`; a fresh one is cached."""
+    unless `refresh`; a fresh one is cached, but an empty one isn't, here or in any other
+    search (2026-12-24: "nothing found" was believed for 30 days, whatever had caused it)."""
     key = query_key(query)
     raw = (
         None
@@ -222,7 +224,7 @@ def search_songs(
         raw = _fetch(
             "search", key, lambda client: client.search(query, filter="songs", limit=limit)
         )
-        if cache is not None:
+        if cache is not None and raw:
             cache.put_search(key, raw)
     if not isinstance(raw, list):
         raise YouTubeError(f"YouTube Music's search for {query!r} gave an answer we can't read.")
@@ -242,11 +244,11 @@ def get_track(video_id: str) -> Candidate | None:
         raw = _fetch(
             "watch", video_id, lambda client: client.get_watch_playlist(videoId=video_id, limit=1)
         )
-    except YTMusicServerError as exc:
+    except YouTubeError as exc:
         # A video that doesn't exist: "No content returned by the server".
-        if is_slow_down(exc):
+        if not isinstance(exc.__cause__, YTMusicServerError):
             raise
-        log.info("get_track(%s): %s", video_id, exc)
+        log.info("get_track(%s): %s", video_id, exc.__cause__)
         return None
     tracks = raw.get("tracks") if isinstance(raw, dict) else None
     if not tracks:
@@ -353,7 +355,7 @@ def find_video(
     raw = None if cache is None else cache.cached_search(cache_key, max_age_days=SEARCH_CACHE_DAYS)
     if raw is None:
         raw = _fetch("videos", key, lambda client: client.search(query, filter="videos", limit=10))
-        if cache is not None:
+        if cache is not None and raw:
             cache.put_search(cache_key, raw)
     if not isinstance(raw, list):
         raise YouTubeError(f"YouTube Music's search for {query!r} gave an answer we can't read.")
@@ -557,7 +559,7 @@ def _artist_search(name: str, cache: SearchCache | None) -> list[dict[str, Any]]
             for r in (raw if isinstance(raw, list) else [])
             if isinstance(r, dict)
         ]
-        if cache is not None:
+        if cache is not None and raw:
             cache.put_search(cache_key, raw)
     return [
         r
@@ -711,8 +713,6 @@ def artist_page(artist_id: str, *, cache: SearchCache | None = None) -> ArtistPa
     (`browseId` of the playlist of all their songs, and `results`: five tracks, with no
     lengths); `albums` and `singles` (`results`: ten each, `browseId`, `title`, `year`,
     `type` on singles); `related` (`results`: `browseId`, `title`, `subscribers`)."""
-    from ytmusicapi.exceptions import YTMusicError
-
     if not ARTIST_ID.fullmatch(artist_id):
         raise YouTubeError("That isn't an artist's id.")
     key = f"artist page {artist_id}"
@@ -722,9 +722,7 @@ def artist_page(artist_id: str, *, cache: SearchCache | None = None) -> ArtistPa
             raw = trim_artist_page(
                 _fetch("artist-page", artist_id, lambda client: client.get_artist(artist_id))
             )
-        except (YTMusicError, KeyError, IndexError, TypeError) as exc:
-            if is_slow_down(exc):
-                raise
+        except (YouTubeError, KeyError, IndexError, TypeError) as exc:
             # ytmusicapi reads a page that isn't an artist's and trips over what's missing.
             log.info("artist_page(%s): %s: %s", artist_id, type(exc).__name__, exc)
             raise YouTubeError("YouTube Music has no artist page for that.") from None
@@ -821,7 +819,7 @@ def genre_playlist(name: str, *, cache: SearchCache | None = None) -> GenrePlayl
             for r in (raw if isinstance(raw, list) else [])
             if isinstance(r, dict)
         ]
-        if cache is not None:
+        if cache is not None and raw:
             cache.put_search(cache_key, raw)
     found = _genre_choice(raw, key)
     if found is None:
@@ -874,7 +872,7 @@ def search_playlists(
             for r in (raw if isinstance(raw, list) else [])
             if isinstance(r, dict)
         ]
-        if cache is not None:
+        if cache is not None and raw:
             cache.put_search(cache_key, raw)
     found = []
     for r in raw if isinstance(raw, list) else []:
@@ -918,19 +916,15 @@ def playlist(playlist_id: str, *, limit: int = PLAYLIST_MOST) -> Playlist:
     """Read a playlist by its id (v0.3 imports). Never cached: the owner's own playlist
     changes, and is asked for when they ask. A private one, or one that doesn't exist,
     is a plain error."""
-    from ytmusicapi.exceptions import YTMusicError
-
     if not PLAYLIST_ID.fullmatch(playlist_id):
         raise YouTubeError("That isn't a playlist's id.")
     try:
         raw = _fetch(
             "playlist", playlist_id, lambda client: client.get_playlist(playlist_id, limit=limit)
         )
-    except (YTMusicError, KeyError, IndexError, TypeError) as exc:
-        if is_slow_down(exc):
-            raise
+    except YouTubeError as exc:
         # ytmusicapi reads a page that isn't a playlist's and trips over what's missing.
-        log.info("playlist(%s): %s: %s", playlist_id, type(exc).__name__, exc)
+        log.info("playlist(%s): %s", playlist_id, exc)
         raise YouTubeError(
             "YouTube Music wouldn't show that playlist. If it's private, set it to "
             "Unlisted or Public (the playlist's Edit menu) and try again."
@@ -1002,7 +996,7 @@ def get_lyrics(video_id: str, *, cache: SearchCache | None = None) -> TrackLyric
             found = _fetch(
                 "lyrics",
                 browse_id,
-                lambda client: _plain_lyrics(client.get_lyrics(browse_id, timestamps=True)),
+                lambda _client: _plain_lyrics(_timed_lyrics(browse_id)),
             )
             if isinstance(found, dict):
                 raw = {"found": True, **found}
@@ -1043,6 +1037,7 @@ def _plain_lyrics(found: Any) -> Any:
 
 IMAGE_MAX_BYTES = 15_000_000
 IMAGE_TIMEOUT_S = 30
+PICTURE_TRIES = 3  # a picture whose server is in trouble (HTTP 5xx), the limiter's gap apart
 USER_AGENT = "MusicOrganizer (https://github.com/AfterDuskAu/MusicOrganizer)"
 _SIZED = re.compile(r"=(?:w\d+-h\d+|s\d+)[^/]*$")
 
@@ -1071,8 +1066,10 @@ def fetch_image(url: str) -> bytes:
         import requests
 
         response = requests.get(url, timeout=IMAGE_TIMEOUT_S, headers={"User-Agent": USER_AGENT})
-        if response.status_code == 429 or response.status_code >= 500:
+        if response.status_code == 429:
             response.raise_for_status()  # a slow-down: the limiter backs off
+        if response.status_code >= 500:
+            raise PictureServerError(f"{url} answered HTTP {response.status_code}.")
         if response.status_code >= 400:
             raise YouTubeError(f"{url} answered HTTP {response.status_code}.")
         kind = response.headers.get("content-type", "")
@@ -1082,6 +1079,11 @@ def fetch_image(url: str) -> bytes:
             raise YouTubeError(f"The picture at {url} is too large.")
         return response.content
 
+    for _ in range(PICTURE_TRIES - 1):
+        try:
+            return limiter().call(live)
+        except PictureServerError as exc:
+            log.info("%s Asked again.", exc)
     return limiter().call(live)
 
 
@@ -3725,13 +3727,25 @@ def limiter() -> RateLimiter:
 
 _client: Any = None
 _client_lock = threading.Lock()
+_lyrics_client: Any = None  # the timed lyrics' own (`_timed_lyrics`)
+_lyrics_client_lock = threading.Lock()
 
 
 def _fetch(kind: str, key: str, live: Callable[[Any], Any]) -> Any:
+    """One request to YouTube Music, live or recorded. An answer ytmusicapi couldn't read
+    (a song with no page of its own, an answer in a new shape) is a YouTubeError, with
+    ytmusicapi's own error as its cause (2026-12-24: raw, it went past everything that lets
+    a song do without its lyrics or album, and the finished download was thrown away)."""
     replay = os.environ.get(REPLAY_ENV)
-    if replay:
-        return read_recording(Path(replay), kind, key)
-    return fetch_live(live)
+    try:
+        return read_recording(Path(replay), kind, key) if replay else fetch_live(live)
+    except (ytmusic_error(), KeyError, IndexError, TypeError) as exc:
+        if is_slow_down(exc):
+            raise
+        raise YouTubeError(
+            f"YouTube Music gave an answer that couldn't be read ({kind}): "
+            f"{type(exc).__name__}: {_short_detail(str(exc))}"
+        ) from exc
 
 
 def ytmusic_error() -> type[Exception]:
@@ -3755,6 +3769,21 @@ def _ytmusic() -> Any:
 
             _client = YTMusic()  # unauthenticated; no network until the first request
         return _client
+
+
+def _timed_lyrics(browse_id: str) -> Any:
+    """ytmusicapi's timed lyrics, by a client of their own and one at a time (2026-12-24).
+    YouTube Music gives them to its phone app only, so for that request ytmusicapi 1.12.3
+    turns its client into the phone app's (`as_mobile`: "Not thread-safe!"). On the one
+    client everything used, a search made meanwhile was asked as the phone app, whose
+    answers have another shape; and two overlapping left it so until the engine stopped."""
+    global _lyrics_client
+    with _lyrics_client_lock:
+        if _lyrics_client is None:
+            from ytmusicapi import YTMusic
+
+            _lyrics_client = YTMusic()
+        return _lyrics_client.get_lyrics(browse_id, timestamps=True)
 
 
 def recording_path(folder: Path, kind: str, key: str) -> Path:
