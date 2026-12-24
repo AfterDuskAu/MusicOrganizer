@@ -33,6 +33,13 @@ final class LegalTests: XCTestCase {
         XCTAssertFalse((Legal.terms + Legal.privacy).contains { $0.text.contains("YouTube") })
     }
 
+    /// A film's plugins are told which it is when it has no subtitles (2026-12-24).
+    func testThePrivacyPolicySaysWhatPluginsAreToldForSubtitles() throws {
+        let leaves = try XCTUnwrap(Legal.privacy.first { $0.heading == "What leaves this computer" }).text
+        XCTAssertTrue(leaves.contains("offer subtitles are told which film or episode it is"))
+        XCTAssertTrue(leaves.contains("never the file's name, size"))
+    }
+
     /// Update the Downloader (2026-12-24) asks the internet for something the app never did.
     func testThePrivacyPolicySaysADownloaderIsFetchedOnlyWhenAskedFor() throws {
         let leaves = try XCTUnwrap(Legal.privacy.first { $0.heading == "What leaves this computer" }).text

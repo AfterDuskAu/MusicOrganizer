@@ -2377,6 +2377,15 @@ final class AppModel {
         film.onEnded = { [weak self] in self?.filmEnded() }
         film.onGoneBack = { [weak self] in self?.goneBackFromTheEnd() }
         film.onLost = { [weak self] words in self?.giveUp(words) }
+        film.onTracks = { [weak self] in self?.lookForSubtitles() }
+        film.subtitleText = { [weak self] choice in
+            guard let self else { throw CancellationError() }
+            let names = PluginSubtitles.names(of: choice.language)
+            return try await self.ask(
+                "addon.subtitle_text", ["addon_id": choice.addonId, "url": choice.url, "languages": names],
+                as: PluginSubtitles.Words.self
+            ).text
+        }
         let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -8300,6 +8309,27 @@ final class AppModel {
         case .subtitles: film.toggleSubtitles()
         }
         if key != .escape { keyPresses += 1 }
+    }
+
+    /// A film has opened and its tracks are known: with no subtitles in the standard language, the
+    /// plugins that offer them are asked, once, told the title's kind and id and nothing of the file
+    /// (`PluginSubtitles`, 2026-12-24). Nothing is said when there are none, or a plugin can't answer.
+    private func lookForSubtitles() {
+        let (started, language) = (turn.playing, FilmPlayer.language)
+        let what = started?.episode?.series ?? started?.item ?? started?.entry?.item
+            ?? started?.entry.flatMap { knownItem($0.id) }
+        let id = started?.episode?.episodeId ?? started?.entry.map { $0.episodeId ?? $0.id } ?? started?.item?.id
+        guard let started, let type = what?.type, let id,
+            PluginSubtitles.areAsked(film.tracks, language: language, id: id, apart: started.apart || filmApart)
+        else { return }
+        let mine = filmsOpened
+        Task {
+            let found = try? await ask(
+                "addon.subtitles", ["type": type, "id": id, "languages": PluginSubtitles.names(of: language)],
+                as: PluginSubtitles.Answer.self)
+            guard let found, filmsOpened == mine, film.isOpen else { return }
+            film.offer(PluginSubtitles.choices(found.subtitles, language: language))
+        }
     }
 
     @ObservationIgnored private var nowPlayingCentre: NowPlayingCentre?

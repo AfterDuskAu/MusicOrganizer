@@ -5506,3 +5506,17 @@ trouble, which an update doesn't mend.
   - Only yt-dlp and its own part are fetched; what else it uses stays the engine's.
   - Not promised: that a downloader that loads gets a song out of the service. That's what going back is for.
   - Not in the packed app, whose engine is inside it: there's no button.
+
+2026-12-24, night. **Subtitles from your plugins, for a film that has none** (the owner's "All ten", to
+"subtitles from your plugins when a film has none. Your plugins would be told which film it is"). When a
+film or an episode opens with no subtitles in the standard language (Settings → Player → Language), the
+plugins that say they offer subtitles are asked for some. At most three are in the player's subtitles menu,
+under the film's own, each with its plugin's name. The first shows by itself only when the film's sound says
+it's in another language; otherwise they wait in the menu, or for S.
+  - A plugin is told which film or episode it is, as when it's asked for ways to play, and nothing of the
+    file. The privacy policy says so. Never for a film from the Finder kept apart, and never asked of a
+    plugin for adults only.
+  - New: `addon.subtitles` and `addon.subtitle_text`, and the module `subtitles`, which makes a stranger's
+    file into text that's surely subtitles (SRT, WebVTT or ASS), in whatever alphabet it was written, or
+    says plainly that it can't. The text goes to the player from memory; nothing is written.
+  - Tried only with made-up plugins.
