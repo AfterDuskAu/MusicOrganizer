@@ -1239,6 +1239,13 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(QueueStatus(state: "paused").canResume)
         XCTAssertFalse(refused.canResume)
         XCTAssertFalse(limit.canResume)
+        // Pause Downloads (2026-12-25): while they're going, or at the day's limit; not while
+        // they're paused, held or refused already, which is what the page says then.
+        XCTAssertTrue(QueueStatus(state: "running", queued: 40, running: 1).canPause)
+        XCTAssertTrue(limit.canPause)
+        for stopped in [QueueStatus(state: "paused"), held, refused] { XCTAssertFalse(stopped.canPause) }
+        XCTAssertTrue(QueueStatus(state: "paused").isPaused)
+        XCTAssertFalse(held.isPaused)
         // The engine's times, with and without parts of a second.
         XCTAssertNotNil(engineDate("2026-10-03T05:10:00.250000Z"))
         XCTAssertEqual(

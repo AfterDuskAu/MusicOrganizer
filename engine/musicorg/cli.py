@@ -287,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
         _cmd_queue_run,
     )
     add(queue_group, "status", "Queue state and counts.", _cmd_queue_status)
-    add(queue_group, "pause", "Pause the queue after the current job.", _cmd_queue_pause)
+    add(queue_group, "pause", "Pause the downloads after the current one.", _cmd_queue_pause)
     add(queue_group, "resume", "Resume the queue.", _cmd_queue_resume)
 
     p = add(commands, "lyrics", "Plan adding lyrics to the library's songs.", _cmd_lyrics)
@@ -762,7 +762,7 @@ def _cmd_queue_pause(args: argparse.Namespace) -> int:
     with library.open(_library_root(args), write=False) as lib:
         result = queue.pause(lib.paths)
     if not args.json:
-        print("Paused. A running `queue run` stops after its current job.")
+        print("Downloads are paused, after the one under way. Other jobs go on.")
     _print_queue_status(result, args.json)
     return EXIT_OK
 

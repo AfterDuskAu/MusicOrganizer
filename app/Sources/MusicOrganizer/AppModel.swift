@@ -7757,9 +7757,11 @@ final class AppModel {
     }
 
     /// Why the waiting downloads aren't moving, if they aren't: the daily limit, or
-    /// YouTube refusing this Mac for a while.
+    /// YouTube refusing this Mac for a while. Paused by hand is said with nothing waiting too
+    /// (2026-12-25): the next one asked for would wait, and Resume is beside it.
     var downloadsHoldUp: String? {
-        guard pending.contains(where: { $0.isActive && !$0.isRunning }) else { return nil }
+        guard queueStatus?.isPaused == true || pending.contains(where: { $0.isActive && !$0.isRunning })
+        else { return nil }
         return queueStatus?.holdUp { $0.formatted(date: .omitted, time: .shortened) }
     }
 
@@ -7964,10 +7966,16 @@ final class AppModel {
     }
 
     /// Downloads' Resume: the queue goes on, held by itself (`QueueStatus.canResume`) or paused.
-    func resumeDownloads() {
+    func resumeDownloads() { tellQueue("queue.resume") }
+
+    /// Downloads' Pause Downloads (2026-12-25), for a film night: the one arriving finishes, and
+    /// the rest wait for Resume. Songs and videos only: a film from a torrent isn't the queue's.
+    func pauseDownloads() { tellQueue("queue.pause") }
+
+    private func tellQueue(_ method: String) {
         Task {
             do {
-                _ = try await ask("queue.resume", [:], as: Empty.self)
+                _ = try await ask(method, [:], as: Empty.self)
                 await refreshQueueStatus()
                 watchDownloads()
             } catch {

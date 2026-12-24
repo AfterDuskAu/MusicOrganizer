@@ -2854,9 +2854,12 @@ class Server:
         with open_queue(self._library().paths, write=False) as store:
             batch_id, states = store.tally(kind)
             problem = store.meta(queue.SIGN_IN_PROBLEM) if kind in queue.SIGN_IN_KINDS else None
+            if kind in queue.SIGN_IN_KINDS and store.meta(queue.PAUSED) == "1":
+                problem = "Downloads are paused. Resume is on the Downloads page."
         return {
             "batch_id": batch_id, "total": sum(states.values()), "states": states,
-            # Why its songs are waiting (the swap's sign-in), while some are.
+            # Why its songs are waiting (the swap's sign-in, or the owner's pause: 2026-12-25),
+            # while some are.
             "held": problem if states.get("queued") else None,
         }  # fmt: skip
 

@@ -5846,3 +5846,11 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     hasn't what was asked for (an HTTP 4xx) is an answer.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
+
+2026-12-25. **Six small things for the music.**
+  - **Pause Downloads**, on the Downloads page beside Cancel Waiting…, for a film night: the song or video
+    downloading finishes and the rest wait for Resume, which stays on the page while they're paused, with
+    nothing waiting too. Songs, videos and the 256 swap; what comes from a torrent carries on, and the button's
+    help says so. `queue.pause` was in the engine from the start and the app never called it. It holds
+    downloads only now: it held everything, so an Edit Details or a Delete would have waited for Resume as well.
+    `queue.status` says `paused` before a refusal or a hold, which would have promised to carry on by itself.

@@ -762,6 +762,12 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     /// Held by the queue itself, or paused by hand: Resume lets the downloads go on. (Not while
     /// the service refuses this Mac: going on would only make it refuse for longer.)
     public var canResume: Bool { state == "held" || state == "paused" }
+
+    /// Paused by hand (2026-12-25): said, with Resume, whether anything is waiting or not.
+    public var isPaused: Bool { state == "paused" }
+
+    /// Downloads' Pause Downloads. Not while something else holds them: the page says that then.
+    public var canPause: Bool { state == "running" || state == "idle" }
 }
 
 /// How much of the daily download limit is used: the counter at the bottom of the

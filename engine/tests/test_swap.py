@@ -1038,6 +1038,9 @@ def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
             "premium"] is True  # fmt: skip
         assert len(asked) == 1 and started == [True]
         assert srv.queue_tally({"kind": "swap"})["held"] is None
+        # Pause Downloads holds the swap too, and its line in Settings says so (2026-12-25).
+        queue.pause(lib.paths)
+        assert "Downloads are paused" in srv.queue_tally({"kind": "swap"})["held"]
     finally:
         srv.shutdown()
 
