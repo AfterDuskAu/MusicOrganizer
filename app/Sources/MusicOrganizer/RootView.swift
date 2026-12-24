@@ -1317,6 +1317,48 @@ struct MainView: View {
                 let id = String(step.name.dropFirst("recentremove=".count))
                 model.removeFromRow(id, .recentlyWatched)
                 Bench.say("BENCH recentremove: \(id)")
+            } else if step.name.hasPrefix("sharing=") {
+                // Settings → Sync's switch. Only ever in an unseen copy, whose engine shares on this
+                // computer only (`UnseenCopy`): never the home network.
+                model.setSharing(step.name.hasSuffix("=on"))
+            } else if step.name == "sharingstatus" {
+                let status = model.sharing
+                Bench.say(
+                    "BENCH sharingstatus: on \(status?.on ?? false), port \(status?.port.map(String.init) ?? "-"), "
+                        + "address \(status?.address ?? "-"), devices "
+                        + "\((status?.devices ?? []).map { "\($0.device) (\($0.lastSynced ?? "never"))" })")
+            } else if step.name.hasPrefix("codes=") {
+                // Pair a Device's code and Add a Device's, kept fresh in files in a folder for as long
+                // as the app runs (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: both,
+                // with when each stops working), for devices pairing with an unseen copy.
+                let folder = URL(fileURLWithPath: String(step.name.dropFirst("codes=".count)), isDirectory: true)
+                Task { @MainActor in
+                    var written = ""
+                    while true {
+                        let soon = Date().addingTimeInterval(60)
+                        if model.sharing?.on == true {
+                            if model.pairingCode == nil || (model.pairingUntil ?? .distantPast) < soon { model.pairDevice() }
+                            if model.setupCode == nil || (model.setupUntil ?? .distantPast) < soon { model.addDevice() }
+                        }
+                        try? await Task.sleep(for: .seconds(2))
+                        let pair = model.pairingCode?.code ?? "", setup = model.setupCode?.code ?? ""
+                        let until = { (date: Date?) in date.map { ISO8601DateFormatter().string(from: $0) } ?? "-" }
+                        let both = "pair \(pair) until \(until(model.pairingUntil))\nsetup \(setup) until \(until(model.setupUntil))\n"
+                        if both != written {
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            try? (pair + "\n").write(to: folder.appendingPathComponent("pair-code.txt"), atomically: true, encoding: .utf8)
+                            try? (setup + "\n").write(to: folder.appendingPathComponent("setup-code.txt"), atomically: true, encoding: .utf8)
+                            try? both.write(to: folder.appendingPathComponent("codes.txt"), atomically: true, encoding: .utf8)
+                            written = both
+                        }
+                        try? await Task.sleep(for: .seconds(3))
+                    }
+                }
+            } else if step.name == "likes" {
+                // The open profile's hearts, thumbs downs and Watchlist, by id.
+                Bench.say(
+                    "BENCH likes: \(model.profiles.currentId): hearts \(model.mediaFavourites.ids.sorted()), "
+                        + "thumbs down \(model.thumbsDown.ids.sorted()), watchlist \(model.watchlist.items.map(\.id))")
             } else if step.name.hasPrefix("recent=") {
                 // Home's Recently Watched of a kind (video, movie, series), as the row shows it.
                 if let kind = WatchHistory.Entry.Kind(rawValue: String(step.name.dropFirst("recent=".count))) {

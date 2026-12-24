@@ -118,6 +118,10 @@ import os
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
 /// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
 /// - `snap=<name>`: a picture of the window now, `<name>.png` (with `MUSICORG_SNAPSHOT`)
+/// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an
+///   unseen copy, which shares on this computer only)
+/// - `codes=<folder>`: Pair a Device's and Add a Device's codes kept fresh in files there
+/// - `likes`: the open profile's hearts, thumbs downs and Watchlist
 /// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
 /// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
 ///   converting stopped, and what each row says (only a scratch Movies folder)
