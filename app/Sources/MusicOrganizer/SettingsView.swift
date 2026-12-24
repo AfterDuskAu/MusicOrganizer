@@ -1024,6 +1024,7 @@ private struct DownloadSettings: View {
                     LabeledContent("Downloads per day") { ProgressView().controlSize(.small) }
                 }
             }
+            DownloaderSection()
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)

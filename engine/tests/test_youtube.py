@@ -742,3 +742,29 @@ def test_a_search_result_says_how_often_it_has_been_played() -> None:
     assert found and all(c.plays for c in found[:3])
     assert found[0].plays == "497M"  # as YouTube Music writes it
     assert youtube.Candidate.from_dict(found[0].to_dict()) == found[0]
+
+
+@pytest.mark.parametrize(
+    ("said", "perhaps"),
+    [
+        # yt-dlp had its answer and couldn't make a song of it: a newer one may.
+        ("ERROR: [youtube] abcdefghijk: Unable to extract player response", True),
+        ("ERROR: [youtube] abcdefghijk: Signature extraction failed: some players", True),
+        # What an update doesn't mend is never said to be the downloader (2026-12-24).
+        ("Sign in to confirm you're not a bot", False),
+        ("Sign in to confirm your age. This video may be inappropriate for some users", False),
+        ("Video unavailable", False),
+        ("HTTP Error 403: Forbidden", False),
+        ("<urlopen error [Errno 60] Operation timed out>", False),
+        ("Requested format is not available", False),  # one song's alone; the queue's to say
+        ("unable to write data: [Errno 28] No space left on device", False),
+        ("Postprocessing: ffmpeg not found", False),
+    ],
+)
+@pytest.mark.parametrize("song", ["abcdefghijk", "sc:123456"])
+def test_the_downloader_is_said_to_be_why_only_when_it_may_be(
+    song: str, said: str, perhaps: bool
+) -> None:
+    words = str(youtube.download_problem(song, Exception(said)))
+    assert words.endswith(f". {youtube.MAY_NEED_UPDATING}") is perhaps
+    assert (youtube.MAY_NEED_UPDATING in words) is perhaps

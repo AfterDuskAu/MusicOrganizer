@@ -56,6 +56,7 @@ from musicorg import (
     convert,
     costs,
     discover,
+    doctor,
     fetch,
     fileops,
     heard,
@@ -1064,6 +1065,8 @@ class Server:
             "engine_version": __version__,
             "schema_version": tags.SCHEMA_VERSION,
             "ytdlp_version": _version("yt-dlp"),
+            # The one Go Back to the One Before goes to, once it's been updated (2026-12-24).
+            "ytdlp_before": doctor.version_before(),
             "ytmusicapi_version": _version("ytmusicapi"),
             "capabilities": sorted(self.methods),
         }
@@ -1790,6 +1793,7 @@ class Server:
         sweeps = [
             ("fetched", fetcher.sweep if fetcher is not None else lambda: fetch.sweep(cache)),
             ("uploads", share.sweep if share is not None else lambda: sharing.sweep_uploads(cache)),
+            ("downloaders", doctor.forget_old_ytdlp),  # those Update the Downloader left behind
         ]
         if films:
             if player is not None:

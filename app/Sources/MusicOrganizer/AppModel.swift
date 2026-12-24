@@ -2600,9 +2600,7 @@ final class AppModel {
         // one's failing isn't said over it, and its library isn't opened twice.
         var mine: EngineProcess?
         do {
-            // An unseen copy's engine shares on this computer only (`UnseenCopy`, 2026-12-24).
-            let environment = ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
-            let engine = try EngineProcess(executable: executable, environment: environment)
+            let engine = try EngineProcess(executable: executable, environment: engineEnvironment)
             mine = engine
             self.engine = engine
             // This engine is given all that's watched afresh, whatever the last one was given: after
@@ -2676,6 +2674,7 @@ final class AppModel {
                 as: Hello.self)
             guard self.engine === engine else { return }
             engineVersion = hello.engineVersion
+            downloader.heard(version: hello.ytdlpVersion, before: hello.ytdlpBefore)
             Bench.mark("the engine answered")
         } catch {
             guard mine == nil || engine === mine else { return }
@@ -2724,10 +2723,28 @@ final class AppModel {
     }
 
     func retry() {
-        Task {
-            stopEngine()
-            await connect()
-        }
+        Task { await startAfresh() }
+    }
+
+    /// The engine stopped, and started again.
+    func startAfresh() async {
+        stopEngine()
+        await connect()
+    }
+
+    /// What's added to the engine's environment: whose engine it is. (An unseen copy's shares on
+    /// this computer only: `UnseenCopy`, 2026-12-24.)
+    var engineEnvironment: [String: String] {
+        ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
+    }
+
+    /// Update the Downloader (2026-12-24): `DownloaderUpdate`.
+    let downloader = DownloaderUpdate()
+
+    /// The engine is at something that starting it again would cut off: a film that's open, or a
+    /// long piece of work (`rebuildIndex` names them).
+    var engineIsNeeded: Bool {
+        film.isOpen || rebuilding != nil || importing.folderIsWorking || isUndoingLyrics
     }
 
     // MARK: the library's index made again (2026-12-23)
@@ -7193,7 +7210,7 @@ final class AppModel {
         return queueStatus?.holdUp { $0.formatted(date: .omitted, time: .shortened) }
     }
 
-    private func refreshQueueStatus() async {
+    func refreshQueueStatus() async {
         guard let connection = engine?.connection else { return }
         if let found = try? await connection.call("queue.status", as: QueueStatus.self),
             found != queueStatus
@@ -8370,6 +8387,8 @@ private struct FoundLyrics: Decodable {
 
 private struct Hello: Decodable {
     let engineVersion: String
+    let ytdlpVersion: String?
+    let ytdlpBefore: String?
 }
 
 /// The lyrics of the song that's playing, and the line being sung.

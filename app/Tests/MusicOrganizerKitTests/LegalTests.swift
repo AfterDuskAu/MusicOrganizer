@@ -33,6 +33,13 @@ final class LegalTests: XCTestCase {
         XCTAssertFalse((Legal.terms + Legal.privacy).contains { $0.text.contains("YouTube") })
     }
 
+    /// Update the Downloader (2026-12-24) asks the internet for something the app never did.
+    func testThePrivacyPolicySaysADownloaderIsFetchedOnlyWhenAskedFor() throws {
+        let leaves = try XCTUnwrap(Legal.privacy.first { $0.heading == "What leaves this computer" }).text
+        XCTAssertTrue(leaves.contains("If you click Update the Downloader"))
+        XCTAssertTrue(leaves.contains("never looked for by itself"))
+    }
+
     /// What leaves the computer is said (2026-12-23): hearts travel with the watching, and so do
     /// their take-offs; a paired device is told its own profile's child mark and ratings, and which
     /// title each film it can copy is.

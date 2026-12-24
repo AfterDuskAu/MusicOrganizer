@@ -1,0 +1,145 @@
+import Foundation
+
+/// The downloader (yt-dlp) the engine fetches songs with, and Update the Downloader (the owner,
+/// 2026-12-24, "All ten", to: "an Update the Downloader button, with a way back. It fetches a new
+/// downloader from the internet when songs stop working"). Only ever from the owner's click and
+/// their yes; the app never looks for a newer one by itself.
+///
+/// The work is the engine's (`musicorg doctor --update-ytdlp`, `docs/ENGINE_API.md`): the new one
+/// goes beside the one in use, is loaded once to see that it can be, and only then is it used,
+/// from the engine's next start on. Here: when the button is offered, and its words.
+public enum Downloader {
+    /// The engine's words in a sentence whose reason may be the downloader
+    /// (`youtube.MAY_NEED_UPDATING`): never a bot check, an age limit or the internet.
+    public static let mayBeWhy = "The downloader may need updating."
+
+    /// Whether a sentence shown to the owner says so: the button is offered beside it.
+    public static func isPerhapsWhy(_ sentence: String?) -> Bool {
+        sentence?.contains(mayBeWhy) ?? false
+    }
+
+    /// Whether this app's engine can be given a new downloader. Not one packed inside the app
+    /// (`EngineProcess.packedEngine`): a new version of that app brings its own.
+    public static func canUpdate(engine: URL?) -> Bool {
+        guard let engine else { return false }
+        return !engine.path.hasSuffix("/" + EngineProcess.packedEngine)
+    }
+
+    /// Its version is the day it came out: "2026.12.12" → "12 December 2026" (a second one of a
+    /// day has a number after it). As it is, when it isn't a date.
+    public static func dated(_ version: String) -> String {
+        let parts = version.split(separator: ".").prefix(3).compactMap { Int($0) }
+        guard parts.count == 3, parts[0] > 2000, (1...12).contains(parts[1]), (1...31).contains(parts[2])
+        else { return version }
+        return "\(parts[2]) \(months[parts[1] - 1]) \(parts[0])"
+    }
+
+    private static let months = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September",
+        "October", "November", "December",
+    ]
+
+    /// "2026.12.12, from 12 December 2026".
+    public static func named(_ version: String) -> String {
+        let day = dated(version)
+        return day == version ? version : "\(version), from \(day)"
+    }
+
+    /// The engine's command for each of the two, and what it answers.
+    public enum Change: String, Sendable {
+        case update = "--update-ytdlp"
+        case goBack = "--rollback-ytdlp"
+    }
+
+    public struct Changed: Decodable, Equatable, Sendable {
+        public let before: [String: String?]
+        public let after: [String: String?]
+
+        public var from: String? { before["yt-dlp"] ?? nil }
+        public var to: String? { after["yt-dlp"] ?? nil }
+        public var isNew: Bool { before != after }
+    }
+
+    /// What the engine's command printed: what changed, or why nothing did.
+    public static func read(_ answer: Data) throws -> Changed {
+        if let changed = try? JSONDecoder().decode(Changed.self, from: answer) { return changed }
+        struct Failed: Decodable {
+            struct Why: Decodable { let message: String }
+            let error: Why
+        }
+        let why = try? JSONDecoder().decode(Failed.self, from: answer).error.message
+        throw Problem(words: why.map(Wording.plain) ?? "The engine couldn't do it, and nothing was changed.")
+    }
+
+    public struct Problem: LocalizedError {
+        public let words: String
+        public init(words: String) { self.words = words }
+        public var errorDescription: String? { words }
+    }
+
+    // MARK: words
+
+    public static let question = "Update the Downloader?"
+    public static let questionWords =
+        "A new one is fetched from the internet, from the same place this one came from, and "
+        + "nothing else is. It takes a minute or two. Then the engine stops and starts again, "
+        + "which takes up to a minute: what's being downloaded waits for it, and carries on after.\n\n"
+        + "The one you have is kept, so you can go back to it in Settings → Plugins → Downloads."
+
+    public static let backQuestion = "Go Back to the One Before?"
+    public static func backWords(_ version: String) -> String {
+        "The downloader you had before (\(named(version))) is used again. Nothing is fetched. "
+            + "The engine stops and starts again, which takes up to a minute: what's being "
+            + "downloaded waits for it, and carries on after."
+    }
+
+    /// How it ended, said once it has: a title and a sentence.
+    public static func ended(_ change: Change, _ changed: Changed) -> (title: String, text: String) {
+        let (from, to) = (changed.from.map(named) ?? "none", changed.to.map(named) ?? "none")
+        guard changed.isNew else {
+            return ("There's No Newer Downloader", "The one you have (\(to)) is the newest there is.")
+        }
+        let words = "Before: \(from).\nNow: \(to)."
+        return change == .update
+            ? ("The Downloader Is Updated", words) : ("The One Before Is Back", words)
+    }
+
+    /// The engine wouldn't start on the new one, and was started on the one before.
+    public static func wentBack(_ changed: Changed) -> (title: String, text: String) {
+        (
+            "The New Downloader Didn't Work",
+            "The engine didn't start with it (\(changed.to.map(named) ?? "the new one")), so the app went "
+                + "back to the one you had: \(changed.from.map(named) ?? "the one before")."
+        )
+    }
+
+    // MARK: the engine's command
+
+    /// Run one of the two with the engine's own program, and wait for its answer: minutes, on a
+    /// slow line. If the app is quit meanwhile it goes on by itself, and is harmless cut off.
+    public static func run(
+        _ change: Change, engine: URL, environment: [String: String] = [:]
+    ) async throws -> Changed {
+        try await withCheckedThrowingContinuation { answer in
+            DispatchQueue.global(qos: .userInitiated).async {
+                answer.resume(with: Result { try runAndWait(change, engine: engine, environment: environment) })
+            }
+        }
+    }
+
+    private static func runAndWait(
+        _ change: Change, engine: URL, environment: [String: String]
+    ) throws -> Changed {
+        let (process, said) = (Process(), Pipe())
+        process.executableURL = engine
+        process.arguments = ["doctor", change.rawValue, "--json"]
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = said
+        process.standardError = FileHandle.nullDevice  // it's in the engine's log
+        try process.run()
+        let printed = said.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return try read(printed)
+    }
+}

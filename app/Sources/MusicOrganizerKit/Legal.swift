@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "23 December 2026"
+    public static let dated = "24 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -89,6 +89,9 @@ public enum Legal {
                 + "nothing there; your own playlists on the music service are read with "
                 + "the sign-in already in your browser, which is used there and never "
                 + "copied. A file or folder you choose to import from is only read. "
+                + "If you click Update the Downloader, the newest version of the downloader "
+                + "is asked for and fetched from the public site its makers publish it on, "
+                + "which sees your internet address; it's never looked for by itself. "
                 + "If you import from "
                 + "Stremio, the app reads what Stremio on this Mac remembers of what you've "
                 + "watched (on this Mac only; Stremio isn't changed, and its sign-in isn't "

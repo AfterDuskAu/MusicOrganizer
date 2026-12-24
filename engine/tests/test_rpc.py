@@ -121,7 +121,7 @@ def opened(server: rpc.Server, root: Path) -> rpc.Server:
 def test_hello_comes_first(server: rpc.Server) -> None:
     assert code(server, "library.status") == rpc.INVALID_REQUEST
     hello = result(server, "engine.hello", client="mac-app", client_version="0.2.0")
-    assert set(hello) == {"engine_version", "schema_version", "ytdlp_version",
+    assert set(hello) == {"engine_version", "schema_version", "ytdlp_version", "ytdlp_before",
                           "ytmusicapi_version", "capabilities"}  # fmt: skip
     assert "review.decide" in hello["capabilities"]
     assert hello["ytdlp_version"] and hello["ytmusicapi_version"]

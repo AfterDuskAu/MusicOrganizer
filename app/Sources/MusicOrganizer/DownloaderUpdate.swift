@@ -1,0 +1,163 @@
+import MusicOrganizerKit
+import SwiftUI
+
+/// Update the Downloader, and Go Back to the One Before (the owner, 2026-12-24, "All ten"; the
+/// rules and the words are `Downloader`'s, in the Kit). The new one is fetched beside the one in
+/// use while the engine goes on, and only then is the engine stopped and started again. Its row
+/// in Settings and its button beside a sentence are mine, until the owner draws them.
+@MainActor
+@Observable
+final class DownloaderUpdate {
+    /// Not for an engine packed inside the app: the row and the button aren't there.
+    let offered = Downloader.canUpdate(engine: EngineProcess.locate())
+    /// The one the engine that's running uses, and the one Go Back goes to (`engine.hello`).
+    private(set) var version: String?
+    private(set) var before: String?
+
+    enum Stage {
+        case fetching
+        /// It's here, and a film or a long piece of work the engine is at comes first.
+        case waiting
+        case starting
+
+        var words: String {
+            switch self {
+            case .fetching: "Fetching…"
+            case .waiting: "Ready once what's going on is done"
+            case .starting: "Starting the engine again…"
+            }
+        }
+    }
+
+    fileprivate(set) var stage: Stage?
+    /// The question that's showing.
+    var asking: Downloader.Change?
+
+    func heard(version: String?, before: String?) {
+        (self.version, self.before) = (version, before)
+    }
+}
+
+extension AppModel {
+    /// After the owner's yes. Whatever happens, there's a downloader that works: the one in use
+    /// isn't touched by a new one arriving, and an engine that won't start on the new one is
+    /// started on the one before.
+    func changeDownloader(_ change: Downloader.Change) {
+        guard downloader.stage == nil, let program = EngineProcess.locate() else { return }
+        downloader.stage = change == .update ? .fetching : .starting
+        Task {
+            defer { downloader.stage = nil }
+            do {
+                let changed = try await Downloader.run(change, engine: program, environment: engineEnvironment)
+                if changed.isNew, await !startsAgain() {
+                    guard change == .update else { return }  // the page says the engine didn't start
+                    _ = try await Downloader.run(.goBack, engine: program, environment: engineEnvironment)
+                    if await startsAgain() { say(Downloader.wentBack(changed)) }
+                    return
+                }
+                say(Downloader.ended(change, changed))
+                if changed.isNew { await downloadsGoOn() }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func say(_ words: (title: String, text: String)) {
+        info = Info(title: words.title, text: words.text)
+    }
+
+    /// The engine stopped and started again, once nothing would be cut off by it: whether it
+    /// answered.
+    private func startsAgain() async -> Bool {
+        while engineIsNeeded {
+            downloader.stage = .waiting
+            try? await Task.sleep(for: .seconds(1))
+        }
+        downloader.stage = .starting
+        downloader.heard(version: nil, before: nil)
+        await startAfresh()
+        return downloader.version != nil
+    }
+
+    /// Downloads held because the downloader may have been why go on at once, with the new one.
+    private func downloadsGoOn() async {
+        guard phase == .ready else { return }
+        await refreshQueueStatus()
+        if queueStatus?.canResume == true, Downloader.isPerhapsWhy(queueStatus?.reason) { resumeDownloads() }
+    }
+}
+
+/// The button beside a sentence that says the downloader may be why (`Downloader.mayBeWhy`), and
+/// nothing beside any other.
+struct UpdateDownloaderButton: View {
+    let beside: String?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.downloader.offered, Downloader.isPerhapsWhy(beside) {
+            if let stage = model.downloader.stage {
+                Text(stage.words).font(.callout).foregroundStyle(.secondary)
+            } else {
+                Button("Update the Downloader…") { model.downloader.asking = .update }
+                    .help("Fetch a newer one from the internet. You're asked first.")
+            }
+        }
+    }
+}
+
+/// Settings → Plugins, in the Downloads part: the version in use, and the two buttons.
+struct DownloaderSection: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let downloader = model.downloader
+        if downloader.offered {
+            Section {
+                LabeledContent("Downloader") {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(downloader.version.map(Downloader.named) ?? "Not known yet")
+                            .textSelection(.enabled)
+                        if let stage = downloader.stage {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(stage.words).foregroundStyle(.secondary)
+                            }
+                        } else {
+                            HStack {
+                                if downloader.before != nil {
+                                    Button("Go Back to the One Before…") { downloader.asking = .goBack }
+                                }
+                                Button("Update the Downloader…") { downloader.asking = .update }
+                            }
+                        }
+                    }
+                }
+                SideNote(
+                    "What songs and videos are fetched with (yt-dlp). When the service changes, songs can "
+                        + "stop working until there's a newer one. It's only ever updated when you click "
+                        + "here, and the app never looks for a newer one by itself.")
+            }
+        }
+    }
+}
+
+/// The question before either is done.
+struct DownloaderQuestion: ViewModifier {
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        let downloader = model.downloader
+        let asking = downloader.asking
+        content.alert(
+            asking == .goBack ? Downloader.backQuestion : Downloader.question,
+            isPresented: Binding(get: { downloader.asking != nil }, set: { if !$0 { downloader.asking = nil } }),
+            presenting: asking
+        ) { change in
+            Button(change == .goBack ? "Go Back" : "Update") { model.changeDownloader(change) }
+            Button("Cancel", role: .cancel) {}
+        } message: { change in
+            Text(change == .goBack ? Downloader.backWords(downloader.before ?? "") : Downloader.questionWords)
+        }
+    }
+}

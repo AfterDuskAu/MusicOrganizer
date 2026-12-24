@@ -5487,3 +5487,22 @@ the series' page open, with the reason. Three more of the same kind:
 For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
+
+2026-12-24, night. **Update the Downloader, with a way back** (the owner's "All ten", to "an Update the
+Downloader button, with a way back. It fetches a new downloader from the internet when songs stop
+working"). Settings → Plugins, at the end of Downloads, says which downloader (yt-dlp) is in use and the
+day it came out, with **Update the Downloader…** and, once it has been updated, **Go Back to the One
+Before…**. The first is also beside a sentence that says the downloader may be why: songs failing one after
+another the same way, in Downloads and the player. Never beside a bot check, an age limit or the internet's
+trouble, which an update doesn't mend.
+  - Only from a click, after a question; the app never looks for a newer one by itself.
+  - **The new one goes beside the one in use, never over it.** `doctor --update-ytdlp` ran pip in the
+    engine's own Python until now: cut off half way (the Mac switched off), that leaves no downloader, or
+    half of one, and going back needed the internet. Now it's fetched into a folder of its own, loaded once
+    to see that it can be, and only then named in the settings, in one write. Cut off anywhere before that,
+    nothing has changed. Going back fetches nothing.
+  - So the engine goes on while it's fetched, and is stopped and started again only at the end, once a film
+    that's open is over. If it doesn't start with the new one, the app goes back by itself and says so.
+  - Only yt-dlp and its own part are fetched; what else it uses stays the engine's.
+  - Not promised: that a downloader that loads gets a song out of the service. That's what going back is for.
+  - Not in the packed app, whose engine is inside it: there's no button.

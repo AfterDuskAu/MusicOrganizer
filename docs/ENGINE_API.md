@@ -61,8 +61,8 @@ Global options:
 | `musicorg init <root>` | Create layout; refuse a folder already holding audio, or staging on another volume; environment warnings | yes | 03a |
 | `musicorg status` | Counts per item state, queue state, warnings | no | 02 (stub) → grows |
 | `musicorg doctor` | Check tools (deno ≥ 2.3), yt-dlp, yt-dlp-ejs and ytmusicapi versions, config and log folders | no | 02 |
-| `musicorg doctor --update-ytdlp` | `pip install -U "yt-dlp[default]"`, recording the old versions. Refuses while the lock is held. | refuses if held, then holds it during pip | 09a |
-| `musicorg doctor --rollback-ytdlp` | Reinstall the recorded previous versions | refuses if held, then holds it during pip | 09a |
+| `musicorg doctor --update-ytdlp [--json]` | Fetch the newest yt-dlp, and the yt-dlp-ejs it goes with, and nothing else. Since 2026-12-24 (the app's Update the Downloader) **beside** the one in use, never over it: pip puts it in a new folder of its own (`downloader/<time>/` in the config folder), it's loaded there once by a Python of its own, its files are flushed to the disk, and only then does `config.json` name it (`"downloader": {"in_use", "before"}`: a folder's name, or `own` for the one in the engine's own Python, which is never changed). The engine takes it up at its next start; a folder that's gone, not whole, or older than the engine's own is passed over. Cut off at any moment, the one in use is as it was. `--json`: `{ "before": { "yt-dlp", "yt-dlp-ejs" }, "after": {..} }`, alike when there's no newer one. | no (nothing in use is touched) | 09a |
+| `musicorg doctor --rollback-ytdlp [--json]` | Go back to the one before the last update, from the engine's next start; nothing is fetched. One step back, not a row of them. The same answer. | no | 09a |
 | `musicorg sources add <path>` | Register a read-only source. Refuse if it's inside the root or contains it. | yes | 05 |
 | `musicorg sources list` | List sources | no | 05 |
 | `musicorg sources remove <id>` | Forget a source; never touches its files | yes | 05 |
@@ -112,7 +112,7 @@ Exit codes:
 
 | Method | Params | Result |
 |---|---|---|
-| `engine.hello` | `{ "client", "client_version" }` e.g. `"mac-app"`, `"0.2.0"` | `{ "engine_version", "schema_version", "ytdlp_version", "ytmusicapi_version", "capabilities": [..] }` |
+| `engine.hello` | `{ "client", "client_version" }` e.g. `"mac-app"`, `"0.2.0"` | `{ "engine_version", "schema_version", "ytdlp_version", "ytdlp_before", "ytmusicapi_version", "capabilities": [..] }`. `ytdlp_before` (2026-12-24): the version `doctor --rollback-ytdlp` would go back to, or null |
 | `library.init` | `{ "root" }` | `{ "status", "warnings": [..] }` |
 | `library.open` | `{ "root" }` | `{ "status" }` |
 | `library.status` | `{ "warnings"?: false }` | `{ "items_by_state": {..}, "tracks", "only_copy", "queue": {..}, "warnings": [..] }`. Its warnings (nothing backs the library up, its disk is nearly full) are sentences for the owner, and are looked for only with `warnings: true` (2026-12-23: macOS is asked about its backups, which can take seconds, so other requests don't wait behind it); else the list is empty. |
