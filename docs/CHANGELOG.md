@@ -5521,3 +5521,5 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
   (`FactsQueue`). Being offline isn't counted as a try any more: `tmdb.facts` names the titles TMDB wasn't
   reached for (`unreached`), and they're asked about until it is, the page saying why it waits. A title given
   up because TMDB answered with errors is asked about again after ten minutes, when a page shows it.
+- **Paste a List reads every alphabet**, where a name in Russian, Greek or Japanese found nothing, and keeps
+  the lines past the first 300 in the box, saying so, where they were dropped without a word.

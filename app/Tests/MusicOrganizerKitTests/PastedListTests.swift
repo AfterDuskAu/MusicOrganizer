@@ -41,6 +41,34 @@ final class PastedListTests: XCTestCase {
         }
     }
 
+    func testANameInAnotherAlphabetIsAName() {
+        // 2026-12-24: only a to z counted, so these were no name at all and found nothing.
+        XCTAssertEqual(PastedList.normal("Сталкер"), "сталкер")
+        XCTAssertEqual(PastedList.normal("千と千尋の神隠し"), PastedList.normal(" 千と千尋の神隠し! "))
+        XCTAssertFalse(PastedList.normal("千と千尋の神隠し").isEmpty)
+        XCTAssertNotEqual(PastedList.normal("Σπίτι"), PastedList.normal("Κήπος"))
+        XCTAssertEqual(PastedList.normal("The Office!"), "office")
+        XCTAssertEqual(PastedList.normal("Shōgun"), "shogun")
+        // Two in one paste are two titles, not the same nothing twice.
+        XCTAssertEqual(PastedList.lines("Сталкер\nСолярис", thisYear: 2026).count, 2)
+        let film = MediaItem(
+            id: "tt1", type: "movie", name: "Сталкер", poster: nil, posterShape: "poster", year: "1979", rating: nil,
+            genres: [])
+        let line = PastedList.lines("Сталкер (1979)", thisYear: 2026)[0]
+        XCTAssertEqual(PastedList.match(line, among: [PastedList.Found(film, place: 0)]).sureness, .sure)
+    }
+
+    func testLinesPastTheMostReadAreKeptForTheBox() {
+        // 2026-12-24: dropped without a word.
+        let titles = (1...(PastedList.most + 2)).map { "Film number\($0)x" }
+        XCTAssertEqual(PastedList.past(titles.prefix(PastedList.most).joined(separator: "\n") + "\n\n"), "")
+        let pasted = (["TV Shows:"] + titles).joined(separator: "\n")
+        XCTAssertEqual(PastedList.lines(pasted).count, PastedList.most)
+        // Under the heading they were under, so they're still series.
+        XCTAssertEqual(PastedList.past(pasted), (["TV Shows:"] + titles.suffix(2)).joined(separator: "\n"))
+        XCTAssertEqual(PastedList.lines(PastedList.past(pasted)).map(\.kind), ["series", "series"])
+    }
+
     func testNumbersThatArePartOfTheNameStay() {
         let cases = [
             "10 Things I Hate About You", "12 Angry Men", "1917", "24", "300", "(500) Days of Summer",

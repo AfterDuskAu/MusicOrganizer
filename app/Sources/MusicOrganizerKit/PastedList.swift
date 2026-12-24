@@ -37,16 +37,35 @@ public enum PastedList {
     /// with nothing of a name left are skipped, and the same title twice is kept once. A
     /// heading saying movies or series counts for the lines under it, until the next heading.
     public static func lines(_ pasted: String, thisYear: Int = Calendar.current.component(.year, from: Date())) -> [Line] {
+        read(all: pasted, thisYear: thisYear).lines
+    }
+
+    /// What of a paste comes after the first `most` titles, as it was pasted, under the heading it
+    /// was under; "" when they were all read. It stays in the box (2026-12-24: those lines were
+    /// dropped without a word).
+    public static func past(_ pasted: String) -> String {
+        read(all: pasted, thisYear: Calendar.current.component(.year, from: Date())).past
+    }
+
+    /// Said once such a paste has been looked through.
+    public static let onlyTheFirst = "Only the first \(most) lines are read: the rest stay in the box once these are added."
+
+    private static func read(all pasted: String, thisYear: Int) -> (lines: [Line], past: String) {
         var made: [Line] = []
         var seen = Set<String>()
         var heading: String?
-        for raw in pasted.components(separatedBy: .newlines) {
-            guard made.count < most else { break }
+        var under: String?  // the heading as it was pasted
+        let every = pasted.components(separatedBy: .newlines)
+        for (at, raw) in every.enumerated() {
+            if made.count == most {
+                let rest = every[at...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                return (made, rest.isEmpty ? "" : ([under].compactMap { $0 } + rest).joined(separator: "\n"))
+            }
             let text = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
             if let said = Self.heading(text) {
-                heading = said.kind
+                (heading, under) = (said.kind, text)
                 continue
             }
             guard let line = read(text, thisYear: thisYear) else { continue }
@@ -55,7 +74,7 @@ public enum PastedList {
             guard seen.insert(key).inserted else { continue }
             made.append(Line(id: made.count, text: text, name: line.name, whole: line.whole, year: line.year, kind: kind))
         }
-        return made
+        return (made, "")
     }
 
     /// A heading in a list, not a title, and the kind it says, if any.
@@ -190,12 +209,13 @@ public enum PastedList {
 
     /// A name as compared: lower case, no accents, "&" as "and", apostrophes gone, other
     /// punctuation as spaces, and no "the" before it. So "office" finds "The Office!", and
-    /// "Shogun" finds "Shōgun".
+    /// "Shogun" finds "Shōgun". A letter or a number of any alphabet is one (2026-12-24: only a to z
+    /// were, so a name in Greek, Russian or Japanese was no name, and found nothing).
     public static func normal(_ name: String) -> String {
         var made = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
         made = made.replacingOccurrences(of: "&", with: " and ")
         made = made.replacingOccurrences(of: #"['’`]"#, with: "", options: .regularExpression)
-        made = made.replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+        made = made.replacingOccurrences(of: #"[^\p{L}\p{Nd}]+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         if made.hasPrefix("the ") { made.removeFirst(4) }
         return made

@@ -70,6 +70,9 @@ private struct PasteListCard: View {
             if let problem = job.problem {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
+            if !job.past.isEmpty {
+                Text(PastedList.onlyTheFirst).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             if !job.readings.isEmpty {
                 // What was found, and the button to add it, above the lines: with fifty pasted
                 // the owner shouldn't have to scroll past every one of them to add them.
@@ -297,6 +300,8 @@ final class PasteJob {
     private(set) var problem: String?
     /// The lines Find These was clicked for: those never looked for stay in the box.
     @ObservationIgnored private var asked: [PastedList.Line] = []
+    /// What came after the lines read at most from one paste: it stays in the box too.
+    private(set) var past = ""
     @ObservationIgnored private var task: Task<Void, Never>?
 
     /// How many lines are looked for at once.
@@ -320,6 +325,7 @@ final class PasteJob {
         }
         task?.cancel()
         (problem, readings, done, ofLines, working, asked) = (nil, [], 0, lines.count, true, lines)
+        past = PastedList.past(typed)
         task = Task {
             var made: [PastedList.Reading] = []
             var waiting = lines[...]
@@ -359,6 +365,7 @@ final class PasteJob {
     func clear() {
         task?.cancel()
         (typed, readings, problem, working, done, ofLines, asked) = ("", [], nil, false, 0, 0, [])
+        past = ""
     }
 
     /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
@@ -398,7 +405,8 @@ final class PasteJob {
                 model.info = AppModel.Info(
                     title: kind == .watched ? "Marked as Watched" : "Added to Your Watchlist", text: text)
             }
-            let box = PastedList.leftOverText(left, notLookedFor: rest)
+            let box = [PastedList.leftOverText(left, notLookedFor: rest), past].filter { !$0.isEmpty }
+                .joined(separator: "\n")
             clear()
             (typed, readings, asked, adding) = (box, left, rest, false)
         }
