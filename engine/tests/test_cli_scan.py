@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 from fileops_support import place
 
-from musicorg import cli
+from musicorg import cli, scan
 from musicorg.errors import EXIT_LOCKED, EXIT_OK, EXIT_USER_ERROR
 from musicorg.library import Library
 
@@ -99,6 +100,40 @@ def test_index_rebuild(capsys: pytest.CaptureFixture[str], closed: Library, rips
     assert code == EXIT_OK
     assert "Rebuilt the index: 0 library tracks." in out
     assert "3 new" in out
+
+
+@pytest.mark.parametrize(
+    ("kept", "said"),
+    [
+        (
+            1,
+            "1 more couldn't be read just now (its folder is away, or it can't be opened), so it "
+            "was kept as it was.",
+        ),
+        (
+            2,
+            "2 more couldn't be read just now (their folder is away, or they can't be opened), "
+            "so they were kept as they were.",
+        ),
+    ],
+)
+def test_index_rebuild_says_what_it_kept_without_reading(
+    capsys: pytest.CaptureFixture[str],
+    closed: Library,
+    rips: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kept: int,
+    said: str,
+) -> None:
+    """Songs kept as the index had them (their folder away) are said, one or many (2026-12-24:
+    the line said "they were" of one)."""
+    real = scan.rebuild
+    monkeypatch.setattr(
+        scan, "rebuild", lambda *a, **k: dataclasses.replace(real(*a, **k), kept_tracks=kept)
+    )
+    code, out, _ = run(capsys, "index", "rebuild")
+    assert code == EXIT_OK
+    assert said in out
 
 
 def test_an_index_that_cant_be_read_is_set_aside_and_made_again(

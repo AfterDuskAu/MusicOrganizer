@@ -534,7 +534,12 @@ def _cmd_index_rebuild(args: argparse.Namespace) -> int:
         _print_json(result.to_dict())
         return EXIT_OK
     print(f"Rebuilt the index: {result.library_tracks:,} library tracks.")
-    if result.kept_tracks:
+    if result.kept_tracks == 1:
+        print(
+            "1 more couldn't be read just now (its folder is away, or it can't be opened), so "
+            "it was kept as it was."
+        )
+    elif result.kept_tracks:
         print(
             f"{result.kept_tracks:,} more couldn't be read just now (their folder is away, or "
             "they can't be opened), so they were kept as they were."
