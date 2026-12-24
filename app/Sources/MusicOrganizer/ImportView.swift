@@ -548,7 +548,9 @@ struct ImportView: View {
         case .copied(let stands):
             VStack(spacing: 0) {
                 Message(
-                    symbol: stands.failed > 0 ? "exclamationmark.triangle" : "checkmark.circle",
+                    // The check only once they're all in: beside "1 of 11 so far" it said done.
+                    symbol: !stands.isOver ? "folder.badge.plus"
+                        : stands.failed > 0 ? "exclamationmark.triangle" : "checkmark.circle",
                     title: page.folderName,
                     text: stands.words
                         + (page.someWaitInReview

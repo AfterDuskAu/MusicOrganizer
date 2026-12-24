@@ -597,6 +597,9 @@ def test_a_folder_of_songs_is_copied_in_and_no_other(
     with open_index(lib.paths, write=True) as index:
         again = imports.copy_in_folder(lib, index, mine)
     assert again["looked_for"] == 0 and again["summary"]["operations"] == 0
+    # Both are accounted for: the one with its details, and the one that waits in Review.
+    assert (found["already"], again["already"]) == (0, 1)
+    assert again["summary"]["skipped"] == {"already_in_library": 1}
 
 
 def test_a_folder_inside_one_already_read_says_which(

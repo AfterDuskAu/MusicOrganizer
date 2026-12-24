@@ -73,6 +73,13 @@ final class ImportWaysTests: XCTestCase {
                 + "keep your files' own sound; 20 under their own names, to play now and check in "
                 + "Review; 4 you have already; 3 of a kind the library doesn't take (such as WAV or "
                 + "AIFF), left out; 1 that couldn't be read.")
+        // Read again once some are in: those are the owner's already, though the plan hasn't them.
+        let again = try XCTUnwrap(
+            FolderCopy(summary: [
+                "plan_id": "p_4", "songs": 11, "left_out": 1, "already": 8,
+                "summary": ["with_details": 2, "skipped": ["already_in_library": 1]] as [String: Any],
+            ]))
+        XCTAssertEqual([again.songs, again.copies, again.already, again.cantCome], [12, 2, 9, 1])
         // A whole number of megabytes reads as well, and nothing to say is still a sentence.
         let small = try XCTUnwrap(
             FolderCopy(summary: ["plan_id": "p_2", "songs": 1, "summary": ["disk_mb": 3]]))

@@ -206,7 +206,8 @@ public struct FolderCopy: Equatable, Sendable {
             songs: count(summary["songs"]) + leftOut, unreadable: count(summary["unreadable"]),
             planId: planId, found: count(plan["with_details"]),
             ownNames: count(plan["adopts"]) + count(plan["unconfirmed"]),
-            already: count(plan["duplicates"]) + count(skipped["already_in_library"]),
+            // Those copied in when the folder was read before aren't in the plan (2026-12-25).
+            already: count(plan["duplicates"]) + count(skipped["already_in_library"]) + count(summary["already"]),
             cantCome: count(plan["unsupported_format"]) + count(skipped["format_needs_a_download"])
                 + leftOut,
             megabytes: (plan["disk_mb"] as? Double) ?? Double(count(plan["disk_mb"])),

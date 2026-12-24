@@ -204,6 +204,9 @@ struct Message<Buttons: View>: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .frame(maxWidth: 460)
+                // All of it, whatever else is on the page: with a list under it (the songs that
+                // couldn't be copied in) it was cut to one line (2026-12-25).
+                .fixedSize(horizontal: false, vertical: true)
             HStack { buttons }
                 .padding(.top, 6)
         }

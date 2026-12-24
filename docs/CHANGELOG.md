@@ -5852,4 +5852,9 @@ for fifty at a time, two minutes or more, so Stop at 17 of 40 left all forty wai
 the page says what's been found is kept. The engine's `import.progress` carries each song's answer now
 (`found`), for a child's profile as its answer has it.
 
+2026-12-25. **A folder copied in: how it ended is said whole.** With a song that couldn't be copied listed
+under it, the words above were cut to one line. While the copying goes on the page has a folder, not the
+check that says it's done. Read again with Try Again, it said "1 you have already" when nine had come: the
+engine counts those settled the time before too (`already`).
+
 2026-12-25. **Paste a List says once that nothing was found** by a name. Every such line said it twice.

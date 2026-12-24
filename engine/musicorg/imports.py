@@ -335,12 +335,16 @@ def copy_in_folder(
     found = match.run(lib, index, source_ids=[source_id], progress=finding, sample=False)
     plan = pipeline.plan_adopt(lib, index, matched=True, unconfirmed=True, source_ids=[source_id])
     room = queue.room_to_copy(lib.root)
+    before = index.items_in_states(pipeline.DONE_STATES)
     return {
         "source_id": source_id,
         "songs": read.files,
         "unreadable": read.unreadable,
         "left_out": read.left_out,  # AIFF, WMA and the like: they aren't in `songs`
         "looked_for": found.items,
+        # Settled the last time the folder was read, so the plan has nothing of them (2026-12-25:
+        # read again after nine of twelve were copied, the page said "1 you have already").
+        "already": sum(1 for item in before if item["source_id"] == source_id),
         "plan_id": plan.plan_id,
         "summary": plan.summary,
         # How much the drive has room for (2026-12-24): the page says so if they won't fit.
