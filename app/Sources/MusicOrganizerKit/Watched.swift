@@ -104,6 +104,15 @@ public struct Finished: Equatable, Sendable {
         return true
     }
 
+    /// Whether anything of a title is watched: the film itself, or any episode of the series
+    /// ("tt0944947:1:2" is of "tt0944947"). It may look through every id, so it's for one title at
+    /// a click, never for a page of cards.
+    public func hasAny(of title: String) -> Bool {
+        if contains(title) { return true }
+        let episodes = title + ":"
+        return days.keys.contains { $0.hasPrefix(episodes) }
+    }
+
     /// Which of `ids` marking them `watched` would change: what an undo of it puts back
     /// (2026-12-23), and nothing else.
     public func changed(by ids: [String], watched: Bool) -> [String] {

@@ -524,6 +524,20 @@ public struct MarkedTitles: Equatable, Sendable {
         return kept
     }
 
+    /// A film or series marked watched, or not, from its card or its page (2026-12-24). Watched, with
+    /// nothing else here knowing it (`known`: played, listed, hearted or named here before): its name
+    /// is kept at once, in the room left (`noteSpare`), so it's under Watched there and then. Until
+    /// then it waited for the plugins to be asked who it was, an hour or a restart later, though the
+    /// card had just said. Not watched, with nothing of it watched any more: the name goes with the
+    /// mark. Left here, a film marked by a slip of the hand was never recommended again, and a
+    /// series stayed on the calendar. Returns whether anything changed.
+    public mutating func follow(_ title: MediaItem, watched: Bool, known: Bool, finished: Finished) -> Bool {
+        if watched { return !known && noteSpare([title]).contains(title.id) }
+        guard items.contains(where: { $0.id == title.id }), !finished.hasAny(of: title.id) else { return false }
+        items.removeAll { $0.id == title.id }
+        return true
+    }
+
     public static let key = "markedTitles"
 
     public static func saved(in defaults: UserDefaults = .standard) -> MarkedTitles {

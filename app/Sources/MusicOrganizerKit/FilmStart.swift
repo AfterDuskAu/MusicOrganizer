@@ -193,6 +193,29 @@ public enum FilmStart {
     }
 }
 
+/// The ways tried in one go at a film or an episode (`MediaStream.key`): another way to play it
+/// (`FilmStart.another`) is never one of these. **One go:** a way played by the owner's click begins
+/// a new one, and only another way in place of one that couldn't play, started by itself or by Try
+/// Another Way, goes on with it (2026-12-24, seen on a video app: kept after the player was shut,
+/// they left the next Play of that film with "No other way to play it was found." while the way
+/// that had just played it was there).
+public struct TriedWays: Equatable, Sendable {
+    /// The film or episode, by its id.
+    public private(set) var what = ""
+    public private(set) var keys: Set<String> = []
+
+    public init() {}
+
+    /// A way (`key`) to play `what` is being played, `instead` of one that couldn't.
+    public mutating func play(_ key: String, of what: String, instead: Bool) {
+        if !instead || self.what != what { (self.what, keys) = (what, []) }
+        keys.insert(key)
+    }
+
+    /// The player was shut.
+    public mutating func forget() { self = TriedWays() }
+}
+
 extension MediaStream {
     /// What a way to play is told apart by when another is looked for (`FilmStart.another`): a
     /// torrent's id and the file in it, or its address.

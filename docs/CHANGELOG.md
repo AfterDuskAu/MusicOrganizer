@@ -5382,3 +5382,27 @@ in the main chat's notes). Two faults found and put right:
     bench's steps that change files or switch libraries act only on folders outside the real home
     (`UnseenCopy.isScratch`); `codes=` writes codes only while the share is on this computer only;
     `switches=` holds the steps until its last switch; `snap=` names each window's picture.
+
+2026-12-24, afternoon. **Two faults the main chat found through a video app's look, and others of the
+same kind**:
+  - **A film played again had "No other way to play it was found."** The ways tried in place of one that
+    couldn't play were kept after the player was shut, so the next Play of the same film began with its
+    working ways already tried. They're one go's only now (`TriedWays` in the Kit): a way played by the
+    owner's click begins a new go, only another way in place of one that couldn't play goes on with it,
+    and shutting the player forgets them.
+  - **A title marked watched from a card wasn't under Watched** until the app had asked the plugins who
+    it was, up to an hour or a restart later, unless it had been played, listed or hearted. Its name is
+    kept at once, since the card has it (`MarkedTitles.follow`), after a pasted list's and never in place
+    of one. The name goes with the mark: Mark as Not Watched, or Undo, with nothing of it watched any
+    more, and it can be recommended again and leaves the calendar.
+  - The same for a watched title taken off the Watchlist, or its heart taken off, when nothing else here
+    knew it: it left Watched. It keeps its name now.
+  - In Anime Finder and Home's rows of anime, what a card's menu put on the Watchlist, hearted or marked
+    wasn't marked as anime (its page did it), so it went under Series.
+  - **The ✕ pressed while a torrent was still being joined** shut the player only for the film to open it
+    again (another way starting by itself, or the next episode). An answer to an earlier asking is let go
+    of now and its torrent left (`AppModel.letGoOfAsked`), also when the window is put away in the menu
+    bar or another profile is chosen.
+  - The ✕ pressed while Next Episode was looking left the next film's own Next Episode button waiting for
+    that look to end.
+  - The bench has `markcard=`, `watchedpage`, `undo` and `redo`.

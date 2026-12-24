@@ -84,7 +84,7 @@ struct TitleMenuItems: View {
             if item.type == "series" {
                 model.markSeriesWatched(item, !seen)
             } else {
-                model.markWatched([item.id], !seen)
+                model.markWatched([item.id], !seen, of: item)
             }
         }
         .disabled(model.markingSeries.contains(item.id))
@@ -221,6 +221,9 @@ struct MediaGrid: View {
     /// A film's or a series' card has its right-click menu (`TitleMenuItems`): not in the
     /// Finder kept apart.
     var menu = false
+    /// A list of anime: what's put on the Watchlist, hearted or marked from a card's menu is marked
+    /// as anime, as what's opened from it is (2026-12-24: from the menu it went under Series).
+    var anime = false
     let open: (MediaItem) -> Void
     let showMore: () -> Void
     @Environment(AppModel.self) private var model
@@ -307,7 +310,7 @@ struct MediaGrid: View {
                             MediaCard(item: item, marks: marks[item.id] ?? CardMarks())
                         }
                             .buttonStyle(.plain)
-                            .titleMenu(item, model: model, shown: menu)
+                            .titleMenu(anime ? item.asAnime : item, model: model, shown: menu)
                             .onAppear {
                                 sight.cards.insert(item.id)
                                 look(items)
@@ -1218,6 +1221,7 @@ struct MovieFinderView: View {
                     + "The choice is in Settings → Plugins → TMDB.")
         return MediaGrid(
             list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none, menu: !isAdult,
+            anime: isAnime,
             open: { open(isAnime ? $0.asAnime : $0) }
         ) {
             Task {
@@ -2807,7 +2811,7 @@ private struct WatchlistMenuItems: View {
             if item.type == "series" {
                 model.markSeriesWatched(item, !seen)
             } else {
-                model.markWatched([item.id], !seen)
+                model.markWatched([item.id], !seen, of: item)
             }
         }
         .disabled(model.markingSeries.contains(item.id))

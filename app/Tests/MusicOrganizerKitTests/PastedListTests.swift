@@ -276,6 +276,37 @@ final class PastedListTests: XCTestCase {
         XCTAssertTrue(SettingsCarrier.records.contains(MarkedTitles.key))
         XCTAssertTrue(ProfileSettings.belongsToProfile(MarkedTitles.key))
     }
+
+    // MARK: marked from a card or a page (2026-12-24)
+
+    func testATitleMarkedFromItsCardIsNamedAtOnce() {
+        let done = Finished(["tt5": Date()])
+        var marked = MarkedTitles([item("tt1", "A", nil)])
+        XCTAssertTrue(marked.follow(item("tt5", "E", nil), watched: true, known: false, finished: done))
+        // After the pasted ones, which it never pushes out.
+        XCTAssertEqual(marked.items.map(\.id), ["tt1", "tt5"])
+        XCTAssertEqual(marked.items.last?.name, "E")
+        // One played, listed, hearted or named already has its name.
+        XCTAssertFalse(marked.follow(item("tt6", "F", nil), watched: true, known: true, finished: done))
+        XCTAssertEqual(marked.items.map(\.id), ["tt1", "tt5"])
+    }
+
+    func testItsNameGoesWithTheMark() {
+        let (film, show) = (item("tt5", "E", nil), item("tt1", "A", nil))
+        var marked = MarkedTitles([film, show])
+        // Not watched any more: the name was only for the mark.
+        XCTAssertTrue(marked.follow(film, watched: false, known: true, finished: Finished()))
+        XCTAssertEqual(marked.items.map(\.id), ["tt1"])
+        XCTAssertFalse(marked.follow(film, watched: false, known: true, finished: Finished()))
+        // One episode marked not watched, another still watched: the series stays.
+        let one = Finished(["tt1:1:1": Date()])
+        XCTAssertFalse(marked.follow(show, watched: false, known: true, finished: one))
+        XCTAssertEqual(marked.items.map(\.id), ["tt1"])
+        // "tt10" is another title.
+        let other = Finished(["tt10:1:1": Date(), "tt10": Date()])
+        XCTAssertTrue(marked.follow(show, watched: false, known: true, finished: other))
+        XCTAssertEqual(marked.items, [])
+    }
 }
 
 /// A line and the options under it (the owner, 2026-11-13: "law and order ... you can select

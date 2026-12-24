@@ -137,6 +137,9 @@ import os
 /// - `trashwatched=<series name>`: what a series' Move Watched Episodes to Trash… asks, written
 ///   out, and never answered
 /// - `watched=<id>`: that episode or film marked watched, or not, as its right-click does
+/// - `markcard=<list>:<n>`: the nth card of a Finder's list (`movies`, `series`, `anime`) marked
+///   watched, or not if it is, as its right-click menu does; `watchedpage`: the Watchlist's Watched
+///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)

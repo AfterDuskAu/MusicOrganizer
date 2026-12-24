@@ -582,7 +582,7 @@ private struct HomeRow: View {
             MediaCard(item: item, marks: marks)
         }
             .buttonStyle(.plain)
-            .titleMenu(item, model: model)
+            .titleMenu(isAnime ? item.asAnime : item, model: model)
     }
 
     /// What each card of a row shows over its picture, worked out once for the whole row

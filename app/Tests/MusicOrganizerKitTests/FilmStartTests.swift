@@ -265,6 +265,30 @@ final class FilmStartTests: XCTestCase {
         XCTAssertNil(FilmStart.another(in: ways, tried: tried, like: like))
     }
 
+    func testTheWaysTriedAreOneGosOnly() {
+        let (dead, good) = (torrent("1", "720p"), torrent("2", "720p"))
+        let ways = answer([("a", [dead, good])])
+        let like = NextEpisode.Played(addonId: "a", quality: "720p")
+        func another(_ tried: TriedWays) -> String? {
+            FilmStart.another(in: ways, tried: tried.keys, like: like)?.stream.key
+        }
+        // Play on a dead way; the next starts in its place, by itself or by Try Another Way.
+        var tried = TriedWays()
+        tried.play(dead.key, of: "tt1", instead: false)
+        XCTAssertEqual(another(tried), good.key)
+        tried.play(good.key, of: "tt1", instead: true)
+        XCTAssertNil(another(tried))
+        // Played again by hand: a new go, with the way that worked before to go on to.
+        tried.play(dead.key, of: "tt1", instead: false)
+        XCTAssertEqual(another(tried), good.key)
+        // Another film in place of one that couldn't play (the next episode): its own go.
+        tried.play(good.key, of: "tt2", instead: true)
+        XCTAssertEqual(tried.keys, [good.key])
+        // The player shut: nothing has been tried.
+        tried.forget()
+        XCTAssertEqual(tried, TriedWays())
+    }
+
     // MARK: the next way by itself (the owner's yes, 2026-12-23)
 
     func testAWayItsTrackersSayNobodyHasGoesLast() {

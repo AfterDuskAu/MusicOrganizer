@@ -1337,6 +1337,38 @@ struct MainView: View {
                 let id = String(step.name.dropFirst("watched=".count))
                 model.markWatched([id], !model.finished.contains(id))
                 Bench.say("BENCH watched: \(id) is \(model.finished.contains(id) ? "" : "not ")watched")
+            } else if step.name.hasPrefix("markcard=") {
+                // A card of a Finder's list marked watched, or not if it is, as its right-click
+                // menu does: `markcard=movies:1`, `markcard=series:2`, `markcard=anime:1`.
+                let named = step.name.dropFirst("markcard=".count).split(separator: ":").map(String.init)
+                let anime = named.first == "anime"
+                let list = anime ? model.media.anime : named.first == "series" ? model.media.series : model.media.films
+                let which = named.count > 1 ? Int(named[1]) ?? 1 : 1
+                if list.items.indices.contains(which - 1) {
+                    let item = anime ? list.items[which - 1].asAnime : list.items[which - 1]
+                    let seen = model.isWatched(item.id)
+                    if item.type == "series" {
+                        model.markSeriesWatched(item, !seen)
+                    } else {
+                        model.markWatched([item.id], !seen, of: item)
+                    }
+                    Bench.say("BENCH markcard: \(item.name) (\(item.id)), watched \(seen) → \(!seen)")
+                } else {
+                    Bench.say("BENCH markcard: there is no card \(which) in \(named.first ?? ""), of \(list.items.count)")
+                }
+            } else if step.name == "watchedpage" {
+                // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
+                // is left out of Recommended and on the calendar.
+                let watched = model.watchlistPage("movie", watched: true) + model.watchlistPage("series", watched: true)
+                Bench.say(
+                    "BENCH watchedpage: "
+                        + "\(watched.map { "\($0.name)\($0.anime == true ? " (anime)" : "")" }), kept for a mark "
+                        + "\(model.markedTitles.items.map(\.name)), on the calendar \(model.calendarSeries.map(\.name))")
+            } else if step.name == "undo" || step.name == "redo" {
+                // Edit → Undo, or Redo, in the app's window.
+                let undo = (NSApp.windows.first(where: \.canBecomeMain))?.undoManager
+                if step.name == "undo" { undo?.undo() } else { undo?.redo() }
+                Bench.say("BENCH \(step.name): next is \(undo?.undoMenuItemTitle ?? "none"), \(undo?.redoMenuItemTitle ?? "none")")
             } else if step.name.hasPrefix("recentremove=") {
                 // Home's Recently Watched, Remove From This Row (`rowremove=` is for Continue
                 // Watching and New Episodes).
@@ -1532,7 +1564,7 @@ struct MainView: View {
                     if item.type == "series" {
                         model.markSeriesWatched(item, !seen)
                     } else {
-                        model.markWatched([item.id], !seen)
+                        model.markWatched([item.id], !seen, of: item)
                     }
                 } else {
                     Bench.say("BENCH mark: there is no title \(which) to watch, of \(items.count)")
