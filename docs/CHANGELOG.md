@@ -5534,3 +5534,13 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
     Finder in This Profile", off as standard, for one made before too): no video there carries a rating. The
     engine refuses them too (`kids.set`'s `videos`). Songs and the library's music videos are as they were.
   - **A new child's profile starts at G and PG**, ticked in the sheet that makes it, with a line on what they do.
+- **A title never played starts straight away in the usual quality** (the owner's yes, 2026-12-24, to "a film
+  you've never played starts straight away in your usual quality. It may join a torrent you didn't pick
+  yourself"; `UsualWay` in the Kit). The usual is the quality and plugin last chosen by a click on Play or
+  Download beside a way to play, kept on this Mac for each profile. A card whose click means "play" (Continue
+  Watching, New Episodes, the player's Next Episode) with no way of its own yet plays by it, where it opened
+  the title's page; and a title's page has one Play at the head of its ways, saying what it plays ("Play ·
+  1080p"). It's chosen by the next episode's rule, a way its trackers say nobody has passed over; with nothing
+  that fits, the page opens to choose, as before. What's on this Mac still comes first, an episode that follows
+  by itself is as it was, and there's none of it in the Finder kept apart. The privacy policy says that a
+  torrent's trackers are asked at such a click too.

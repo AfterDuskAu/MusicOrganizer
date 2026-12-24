@@ -1258,8 +1258,11 @@ struct MainView: View {
                     let ways = answer?.ways ?? []
                     if ways.indices.contains(at - 1) {
                         model.film.volume = 0
+                        model.chose(ways[at - 1])
                         model.play(ways[at - 1].stream, title: item.name, watching: .watching(item), item: item)
-                        Bench.say("BENCH playway: \(item.name), way \(at) of \(ways.count)")
+                        Bench.say(
+                            "BENCH playway: \(item.name), way \(at) of \(ways.count); the usual is "
+                                + "\(model.usualWay.map { "\($0.quality ?? "?") from \($0.addonId)" } ?? "none")")
                     } else {
                         Bench.say("BENCH playway: \(item.name) has \(ways.count) ways")
                     }
@@ -1288,6 +1291,16 @@ struct MainView: View {
                 let id = String(step.name.dropFirst("resume=".count))
                 if let entry = model.history.entries.first(where: { $0.id == id }) { model.resume(entry) }
                 Bench.say("BENCH resume: \(id), playing all of \(model.playingAll ?? "nothing")")
+            } else if step.name.hasPrefix("carryon=") {
+                // Home's New Episodes, this series' card clicked.
+                let id = String(step.name.dropFirst("carryon=".count))
+                if let item = model.newEpisodeSeries.first(where: { $0.id == id }) { model.carryOn(item) }
+                Bench.say("BENCH carryon: \(id)")
+            } else if step.name.hasPrefix("kidvideos=") {
+                // Video Finder let into a child's profile, or taken out, as its ⋯ menu does.
+                let id = String(step.name.dropFirst("kidvideos=".count))
+                model.setAllowsVideos(id, !(model.profiles.profile(id)?.allowsVideos ?? false))
+                Bench.say("BENCH kidvideos: \(id) \(model.profiles.profile(id)?.showsVideos ?? false)")
             } else if step.name == "nextepisode" {
                 // Next Episode, as the Controls menu and the keyboard's media keys have it, which reach
                 // it whatever the player is showing.

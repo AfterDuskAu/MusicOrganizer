@@ -1407,6 +1407,8 @@ struct MovieView: View {
     @State private var waysFailed = false
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
+    /// The torrents whose trackers have been asked who has them, for the page's one Play (`UsualWay`).
+    @State private var askedWho: [String] = []
     @State private var problem: String?
     /// Goes up with each Try Again: the page is read again.
     @State private var tries = 0
@@ -2051,6 +2053,7 @@ struct MovieView: View {
                             : "None of your plugins has this film to play.")
                         .foregroundStyle(.secondary)
                 }
+                playAsUsual(streams)
                 // One bar a way to play, as the owner drew it (2026-10-11): where it's from,
                 // its quality, its size, who has it, then Play and Keep. Only a torrent has
                 // seeders, so the heading is there only when one is listed.
@@ -2087,17 +2090,8 @@ struct MovieView: View {
                                 .frame(width: WayToPlayColumns.swarm, alignment: .leading)
                             Spacer(minLength: 0)
                             Button("Play", systemImage: "play.fill") {
-                                // An episode says which it is and how it was chosen, so
-                                // the next one can follow it (Settings → Player).
-                                let now = episode.map {
-                                    AppModel.EpisodeNow(
-                                        series: film, episodeId: $0.id,
-                                        played: NextEpisode.Played(addonId: way.addonId, quality: stream.quality),
-                                        apart: apart, episodes: details?.videos)
-                                }
-                                model.play(
-                                    stream, title: playName, watching: apart ? nil : watched, episode: now,
-                                    apart: apart, item: film)
+                                if !apart { model.chose(way) }  // the usual from now on (`UsualWay`)
+                                play(way)
                             }
                             .disabled(!stream.canPlay)
                             .help(stream.canPlay ? "Play it now" : "This one can't be played in the app yet")
@@ -2116,6 +2110,7 @@ struct MovieView: View {
                                                 ? "; what has arrived is kept for two days, so Download carries on" : ""))
                                 } else {
                                     Button("Download", systemImage: "arrow.down.circle") {
+                                        if !apart { model.chose(way) }
                                         model.keepFilm(
                                             stream, of: film, episode: episode,
                                             year: details?.year ?? film.year, apart: apart, addon: way.addonId)
@@ -2166,9 +2161,57 @@ struct MovieView: View {
             .frame(maxWidth: 760, alignment: .leading)
             // Who has each torrent, asked of its trackers as soon as the ways are shown (the
             // owner, 2026-11-12: "automatic when opening anything"): nothing is joined.
-            .task(id: streams.ways.compactMap { $0.stream.kind == "torrent" ? $0.stream.infoHash : nil }) {
+            .task(id: Self.torrents(streams)) {
                 model.askWhoHas(streams.ways.map(\.stream))
+                askedWho = Self.torrents(streams)
             }
+        }
+    }
+
+    private static func torrents(_ streams: StreamsAnswer) -> [String] {
+        streams.ways.compactMap { $0.stream.kind == "torrent" ? $0.stream.infoHash : nil }
+    }
+
+    private func play(_ way: StreamsAnswer.Way) {
+        // An episode says which it is and how it was chosen, so the next one can follow it
+        // (Settings → Player).
+        let now = episode.map {
+            AppModel.EpisodeNow(
+                series: film, episodeId: $0.id,
+                played: NextEpisode.Played(addonId: way.addonId, quality: way.stream.quality),
+                apart: apart, episodes: details?.videos)
+        }
+        model.play(
+            way.stream, title: playName, watching: apart ? nil : watched, episode: now, apart: apart, item: film)
+    }
+
+    /// One Play at the head of the ways to play, in the quality last chosen by hand (2026-12-24,
+    /// `UsualWay`): there once a way that fits is found and its trackers haven't said that nobody has
+    /// it. Not with its file here (On This Mac is above), nor in the Finder kept apart. The button is
+    /// Play All's, until the owner draws it.
+    @ViewBuilder
+    private func playAsUsual(_ streams: StreamsAnswer) -> some View {
+        if !apart, hereNow == nil, let usual = model.usualWay,
+            case .play(let way) = UsualWay.choose(
+                in: streams, like: usual,
+                who: { stream in
+                    let known = stream.kind != "torrent" || askedWho == Self.torrents(streams)
+                    return known ? model.whoHas(stream) : .asking
+                })
+        {
+            Button { play(way) } label: {
+                Label(UsualWay.label(way), systemImage: "play.fill")
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(.white.opacity(0.14), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.4)) }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(
+                "Play it now from \(way.addon), in the quality you last chose"
+                    + (way.stream.sizeLabel.map { " (\($0))" } ?? ""))
         }
     }
 

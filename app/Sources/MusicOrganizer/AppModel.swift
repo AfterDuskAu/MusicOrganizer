@@ -776,6 +776,9 @@ final class AppModel {
         didSet { WatchedShown.save(showsWatched) }
     }
 
+    /// The quality and plugin last chosen by hand on this Mac (`UsualWay`, a profile's).
+    private(set) var usualWay = UsualWay.saved()
+
     /// How far each film and episode begun got, on this Mac (`PartWatched`, a profile's).
     private(set) var begun = PartWatched.saved()
 
@@ -1997,12 +2000,15 @@ final class AppModel {
                 // episode of a series that has been played on this Mac: by the next-episode rule, from
                 // where it was left (2026-12-23). Else its page, at that episode (the page alone
                 // until then).
+                // One never played on this Mac, a film too: in the usual quality (2026-12-24, `UsualWay`).
                 if entry.kind == .series, let id = entry.episodeId {
-                    if let played = entry.played {
+                    if let played = entry.played ?? (usualWay == nil ? nil : Self.playedFromFile) {
                         carryOn(id, of: item, like: played)
                     } else {
                         openEpisode(id, of: item)
                     }
+                } else if entry.kind == .movie, usualWay != nil {
+                    startAsUsual(item, entry: entry)
                 } else {
                     open(item)
                 }
@@ -2038,6 +2044,62 @@ final class AppModel {
                 one, of: series, like: played, apart: false, episodes: episodes, afresh: false,
                 while: { self.isStillWanted(series.id, opened: opened) })
         }
+    }
+
+    /// A film with no way of its own here, played in the usual quality from where it was left
+    /// (`UsualWay`, 2026-12-24): the click on its card is the click to play it, and only then is a
+    /// torrent joined. Nothing that fits: its page opens, to choose.
+    private func startAsUsual(_ item: MediaItem, entry: WatchHistory.Entry) {
+        guard startingEpisode != item.id else { return }
+        startingEpisode = item.id
+        let (opened, profile) = (filmsOpened, profiles.currentId)
+        Task {
+            defer { if startingEpisode == item.id { startingEpisode = nil } }
+            guard await ratingsAllow(item) else { return }
+            let found = try? await ask(
+                "addon.streams", ["type": item.type, "id": item.id, "adult": false], as: StreamsAnswer.self)
+            let way = await wayAsUsual(in: found)
+            guard profiles.currentId == profile, isStillWanted(item.id, opened: opened) else { return }
+            guard let way else {
+                open(item)
+                return
+            }
+            play(way.stream, title: entry.playName ?? item.name, watching: entry, item: item)
+        }
+    }
+
+    /// Which of these ways to play is the usual one (`UsualWay.choose`), its torrents' trackers asked who
+    /// has them first, for a few seconds at most: nothing is joined to ask. Nil when nothing fits.
+    private func wayAsUsual(in found: StreamsAnswer?) async -> StreamsAnswer.Way? {
+        guard let found, let usual = usualWay else { return nil }
+        askWhoHas(UsualWay.alike(in: found, usual))
+        for look in 0...40 {
+            let choice = UsualWay.choose(in: found, like: usual) { stream in
+                let who = whoHas(stream)
+                return who == .asking && look == 40 ? .somebody : who  // not known by now: taken as it is
+            }
+            switch choice {
+            case .play(let way): return way
+            case .none: return nil
+            case .waiting: try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        return nil
+    }
+
+    /// Who has a way to play, for the usual one's choice.
+    func whoHas(_ stream: MediaStream) -> UsualWay.Who {
+        guard stream.kind == "torrent", let hash = stream.infoHash else { return .somebody }
+        if swarmBook.isAsking(hash) { return .asking }
+        return swarmBook.seeds(of: hash) == 0 ? .nobody : .somebody
+    }
+
+    /// A way to play chosen by hand, by Play or Download beside it: the usual from now on. Never from
+    /// the Finder kept apart (its page doesn't say).
+    func chose(_ way: StreamsAnswer.Way) {
+        guard let chosen = UsualWay.chosen(way), chosen != usualWay else { return }
+        usualWay = chosen
+        UsualWay.save(chosen)
     }
 
     /// Another card clicked: what an earlier click asked for, a next episode being found or a film whose
@@ -2140,9 +2202,9 @@ final class AppModel {
                 return
             }
             // Its file is here (2026-12-23): played from it, though how the last one was played
-            // isn't known (it was watched on another device).
+            // isn't known (it was watched on another device). Else in the usual quality (2026-12-24).
             let isHere = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode) != nil
-            guard let played = entry?.played ?? (isHere ? Self.playedFromFile : nil) else {
+            guard let played = entry?.played ?? (isHere || usualWay != nil ? Self.playedFromFile : nil) else {
                 openEpisode(next.id, of: series)
                 return
             }
@@ -3587,7 +3649,15 @@ final class AppModel {
         // Only if it's still wanted: the owner may have shut the film, or started
         // something else, while the next one was looked for.
         guard wanted() else { return false }
-        guard let found, let way = NextEpisode.way(in: found, like: played) else {
+        // No way of its own to go by (the last one was a file here, or was played on another device): in
+        // the usual quality, at a click (2026-12-24, `UsualWay`). One that follows by itself never is:
+        // Settings → Player's switch is for a way like the last one's.
+        var (way, like) = (found.flatMap { NextEpisode.way(in: $0, like: played) }, played)
+        if played == Self.playedFromFile, !apart, start == .byHand, let usual = usualWay {
+            (way, like) = (await wayAsUsual(in: found), usual)
+            guard wanted() else { return false }
+        }
+        guard let way else {
             // Not to be had the way the last one was played: the owner is asked, on
             // the episode's own page.
             if film.isOpen { closeFilm() }
@@ -3604,7 +3674,7 @@ final class AppModel {
         play(
             way.stream, title: next.name(in: series.name),
             watching: apart ? nil : .watching(series, episode: next),
-            episode: EpisodeNow(series: series, episodeId: next.id, played: played, apart: apart, episodes: episodes),
+            episode: EpisodeNow(series: series, episodeId: next.id, played: like, apart: apart, episodes: episodes),
             afresh: afresh, start: start)
         return true
     }
@@ -4405,7 +4475,8 @@ final class AppModel {
     }
 
     /// The next episode after one played from its file, when it isn't here too: there's no
-    /// plugin or quality to match, so its page opens for the owner to choose.
+    /// plugin or quality to match, so it's played in the usual quality (`UsualWay`, 2026-12-24), or
+    /// with none yet its page opens for the owner to choose.
     static let playedFromFile = NextEpisode.Played(addonId: "", quality: "file")
 
     /// Play a film or an episode that's on this Mac, from its file: as its title when
@@ -5731,6 +5802,7 @@ final class AppModel {
         seriesProgress = SeriesProgress.saved()
         markedTitles = MarkedTitles.saved()
         showsWatched = WatchedShown.saved()
+        usualWay = UsualWay.saved()
         begun = PartWatched.saved()
         namedAt = nil  // another profile's, or another day's: its unknown titles are looked for
         channelPictures = ChannelPictures.saved()
