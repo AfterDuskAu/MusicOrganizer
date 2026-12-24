@@ -64,6 +64,7 @@ import logging
 import math
 import os
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -1036,6 +1037,20 @@ def _may_ask(url: str, addon: dict[str, Any]) -> bool:
     return parts.hostname == own.hostname or not _is_near(parts.hostname)
 
 
+def _leads_near(url: str, addon: dict[str, Any]) -> bool:
+    """Whether a file's address (`_may_ask` said it may be asked) is one that's looked up to
+    this computer or the home network, or can't be looked up (2026-12-25: a name on the
+    internet can be given any address, the router's too)."""
+    host = urlsplit(url).hostname or ""
+    if host == urlsplit(addon["base"]).hostname:
+        return False
+    try:
+        found = {str(one[4][0]) for one in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return True
+    return not found or any(_is_near(address) for address in found)
+
+
 def _is_near(host: str) -> bool:
     host = host.rstrip(".")
     if host == "localhost" or host.endswith((".localhost", ".local")):
@@ -1049,19 +1064,42 @@ def _is_near(host: str) -> bool:
 
 
 def _http_file(url: str, addon: dict[str, Any]) -> bytes:
-    """A subtitles file, `SUBTITLE_BYTES` at most and in `SUBTITLE_TIMEOUT_S`. Where it's sent on
-    to is checked as the address itself was."""
+    """A subtitles file, `SUBTITLE_BYTES` at most and in `SUBTITLE_TIMEOUT_S`, however slowly
+    it comes (2026-12-25: a server that sent it a little at a time was waited on for over half
+    a minute): it's fetched on a thread of its own, and no longer waited for after that."""
     if os.environ.get(REPLAY_ENV):
         raise ReplayMissError(
             "Replay mode: add-ons are never reached. Stand in for addons._http_file."
         )
-    import requests
-
-    late = time.monotonic() + SUBTITLE_TIMEOUT_S
     costs.count(costs.QUESTIONS)
+    late = time.monotonic() + SUBTITLE_TIMEOUT_S
+    got: list[bytes | Exception] = []
+
+    def fetch() -> None:
+        try:
+            got.append(_file_at(url, addon, late))
+        except Exception as exc:  # raised below, for whoever asked
+            got.append(exc)
+
+    thread = threading.Thread(target=fetch, name="subtitles", daemon=True)
+    thread.start()
+    thread.join(SUBTITLE_TIMEOUT_S)
+    if not got:
+        raise AddonError("Those subtitles took too long to arrive.")
+    if isinstance(got[0], Exception):
+        raise got[0]
+    return got[0]
+
+
+def _file_at(url: str, addon: dict[str, Any], late: float) -> bytes:
+    """What's at `url`, before `late`. Where it's sent on to is checked as the address itself
+    was."""
+    import requests
+    import urllib3
+
     try:
         for _ in range(SUBTITLE_HOPS):
-            if not _may_ask(url, addon):
+            if not _may_ask(url, addon) or _leads_near(url, addon):
                 break
             with _session().get(
                 url, timeout=SUBTITLE_TIMEOUT_S / 2, headers={"User-Agent": USER_AGENT},
@@ -1073,16 +1111,17 @@ def _http_file(url: str, addon: dict[str, Any]) -> bytes:
                 if response.status_code != 200:
                     break
                 got = bytearray()
-                for piece in response.iter_content(64 * 1024):
+                # What has come, however little (`iter_content` waits for all of its 64 KB).
+                while piece := response.raw.read1(64 * 1024, decode_content=True):
                     got += piece
                     if len(got) > SUBTITLE_BYTES:
                         raise AddonError("Those subtitles are too big: 5 MB is the most.")
                     if time.monotonic() > late:
                         raise AddonError("Those subtitles took too long to arrive.")
                 return bytes(got)
-    except requests.exceptions.Timeout:
+    except (requests.exceptions.Timeout, urllib3.exceptions.TimeoutError):
         raise AddonError("Those subtitles took too long to arrive.") from None
-    except (requests.exceptions.RequestException, ValueError):
+    except (requests.exceptions.RequestException, urllib3.exceptions.HTTPError, ValueError):
         pass
     raise AddonError("Those subtitles couldn't be fetched.")
 

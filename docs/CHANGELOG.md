@@ -5846,3 +5846,18 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     hasn't what was asked for (an HTTP 4xx) is an answer.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
+
+2026-12-25. **The engine, read once more from end to end:** nine small faults put right, none of which had
+harmed the library.
+  - A video from the browser window, stopped while it was being put together and downloaded again at once, lost
+    the second download's pieces.
+  - What's watched (`watching.json`) and the day's count of downloads (`downloads.json`) were written over when
+    they couldn't be read. A damaged one is put aside and the owner told, as the other files are; while the
+    count can't be read nothing is downloaded, and the queue says why.
+  - The engine is gone within its 20 seconds however it stops (it could take 36), and what's watched is written
+    before the films are let go of, which on a slow disk could use up all of it.
+  - The downloader in use was cleared with the old ones when the settings couldn't be read at that hour.
+  - A plugin's subtitles are waited for 8 seconds, however slowly they come (35 were measured), and a name on
+    the internet that leads to this computer or the home network isn't asked for them.
+  - A film's Download pressed as the player let go of the episode before could be dropped; two films converted
+    at once could have had two converters; and a fault in the songs waiting for a playlist left the queue off.

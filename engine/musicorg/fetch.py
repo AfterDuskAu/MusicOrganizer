@@ -1185,14 +1185,19 @@ class Fetcher:
             fileops.forget_cached(made, cache=self.cache)
 
     def _let_go(self, job: _Fetch) -> None:
-        """What arrived of a film, out of the cache: it's kept, or it's no film."""
-        for ending, path in self._files(job).items():
-            if ending != ".json":
-                fileops.forget_cached(path, cache=self.cache)
-        work = self.folder / f"{job.id}{PAGE_ENDING}"
-        if work.is_dir():
-            fileops.forget_cached_folder(work, cache=self.cache)
-        fileops.forget_cached(self._files(job)[".json"], cache=self.cache)
+        """What arrived of a film, out of the cache: it's kept, or it's no film. Not once the
+        same one has been asked for again (2026-12-25: stopped while it was being joined and
+        downloaded again at once, the new one's pieces, by the same names, went with it)."""
+        with self._lock:
+            if self._jobs.get(job.id) not in (None, job):
+                return
+            for ending, path in self._files(job).items():
+                if ending != ".json":
+                    fileops.forget_cached(path, cache=self.cache)
+            work = self.folder / f"{job.id}{PAGE_ENDING}"
+            if work.is_dir():
+                fileops.forget_cached_folder(work, cache=self.cache)
+            fileops.forget_cached(self._files(job)[".json"], cache=self.cache)
 
 
 def _same_folder(one: Path, other: Path) -> bool:
