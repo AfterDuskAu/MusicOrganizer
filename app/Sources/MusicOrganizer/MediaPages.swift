@@ -1767,6 +1767,7 @@ struct MovieView: View {
                                         model.markWatched(earlier.map(\.id), true, of: film)
                                     }
                                 }
+                                SeasonMark(film: film, details: details, season: one.season ?? 0, model: model)
                             }
                             // On this Mac: its file, to the Trash after a yes (2026-12-23).
                             if let file = here?.file(season: one.season, episode: one.episode) {
@@ -2815,6 +2816,24 @@ private struct WatchlistMenuItems: View {
             }
         }
         .disabled(model.markingSeries.contains(item.id))
+    }
+}
+
+/// Mark Season 2 as Watched, in an episode's menu (2026-12-25): every episode of its season that's
+/// out. A view of its own, so which those are is worked out when the menu opens, not with every row.
+private struct SeasonMark: View {
+    let film: MediaItem
+    let details: MediaDetails
+    let season: Int
+    let model: AppModel
+
+    var body: some View {
+        let episodes = details.markable(season: season)
+        if !episodes.isEmpty {
+            Button("Mark \(MediaDetails.seasonName(season)) as Watched") {
+                model.markWatched(episodes.map(\.id), true, of: film)
+            }
+        }
     }
 }
 

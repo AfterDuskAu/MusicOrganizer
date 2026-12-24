@@ -5515,3 +5515,6 @@ and it took the place of the songs that were playing, for good. It opens the big
 picture. At its end, by Next or when the big player is shut, the page it was clicked on is back, and the
 song from where it was: playing if it was playing, paused if it was paused. With nothing lined up, nothing
 is left in the player. A picture still plays only while the big player is open.
+
+2026-12-25. **Mark Season 2 as Watched** on an episode's right-click menu: every episode of its season that's
+out. Not for the specials, or a season with only one episode out.

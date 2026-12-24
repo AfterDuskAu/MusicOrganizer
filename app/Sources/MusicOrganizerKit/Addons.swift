@@ -199,6 +199,14 @@ public struct MediaDetails: Decodable, Sendable {
         videos.filter { $0.season == season }.sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }
     }
 
+    /// The episodes of a season that Mark Season 2 as Watched marks: those that are out. None for
+    /// the specials, nor when there's only one, which Mark as Watched does.
+    public func markable(season: Int, by now: String = Video.now()) -> [Video] {
+        guard season > 0 else { return [] }
+        let out = episodes(in: season).filter { $0.isOut(by: now) }
+        return out.count > 1 ? out : []
+    }
+
     public static func seasonName(_ season: Int) -> String {
         season == 0 ? "Specials" : "Season \(season)"
     }

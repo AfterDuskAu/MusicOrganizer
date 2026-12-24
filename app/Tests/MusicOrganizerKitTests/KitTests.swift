@@ -3106,7 +3106,7 @@ final class SeriesTests: XCTestCase {
         func video(_ season: Int, _ episode: Int) -> String {
             #"{"id":"tt1:\#(season):\#(episode)","title":"E\#(episode)","thumbnail":null,"released":"2026-10-01T11:00:00.000Z","season":\#(season),"episode":\#(episode),"overview":"What happens","video_id":null}"#
         }
-        let said = #"{"id":"tt1","type":"series","name":"East of Eden","poster":null,"year":"2026","rating":null,"genres":[],"description":null,"background":null,"logo":null,"runtime_min":59,"cast":[],"directors":[],"trailer_video_id":null,"videos":[\#([video(2, 1), video(0, 1), video(1, 2), video(1, 1)].joined(separator: ","))]}"#
+        let said = #"{"id":"tt1","type":"series","name":"East of Eden","poster":null,"year":"2026","rating":null,"genres":[],"description":null,"background":null,"logo":null,"runtime_min":59,"cast":[],"directors":[],"trailer_video_id":null,"videos":[\#([video(2, 1), video(0, 1), video(0, 2), video(1, 2), video(1, 1)].joined(separator: ","))]}"#
         let series = try decoder.decode(MediaDetails.self, from: Data(said.utf8))
         // In order, with the specials last.
         XCTAssertEqual(series.seasons, [1, 2, 0])
@@ -3114,6 +3114,12 @@ final class SeriesTests: XCTestCase {
         let first = series.episodes(in: 1)
         XCTAssertEqual(first.map(\.id), ["tt1:1:1", "tt1:1:2"])
         XCTAssertEqual(first[1].number, "S1 E2")
+        // Mark Season 1 as Watched: what's out of it. Not for a season with only one episode, nor
+        // the specials, nor episodes still to come (2026-12-25).
+        XCTAssertEqual(series.markable(season: 1, by: "2026-10-02").map(\.id), ["tt1:1:1", "tt1:1:2"])
+        XCTAssertTrue(series.markable(season: 1, by: "2026-10-01T10:59:00Z").isEmpty)
+        XCTAssertTrue(series.markable(season: 2, by: "2026-10-02").isEmpty)
+        XCTAssertTrue(series.markable(season: 0, by: "2026-10-02").isEmpty)
         XCTAssertEqual(first[1].name(in: series.name), "East of Eden S01E02")
         XCTAssertEqual(first[1].overview, "What happens")
         XCTAssertEqual(first[1].day, "2026-10-01")
