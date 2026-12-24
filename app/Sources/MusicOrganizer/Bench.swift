@@ -116,14 +116,21 @@ import os
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
+/// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
+/// - `snap=<name>`: a picture of the window now, `<name>.png` (with `MUSICORG_SNAPSHOT`)
+/// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
+/// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
+///   converting stopped, and what each row says (only a scratch Movies folder)
+/// - `browserstop=<n>`: Stop beside one of the newest browser window's saves
 /// - `rebuildnow`: Settings → Downloads → Library index: Rebuild pressed (only a scratch library)
 /// - `sleep=<minutes>`, `sleep=episode`, `sleep=off`: the film player's moon menu
 /// - `voices`: the Sound menu's Clearer Voices ticked or unticked
-/// - `watchlist=<kind>:<id>:<name>[:<genre>…]`: that title put on the Watchlist, or taken off
+/// - `watchlistadd=<kind>:<id>:<name>[:<genre>…]`: that title put on the Watchlist, or taken off,
+///   known to the records or not
 /// - `trashwatched=<series name>`: what a series' Move Watched Episodes to Trash… asks, written
 ///   out, and never answered
 /// - `watched=<id>`: that episode or film marked watched, or not, as its right-click does
-/// - `removerow=<id>`: Home's Recently Watched, Remove From This Row
+/// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
 /// - `profile=<id>`: another profile switched to, as Settings → Profile does (only with a

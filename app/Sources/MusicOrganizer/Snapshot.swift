@@ -36,7 +36,13 @@ enum Snapshot {
         }
     }
 
-    private static func take(into folder: URL) {
+    /// A picture now, named (`MUSICORG_BENCH`'s `snap=<name>`): `<name>.png` beside the others.
+    static func snap(_ name: String) {
+        guard let folder else { return }
+        take(into: folder, named: name)
+    }
+
+    private static func take(into folder: URL, named: String? = nil) {
         // The main window and Settings, and a sheet that's up on either.
         for window in NSApp.windows where window.canBecomeMain || window.isSheet {
             // `MUSICORG_SNAPSHOT_WIDTH=<points>`: after the first picture the window
@@ -65,7 +71,7 @@ enum Snapshot {
             }
             view.cacheDisplay(in: view.bounds, to: bitmap)
             taken += 1
-            let file = folder.appendingPathComponent(String(format: "window-%03d.png", taken))
+            let file = folder.appendingPathComponent(named.map { "\($0).png" } ?? String(format: "window-%03d.png", taken))
             try? bitmap.representation(using: .png, properties: [:])?.write(to: file)
         }
     }

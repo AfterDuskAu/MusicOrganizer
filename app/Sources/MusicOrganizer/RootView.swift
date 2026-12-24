@@ -1045,7 +1045,7 @@ struct MainView: View {
                             FilmTrack.offersChoice(film.soundTracks, of: .sound)
                                 ? "sound menu says \(FilmTrack.chosen(film.soundTracks, of: .sound)) of "
                                     + film.soundTracks.map(\.label).joined(separator: ", ")
-                                : "no sound menu",
+                                : film.soundTracks.isEmpty ? "no sound menu" : "sound menu with one track",
                             FilmTrack.offersChoice(film.subtitleTracks, of: .subtitles)
                                 ? "subtitles menu says \(FilmTrack.chosen(film.subtitleTracks, of: .subtitles)) of "
                                     + film.subtitleTracks.map(\.label).joined(separator: ", ")
@@ -1224,6 +1224,54 @@ struct MainView: View {
                 } else {
                     Bench.say("BENCH playkept: no card \(name) of \(model.keptShelf.all.map(\.name))")
                 }
+            } else if step.name.hasPrefix("playway=") {
+                // Play beside a film's nth way to play on its page, silently: `playway=movie:tt0000001:Name:1`.
+                let named = step.name.dropFirst("playway=".count).split(separator: ":").map(String.init)
+                if named.count == 4, let at = Int(named[3]) {
+                    let item = MediaItem(
+                        id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster",
+                        year: nil, rating: nil, genres: [])
+                    let answer = try? await model.ask(
+                        "addon.streams", ["type": item.type, "id": item.id, "adult": false], as: StreamsAnswer.self)
+                    let ways = answer?.ways ?? []
+                    if ways.indices.contains(at - 1) {
+                        model.film.volume = 0
+                        model.play(ways[at - 1].stream, title: item.name, watching: .watching(item), item: item)
+                        Bench.say("BENCH playway: \(item.name), way \(at) of \(ways.count)")
+                    } else {
+                        Bench.say("BENCH playway: \(item.name) has \(ways.count) ways")
+                    }
+                }
+            } else if step.name.hasPrefix("snap=") {
+                // A picture of the window now, named (with `MUSICORG_SNAPSHOT`).
+                Snapshot.snap(String(step.name.dropFirst("snap=".count)))
+            } else if step.name.hasPrefix("convert=") || step.name.hasPrefix("stopconvert=") {
+                // A film in the Movies folder converted for phones, or its converting stopped, as its
+                // right-click Convert and Stop Converting do: `convert=a.avi`. Only a scratch Movies folder.
+                let stopping = step.name.hasPrefix("stopconvert=")
+                let name = String(step.name.drop { $0 != "=" }.dropFirst())
+                let movies = model.moviesFolder
+                let files = await Task.detached { movies.map(VideoFiles.inside) ?? [] }.value
+                if let file = files.first(where: { $0.url.lastPathComponent == name }) {
+                    if stopping { model.stopConverting(file.url) } else { model.convertFilm(file.url) }
+                } else {
+                    Bench.say("BENCH \(stopping ? "stopconvert" : "convert"): there's no \(name) in the Movies folder")
+                }
+            } else if step.name == "converting" {
+                // What each film's row says of its converting, and the films in the Movies folder.
+                let movies = model.moviesFolder
+                let files = await Task.detached { movies.map(VideoFiles.inside) ?? [] }.value
+                let notes = model.conversionNotes.map { "\(URL(fileURLWithPath: $0.key).lastPathComponent): \($0.value)" }
+                Bench.say("BENCH converting: [\(notes.sorted().joined(separator: "; "))]; files \(files.map(\.url.lastPathComponent).sorted())")
+            } else if step.name.hasPrefix("browserstop=") {
+                // Stop beside one of the newest browser window's saves (its number in `browserfound`).
+                if let browser = model.newestBrowser, let at = Int(step.name.dropFirst("browserstop=".count)),
+                    browser.ranked.indices.contains(at)
+                {
+                    browser.stop(browser.ranked[at].id)
+                } else {
+                    Bench.say("BENCH browserstop: nothing to stop there")
+                }
             } else if step.name == "rebuildnow" {
                 // Settings → Downloads → Library index: Rebuild pressed.
                 model.rebuildIndex()
@@ -1234,10 +1282,11 @@ struct MainView: View {
             } else if step.name == "voices" {
                 // The Sound menu's Clearer Voices, ticked or unticked.
                 model.film.setClearerVoices(!model.film.clearerVoices)
-            } else if step.name.hasPrefix("watchlist=") {
-                // A title put on the Watchlist or taken off, as its page's button does:
-                // `watchlist=movie:tt0000001:Name:Genre`.
-                let named = step.name.dropFirst("watchlist=".count).split(separator: ":").map(String.init)
+            } else if step.name.hasPrefix("watchlistadd=") {
+                // Any title put on the Watchlist or taken off, as its page's button does, known to
+                // the records or not (`watchlist=` is for one they know):
+                // `watchlistadd=movie:tt0000001:Name:Genre`.
+                let named = step.name.dropFirst("watchlistadd=".count).split(separator: ":").map(String.init)
                 if named.count >= 3 {
                     model.toggleWatchlist(MediaItem(
                         id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster",
@@ -1262,11 +1311,17 @@ struct MainView: View {
                 let id = String(step.name.dropFirst("watched=".count))
                 model.markWatched([id], !model.finished.contains(id))
                 Bench.say("BENCH watched: \(id) is \(model.finished.contains(id) ? "" : "not ")watched")
-            } else if step.name.hasPrefix("removerow=") {
-                // Home's Recently Watched, Remove From This Row.
-                let id = String(step.name.dropFirst("removerow=".count))
+            } else if step.name.hasPrefix("recentremove=") {
+                // Home's Recently Watched, Remove From This Row (`rowremove=` is for Continue
+                // Watching and New Episodes).
+                let id = String(step.name.dropFirst("recentremove=".count))
                 model.removeFromRow(id, .recentlyWatched)
-                Bench.say("BENCH removerow: \(id)")
+                Bench.say("BENCH recentremove: \(id)")
+            } else if step.name.hasPrefix("recent=") {
+                // Home's Recently Watched of a kind (video, movie, series), as the row shows it.
+                if let kind = WatchHistory.Entry.Kind(rawValue: String(step.name.dropFirst("recent=".count))) {
+                    Bench.say("BENCH recent: \(model.recentlyWatched(kind).map(\.id))")
+                }
             } else if step.name.hasPrefix("rating=") {
                 // A child's profile's rating ticked or unticked, as Settings → Profile does:
                 // `rating=kid+PG`.
