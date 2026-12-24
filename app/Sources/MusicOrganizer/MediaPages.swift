@@ -1808,8 +1808,11 @@ struct MovieView: View {
                                     }
                                 }
                             }
-                            // On this Mac: its file, to the Trash after a yes (2026-12-23).
-                            if let file = here?.file(season: one.season, episode: one.episode) {
+                            // On this Mac: its file, to the Trash after a yes (2026-12-23). Not in a
+                            // child's profile kept to some ratings, as on Movies/Series (2026-12-24).
+                            if let file = here?.file(season: one.season, episode: one.episode),
+                                model.profiles.current.ratingsKept == nil
+                            {
                                 Divider()
                                 Button("Move to Trash…", role: .destructive) { model.trashingFile = file.file }
                             }
@@ -2353,10 +2356,18 @@ struct MoviesSeriesView: View {
     @State private var backInFront = 0
 
     var body: some View {
-        let shelf = model.keptShelf
+        // In a child's profile kept to some ratings, only what they allow (2026-12-24); nothing here is
+        // moved or deleted by it, and the next profile sees everything.
+        let every = model.keptShelf
+        let decide = model.ratingDecision
+        let (shelf, shelfLeft, shelfWaiting) = decide.map(every.sifted) ?? (every, 0, false)
+        let (devices, devicesLeft, devicesWaiting) =
+            decide.map { DeviceFilms.sifted(model.deviceFilms.waiting, $0) } ?? (model.deviceFilms.waiting, 0, false)
+        let titles = decide == nil ? [] : every.all.map(\.item) + model.deviceFilms.waiting.flatMap { $0.films.map(\.film.card) }
         // A series' page opens over the shelf (`OverPages`), which stays scrolled where it
         // was; an episode's ✕ comes back to the series' page there.
-        shelfPage(shelf)
+        shelfPage(shelf, devices: devices, left: shelfLeft + devicesLeft, waiting: shelfWaiting || devicesWaiting)
+        .task(id: model.askingRatings(titles)) { model.lookAtRatings(of: titles) }
         // Looked at again whenever a film has just been kept, moved or binned, each time
         // the page is shown, and when the app comes back to the front (a film deleted in
         // the Finder mustn't stay listed: the owner, 2026-10-17).
@@ -2393,7 +2404,9 @@ struct MoviesSeriesView: View {
     }
 
     @ViewBuilder
-    private func shelfPage(_ shelf: KeptShelf) -> some View {
+    private func shelfPage(
+        _ shelf: KeptShelf, devices: [(kind: String, films: [DeviceFilms.Waiting])], left: Int, waiting: Bool
+    ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -2408,20 +2421,27 @@ struct MoviesSeriesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Open File…", systemImage: "folder") { openFile() }
-                    .help("Play a video file from anywhere on this Mac")
+                // Any file at all, so not in a profile kept to some ratings (2026-12-24).
+                if model.profiles.current.ratingsKept == nil {
+                    Button("Open File…", systemImage: "folder") { openFile() }
+                        .help("Play a video file from anywhere on this Mac")
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             Divider()
-            if shelf.isEmpty && model.deviceFilms.waitingCount == 0 {
+            if shelf.isEmpty && devices.isEmpty {
+                // Why there's nothing though there is some: a child's ratings (2026-12-24).
+                let why = Sifted<KeptShelf.Card>(shown: [], left: left, waiting: waiting)
+                    .emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
                 Text(
                     !model.keptShelfLooked ? "Looking…"
-                        : model.moviesOnDiskAway
-                            ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
-                                + "Connect it, and what's in it shows up here."
-                        : "There are no movies or series in your Movies folder yet. Download one from "
-                            + "its page in Movie Finder or Series Finder, and it shows up here."
+                        : why
+                            ?? (model.moviesOnDiskAway
+                                ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
+                                    + "Connect it, and what's in it shows up here."
+                                : "There are no movies or series in your Movies folder yet. Download one from "
+                                    + "its page in Movie Finder or Series Finder, and it shows up here.")
                 )
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -2434,7 +2454,12 @@ struct MoviesSeriesView: View {
                         cards("Movies", shelf.movies)
                         cards("Series", shelf.series)
                         cards("Anime", shelf.anime)
-                        onDevices(model.deviceFilms.waiting)
+                        onDevices(devices)
+                        if waiting {
+                            ProgressView().controlSize(.small).padding(.horizontal, 20)
+                        } else if let more = ChildsProfile.leftOut(left) {
+                            Text(more).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20)
+                        }
                     }
                     .padding(.vertical, 14)
                 }
@@ -2527,6 +2552,8 @@ struct MoviesSeriesView: View {
 
     @ViewBuilder
     private func menu(_ card: KeptShelf.Card) -> some View {
+        // A child's profile kept to some ratings neither moves nor deletes what's here (2026-12-24).
+        let rated = model.profiles.current.ratingsKept != nil
         if card.isShow {
             Button("Open") { openPage(card) }
         } else if let file = card.files.first {
@@ -2545,20 +2572,24 @@ struct MoviesSeriesView: View {
             }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
-            Menu("Move To") {
-                let now = KeptPlace.of(file.file.url, movies: model.moviesFolder, videos: model.videosFolder)
-                ForEach(KeptPlace.offered(isChild: model.profiles.current.isChild)) { place in
-                    Button(place.name) { model.moveMedia(file.file, to: place) }
-                        .disabled(place == now)
+            if !rated {
+                Menu("Move To") {
+                    let now = KeptPlace.of(file.file.url, movies: model.moviesFolder, videos: model.videosFolder)
+                    ForEach(KeptPlace.offered(isChild: model.profiles.current.isChild)) { place in
+                        Button(place.name) { model.moveMedia(file.file, to: place) }
+                            .disabled(place == now)
+                    }
                 }
             }
         }
-        Divider()
-        // Its files themselves, to the Trash, once the owner says yes.
-        Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
-        if card.isShow {
-            // Only the ones watched (2026-12-23): worked out on the click.
-            Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }
+        if !rated {
+            Divider()
+            // Its files themselves, to the Trash, once the owner says yes.
+            Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
+            if card.isShow {
+                // Only the ones watched (2026-12-23): worked out on the click.
+                Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }
+            }
         }
     }
 

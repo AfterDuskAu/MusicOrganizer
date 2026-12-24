@@ -791,7 +791,8 @@ struct MainView: View {
     /// Whether a row may be in this profile's sidebar at all: the rows for adults (the
     /// Finder kept apart, and Videos → 18+) never are in a child's.
     private func offered(_ entry: SidebarItem) -> Bool {
-        SidebarRows.offered(entry.key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(
+            entry.key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     /// Take a row out of the sidebar. It comes back from Customise Sidebar.
@@ -1887,9 +1888,18 @@ struct PageView: View {
             // The arrows aren't Home's while a page is open over it.
             HomeView(isActive: looked)
         case .videoFinder:
-            VideoFinderView()
+            // Not in a child's profile that doesn't let it in (2026-12-24).
+            if model.profiles.current.showsVideos {
+                VideoFinderView()
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .channels:
-            ChannelsView(isActive: active)
+            if model.profiles.current.showsVideos {
+                ChannelsView(isActive: active)
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .movies:
             MoviesSeriesView(isActive: active)
         case .watchlist:
@@ -2307,7 +2317,7 @@ private struct CustomiseSidebar: View {
 
     /// The rows this profile may have at all (none for adults in a child's).
     private func offered(_ key: String) -> Bool {
-        SidebarRows.offered(key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     private func change(_ edit: (inout SidebarLayout) -> Void) {

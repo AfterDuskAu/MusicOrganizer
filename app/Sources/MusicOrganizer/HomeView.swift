@@ -37,7 +37,9 @@ struct HomeView: View {
     @State private var keys = CardKeys()
 
     var body: some View {
+        // Channels' rows aren't in a child's profile that doesn't let them in; its layout keeps their places.
         let all = HomeSection.all(movieGenres: genres("movie"), seriesGenres: genres("series"))
+            .filter { $0.group != .channels || model.profiles.current.showsVideos }
         let sections = model.homeLayout.sections(from: all)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -336,6 +338,11 @@ private struct HomeRow: View {
         model.taste(of: section.group == .movies ? "movie" : "series", anime: isAnime)
     }
 
+    /// Why a row with something in it shows nothing in a child's profile kept to some ratings.
+    private func leftOut<One>(_ sifted: Sifted<One>) -> String? {
+        sifted.emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
+    }
+
     private func openKept(_ card: KeptShelf.Card) {
         if !card.isShow, let file = card.files.first {
             model.playKept(file, of: card)
@@ -405,13 +412,21 @@ private struct HomeRow: View {
             // since (2026-11-11).
             // Never one taken out of the row and not played since (2026-12-12).
             let continuing = historyKind == .series ? model.continuingSeries : model.continuingFilms
-            let entries = (section.kind == "continue" ? continuing : model.recentlyWatched(historyKind))
+            let every = (section.kind == "continue" ? continuing : model.recentlyWatched(historyKind))
                 .filter { $0.item != nil }
+            // Continue Watching plays what's clicked: in a child's profile, only what its ratings allow
+            // (2026-12-24).
+            let sifted =
+                section.kind == "continue" ? model.sifted(every, title: \.item) : Sifted(shown: every)
+            let entries = sifted.shown
+            let ratings = section.kind == "continue" ? every.map(\.item) : []
             if entries.isEmpty {
                 note(
-                    section.kind == "continue"
-                        ? "One you stop part way through shows up here, to carry on with."
-                        : "What you watch shows up here.")
+                    leftOut(sifted)
+                        ?? (section.kind == "continue"
+                            ? "One you stop part way through shows up here, to carry on with."
+                            : "What you watch shows up here."))
+                    .task(id: model.askingRatings(ratings)) { model.lookAtRatings(of: ratings) }
             } else {
                 // What the cards show over their pictures, worked out once for the row
                 // (2026-11-14).
@@ -466,15 +481,20 @@ private struct HomeRow: View {
                         }
                     }
                 }
+                .task(id: model.askingRatings(ratings)) { model.lookAtRatings(of: ratings) }
             }
         case "downloaded":
             // What's in the Movies folder (2026-12-23): a click plays a film and opens a series'
             // page, as in Videos → Movies/Series.
             let shelf = model.keptShelf
-            let cards = isAnime ? shelf.anime : section.group == .series ? shelf.series : shelf.movies
+            let every = isAnime ? shelf.anime : section.group == .series ? shelf.series : shelf.movies
+            let sifted = model.sifted(every, title: \.item)  // a child's ratings (2026-12-24)
+            let cards = sifted.shown
             Group {
                 if cards.isEmpty {
-                    note(model.keptShelfLooked ? "What you download shows up here." : "Looking…")
+                    note(
+                        leftOut(sifted)
+                            ?? (model.keptShelfLooked ? "What you download shows up here." : "Looking…"))
                 } else {
                     PagedCards(items: cards, width: 122, height: 250, open: { openKept($0) }) { card in
                         Button { openKept(card) } label: { KeptCard(card: card) }
@@ -484,14 +504,20 @@ private struct HomeRow: View {
                 }
             }
             .task(id: "\(model.keptArrived) \(model.moviesFolder?.path ?? "")") { await model.lookAtKeptFilms() }
+            .task(id: model.askingRatings(every.map(\.item))) { model.lookAtRatings(of: every.map(\.item)) }
         case "newEpisodes":
             // Series with episodes out that haven't been watched, "+1, +2", the newest first
             // (the owner, 2026-10-18). A click plays the one to carry on with.
-            let items = model.newEpisodeSeries
+            let every = model.newEpisodeSeries
+            // A click plays one, as Continue Watching's does: by a child's ratings too (2026-12-24).
+            let sifted = model.sifted(every, title: { $0 })
+            let items = sifted.shown
             if items.isEmpty {
                 note(
-                    "A series on your Watchlist shows up here when an episode of it comes out that you "
+                    leftOut(sifted)
+                        ?? "A series on your Watchlist shows up here when an episode of it comes out that you "
                         + "haven't watched.")
+                    .task(id: model.askingRatings(every)) { model.lookAtRatings(of: every) }
             } else {
                 let marks = Dictionary(
                     items.map { ($0.id, model.marks(of: $0)) }, uniquingKeysWith: { was, _ in was })
@@ -517,6 +543,7 @@ private struct HomeRow: View {
                         Button("Remove From New Episodes") { model.removeFromRow(item.id, .newEpisodes) }
                     }
                 }
+                .task(id: model.askingRatings(every)) { model.lookAtRatings(of: every) }
             }
         case "favourites":
             let items = model.mediaFavourites.of(type: type)

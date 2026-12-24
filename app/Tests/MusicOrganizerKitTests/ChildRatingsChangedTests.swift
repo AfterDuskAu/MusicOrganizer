@@ -24,6 +24,41 @@ final class ChildRatingsChangedTests: XCTestCase {
         XCTAssertEqual(profiles.profile("pr-kid")?.ratingsChanged, start.addingTimeInterval(30))
     }
 
+    /// 2026-12-24: made with the child's switch on, it's kept to what was ticked as it was made (G
+    /// and PG unless changed); nothing ticked is any rating, and so is a grown-up's.
+    func testAProfileMadeAsAChildsIsKeptToTheRatingsTicked() throws {
+        var profiles = try list()
+        func made(_ id: String, isChild: Bool, _ ratings: Set<String>) throws -> Profile {
+            try profiles.add(
+                name: id, libraryRoot: "/Music/\(id)", isChild: isChild, ratings: ratings, newId: { id }, now: start)
+        }
+        let kept = try made("one", isChild: true, Set(ChildsProfile.standardRatings))
+        XCTAssertEqual(kept.allowedRatings, ["G", "PG"])
+        XCTAssertEqual(profiles.profile("one")?.ratingsKept, ["G", "PG"])
+        XCTAssertEqual(try made("two", isChild: true, ["PG", "G", "M", "nonsense"]).allowedRatings, ["G", "PG", "M"])
+        XCTAssertNil(try made("three", isChild: true, []).allowedRatings)
+        XCTAssertNil(try made("four", isChild: false, ["G"]).allowedRatings)
+    }
+
+    func testVideoFinderIsInAChildsProfileOnlyWhenItsLetIn() throws {
+        var profiles = try list()
+        XCTAssertEqual(profiles.profile("pr-kid")?.showsVideos, true, "nobody's a child")
+        profiles.setChild("pr-kid", true, now: start)
+        XCTAssertEqual(profiles.profile("pr-kid")?.showsVideos, false)
+        for row in ["videoFinder", "channels"] {
+            XCTAssertFalse(SidebarRows.offered(row, isChild: true), row)
+            XCTAssertTrue(SidebarRows.offered(row, isChild: true, videos: true), row)
+            XCTAssertTrue(SidebarRows.offered(row, isChild: false), row)
+        }
+        profiles.setAllowsVideos("pr-kid", true)
+        XCTAssertEqual(profiles.profile("pr-kid")?.showsVideos, true)
+        // It's kept with the profiles, and one saved before the switch reads as not let in.
+        let saved = try JSONEncoder().encode(profiles.profiles)
+        XCTAssertEqual(try JSONDecoder().decode([Profile].self, from: saved).last?.allowsVideos, true)
+        let old = Data(#"{"id":"a","name":"Kid","isChild":true}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(Profile.self, from: old).showsVideos, false)
+    }
+
     func testWhatChangesNothingIsntNoted() throws {
         var profiles = try list()
         profiles.setChild("pr-kid", false, now: start.addingTimeInterval(10))  // it isn't a child's

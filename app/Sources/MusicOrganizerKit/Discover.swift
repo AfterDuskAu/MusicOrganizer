@@ -539,9 +539,14 @@ public enum SidebarRows {
     /// page, from which anything on any website could be downloaded.
     public static let notForChildren: Set<String> = adultRows.union(["url"])
 
-    /// Whether a row may be in the sidebar of this profile at all.
-    public static func offered(_ row: String, isChild: Bool) -> Bool {
-        !(isChild && notForChildren.contains(row))
+    /// Video Finder and Videos → Channel: a video there carries no rating, so they aren't in a
+    /// child's profile unless it lets them in (`Profile.allowsVideos`, 2026-12-24).
+    public static let videoRows: Set<String> = ["videoFinder", "channels"]
+
+    /// Whether a row may be in the sidebar of this profile at all. `videos`: a child's profile lets
+    /// Video Finder in.
+    public static func offered(_ row: String, isChild: Bool, videos: Bool = false) -> Bool {
+        !(isChild && (notForChildren.contains(row) || (!videos && videoRows.contains(row))))
     }
 
     public static func hidden(_ saved: String?) -> Set<String> {

@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import browse, config, fileops, library, queue, rpc, scan, tools, youtube
+from musicorg import addons, browse, config, fileops, library, queue, rpc, scan, tools, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -906,7 +906,8 @@ def test_a_childs_profile_only_finds_clean_songs(
     # Anyone else's search is as it was, with nothing added.
     assert set(result(opened, "search.ytmusic", query="band")) == {"results"}
 
-    assert result(opened, "kids.set", on=True) == {"on": True, "allow_explicit": False}
+    assert result(opened, "kids.set", on=True) == {
+        "on": True, "allow_explicit": False, "videos": False}  # fmt: skip
     found = result(opened, "search.ytmusic", query="band")
     assert [r["title"] for r in found["results"]] == ["Sun"]
     assert found["kids_note"] == "No clean version was found for: Loud (Band)."
@@ -919,8 +920,51 @@ def test_a_childs_profile_only_finds_clean_songs(
 
     # Off again: the switch doesn't outlive the mark.
     assert result(opened, "kids.set", on=False, allow_explicit=True) == {
-        "on": False, "allow_explicit": False}  # fmt: skip
+        "on": False, "allow_explicit": False, "videos": False}  # fmt: skip
     assert code(opened, "kids.set") == rpc.INVALID_PARAMS
+
+
+def test_a_childs_profile_has_no_videos_or_channels_unless_theyre_let_in(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a video there carries no rating, so nobody can say it's for a child."""
+    asked: list[str] = []
+    monkeypatch.setattr(youtube, "search_videos", lambda query, limit: asked.append(query) or [])
+    monkeypatch.setattr(youtube, "search_channels", lambda query, limit: asked.append(query) or [])
+    monkeypatch.setattr(youtube, "channel_videos", lambda *_: pytest.fail("a channel was read"))
+    monkeypatch.setattr(addons, "named", lambda addon_id: {"id": addon_id})
+    monkeypatch.setattr(addons, "kept_to", lambda adult: [])
+    for name in ("catalog", "search", "details", "streams"):
+        monkeypatch.setattr(addons, name, lambda *a, **k: asked.append("plugin") or {"items": []})
+    refused: list[tuple[str, dict[str, Any]]] = [
+        ("video.search", {"query": "trains"}),
+        ("channel.search", {"query": "trains"}),
+        ("channel.videos", {"channel_id": "UC1"}),
+        ("channel.follow", {"channel_id": "UC1", "on": True}),
+        ("channel.followed", {}),
+        ("addon.catalog", {"addon_id": "a", "type": "channel", "id": "all"}),
+        ("addon.search", {"type": "channel", "query": "trains"}),
+        ("addon.details", {"type": "channel", "id": "UC1"}),
+        ("addon.streams", {"type": "channel", "id": "UC1"}),
+        ("plan.create", {"kind": "download", "options": {"media": [{"video_id": "x"}]}}),
+    ]
+    result(opened, "kids.set", on=True)
+    for method, params in refused:
+        reply = call(opened, method, **params)
+        assert reply["error"]["code"] == rpc.USER_ERROR, method
+        assert reply["error"]["message"] == "That isn't part of this profile.", method
+    assert asked == []
+    # Films and series are asked about as ever: their ratings are the app's to go by.
+    result(opened, "addon.search", type="movie", query="trains")
+    # Let in, or anyone else's profile: as before.
+    for said in ({"on": True, "videos": True}, {"on": False}):
+        result(opened, "kids.set", **said)
+        assert result(opened, "video.search", query="trains") == {"videos": []}
+        assert result(opened, "channel.search", query="trains") == {"channels": []}
+        assert result(opened, "channel.followed") == {"channels": []}
+        result(opened, "addon.search", type="channel", query="trains")
+    # The switch doesn't outlive the mark.
+    assert result(opened, "kids.set", on=False, videos=True)["videos"] is False
 
 
 # ---- `musicorg serve` as a real process -------------------------------------------------

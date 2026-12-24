@@ -1132,6 +1132,13 @@ private struct ProfileSettingsTab: View {
                             isOn: Binding(
                                 get: { profile.allowsExplicit },
                                 set: { model.setAllowsExplicit(profile.id, $0) }))
+                        // Off as standard: no video in Video Finder, Explore or a channel carries
+                        // a rating (2026-12-24).
+                        Toggle(
+                            "Video Finder in This Profile",
+                            isOn: Binding(
+                                get: { profile.allowsVideos },
+                                set: { model.setAllowsVideos(profile.id, $0) }))
                         // Films and series kept to some Australian ratings (2026-11-05).
                         Menu("Films and Series Rated") {
                             Toggle(
@@ -1210,6 +1217,9 @@ private struct NewProfileSheet: View {
     @FocusState private var typing: Bool
 
     @State private var isChild = false
+    /// Ticked for a child's profile as it's made (2026-12-24: it was made with any rating, and the
+    /// ratings were found later or not at all).
+    @State private var ratings = Set(ChildsProfile.standardRatings)
 
     /// In the Mac's Music folder, named after the profile ("Music Kids"), unless a
     /// folder was chosen by hand.
@@ -1250,11 +1260,32 @@ private struct NewProfileSheet: View {
                 "A child's profile looks up only clean songs. When a song has a clean and an "
                     + "explicit version, only the clean one is shown; a song with no clean version "
                     + "is left out, and the search says so. You can allow those from the profile's "
-                    + "⋯ menu."
+                    + "⋯ menu, and Video Finder, which isn't there otherwise."
             )
             .font(.callout)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
+            if isChild {
+                Text("Films and Series Rated")
+                HStack(spacing: 14) {
+                    ForEach(AustralianRating.offered, id: \.self) { rating in
+                        Toggle(
+                            rating,
+                            isOn: Binding(
+                                get: { ratings.contains(rating) },
+                                set: { if $0 { ratings.insert(rating) } else { ratings.remove(rating) } }))
+                            .help(AustralianRating.about(rating))
+                    }
+                }
+                Text(
+                    ChildsProfile.aboutRatings
+                        + (model.tmdbHasKey ? "" : " Finding ratings needs a TMDB key: Settings → Plugins → TMDB.")
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            }
             if let problem {
                 Text(problem)
                     .foregroundStyle(.orange)
@@ -1288,7 +1319,7 @@ private struct NewProfileSheet: View {
     private func create() {
         guard let folder else { return }
         do {
-            try model.addProfile(named: name, libraryRoot: folder, isChild: isChild)
+            try model.addProfile(named: name, libraryRoot: folder, isChild: isChild, ratings: ratings)
             dismiss()
         } catch {
             problem = error.localizedDescription

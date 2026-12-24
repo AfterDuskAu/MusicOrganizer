@@ -5523,3 +5523,14 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
   up because TMDB answered with errors is asked about again after ten minutes, when a page shows it.
 - **Paste a List reads every alphabet**, where a name in Russian, Greek or Japanese found nothing, and keeps
   the lines past the first 300 in the box, saying so, where they were dropped without a word.
+- **A child's ratings also go by what's here already** (the owner's yes, 2026-12-24, to "a child's age ratings
+  also hide films in your Movies folder, on Home and in Video Finder"; `ChildsProfile` in the Kit). In a child's
+  profile kept to some ratings, Videos → Movies/Series, On Your Devices, and Home's downloaded rows, Continue
+  Watching and New Episodes show only what those ratings allow, by the Finders' own rule: a file no plugin
+  knows, or one with no rating known, isn't shown, and nothing shows while the answer is on its way. Under the
+  shelf: "4 more aren't shown in this profile." There's no Move To, Move to Trash… or Open File… there, and a
+  next episode is by the same rule. Nothing is moved or deleted: the next profile sees everything as before.
+  - **Video Finder, Explore and channels aren't in a child's profile** unless its ⋯ menu lets them in ("Video
+    Finder in This Profile", off as standard, for one made before too): no video there carries a rating. The
+    engine refuses them too (`kids.set`'s `videos`). Songs and the library's music videos are as they were.
+  - **A new child's profile starts at G and PG**, ticked in the sheet that makes it, with a line on what they do.

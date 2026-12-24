@@ -3286,6 +3286,8 @@ final class AppModel {
             guard let episodes, episodeNow?.episodeId == now.episodeId else { return }
             turn.playing?.episode?.episodes = episodes
             if !now.apart { learn(now.series, episodes: episodes) }
+            // In a child's profile, only of a series its ratings allow (2026-12-24).
+            guard await ratingsAllow(now.series), episodeNow?.episodeId == now.episodeId else { return }
             nextEpisode = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
             previousEpisode = NextEpisode.before(now.episodeId, in: episodes)
         }
@@ -3561,6 +3563,8 @@ final class AppModel {
         episodes: [MediaDetails.Video], afresh: Bool = true, start: StillWatching.Start = .byHand,
         while wanted: () -> Bool
     ) async -> Bool {
+        // In a child's profile, a next episode is by its ratings as everything else is (2026-12-24).
+        guard await ratingsAllow(series), wanted() else { return false }
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
         if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode),
@@ -5134,6 +5138,11 @@ final class AppModel {
     }
 
     private func loadFollowedChannels() async {
+        // Not in a child's profile that doesn't let them in: the engine refuses it too (2026-12-24).
+        guard profiles.current.showsVideos else {
+            followedChannels = []
+            return
+        }
         followedChannels =
             (try? await ask("channel.followed", [:], as: ChannelsAnswer.self).channels) ?? []
     }
@@ -5378,8 +5387,8 @@ final class AppModel {
 
     /// Make a profile with a library folder of its own, and switch to it. The engine
     /// makes the library when it's first opened; nothing of anyone else's is touched.
-    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false) throws {
-        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild)
+    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false, ratings: Set<String> = []) throws {
+        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild, ratings: ratings)
         saveProfiles()
         switchProfile(to: made.id)
     }
@@ -5389,7 +5398,10 @@ final class AppModel {
     func setChild(_ id: String, _ isChild: Bool) {
         profiles.setChild(id, isChild)
         saveProfiles()
-        Task { await applyKids() }
+        Task {
+            await applyKids()
+            await loadFollowedChannels()  // they aren't in a child's (`showsVideos`)
+        }
     }
 
     /// In a child's profile: let a song with no clean version be shown as it is, or not.
@@ -5399,6 +5411,16 @@ final class AppModel {
         Task { await applyKids() }
     }
 
+    /// In a child's profile: let Video Finder, Explore and channels in, or not.
+    func setAllowsVideos(_ id: String, _ allows: Bool) {
+        profiles.setAllowsVideos(id, allows)
+        saveProfiles()
+        Task {
+            await applyKids()
+            await loadFollowedChannels()
+        }
+    }
+
     /// Tell the engine whether the profile in use is a child's. The engine keeps no
     /// mark of its own: it's told each time it opens, and whenever the mark changes.
     private func applyKids() async {
@@ -5406,7 +5428,8 @@ final class AppModel {
         let profile = profiles.current
         do {
             _ = try await connection.call(
-                "kids.set", ["on": profile.isChild, "allow_explicit": profile.allowsExplicit])
+                "kids.set",
+                ["on": profile.isChild, "allow_explicit": profile.allowsExplicit, "videos": profile.allowsVideos])
         } catch {
             notice = error.localizedDescription
         }
@@ -5432,6 +5455,48 @@ final class AppModel {
     /// Series Finder), and in a child's profile by the ratings allowed.
     func titleRules(language: String) -> TitleRules {
         TitleRules.of(language: language, ratings: profiles.current.ratingsKept, key: tmdbKey)
+    }
+
+    // MARK: a child's ratings on what's here already (2026-12-24)
+
+    /// What this profile shows of some films and series, by its ratings alone (`Sifted`): everything,
+    /// unless it's a child's kept to some.
+    func sifted<One>(_ all: [One], title: (One) -> MediaItem?) -> Sifted<One> {
+        guard let decide = ratingDecision else { return Sifted(shown: all) }
+        return Sifted(all, title: title, decide: decide)
+    }
+
+    /// How a title is decided by this profile's ratings; nil when it isn't kept to any.
+    var ratingDecision: ((MediaItem) -> TitleRules.Decision)? {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return nil }
+        return { [titles] in titles.decide($0, rules, languageToo: false) }
+    }
+
+    /// What a page of these is looked at again for: nothing, in a profile not kept to any rating.
+    func askingRatings(_ items: [MediaItem?]) -> [String] {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return [] }
+        return [titles.asking(rules, languageToo: false)] + items.map { $0?.id ?? "" }
+    }
+
+    /// Have their ratings asked for, where this profile goes by them.
+    func lookAtRatings(of items: [MediaItem?]) {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return }
+        titles.look(items.compactMap { $0 }.filter { !$0.id.isEmpty }, rules, languageToo: false, model: self)
+    }
+
+    /// Whether this profile's ratings allow a title, asked of TMDB if it isn't known yet and waited
+    /// for as long as answers come. Not known is no.
+    private func ratingsAllow(_ item: MediaItem) async -> Bool {
+        guard ratingDecision != nil else { return true }
+        lookAtRatings(of: [item])
+        var patience = StillComing(most: 40)
+        while ratingDecision?(item) == .waiting, patience.goesOn(titles.answers) {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return ratingDecision.map { $0(item) == .show } ?? true
     }
 
     /// Whether the computer has a TMDB key: asked each time the engine opens. A question that fails
