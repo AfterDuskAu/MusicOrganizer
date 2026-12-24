@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "23 December 2026"
+    public static let dated = "24 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -68,12 +68,18 @@ public enum Legal {
                 + "it searched for on the music service, to find which song they're from. A film "
                 + "played or downloaded from a torrent is fetched from, and sent on to, other "
                 + "people who have it, who can see your internet address, as with any torrent "
-                + "program. When a film's ways to play are shown, the ids of its torrents are "
+                + "program. When a film's ways to play are shown, or one is looked for because "
+                + "you clicked to play it, the ids of its torrents are "
                 + "sent to public trackers (servers that keep lists of who has a torrent), "
                 + "which see them and your internet address, to ask how many people have each "
                 + "one; nobody connects to this computer for it, and nothing is downloaded. "
                 + "Playing or downloading one tells the same trackers too, to find the people "
                 + "who have it, and while it's open they list this computer among them. "
+                + "When a film or episode you've opened has no subtitles in your standard "
+                + "language, those of your plugins that offer subtitles are told which film "
+                + "or episode it is, as when they're asked for its ways to play, and never "
+                + "the file's name, size or anything else of it; the subtitles shown are "
+                + "fetched from where the plugin says they are, and aren't kept. "
                 + "A web page whose address you paste on the URL page is read to find "
                 + "the videos on it, and a video you download from it is fetched from that "
                 + "site, which sees your internet address, as it would in a web browser. "
@@ -89,6 +95,9 @@ public enum Legal {
                 + "nothing there; your own playlists on the music service are read with "
                 + "the sign-in already in your browser, which is used there and never "
                 + "copied. A file or folder you choose to import from is only read. "
+                + "If you click Update the Downloader, the newest version of the downloader "
+                + "is asked for and fetched from the public site its makers publish it on, "
+                + "which sees your internet address; it's never looked for by itself. "
                 + "If you import from "
                 + "Stremio, the app reads what Stremio on this Mac remembers of what you've "
                 + "watched (on this Mac only; Stremio isn't changed, and its sign-in isn't "
@@ -111,9 +120,11 @@ public enum Legal {
                 + "sizes and posters), so that you can ask for one here; all of it over your home "
                 + "network only. If you've given "
                 + "Bear Media your TMDB key, a device you've paired is given it too, over your "
-                + "home network, so its own TMDB features use your key. A video app you set up "
-                + "with the code Add a Device shows is told each profile's name, whether it's a "
-                + "child's and the ratings a child's may see, so that it makes an account for "
+                + "home network, so its own TMDB features use your key. The code Add a "
+                + "Device shows pairs a phone player, or one account of a video app, with the "
+                + "profile that's open here. A video app set up by it with every profile is told "
+                + "each profile's name, whether it's a child's and the ratings a child's may see, "
+                + "so that it makes an account for "
                 + "each, and is given your plugins' names and addresses, with the set-up an "
                 + "address holds, which can include a key of yours; never a plugin for adults "
                 + "only. It's told nothing else of a profile: not its library or its sign-ins; "

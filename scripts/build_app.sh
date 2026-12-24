@@ -46,6 +46,9 @@ cp "$REPO/app/Resources/Opening.mp4" "$REPO/app/Resources/Opening.jpg" \
 mkdir -p "$APP/Contents/Library/LaunchAgents"
 cp "$REPO/app/Resources/LaunchAgents/org.musicorganizer.app.menubar.plist" "$APP/Contents/Library/LaunchAgents/"
 
+# What it opens (2026-12-25): Open With → Bear Media, and a film dropped on its icon. Never as the
+# standard app for a kind (Alternate). The endings are `VideoFiles.endings` (a test holds them together),
+# named beside macOS's own kind because it only knows some of them, MKV say, from another app.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -61,6 +64,25 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Video</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.movie</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Video file</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mkv</string><string>mp4</string><string>m4v</string><string>mov</string><string>avi</string><string>webm</string><string>wmv</string>
+                <string>flv</string><string>mpg</string><string>mpeg</string><string>ts</string><string>m2ts</string><string>3gp</string><string>ogv</string>
+            </array>
+        </dict>
+    </array>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSAppleEventsUsageDescription</key><string>Bear Media reads the names of the songs in your Music app playlists, so a playlist can be brought across. Nothing in the Music app is changed.</string>

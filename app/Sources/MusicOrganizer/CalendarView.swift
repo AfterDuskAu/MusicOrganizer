@@ -90,6 +90,10 @@ struct CalendarView: View {
         // taken off (2026-11-17): it isn't on the calendar while it has one.
         .task(id: "\(model.seriesRead)|\(model.thumbsDown.ids.count)") { await layOut() }
         .task(id: "\(monthKey)|\(general)|\(model.dayNow)") { if general { await readReleases() } }
+        .onChange(of: model.titles.again) {
+            let shown = general ? (releases[monthKey] ?? []).map(\.item) : model.watchlist.items.filter { filmDays[$0.id] != nil }
+            model.titles.look(shown, model.titleRules(language: OriginalLanguage.all), languageToo: false, model: model)
+        }
         .task(id: "\(general)|\(model.dayNow)|\(model.tmdbHasKey)|\(model.watchlist.items.count)") {
             if !general, model.tmdbHasKey { await readFilmDays() }
         }
@@ -102,7 +106,12 @@ struct CalendarView: View {
         .onChange(of: model.internetBack) {
             if general, releasesProblem != nil { Task { await readReleases(again: true) } }
         }
-        .task { await model.readSeries(model.ownSeries, episodes: true) }
+        .task {
+            // Not while Home's reading of them is under way: it isn't joined, and those it leaves
+            // out would be missing here for hours (2026-12-24).
+            while model.readingSeries, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+            await model.readSeries(model.ownSeries, episodes: true)
+        }
         .task(id: model.followedChannels.map(\.channelId)) { await model.readUploads() }
     }
 
@@ -219,11 +228,13 @@ struct CalendarView: View {
             ).releases
             releases[key] = found
             releasesAt[key] = Date()
-            releasesProblem = nil
+            // Said, or no longer said, only of the month on show (2026-12-24: a slow month's answer
+            // was put on the next).
+            if key == monthKey { releasesProblem = nil }
             let rules = model.titleRules(language: OriginalLanguage.all)
             model.titles.look(found.map(\.item), rules, languageToo: false, model: model)
         } catch {
-            releasesProblem = error.localizedDescription
+            if key == monthKey { releasesProblem = error.localizedDescription }
         }
     }
 

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from musicorg import lyrics, youtube
-from musicorg.errors import YouTubeError
+from musicorg.errors import OfflineError, YouTubeError
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -673,3 +673,26 @@ def test_to_lrc() -> None:
     assert lyrics.to_lrc([(0, "a"), (61_234, "b"), (3_600_000, "c")]) == (
         "[00:00.00]a\n[01:01.23]b\n[60:00.00]c\n"
     )
+
+
+def test_no_internet_isnt_lrclibs_trouble(
+    lib: Library, replay: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a run of Find Missing Lyrics with the internet off marked every song as
+    failed, where a job that says there's no internet waits for it."""
+    import requests
+
+    def get(*args: Any, **kwargs: Any) -> Any:
+        raise trouble
+
+    monkeypatch.delenv(youtube.REPLAY_ENV)
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(lyrics, "_LIMITER", youtube.RateLimiter(0, 0, sleep=lambda s: None))
+    trouble: Exception = requests.ConnectionError("Failed to resolve 'lrclib.net'")
+    monkeypatch.setattr(youtube, "is_offline", lambda exc: exc is trouble)
+    with pytest.raises(OfflineError):
+        lyrics.find(QUERY)
+    trouble = requests.Timeout("slow")
+    monkeypatch.setattr(youtube, "is_offline", lambda exc: False)
+    with pytest.raises(YouTubeError, match="LRCLIB"):  # that is the site's own trouble
+        lyrics.find(QUERY)

@@ -118,6 +118,11 @@ public struct TrackLyrics: Decodable, Sendable {
     /// From `lyrics.for_video` only: one plain line about how it went, when there's
     /// something to say (the day's downloads are used up, say).
     public let note: String?
+    /// From `lyrics.find` only: false when somewhere that may have them couldn't be asked.
+    public let complete: Bool?
+
+    /// Nothing came, and that isn't because there's nothing.
+    public var couldntBeAsked: Bool { complete == false && synced == nil && plain == nil }
 
     /// The lyrics as the song's files have them, for Edit Details: a timing worked out by ear is
     /// kept apart from them (`library.lyrics` gives it since 2026-12-23), and saving the sheet
@@ -150,12 +155,20 @@ public struct SearchResult: Codable, Identifiable, Hashable, Sendable {
     public let thumbnail: String?
     /// How often it's been played on YouTube Music, as it writes it ("497M").
     public let plays: String?
+    /// Kept only to be handed back with a download (`candidate`).
+    public let albumBrowseId: String?
+    public let videoType: String?
+    public let year: String?
 
     public init(
         videoId: String, title: String, artists: [String], album: String? = nil,
         durationS: Double? = nil, isExplicit: Bool? = nil, thumbnail: String? = nil,
-        plays: String? = nil
+        plays: String? = nil, albumBrowseId: String? = nil, videoType: String? = nil,
+        year: String? = nil
     ) {
+        self.albumBrowseId = albumBrowseId
+        self.videoType = videoType
+        self.year = year
         self.videoId = videoId
         self.title = title
         self.artists = artists
@@ -171,6 +184,18 @@ public struct SearchResult: Codable, Identifiable, Hashable, Sendable {
     /// Found on SoundCloud, not on the music service (2026-10-12): its id is "sc:" and
     /// SoundCloud's own number, and the engine takes it wherever it takes a video's id.
     public var isSoundCloud: Bool { videoId.hasPrefix("sc:") }
+
+    /// The song as the engine found it, to hand back when it's downloaded: it isn't looked up a
+    /// second time, and Download answers at once (2026-12-24). Nil for one the engine never gave
+    /// as a song (a channel's video, a song kept in the queue from before): it looks that up.
+    public var candidate: [String: Any]? {
+        guard videoType != nil || isSoundCloud else { return nil }
+        return ImportCandidate(
+            videoId: videoId, title: title, artists: artists, album: album,
+            albumBrowseId: albumBrowseId, durationS: durationS, isExplicit: isExplicit,
+            videoType: videoType, year: year, thumbnail: thumbnail
+        ).params
+    }
 
     /// The result as a song the player can play, straight from YouTube Music.
     public var track: Track {
@@ -659,12 +684,6 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
         guard video else { return "Song" }
         guard let height else { return isKept ? "Video · to Videos" : "Video" }
         return isKept ? "Video, up to \(height)p · to Videos" : "Video, \(height)p"
-    }
-    /// The sizes a kept video's picture may be asked for at most (the engine's list).
-    public static let keptHeights = [144, 240, 360, 480, 720, 1080]
-    /// The largest of those that's no more than this height: 2160 → 1080, 700 → 480.
-    public static func keptHeight(upTo height: Int) -> Int {
-        keptHeights.last { $0 <= height } ?? keptHeights[0]
     }
     public var artistName: String { artists.joined(separator: ", ") }
     /// Why it ended without the song, in the engine's plain words. Nil while it's active.

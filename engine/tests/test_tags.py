@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from fileops_support import image, place
 from mutagen.flac import FLAC, Picture
-from mutagen.id3 import APIC, COMM, ID3, RVA2, TCOM, TMOO, TSOP, TXXX, PictureType
+from mutagen.id3 import APIC, COMM, ID3, RVA2, TCOM, TCON, TMOO, TPE1, TSOP, TXXX, PictureType
 from mutagen.mp4 import MP4, MP4Cover, MP4FreeForm
 from mutagen.oggopus import OggOpus
 
@@ -171,6 +171,24 @@ def test_mp3_is_id3v23_with_the_year_in_tyer(copy_of: Callable[[str], Path]) -> 
     assert id3["TRCK"].text == ["3/12"]
     [front] = [f for f in id3.getall("APIC") if f.type == PictureType.COVER_FRONT]
     assert front.mime == "image/jpeg"
+
+
+def test_two_values_in_one_field_stay_as_they_were_read(copy_of: Callable[[str], Path]) -> None:
+    """Picard and foobar2000 write an MP3's genres, and artists, as several values in one
+    ID3v2.4 field. Joined with "/" in ID3v2.3 they read back changed, and `fileops` refused
+    the write: such a song couldn't be copied in (2026-12-24)."""
+    path = copy_of("mp3")
+    id3 = ID3()
+    id3.add(TCON(encoding=3, text=["Rock", "Pop"]))
+    id3.add(TPE1(encoding=3, text=["Band", "Guest"]))
+    id3.save(path, v2_version=4)
+    before = tags.read_tags(path)
+    assert (before.genre, before.artist) == ("Rock; Pop", "Band; Guest")
+    changes = TrackTags(title="Melody")
+    tags.write_tags(path, changes)
+    after = tags.read_tags(path)
+    assert ID3(path, translate=False).version == (2, 3, 0)
+    assert tags.to_record(after) == tags.to_record(tags.merge(before, changes))
 
 
 def test_m4a_atoms(copy_of: Callable[[str], Path]) -> None:

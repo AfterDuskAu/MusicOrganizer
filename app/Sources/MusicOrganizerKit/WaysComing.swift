@@ -1,0 +1,100 @@
+import Foundation
+
+/// The engine's `addon.answered` (2026-12-24): one plugin's part of an `addon.streams` asked with a
+/// `token`, the moment it answers or fails. `place` is which of the plugins asked it is, in the owner's
+/// order; with neither a source nor a problem, it answered with nothing to play.
+public struct AddonAnswered: Decodable, Sendable {
+    public let token: String
+    public let place: Int
+    public let of: Int
+    public let source: StreamsAnswer.Source?
+    public let problem: StreamsAnswer.Problem?
+
+    /// From a notice as it arrived; nil when it isn't one.
+    public init?(_ params: [String: Any]) {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard JSONSerialization.isValidJSONObject(params),
+            let data = try? JSONSerialization.data(withJSONObject: params),
+            let read = try? decoder.decode(AddonAnswered.self, from: data)
+        else { return nil }
+        self = read
+    }
+}
+
+/// A title's ways to play as its plugins answer (2026-12-24: the page showed none until the slowest had,
+/// up to eight seconds), by the video apps' rule: what has come in the first second, or everything if
+/// all have answered sooner, in the owner's order; then each plugin that answers after that **at the
+/// end**, so nothing shown moves under the pointer. The engine's answer is the last word.
+public struct WaysComing: Sendable {
+    /// How long the quick ones are waited for before any is shown.
+    public static let first: Duration = .seconds(1)
+
+    /// What a page is told.
+    public struct Told: Sendable {
+        /// What it shows, those that came late after the rest.
+        public let shown: StreamsAnswer
+        /// The engine's whole answer, in the owner's order of plugins, which is what a way is chosen by
+        /// (`NextEpisode.way`); nil while some are still being asked.
+        public let whole: StreamsAnswer?
+    }
+
+    private var parts: [AddonAnswered] = []
+    private var isShowing = false
+
+    public init() {}
+
+    /// One plugin has answered. What to show now; nil in the first second, and for a plugin with
+    /// nothing to say.
+    public mutating func heard(_ part: AddonAnswered) -> Told? {
+        guard !parts.contains(where: { $0.place == part.place }) else { return nil }
+        parts.append(part)
+        if !isShowing, parts.count >= part.of { return show() }
+        return isShowing && (part.source != nil || part.problem != nil) ? told : nil
+    }
+
+    /// The first second has passed, or all have answered: what has come, in the owner's order. Nil when
+    /// it's showing already.
+    public mutating func show() -> Told? {
+        guard !isShowing else { return nil }
+        isShowing = true
+        parts.sort { $0.place < $1.place }
+        return told
+    }
+
+    /// The engine's answer, whole: what's shown keeps its place, and anything of it that wasn't told
+    /// comes after.
+    public func ended(_ whole: StreamsAnswer) -> Told {
+        guard isShowing else { return Told(shown: whole, whole: whole) }
+        let places = Dictionary(
+            parts.compactMap(\.source).enumerated().map { ($1.addonId, $0) }, uniquingKeysWith: { was, _ in was })
+        let sources = whole.sources.enumerated().sorted {
+            (places[$0.element.addonId] ?? Int.max, $0.offset) < (places[$1.element.addonId] ?? Int.max, $1.offset)
+        }
+        return Told(shown: StreamsAnswer(sources: sources.map(\.element), problems: whole.problems), whole: whole)
+    }
+
+    private var told: Told {
+        Told(shown: StreamsAnswer(sources: parts.compactMap(\.source), problems: parts.compactMap(\.problem)), whole: nil)
+    }
+}
+
+extension StreamsAnswer {
+    /// The shortlist once more ways have come late: every way shown before (`shown`, by their places)
+    /// stays, in its place; a late one is added after them where its quality has fewer than `most`
+    /// shown, so nothing moves and nothing shown goes. With none shown yet, `shortlist` itself.
+    public func shortlist(most: Int = StreamsAnswer.mostOfAQuality, after shown: [Int]) -> [Way] {
+        guard !shown.isEmpty else { return shortlist(most: most) }
+        let all = ways
+        var kept = Set(shown)
+        var count: [String: Int] = [:]
+        for way in all where kept.contains(way.id) { count[way.stream.quality ?? "", default: 0] += 1 }
+        // One that came early and wasn't shown has a quality with `most` shown already, so only late ones
+        // are taken; theirs are the highest places, so they come after the rest.
+        for way in all where !kept.contains(way.id) && count[way.stream.quality ?? "", default: 0] < most {
+            count[way.stream.quality ?? "", default: 0] += 1
+            kept.insert(way.id)
+        }
+        return all.filter { kept.contains($0.id) }
+    }
+}

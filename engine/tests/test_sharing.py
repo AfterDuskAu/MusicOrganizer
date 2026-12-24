@@ -839,7 +839,8 @@ def test_sharing_is_off_until_its_switched_on(
     assert status == {"on": False, "port": None, "address": None, "name": "Library",
                       "service": "_homemusicsync._tcp", "devices": [], "pairing": False,
                       "pairing_seconds_left": 0, "setting_up": False,
-                      "setting_up_seconds_left": 0, "films": False, "awake": True}  # fmt: skip
+                      "setting_up_seconds_left": 0, "code_used": None, "films": False,
+                      "awake": True}  # fmt: skip
     assert code(opened, "sharing.pair") == rpc.USER_ERROR  # no code while it's off
     assert code(opened, "sharing.set") == rpc.INVALID_PARAMS
     assert code(opened, "sharing.forget", device_id="d_nobody") == rpc.NOT_FOUND

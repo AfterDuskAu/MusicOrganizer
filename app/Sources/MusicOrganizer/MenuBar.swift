@@ -82,33 +82,54 @@ struct MenuBarMenu: View {
     }
 
     private func open() {
-        // The window put away comes back as it was; one SwiftUI closed after all is made anew.
-        if !model.showWindow() { openWindow(id: MusicOrganizerApp.mainWindowID) }
+        // The window put away comes back as it was; one SwiftUI closed after all, or never made (at a
+        // start at login), is made anew, and looked for a second later.
+        guard !model.showWindow() else { return }
+        openWindow(id: MusicOrganizerApp.mainWindowID)
+        AppDelegate.lookForMainWindow(in: 1, openWindowTried: true)
     }
 }
 
-/// Beside SwiftUI's own delegate: opening the app again (the Finder, the Dock, Spotlight)
-/// while it's in the menu bar brings its window back, and closing another of its windows
-/// then (the browser's) doesn't quit it.
+/// Beside SwiftUI's own delegate: the app's start; opening the app again (the Finder, the Dock,
+/// Spotlight) while it's in the menu bar brings its window back; and closing another of its
+/// windows then (the browser's) doesn't quit it.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
-    private static let log = Logger(subsystem: "org.musicorganizer.app", category: "launch")
+    /// The app's model, handed over as the app is made (`MusicOrganizerApp.init`), before any window.
+    @MainActor static var model: AppModel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + MenuBarSync.mainWindowCheckDelay) { [weak self] in
-            MainActor.assumeIsolated { self?.makeMainWindowIfMissing() }
+        MainActor.assumeIsolated {
+            if let film = Bench.openedWith { Self.open([film]) }
+            Self.begin()
+            Self.lookForMainWindow(in: MenuBarSync.mainWindowCheckDelay)
+            Self.started = true
+            if let model = Self.model { Bench.openLater(model) }
         }
     }
 
-    /// The main window made, if SwiftUI didn't make it as the app started
+    /// The engine and all that syncs started, and macOS's login items kept in step with Settings →
+    /// Sync, whatever becomes of the window (2026-12-24). Until then all of it waited for the window's
+    /// own first moment: on 8 December SwiftUI made none, and at a start at login, where none is
+    /// looked for, nothing would have synced and nothing would have said so.
+    @MainActor private static func begin() {
+        LoginStart.startKeeping()
+        Task { await model?.start() }
+    }
+
+    @MainActor static func lookForMainWindow(in seconds: TimeInterval, openWindowTried: Bool = false) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            MainActor.assumeIsolated { makeMainWindowIfMissing(again: openWindowTried) }
+        }
+    }
+
+    /// The main window made, if SwiftUI didn't make it as the app started, or as it was asked for
     /// (`MenuBarSync.mainWindowMissing`, 2026-12-08: only the bear showed, and nothing started
     /// until the app was opened again): `MainWindowNet.make`.
     @MainActor
-    private func makeMainWindowIfMissing(again: Bool = false) {
-        let main = MainWindowNet.mainWindow
+    private static func makeMainWindowIfMissing(again: Bool) {
         guard MenuBarSync.mainWindowMissing(
-            ownersStart: !LoginStart.intoMenuBar, unseen: Snapshot.isOn, windowShowing: main?.isVisible == true,
-            inMenuBar: model?.inMenuBar ?? false, hidden: NSApp.isHidden)
+            unseen: Snapshot.isOn, windowShowing: MainWindowNet.mainWindow?.isVisible == true,
+            inMenuBar: model?.inMenuBar ?? LoginStart.intoMenuBar, hidden: NSApp.isHidden)
         else { return }
         guard let how = MainWindowNet.make(withoutOpenWindow: again) else { return }
         NSApp.activate(ignoringOtherApps: true)
@@ -116,21 +137,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // SwiftUI's `openWindow` is looked at again a second later: if still no window shows,
         // the net's other ways are tried (the reopen message brought it back on 8 December).
         guard how == "openWindow", !again else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            MainActor.assumeIsolated { self?.makeMainWindowIfMissing(again: true) }
+        lookForMainWindow(in: 1, openWindowTried: true)
+    }
+
+    @MainActor private static var started = false
+
+    /// Open With → Bear Media, and a film dropped on its icon (2026-12-25; what it opens is in
+    /// scripts/build_app.sh). The window first, put away in the menu bar, in the Dock or behind
+    /// another; when this is what started the app, macOS says it before the app has begun, and the
+    /// window is on its way. The film waits for it, and for the library (`AppModel.openFiles`).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated { Self.open(urls) }
+    }
+
+    @MainActor static func open(_ urls: [URL]) {
+        guard let model else { return }
+        if started, !model.showWindow() {
+            MainWindowNet.make()
+            lookForMainWindow(in: 1, openWindowTried: true)
         }
+        model.openFiles(urls)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         MainActor.assumeIsolated {
-            guard let model, model.inMenuBar else { return true }
-            return !model.showWindow()
+            guard let model = Self.model, model.inMenuBar else { return true }
+            guard !model.showWindow() else { return false }
+            // No window to bring back: SwiftUI makes one now, and it's looked for a second later.
+            Self.lookForMainWindow(in: 1)
+            return true
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         // (`MUSICORG_BENCH`'s `windownet` closes the window for good, to make it again.)
-        MainActor.assumeIsolated { !(model?.inMenuBar ?? false) && !Bench.holdsOpen }
+        MainActor.assumeIsolated { !(Self.model?.inMenuBar ?? false) && !Bench.holdsOpen }
     }
 }
 
@@ -248,7 +289,7 @@ struct MainWindowHook: NSViewRepresentable {
             model.window = window
             model.takeCloseButton()
             // Started by macOS at login: the window is unseen from its first moment, and put
-            // away once it's on the screen (`LoginStart`).
+            // away once it's on the screen (`LoginStart`), unless it was asked for already.
             if LoginStart.intoMenuBar { model.startInMenuBar() }
         }
 

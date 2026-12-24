@@ -7,6 +7,10 @@ set up by its own address too. `POST /sync/v1/setup` with the set-up code tells 
 profiles and the plugins and gives it a pass; each account then pairs with its profile by
 that pass (`POST /sync/v1/pair`), one key each, as by hand.
 
+Since 2026-12-24 it's the one code for every device: sent to `POST /sync/v1/pair` it pairs that
+one with the profile that's open (the owner: "Is it possible to make it only one 6 code to
+sync?").
+
 Every share here listens on this computer's own loopback address only (conftest), and is
 asked over real HTTP. No code, pass or key is written in this file: each is made while the
 test runs. The plugins are made up, at addresses that are never asked.
@@ -16,6 +20,8 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -201,20 +207,164 @@ def test_the_code_works_once_and_runs_out(filled: Library) -> None:
         share.stop()
 
 
-def test_a_set_up_code_and_a_pairing_code_are_apart(share: sharing.Share) -> None:
-    setting_up, pairing = code_for(share), share.new_code()["code"]
-    if setting_up == pairing:  # one chance in a million: make them differ
-        setting_up = code_for(share)
-    # Each request takes only its own kind, and says so of the other.
-    status, refused = ask(share, "/sync/v1/pair", body={"code": setting_up, "device": "iPad"})
+def pair_with(share: sharing.Share, shown: str, device: str = "iPhone", **sent: Any) -> Any:
+    return ask(share, "/sync/v1/pair", body={"code": shown, "device": device, **sent})
+
+
+def refused_by_both(share: sharing.Share, shown: str) -> None:
+    for status, refused in (pair_with(share, shown), set_up(share, shown)):
+        assert (status, refused["error"]) == (403, "wrong_code")
+        assert "Add a Device" in refused["message"]  # where a code that works is
+
+
+def test_the_one_code_pairs_one_device_with_the_open_profile(share: sharing.Share) -> None:
+    """A phone player, an older video app, or one asked to pair only the account in use."""
+    shown = code_for(share)
+    assert share.status()["code_used"] is None
+    status, answer = pair_with(share, shown)
+    assert status == 200 and set(answer) == {"key"}  # nothing of the profiles or the plugins
+    assert [len(lines(p)) for p in (OWNER, OTHER, KID)] == [1, 0, 0]
+    assert ask(share, "/sync/v1/library", key=answer["key"])[0] == 200
+    now = share.status()
+    assert now["code_used"] == {"how": "paired", "device": "iPhone"}
+    assert (now["setting_up"], now["pairing"]) == (False, False)
+    # Once, whichever way it's sent.
+    refused_by_both(share, shown)
+    assert len(lines(OWNER)) == 1
+
+
+def test_the_one_code_sets_a_video_app_up_once(share: sharing.Share) -> None:
+    shown = code_for(share)
+    status, answer = set_up(share, shown, "iPad")
+    assert status == 200 and len(answer["profiles"]) == 3
+    assert share.status()["code_used"] == {"how": "set_up", "device": "iPad"}
+    refused_by_both(share, shown)
+    assert all(lines(p) == [] for p in (OWNER, OTHER, KID))
+    # The pass is still good after the code is used up, and after another code paired a phone.
+    named = [one["profile"] for one in answer["profiles"]]
+    assert by_pass(share, answer["setup"], named[0])[0] == 200
+    assert pair_with(share, code_for(share))[0] == 200
+    assert by_pass(share, answer["setup"], named[1])[0] == 200
+    # A new code: how the last one was used isn't said any more.
+    code_for(share)
+    assert share.status()["code_used"] is None
+
+
+def test_a_device_paired_again_is_said_too(share: sharing.Share) -> None:
+    """It takes its old place in the list, so the list alone doesn't say the code was used."""
+    mine = str(uuid.uuid4())
+    assert pair_with(share, code_for(share), id=mine)[0] == 200
+    before = [one["id"] for one in share.status()["devices"]]
+    assert pair_with(share, code_for(share), id=mine)[0] == 200
+    now = share.status()
+    assert [one["id"] for one in now["devices"]] == before
+    assert now["code_used"] == {"how": "paired", "device": "iPhone"}
+
+
+def test_wrong_tries_count_together_whichever_way_theyre_sent(filled: Library) -> None:
+    now = [1000.0]
+    share = sharing.Share(filled, clock=lambda: now[0])
+    share.start()
+    try:
+        shown = code_for(share)
+        ways = [pair_with, set_up] * sharing.WRONG_TRIES
+        for way in ways[: sharing.WRONG_TRIES]:
+            status, refused = way(share, wrong(shown))
+            assert (status, refused["error"]) == (403, "wrong_code")
+            # A code is showing: it's only not this one. No other kind is spoken of.
+            assert refused["message"] == "That code isn't the one on the computer's screen."
+        for way in (pair_with, set_up):  # even the right one, for a minute
+            status, refused = way(share, shown)
+            assert (status, refused["error"]) == (429, "too_many_tries")
+        now[0] += sharing.LOCK_S + 1
+        assert pair_with(share, shown)[0] == 200  # five minutes aren't over
+    finally:
+        share.stop()
+
+
+def test_the_one_code_runs_out_for_both(filled: Library) -> None:
+    now = [1000.0]
+    share = sharing.Share(filled, clock=lambda: now[0])
+    share.start()
+    try:
+        shown = code_for(share)
+        now[0] += sharing.CODE_LIFE_S - 1
+        assert share.status()["setting_up_seconds_left"] == 1
+        now[0] += 2
+        refused_by_both(share, shown)
+        assert share.status()["code_used"] is None  # it ran out: nobody used it
+        shown = code_for(share)
+        now[0] += sharing.CODE_LIFE_S - 1
+        assert pair_with(share, shown)[0] == 200
+    finally:
+        share.stop()
+
+
+def test_two_devices_sending_the_code_at_once_one_wins(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = sharing._same_code
+
+    def slowly(sent: str, showing: str | None) -> bool:
+        found = real(sent, showing)
+        time.sleep(0.2)  # long enough for the other to look at the code too, if it could
+        return found
+
+    monkeypatch.setattr(sharing, "_same_code", slowly)
+    for ways in ((pair_with, pair_with), (pair_with, set_up), (set_up, set_up)):
+        shown, together = code_for(share), threading.Barrier(2)
+        answers: list[int] = []
+
+        def send(way: Any, shown: str = shown, together: threading.Barrier = together,
+                 answers: list[int] = answers) -> None:  # fmt: skip
+            together.wait(10)
+            answers.append(way(share, shown)[0])
+
+        both = [threading.Thread(target=send, args=(way,)) for way in ways]
+        for one in both:
+            one.start()
+        for one in both:
+            one.join(20)
+        assert sorted(answers) == [200, 403], ways
+
+
+def test_taken_off_the_screen_nothing_of_it_works(share: sharing.Share) -> None:
+    begun = set_up(share, code_for(share))[1]
+    shown, older = code_for(share), share.new_code()["code"]
+    share.stop_pairing()
+    now = share.status()
+    assert (now["setting_up"], now["pairing"]) == (False, False)
+    refused_by_both(share, shown)
+    refused_by_both(share, older)
+    share._wrong = 0  # (four wrong codes: a fifth would lock every one)
+    status, refused = by_pass(share, begun["setup"], sharing.profile_name(OWNER))
     assert (status, refused["error"]) == (403, "wrong_code")
-    assert "Pair a Device" in refused["message"]
-    status, refused = set_up(share, pairing)
+    assert all(lines(p) == [] for p in (OWNER, OTHER, KID))
+
+
+def test_an_older_apps_pairing_code_is_as_it_was(share: sharing.Share) -> None:
+    """`sharing.pair`: an app from before 2026-12-24 has a button for pairing one device."""
+    shown, older = code_for(share), share.new_code()["code"]
+    while shown == older:  # one chance in a million: make them differ
+        older = share.new_code()["code"]
+    now = share.status()
+    assert (now["setting_up"], now["pairing"]) == (True, True)
+    # Only for pairing: it tells nobody of the profiles or the plugins.
+    status, refused = set_up(share, older)
+    assert (status, refused["error"]) == (403, "wrong_code")
+    # Used, it goes, and the other stays.
+    assert pair_with(share, older)[0] == 200
+    now = share.status()
+    assert (now["setting_up"], now["pairing"]) == (True, False)
+    assert now["code_used"] == {"how": "paired", "device": "iPhone"}
+    assert pair_with(share, older)[0] == 403
+    assert set_up(share, shown)[0] == 200
+    # With only the older app's showing, a video app is told where the other is.
+    older = share.new_code()["code"]
+    status, refused = set_up(share, older)
     assert (status, refused["error"]) == (403, "wrong_code")
     assert "Add a Device" in refused["message"]
-    # Both still work, each for its own: asking for one didn't take the other away.
-    assert ask(share, "/sync/v1/pair", body={"code": pairing, "device": "iPad"})[0] == 200
-    assert set_up(share, setting_up)[0] == 200
+    assert pair_with(share, older)[0] == 200
 
 
 def test_set_up_again_each_account_takes_its_old_place(
@@ -305,9 +455,12 @@ def test_the_app_asks_for_a_set_up_code(
     assert set(shown) == {"code", "seconds"} and shown["seconds"] == sharing.CODE_LIFE_S
     status = result(opened, "sharing.status")
     assert (status["setting_up"], status["pairing"]) == (True, False)
+    assert status["code_used"] is None
     answer = set_up(share, shown["code"])[1]
     assert out.notes("sharing.changed") == [{}]  # the code was used: the app closes it
-    assert result(opened, "sharing.status")["setting_up"] is False
+    status = result(opened, "sharing.status")
+    assert status["setting_up"] is False
+    assert status["code_used"] == {"how": "set_up", "device": "Android"}
     key = by_pass(share, answer["setup"], answer["profiles"][0]["profile"], id=str(uuid.uuid4()))[
         1
     ]["key"]
@@ -317,8 +470,15 @@ def test_the_app_asks_for_a_set_up_code(
     # The code, the pass and the key reach only the device: nothing sent to the app has them.
     sent = out.data.decode("utf-8")
     assert answer["setup"] not in sent and key not in sent
+    shown = result(opened, "sharing.setup", profiles=PROFILES)["code"]
+    assert pair_with(share, shown)[0] == 200  # the same code, for one device
+    assert len(out.notes("sharing.changed")) == 3
+    status = result(opened, "sharing.status")
+    assert status["code_used"] == {"how": "paired", "device": "iPhone"}
+    assert sorted(one["device"] for one in status["devices"]) == ["Android", "iPhone"]
     assert result(opened, "sharing.setup", profiles=PROFILES)["code"] != ""
-    assert result(opened, "sharing.stop_pairing")["setting_up"] is False
+    status = result(opened, "sharing.stop_pairing")
+    assert (status["setting_up"], status["code_used"]) == (False, None)
 
 
 def test_hello_says_a_device_can_be_set_up(share: sharing.Share) -> None:

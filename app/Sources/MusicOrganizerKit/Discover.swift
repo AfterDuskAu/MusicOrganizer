@@ -157,6 +157,17 @@ public struct FindChoice: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The same choice, once the playlists there are have changed (one deleted, another profile's):
+    /// one that isn't there any more gives way to the first there is. Until 2026-12-24 it stayed
+    /// chosen, an empty box, and Find was grey with nothing said. With none at all it's left (the
+    /// page says there are none; the engine may only be starting again).
+    public func among(playlists: [String]) -> FindChoice {
+        guard let first = playlists.first, !playlists.contains(playlistId) else { return self }
+        var now = self
+        now.playlistId = first
+        return now
+    }
+
     /// Every choice's seeds together, each once, eight at most. Empty if any choice is
     /// still unfilled: Find waits until every box has something in it.
     public static func seeds(of choices: [FindChoice], playlists: Set<String>) -> [DiscoverSeed] {
@@ -197,7 +208,8 @@ public struct DiscoverPick: Decodable, Identifiable, Hashable, Sendable {
     public var result: SearchResult {
         SearchResult(
             videoId: videoId, title: title, artists: artists, album: album, durationS: durationS,
-            isExplicit: isExplicit, thumbnail: thumbnail)
+            isExplicit: isExplicit, thumbnail: thumbnail, albumBrowseId: albumBrowseId,
+            videoType: videoType, year: year)
     }
 
     /// The pick as the engine gave it, to hand back with a download plan: the engine
@@ -539,9 +551,14 @@ public enum SidebarRows {
     /// page, from which anything on any website could be downloaded.
     public static let notForChildren: Set<String> = adultRows.union(["url"])
 
-    /// Whether a row may be in the sidebar of this profile at all.
-    public static func offered(_ row: String, isChild: Bool) -> Bool {
-        !(isChild && notForChildren.contains(row))
+    /// Video Finder and Videos → Channel: a video there carries no rating, so they aren't in a
+    /// child's profile unless it lets them in (`Profile.allowsVideos`, 2026-12-24).
+    public static let videoRows: Set<String> = ["videoFinder", "channels"]
+
+    /// Whether a row may be in the sidebar of this profile at all. `videos`: a child's profile lets
+    /// Video Finder in.
+    public static func offered(_ row: String, isChild: Bool, videos: Bool = false) -> Bool {
+        !(isChild && (notForChildren.contains(row) || (!videos && videoRows.contains(row))))
     }
 
     public static func hidden(_ saved: String?) -> Set<String> {

@@ -37,16 +37,35 @@ public enum PastedList {
     /// with nothing of a name left are skipped, and the same title twice is kept once. A
     /// heading saying movies or series counts for the lines under it, until the next heading.
     public static func lines(_ pasted: String, thisYear: Int = Calendar.current.component(.year, from: Date())) -> [Line] {
+        read(all: pasted, thisYear: thisYear).lines
+    }
+
+    /// What of a paste comes after the first `most` titles, as it was pasted, under the heading it
+    /// was under; "" when they were all read. It stays in the box (2026-12-24: those lines were
+    /// dropped without a word).
+    public static func past(_ pasted: String) -> String {
+        read(all: pasted, thisYear: Calendar.current.component(.year, from: Date())).past
+    }
+
+    /// Said once such a paste has been looked through.
+    public static let onlyTheFirst = "Only the first \(most) lines are read: the rest stay in the box once these are added."
+
+    private static func read(all pasted: String, thisYear: Int) -> (lines: [Line], past: String) {
         var made: [Line] = []
         var seen = Set<String>()
         var heading: String?
-        for raw in pasted.components(separatedBy: .newlines) {
-            guard made.count < most else { break }
+        var under: String?  // the heading as it was pasted
+        let every = pasted.components(separatedBy: .newlines)
+        for (at, raw) in every.enumerated() {
+            if made.count == most {
+                let rest = every[at...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                return (made, rest.isEmpty ? "" : ([under].compactMap { $0 } + rest).joined(separator: "\n"))
+            }
             let text = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
             guard !text.isEmpty else { continue }
             if let said = Self.heading(text) {
-                heading = said.kind
+                (heading, under) = (said.kind, text)
                 continue
             }
             guard let line = read(text, thisYear: thisYear) else { continue }
@@ -55,7 +74,7 @@ public enum PastedList {
             guard seen.insert(key).inserted else { continue }
             made.append(Line(id: made.count, text: text, name: line.name, whole: line.whole, year: line.year, kind: kind))
         }
-        return made
+        return (made, "")
     }
 
     /// A heading in a list, not a title, and the kind it says, if any.
@@ -190,12 +209,13 @@ public enum PastedList {
 
     /// A name as compared: lower case, no accents, "&" as "and", apostrophes gone, other
     /// punctuation as spaces, and no "the" before it. So "office" finds "The Office!", and
-    /// "Shogun" finds "Shōgun".
+    /// "Shogun" finds "Shōgun". A letter or a number of any alphabet is one (2026-12-24: only a to z
+    /// were, so a name in Greek, Russian or Japanese was no name, and found nothing).
     public static func normal(_ name: String) -> String {
         var made = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
         made = made.replacingOccurrences(of: "&", with: " and ")
         made = made.replacingOccurrences(of: #"['’`]"#, with: "", options: .regularExpression)
-        made = made.replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+        made = made.replacingOccurrences(of: #"[^\p{L}\p{Nd}]+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         if made.hasPrefix("the ") { made.removeFirst(4) }
         return made
@@ -415,18 +435,23 @@ public enum PastedList {
         public let options: [MediaItem]
         /// Which are ticked, by id.
         public var chosen: Set<String>
+        /// Nobody could be asked about it: it wasn't looked for, which isn't finding nothing.
+        public let unanswered: Bool
 
         public var id: Int { line.id }
 
-        public init(line: Line, sureness: Sureness, why: String? = nil, options: [MediaItem], chosen: Set<String>) {
+        public init(
+            line: Line, sureness: Sureness, why: String? = nil, options: [MediaItem], chosen: Set<String>,
+            unanswered: Bool = false
+        ) {
             (self.line, self.sureness, self.why) = (line, sureness, why)
-            (self.options, self.chosen) = (options, chosen)
+            (self.options, self.chosen, self.unanswered) = (options, chosen, unanswered)
         }
 
         /// Shown with its options open: the ones that aren't sure of themselves.
         public var needsALook: Bool { sureness != .sure }
         /// Nothing was found by this name at all.
-        public var foundNothing: Bool { options.isEmpty }
+        public var foundNothing: Bool { options.isEmpty && !unanswered }
         /// The titles this line will add.
         public var picked: [MediaItem] { options.filter { chosen.contains($0.id) } }
     }
@@ -438,6 +463,70 @@ public enum PastedList {
         let options = (match.item.map { [$0] } ?? []) + match.others.filter { $0.id != match.item?.id }
         let chosen = ticked(match.sureness) ? Set([match.item?.id].compactMap { $0 }) : []
         return Reading(line: line, sureness: match.sureness, why: match.why, options: options, chosen: chosen)
+    }
+
+    /// A line no plugin (nor TMDB) answered for: said so, to be found again (2026-12-24: with the
+    /// internet away every line said nothing was found by its name).
+    public static func unanswered(_ line: Line) -> Reading {
+        Reading(
+            line: line, sureness: .none, why: "Your plugins didn't answer, so it couldn't be looked for.", options: [],
+            chosen: [], unanswered: true)
+    }
+
+    /// The looking's own lines with the owner's clicks kept: each four lines found put the list back
+    /// over the one shown, and a line unticked meanwhile was ticked again.
+    public static func keepingTaps(_ fresh: [Reading], over shown: [Reading]) -> [Reading] {
+        let tapped = Dictionary(shown.map { ($0.id, $0.chosen) }, uniquingKeysWith: { first, _ in first })
+        return fresh.map { one in
+            guard let chosen = tapped[one.id], chosen != one.chosen else { return one }
+            var kept = one
+            kept.chosen = chosen
+            return kept
+        }
+    }
+
+    /// The lines not added, each saying why (2026-12-24: the box was emptied, and these with it):
+    /// nothing ticked, nothing found, not answered, or a series whose episodes couldn't be read
+    /// (`missed`, by id).
+    public static func notAdded(_ readings: [Reading], missed: Set<String>) -> [Reading] {
+        readings.compactMap { one in
+            if one.picked.isEmpty { return one }
+            let failed = one.chosen.intersection(missed)
+            guard !failed.isEmpty else { return nil }
+            return Reading(
+                line: one.line, sureness: one.sureness,
+                why: "Its episodes couldn't be read just now, so it wasn't marked: find it again in a while.",
+                options: one.options, chosen: failed)
+        }
+    }
+
+    /// The lines that were never looked for: Stop was clicked, or nobody answered any more.
+    public static func notLookedFor(_ lines: [Line], readings: [Reading]) -> [Line] {
+        let looked = Set(readings.map(\.id))
+        return lines.filter { !looked.contains($0.id) }
+    }
+
+    /// What's left in the box: those lines as they were pasted, in the order they were.
+    public static func leftOverText(_ left: [Reading], notLookedFor: [Line] = []) -> String {
+        (left.map(\.line) + notLookedFor).sorted { $0.id < $1.id }.map(\.text).joined(separator: "\n")
+    }
+
+    /// What's said of them: "3 weren't added, and are left in the box: 1 found nothing · 1 had
+    /// nothing ticked · 1 couldn't be read just now." Nil when every line was added.
+    public static func leftSaid(_ left: [Reading], notLookedFor: Int = 0) -> String? {
+        let count = left.count + notLookedFor
+        guard count > 0 else { return nil }
+        let unanswered = left.filter(\.unanswered).count + notLookedFor
+        let nothing = left.filter(\.foundNothing).count
+        let unticked = left.filter { !$0.unanswered && !$0.foundNothing && $0.picked.isEmpty }.count
+        let unread = count - unanswered - nothing - unticked
+        var parts: [String] = []
+        if nothing > 0 { parts.append("\(nothing) found nothing") }
+        if unticked > 0 { parts.append("\(unticked) had nothing ticked") }
+        if unanswered > 0 { parts.append("\(unanswered) not looked for") }
+        if unread > 0 { parts.append("\(unread) couldn't be read just now") }
+        let lead = count == 1 ? "1 wasn't added, and is left in the box" : "\(count) weren't added, and are left in the box"
+        return lead + ": " + parts.joined(separator: " · ") + "."
     }
 
     /// A tap on one of a line's options: ticked if it wasn't, unticked if it was (the owner: "1
@@ -460,12 +549,14 @@ public enum PastedList {
         guard !readings.isEmpty else { return "" }
         let sure = readings.filter { $0.sureness == .sure }.count
         let nothing = readings.filter(\.foundNothing).count
-        let look = readings.count - sure - nothing
+        let unanswered = readings.filter(\.unanswered).count
+        let look = readings.count - sure - nothing - unanswered
         var parts = ["\(sure) of \(readings.count) found exactly"]
         if look > 0 {
             parts.append("\(look) may be more than one — \(choosing) the right one\(look == 1 ? "" : "s")")
         }
         if nothing > 0 { parts.append("\(nothing) found nothing") }
+        if unanswered > 0 { parts.append("\(unanswered) couldn't be looked for") }
         return parts.joined(separator: " · ")
     }
 

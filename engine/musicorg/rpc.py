@@ -56,6 +56,7 @@ from musicorg import (
     convert,
     costs,
     discover,
+    doctor,
     fetch,
     fileops,
     heard,
@@ -106,6 +107,7 @@ from musicorg.config import (
     save_torrent_upload,
     song_quality,
     torrent_upload,
+    when_put_aside,
     youtube_sign_in,
 )
 from musicorg.errors import (
@@ -149,7 +151,7 @@ def _wall_now() -> datetime:
 # started again after a minute, five times in a row at most, and says so in `queue.state`.
 WORKER_RESTART_S = 60.0
 WORKER_RESTARTS = 5
-SWAP_TELL_EVERY_S = 30.0  # library.changed for swapped songs, at most this often
+SWAP_TELL_EVERY_S = 30.0  # library.changed for songs swapped or copied in, at most this often
 PREMIUM_CHECK_SONGS = 3  # songs looked at for Premium before it's taken as not there
 SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
 REVIEW_STATES = ("review", "not_found", "matched_auto")
@@ -163,7 +165,7 @@ SLOW_METHODS = frozenset(
      # Answered on the main line they held up every other request the app made
      # meanwhile, a favourite or a list of songs included (found 2026-10-07).
      "addon.list", "addon.add", "addon.restore", "addon.catalog", "addon.details", "addon.streams",
-     "addon.search",
+     "addon.search", "addon.subtitles", "addon.subtitle_text",
      "video.search", "channel.videos", "channel.search",
      "torrent.scrape",  # asks trackers, for up to three seconds (2026-11-12)
      "media.convert",  # reads the film with ffprobe first
@@ -202,16 +204,30 @@ FILM_LANE = frozenset(
 # Taking a download off the list is answered in turn with them, so a list asked for before it
 # never arrives after it, putting the row back for a moment.
 QUEUE_LANE = frozenset(
-    {"queue.status", "queue.downloads", "queue.tally", "queue.dismiss", "queue.retry"}
-)
+    {"queue.status", "queue.downloads", "queue.tally", "queue.copied", "queue.dismiss",
+     "queue.retry"}
+)  # fmt: skip
 # The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
 # as the app opens, when everything else is being asked for, what devices sent included.
 RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
+# What the app's browser window sends (2026-12-24): up to 64 MB a piece, each flushed right to
+# the disk, and everything else the app asked waited behind each one.
+BROWSER_LANE = frozenset({"browser.start", "browser.part", "browser.progress", "browser.done"})
+
+# A plan put in the queue (2026-12-24): Find Missing Lyrics' checks every song it names again,
+# and hearts, plays and the next song's lyrics waited behind it. One after another, so a plan
+# asked for twice is still taken once.
+PLANS_LANE = frozenset({"plan.apply"})
+# The plans answered on a thread of their own (`_answered_aside`): they look songs up, or read
+# the library's own files, for seconds or minutes.
+PLANS_ASIDE = ("download", "lyrics", "artwork", "swap")
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
     **dict.fromkeys(RECORDS_LANE, "records"),
+    **dict.fromkeys(BROWSER_LANE, "browser"),
+    **dict.fromkeys(PLANS_LANE, "plans"),
 }
 # The library's songs looked at on the disk, behind the list the app was given (2026-12-23,
 # `_look_again`): once the app has had a few seconds of the disk for itself; never within a
@@ -237,6 +253,7 @@ CARE_QUIET_S = 30.0
 CARE_PAUSE_S = 1.0
 CARE_EVERY_S = 3600.0
 CARE_BATCH = 25  # answers changed in one go
+IMPORT_STOP_S = 4.0  # an import's film being copied as the engine stops has this to clear up
 FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
 # How many files, connections included, the engine may have open at once (`_allow_more_files`).
 # Under 1,024, what still asks macOS by `select` works with every one of them.
@@ -293,18 +310,26 @@ def _youtube_account() -> dict[str, Any]:
 
 def _answered_aside(message: dict[str, Any]) -> bool:
     """A request answered on a thread of its own, so the app's others don't wait behind
-    it: a lookup (`SLOW_METHODS`), the 256 swap's plan, which reads every download's tags
-    (seconds, on a busy disk: 2026-12-07), the app's Refresh, which looks at every song on
-    the disk before it answers, or the library's warnings, for which macOS is asked."""
+    it: a lookup (`SLOW_METHODS`), a plan that takes a while (`PLANS_ASIDE`: the 256 swap's
+    reads every download's tags, 2026-12-07; a download's may look its song up, and Find
+    Missing Lyrics' reads every song, and the playing song's lyrics waited behind them,
+    2026-12-24), the app's Refresh, which looks at every song on the disk before it answers,
+    or the library's warnings, for which macOS is asked."""
     method, params = message.get("method"), message.get("params")
     if method in SLOW_METHODS:
         return True
     if not isinstance(params, dict):
         return False
-    return (method == "plan.create" and params.get("kind") == "swap") or (
+    return (method == "plan.create" and params.get("kind") in PLANS_ASIDE) or (
         (method == "library.tracks" and params.get("look") is True)
         or (method == "library.status" and params.get("warnings") is True)
     )
+
+
+def _is_waited_on(method: str, params: dict[str, Any]) -> bool:
+    """Whether someone is looking at the screen waiting for this one (`WAITED_ON`, and a
+    Download they pressed)."""
+    return method in WAITED_ON or (method == "plan.create" and params.get("kind") == "download")
 
 
 def _note_if_slow(method: str, seconds: float) -> None:
@@ -399,7 +424,11 @@ class Writer:
         self._lock = threading.Lock()
 
     def send(self, message: dict[str, Any]) -> None:
-        line = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8") + b"\n"
+        # Half an emoji (a plugin that cuts its words at so many characters sends one) can't be
+        # written as UTF-8: it's a "?" (2026-12-24; it ended the thread that was answering, and
+        # the app waited for that answer for good).
+        line = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8", "replace")
+        line += b"\n"
         with self._lock:
             try:
                 self._stream.write(line)
@@ -516,7 +545,7 @@ class Server:
         self._share: sharing.Share | None = None  # the library shared at home, while it's on
         # A child's profile: only clean songs are looked up. The app says so each time it
         # opens (`kids.set`); the engine keeps no "on" of its own.
-        self._kids = {"on": False, "allow_explicit": False}
+        self._kids = {"on": False, "allow_explicit": False, "videos": False}
         # Whether the app has said yet (2026-10-17): until it has, a film for adults is
         # never named to a device, in case this is a child's profile.
         self._kids_said = False
@@ -528,6 +557,7 @@ class Server:
         self._keeping_said = threading.Event()
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
+        self._fetcher_lock = threading.Lock()  # asked for from two lines: made once
         self._converter: convert.Converter | None = None  # a kept film being converted
         self._day = costs.Day()  # since the last line about what the engine costs
         self._awake = tools.AwakeWhile(
@@ -605,6 +635,7 @@ class Server:
             "artist.album": self.artist_album,
             "queue.jobs": self.queue_jobs,
             "queue.tally": self.queue_tally,
+            "queue.copied": self.queue_copied,
             "queue.downloads": self.queue_downloads,
             "queue.dismiss": self.queue_dismiss,
             "queue.retry": self.queue_retry,
@@ -621,6 +652,8 @@ class Server:
             "addon.search": self.addon_search,
             "addon.details": self.addon_details,
             "addon.streams": self.addon_streams,
+            "addon.subtitles": self.addon_subtitles,
+            "addon.subtitle_text": self.addon_subtitle_text,
             "video.search": self.video_search,
             "channel.videos": self.channel_videos,
             "channel.search": self.channel_search,
@@ -793,7 +826,7 @@ class Server:
             with self._answering_lock:
                 self._answering += 1
             try:
-                if method in WAITED_ON:
+                if _is_waited_on(method, params):
                     with youtube.waited_on():
                         result = handler(params)
                 else:
@@ -832,11 +865,13 @@ class Server:
         if not self.stopping.is_set():
             # (Once stopping, a request is refused.)
             self._drain("film", FILM_DRAIN_S)
+            self._drain("plans", FILM_DRAIN_S)
             self._drain("records", FILM_DRAIN_S)
             self._drain("watching", SHUTDOWN_GRACE_S)
         self.stopping.set()
         if self.on_stopping is not None:
             self.on_stopping()
+        when_put_aside(None)
         spotify.cancel_sign_in()  # stop listening for a sign-in nobody finished
         self._stop_sharing()  # first of all: nothing is shared once the app has gone
         self._awake.stop()
@@ -845,6 +880,8 @@ class Server:
             self._fetcher.stop_all()  # nor any download from an address (what came is noted)
         if self._converter is not None:
             self._converter.stop()  # nor a film half converted
+        if ((self._transfer.status()["working"]) or {}).get("kind") == "import":
+            self._transfer.wait(IMPORT_STOP_S)  # nor one an import had half copied
         if self._relay is not None:
             self._relay.stop()  # nor any long video's playlist left to be read
             self._relay = None
@@ -928,8 +965,9 @@ class Server:
 
             def ended(job: dict[str, Any], job_state: str) -> None:
                 # A swapped song has a new file, and often a new name: the app reads the
-                # library again as the swap goes, not only when the run stops, hours on.
-                if job["kind"] != "swap" or job_state != "done":
+                # library again as the swap goes, not only when the run stops, hours on. And
+                # a song copied in is there to be played (2026-12-24).
+                if job["kind"] not in ("swap", "adopt") or job_state != "done":
                     return
                 now = time.monotonic()
                 if now - told[0] >= SWAP_TELL_EVERY_S:
@@ -1059,11 +1097,14 @@ class Server:
         client = need(params, "client", str)
         client_version = want(params, "client_version", str, "")
         self.greeted = True
+        when_put_aside(lambda said: self.writer.notify("settings.put_aside", said))
         log.info("serve: hello from %s %s", client, client_version)
         return {
             "engine_version": __version__,
             "schema_version": tags.SCHEMA_VERSION,
             "ytdlp_version": _version("yt-dlp"),
+            # The one Go Back to the One Before goes to, once it's been updated (2026-12-24).
+            "ytdlp_before": doctor.version_before(),
             "ytmusicapi_version": _version("ytmusicapi"),
             "capabilities": sorted(self.methods),
         }
@@ -1102,7 +1143,7 @@ class Server:
     def _songs_here(self, video_ids: Iterable[str]) -> dict[str, str]:
         """The track ids of the songs among these video ids that are in the library."""
         with self._index() as index:
-            rows = index.library_tracks_of_videos(video_ids)
+            rows = browse.not_gone(self._library(), index.library_tracks_of_videos(video_ids))
         here: dict[str, str] = {}
         for row in rows:
             if isinstance(row.get("musicorg_id"), str) and not naming.is_video_path(
@@ -1354,9 +1395,11 @@ class Server:
 
     def playlist_set_tracks(self, params: dict[str, Any]) -> dict[str, Any]:
         playlist_id, ids = need(params, "playlist_id", str), need(params, "track_ids", list)
-        if not all(isinstance(i, str) for i in ids):
-            raise RpcError(INVALID_PARAMS, "track_ids should be a list of track ids.")
-        return {"playlists": listening.set_playlist_tracks(self._library(), playlist_id, ids)}
+        was = want(params, "was", list)
+        if not all(isinstance(i, str) for i in [*ids, *(was or [])]):
+            raise RpcError(INVALID_PARAMS, "track_ids and was should be lists of track ids.")
+        lib = self._library()
+        return {"playlists": listening.set_playlist_tracks(lib, playlist_id, ids, was=was)}
 
     def playlist_add_arriving(self, params: dict[str, Any]) -> dict[str, Any]:
         """Songs on their way (already in the download queue) put in a playlist: one
@@ -1525,6 +1568,8 @@ class Server:
                 media = want(options, "media", list, [])
                 if not ids and not videos and not media:
                     raise RpcError(INVALID_PARAMS, "Give video_ids, videos or media.")
+                if media:  # videos that aren't music: Video Finder's
+                    self._no_videos_for_a_child()
                 known = want(options, "candidates", list, [])
                 plan = pipeline.plan_download(
                     lib, index, ids, videos, known=known,
@@ -1633,8 +1678,14 @@ class Server:
             if folder is not None:
                 self._check_media_folder(folder)
             save_media_folder(kind, folder)
-            if kind == "movies" and self._films is not None:
-                self._films.movies = media_folders()["movies"]  # the next film kept
+            chosen_now = media_folders()  # for the next one kept, one on its way included
+            if self._films is not None:
+                self._films.movies = chosen_now["movies"]
+            if self._fetcher is not None:
+                self._fetcher.movies, self._fetcher.videos = (
+                    chosen_now["movies"],
+                    chosen_now["media"],
+                )
         return _settings(Config.load())
 
     def _check_media_folder(self, folder: Path) -> None:
@@ -1684,7 +1735,7 @@ class Server:
             raise RpcError(INVALID_PARAMS, "skip can't be less than 0.")
         return addons.catalog(
             addons.named(need(params, "addon_id", str)),
-            need(params, "type", str),
+            self._addon_type(params),
             need(params, "id", str),
             search=want(params, "search", str),
             genre=want(params, "genre", str),
@@ -1696,24 +1747,56 @@ class Server:
     def addon_search(self, params: dict[str, Any]) -> dict[str, Any]:
         """Everything of one kind that the owner's add-ons find for some words: every
         add-on on the side asked (`adult`), not one list of one of them."""
+        kind = self._addon_type(params)
         asked = addons.kept_to(want(params, "adult", bool) is True)
-        return addons.search(asked, need(params, "type", str), need(params, "query", str))
+        return addons.search(asked, kind, need(params, "query", str))
 
     def addon_details(self, params: dict[str, Any]) -> dict[str, Any]:
         return addons.details(
-            need(params, "type", str), need(params, "id", str), want(params, "addon_id", str),
+            self._addon_type(params), need(params, "id", str), want(params, "addon_id", str),
             adult=want(params, "adult", bool) is True,
         )  # fmt: skip
 
     def addon_streams(self, params: dict[str, Any]) -> dict[str, Any]:
         # One side of the fence or the other: an ordinary film's ways to play never
         # come from an add-on for adults only.
+        kind = self._addon_type(params)
         asked = addons.kept_to(want(params, "adult", bool) is True)
-        return addons.streams(asked, need(params, "type", str), need(params, "id", str))
+        token = want(params, "token", str)
+
+        def heard(part: dict[str, Any]) -> None:
+            self.writer.notify("addon.answered", {"token": token, **part})
+
+        return addons.streams(
+            asked, kind, need(params, "id", str), heard if token is not None else None
+        )  # fmt: skip
+
+    def addon_subtitles(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Subtitles for a film that's open and has none in the owner's language (2026-12-24).
+        Never asked of an add-on for adults only, and there's no way to ask for it."""
+        return addons.subtitles_for(
+            addons.kept_to(False), need(params, "type", str), need(params, "id", str),
+            _languages(params),
+        )  # fmt: skip
+
+    def addon_subtitle_text(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The text of one of them, for the film player to be handed: nothing is written."""
+        addon = addons.named(need(params, "addon_id", str))
+        if addons.is_adult(addon):
+            raise RpcError(INVALID_PARAMS, "That add-on isn't asked for subtitles.")
+        return addons.subtitle_text(addon, need(params, "url", str), _languages(params))
+
+    def _addon_type(self, params: dict[str, Any]) -> str:
+        """What kind of title an add-on is asked about; a channel only where one may be."""
+        kind = need(params, "type", str)
+        if kind == "channel":
+            self._no_videos_for_a_child()
+        return kind
 
     # -- methods: videos of any kind, and the channels the owner follows (2026-10-07) --
 
     def video_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         query = need(params, "query", str).strip()
         limit = want(params, "limit", int, 25) or 25
         if not query:
@@ -1723,6 +1806,7 @@ class Server:
         return {"videos": [v.to_dict() for v in youtube.search_videos(query, limit)]}
 
     def channel_videos(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         channel_id = need(params, "channel_id", str)
         limit = want(params, "limit", int, 50) or 50
         if not 1 <= limit <= youtube.VIDEOS_MOST:
@@ -1740,6 +1824,7 @@ class Server:
         }
 
     def channel_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         query = need(params, "query", str).strip()
         limit = want(params, "limit", int, 24) or 24
         if not query:
@@ -1749,6 +1834,7 @@ class Server:
         return {"channels": youtube.search_channels(query, limit)}
 
     def channel_follow(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         channels = listening.follow(
             self._library(),
             need(params, "channel_id", str),
@@ -1759,6 +1845,7 @@ class Server:
         return {"channels": channels}
 
     def channel_followed(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         return {"channels": listening.followed(self._library())}
 
     # -- methods: a film played from a torrent while it arrives (2026-10-07) --
@@ -1790,6 +1877,7 @@ class Server:
         sweeps = [
             ("fetched", fetcher.sweep if fetcher is not None else lambda: fetch.sweep(cache)),
             ("uploads", share.sweep if share is not None else lambda: sharing.sweep_uploads(cache)),
+            ("downloaders", doctor.forget_old_ytdlp),  # those Update the Downloader left behind
         ]
         if films:
             if player is not None:
@@ -2128,7 +2216,9 @@ class Server:
 
         self._transfer.start(
             "import",
-            lambda tick: transfer.import_profile(lib, folder, parts=parts, tick=tick),
+            lambda tick: transfer.import_profile(
+                lib, folder, parts=parts, tick=tick, should_stop=self.stopping.is_set
+            ),
             finished=finished,
         )
         return {"started": True}
@@ -2143,8 +2233,9 @@ class Server:
             raise RpcError(INVALID_PARAMS, f"parts should be any of {', '.join(transfer.PARTS)}.")
         return list(parts)
 
-    @staticmethod
-    def _kept_place(params: dict[str, Any], movies: Path | None) -> tuple[tuple[str, ...], str]:
+    def _kept_place(
+        self, params: dict[str, Any], movies: Path | None
+    ) -> tuple[tuple[str, ...], str]:
         """Where a film the owner keeps goes in the Movies folder, from what `torrent.keep`
         and `stream.keep` are told (`naming.kept_place`): its folders and its name. Kind
         `adult` (2026-10-17) is a film from the Finder for adults, kept in `18+`."""
@@ -2155,6 +2246,8 @@ class Server:
         season, episode = want(params, "season", int), want(params, "episode", int)
         if kind not in naming.KEPT_KINDS:
             raise RpcError(INVALID_PARAMS, "kind should be movie, series, anime or adult.")
+        if kind == naming.KEPT_ADULT and self._kids["on"]:
+            raise RpcError(USER_ERROR, "That isn't part of this profile.")
         if show and kind == naming.KEPT_MOVIE:
             raise RpcError(INVALID_PARAMS, "show is for a series or an anime: say which in kind.")
         if not show and (season is not None or episode is not None):
@@ -2231,15 +2324,16 @@ class Server:
     # -- methods: a film downloaded from a plugin's web address (2026-10-17) --
 
     def _fetching(self) -> fetch.Fetcher:
-        if self._fetcher is None:
-            folders = media_folders()
-            self._fetcher = fetch.Fetcher(
-                app_dirs().cache,
-                folders["movies"],
-                videos=folders["media"],
-                forbidden=lambda: [self.lib.root] if self.lib is not None else [],
-            )
-        return self._fetcher
+        with self._fetcher_lock:
+            if self._fetcher is None:
+                folders = media_folders()
+                self._fetcher = fetch.Fetcher(
+                    app_dirs().cache,
+                    folders["movies"],
+                    videos=folders["media"],
+                    forbidden=lambda: [self.lib.root] if self.lib is not None else [],
+                )
+            return self._fetcher
 
     def stream_keep(self, params: dict[str, Any]) -> dict[str, Any]:
         """Download a film from a web address a plugin gave (a Stream of kind `url`) and
@@ -2397,9 +2491,13 @@ class Server:
     def tmdb_facts(self, params: dict[str, Any]) -> dict[str, Any]:
         titles = need(params, "titles", list)
         wanted = [w for w in want(params, "want", list, ["language"]) or [] if isinstance(w, str)]
-        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted)
+        unreached: list[str] = []
+        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted, unreached)
         # A list, not a dictionary by id: an id is never a JSON key the app might rewrite.
-        return {"facts": [{"id": title_id, **said} for title_id, said in found.items()]}
+        answer: dict[str, Any] = {
+            "facts": [{"id": title_id, **said} for title_id, said in found.items()]
+        }
+        return {**answer, "unreached": unreached} if unreached else answer
 
     def tmdb_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         """A page of one of TMDB's lists; by up to two of TMDB's genres at once, and in an
@@ -2454,13 +2552,21 @@ class Server:
 
     def kids_set(self, params: dict[str, Any]) -> dict[str, Any]:
         """Whether this engine is running for a child's profile, where only clean songs
-        are looked up, and whether a song with no clean version may be shown as it is."""
+        are looked up, whether a song with no clean version may be shown as it is, and
+        whether Video Finder and channels are let in (2026-12-24)."""
         on = need(params, "on", bool)
         allow = on and bool(want(params, "allow_explicit", bool, False))
-        self._kids = {"on": on, "allow_explicit": allow}
+        videos = on and bool(want(params, "videos", bool, False))
+        self._kids = {"on": on, "allow_explicit": allow, "videos": videos}
         self._kids_said = True
         addons.set_for_child(on)  # and no add-on for adults only is in this profile's list
         return dict(self._kids)
+
+    def _no_videos_for_a_child(self) -> None:
+        """Videos of every kind, and channels, carry no rating, so they aren't part of a
+        child's profile unless it lets them in (the owner, 2026-12-24)."""
+        if self._kids["on"] and not self._kids["videos"]:
+            raise RpcError(USER_ERROR, "That isn't part of this profile.")
 
     def _maybe_child(self) -> bool:
         """Whether this may be a child's profile: it is one, or the app hasn't said yet.
@@ -2519,15 +2625,16 @@ class Server:
         return self.sharing_status({})
 
     def sharing_pair(self, params: dict[str, Any]) -> dict[str, Any]:
-        """A six-digit code for the app to show, which a phone types to be paired."""
+        """A six-digit code for pairing one device only, for an app from before 2026-12-24.
+        The app now shows the one code of `sharing.setup` for every device."""
         self._library()
         if self._share is None:
             raise RpcError(USER_ERROR, "Switch sharing on first, then pair a device.")
         return self._share.new_code()
 
     def sharing_setup(self, params: dict[str, Any]) -> dict[str, Any]:
-        """A six-digit code for setting up a video app with every profile at once
-        (2026-11-06), and the app's profiles it's for (section 3)."""
+        """The six-digit code for the app to show, the one for every device (2026-12-24), and
+        the app's profiles it tells a video app of (2026-11-06; section 3)."""
         self._library()
         try:
             profiles = sharing.setup_profiles(params.get("profiles"), for_code=True)
@@ -2712,7 +2819,9 @@ class Server:
         }  # fmt: skip
 
     def lyrics_find(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Lyrics for a song being played from YouTube Music. Looked up, never saved."""
+        """Lyrics for a song being played from YouTube Music. Looked up, never saved.
+        `complete` is false when somewhere that may have them couldn't be asked: nothing
+        found isn't then that there are none."""
         length = want(params, "duration_s", (int, float))
         query = lyrics.Query(
             title=need(params, "title", str),
@@ -2724,7 +2833,10 @@ class Server:
         )
         with self._index(write=True) as index:  # the index keeps the answer for next time
             found = lyrics.find(query, cache=index)
-        return {"synced": found.synced, "plain": found.plain, "source": found.source}
+        return {
+            "synced": found.synced, "plain": found.plain, "source": found.source,
+            "complete": found.complete,
+        }  # fmt: skip
 
     def queue_jobs(self, params: dict[str, Any]) -> dict[str, Any]:
         batch_id = need(params, "batch_id", str)
@@ -2747,6 +2859,19 @@ class Server:
             # Why its songs are waiting (the swap's sign-in), while some are.
             "held": problem if states.get("queued") else None,
         }  # fmt: skip
+
+    def queue_copied(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How a folder being copied in stands: a batch's, or the newest there was, with the
+        folder itself, for the Import page to say after the app is opened again."""
+        lib = self._library()
+        found = queue.copied(lib.paths, want(params, "batch_id", str))
+        item_id, folder = found.pop("item_id"), None
+        if item_id is not None:
+            with self._index() as index:
+                item = index.item(item_id)
+            source = state.sources(lib.load_state().data).get(item["source_id"]) if item else None
+            folder = source.get("path") if source else None
+        return {**found, "folder": folder}
 
     def queue_downloads(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"downloads": queue.downloads(self._library().paths)}
@@ -3221,6 +3346,14 @@ def review_item(
         "candidates": candidates,
         "fingerprint": verdict,
     }
+
+
+def _languages(params: dict[str, Any]) -> list[str]:
+    """`languages`: every code and name one language goes by."""
+    said = [one for one in need(params, "languages", list) if isinstance(one, str) and one.strip()]
+    if not said:
+        raise RpcError(INVALID_PARAMS, "languages should be a list of a language's codes.")
+    return said[:12]
 
 
 def _version(package: str) -> str | None:

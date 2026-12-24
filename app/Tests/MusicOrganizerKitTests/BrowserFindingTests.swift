@@ -244,4 +244,18 @@ final class BrowserFindingTests: XCTestCase {
         XCTAssertThrowsError(try DASHList.read(live, base: base)) { XCTAssertEqual($0 as? StreamListError, .live) }
         XCTAssertThrowsError(try DASHList.read("not xml", base: base))
     }
+
+    // MARK: a page that couldn't be opened (2026-12-24)
+
+    func testAPageThatCouldntBeOpenedSaysWhyAndOneStoppedSaysNothing() {
+        let missing = NSError(
+            domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost, userInfo: [NSLocalizedDescriptionKey: "No such server."])
+        XCTAssertEqual(
+            PageTrouble.said(missing, address: "https://films.invalid/a"),
+            "“films.invalid” couldn't be opened: No such server.")
+        XCTAssertEqual(PageTrouble.said(missing, address: nil), "That page couldn't be opened: No such server.")
+        XCTAssertNil(PageTrouble.said(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled), address: nil))
+        // Turned down by the window itself, which says why in its own words.
+        XCTAssertNil(PageTrouble.said(NSError(domain: "WebKitErrorDomain", code: 102), address: nil))
+    }
 }

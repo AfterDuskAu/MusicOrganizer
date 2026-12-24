@@ -63,6 +63,57 @@ final class FinderChoiceTests: XCTestCase {
         XCTAssertEqual(GenreChoice.opening("Adventure & Action", among: [series], first: nil)?.genre, "Action & Adventure")
     }
 
+    // MARK: a row of Home's with no cards (2026-12-24)
+
+    func testAnEmptyRowSaysWhy() {
+        func said(
+            loaded: Bool = true, trouble: String? = nil, hasList: Bool = true, problem: String? = nil,
+            turnedAway: Bool = false, goesOn: Bool = false
+        ) -> String {
+            EmptyRow.said(
+                loaded: loaded, trouble: trouble, hasList: hasList, problem: problem, turnedAway: turnedAway,
+                goesOn: goesOn)
+        }
+        XCTAssertEqual(said(), "Loading…")
+        XCTAssertEqual(said(loaded: false, hasList: false), "Loading…")
+        XCTAssertEqual(said(loaded: false, trouble: "No internet."), "No internet.")
+        // No plugin gives it: said, where it was "Loading…" for good.
+        XCTAssertEqual(said(hasList: false), "None of your plugins gives this list.")
+        XCTAssertEqual(said(problem: "Nothing was found."), "Nothing was found.")
+        XCTAssertEqual(said(turnedAway: true, goesOn: true), "Loading…")
+        XCTAssertEqual(said(turnedAway: true), "Nothing here is rated for this profile.")
+    }
+
+    func testARowInAChildsProfileReadsOnAFewPages() {
+        func readsOn(_ found: Int, waiting: Bool = false, more: Bool = true, problem: String? = nil) -> Bool {
+            EmptyRow.readsOn(found: found, waiting: waiting, more: more, problem: problem)
+        }
+        XCTAssertTrue(readsOn(50))
+        XCTAssertFalse(readsOn(0))  // nothing has come yet: it's still being asked for
+        XCTAssertFalse(readsOn(50, waiting: true))
+        XCTAssertFalse(readsOn(50, more: false))
+        XCTAssertFalse(readsOn(50, problem: "No internet."))
+        XCTAssertFalse(readsOn(200))
+    }
+
+    func testARowsNoteIsAnAnswerUntilItsOld() {
+        func answers(
+            same: Bool = true, problem: Bool = false, failed: Bool = false, fresh: Bool = false, home: Bool = true,
+            old: Bool = false
+        ) -> Bool {
+            ListOnShow.answers(same: same, problem: problem, failed: failed, wantsFresh: fresh, homeRow: home, old: old)
+        }
+        XCTAssertTrue(answers())
+        XCTAssertTrue(answers(problem: true))  // "No more movies that are both …"
+        XCTAssertFalse(answers(problem: true, failed: true))
+        XCTAssertFalse(answers(problem: true, old: true))
+        XCTAssertFalse(answers(fresh: true))
+        XCTAssertFalse(answers(same: false))
+        // A Finder asks again whenever there's a problem, and never by a list's age.
+        XCTAssertFalse(answers(problem: true, home: false))
+        XCTAssertTrue(answers(home: false, old: true))
+    }
+
     func testTheNewestAskingIsTheOneShown() {
         var askings = Askings()
         XCTAssertFalse(askings.isAsking)

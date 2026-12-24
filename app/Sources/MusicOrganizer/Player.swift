@@ -403,7 +403,7 @@ final class Player {
     func seek(to seconds: Double) {
         guard current != nil else { return }
         played.jumped()  // moving through a song isn't listening to it
-        clock.time = seconds
+        clock.time = seconds  // while it's still being found, where it starts (`startFromYouTube`)
         onTick?(seconds)
         lastFrame = Date()
         audio.seek(
@@ -709,7 +709,7 @@ final class Player {
                     : FetchedMedia.asset(
                         Spoil.address(url), headers: headers, headersKey: Self.headersKey)
                 begin(
-                    track, AVPlayerItem(asset: asset), .youtubeSound, at: position,
+                    track, AVPlayerItem(asset: asset), .youtubeSound, at: clock.time,
                     playing: playsWhenFound, length: (track.durationS ?? 0) > 0 ? nil : length)
             } catch {
                 if track.isTheServices { hold.failed(error) }
@@ -768,8 +768,10 @@ final class Player {
                 // it's the song second for second. If not, it starts from its beginning,
                 // but by itself only while the song has barely begun (`takesOver`).
                 let soundOn = !isFetching && audio.currentItem != nil
-                // One put back from last time waits, paused, where it was left.
-                let place = interrupt ? position : soundOn ? exactTime : isPutBack ? clock.time : 0
+                // One put back from last time waits, paused, where it was left. One that's
+                // still being found starts where the clock is: moved along the bar meanwhile, or
+                // left part way last time, it began again from its start.
+                let place = soundOn ? exactTime : isFetching || isPutBack ? clock.time : 0
                 let goOn = isFetching ? playsWhenFound : soundOn ? isPlaying : !isPutBack
                 let showing = ShowingVideo(source: found, quality: quality, keepsTime: keepsTime)
                 videoNote = nil
@@ -790,7 +792,7 @@ final class Player {
                 if retries < Self.maxRetries, !ServiceHold.isRefusal(error) {
                     retries += 1
                     startVideo(
-                        track, at: position, interrupt: interrupt,
+                        track, at: interrupt ? clock.time : position, interrupt: interrupt,
                         playing: interrupt ? playsWhenFound : playing,
                         inVideoTime: inVideoTime, asked: asked)
                     return
@@ -984,7 +986,9 @@ final class Player {
             // silence), so the length YouTube Music gave is the one that counts: the
             // song ends there.
             if clock.duration > 0, seconds >= clock.duration - 0.2 {
-                finished(audio.currentItem)
+                // Only while it plays, and by where the player is now: stopping at the end of the
+                // queue is itself told here, and the song ended twice (its play counted twice).
+                if isPlaying, exactTime >= clock.duration - 0.2 { finished(audio.currentItem) }
                 return
             }
         } else if let length = audio.currentItem?.duration.seconds, length.isFinite, length > 0,

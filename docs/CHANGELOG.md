@@ -5509,6 +5509,320 @@ Four more of what's asked for and what's playing:
 
 For developers: a new step for the unseen copy, `tryanother`, and its `film` step says when Play All is on.
 
+2026-12-24, late. **Eighteen faults a reading of the film pages found, put right**:
+
+- **Several episodes in one torrent** (`KeepTurns` in the Kit). With one episode of a season's torrent
+  downloaded, or on its way, every other episode's page took that one's state for its own, and there was no way
+  to download them. Each page now shows its own episode's. The engine fetches one film of a torrent at a time,
+  so another one asked for waits its turn ("Waiting for another episode, which comes in the same torrent"),
+  and each has its own line in Downloads, which could name the wrong one. A downloaded file that's gone since
+  (moved to the Trash, or in the Finder) can be downloaded again.
+- **Try Again** on a film's or series' page, a channel's, a person's and Explore's search when they
+  couldn't be read. They ask again by themselves when the internet is back. A second search in Video Finder
+  while a slow one was going on was dropped without a word.
+- **Paste a List** adds nothing until it has finished looking. What wasn't added stays in the box, with why; a
+  line nobody answered for says that, and not that nothing was found; Stop and Find These again no longer
+  trip over each other; and in a child's profile a slow answer about a rating isn't taken for no.
+- **Home.** A row none of the plugins gives a list for says so, where it said "Loading…" for good. In a
+  child's profile a row reads on past a first page with nothing for it. A row by two genres at its end isn't
+  read again each time it's scrolled to.
+- **The calendar** takes up a heart put on or taken off at once, waits for Home's reading of the series instead
+  of going without, and no longer puts one month's trouble on another.
+- **The browser window says why a page couldn't be opened**, and that an address is a file and not a page.
+  The URL page no longer puts a slow answer on the page looked at since. A series moved to the Trash goes on
+  past a file that won't go, and says which.
+- **A child's profile kept to some ratings stays kept to them with no TMDB key** (`TitleRules.of` in the Kit).
+  Without a key, or when the question about it failed as the app opened, such a profile was shown everything.
+  A title whose rating isn't known isn't shown, so with no key it's shown nothing, and the page says why. Only
+  the language filter goes with the key. A question that fails leaves the answer from before.
+- **A film finished on another device starts at its beginning here.** Half of it watched here and the rest on
+  a device, it opened at the old half months later: the history gave no place for a finished film, so this
+  Mac's own won. Its place is its beginning now, when it was finished later than it was left here.
+- **A short loss of the internet no longer hides a child's titles until the app is next opened**
+  (`FactsQueue`). Being offline isn't counted as a try any more: `tmdb.facts` names the titles TMDB wasn't
+  reached for (`unreached`), and they're asked about until it is, the page saying why it waits. A title given
+  up because TMDB answered with errors is asked about again after ten minutes, when a page shows it.
+- **Paste a List reads every alphabet**, where a name in Russian, Greek or Japanese found nothing, and keeps
+  the lines past the first 300 in the box, saying so, where they were dropped without a word.
+- **A child's ratings also go by what's here already** (the owner's yes, 2026-12-24, to "a child's age ratings
+  also hide films in your Movies folder, on Home and in Video Finder"; `ChildsProfile` in the Kit). In a child's
+  profile kept to some ratings, Videos → Movies/Series, On Your Devices, and Home's downloaded rows, Continue
+  Watching and New Episodes show only what those ratings allow, by the Finders' own rule: a file no plugin
+  knows, or one with no rating known, isn't shown, and nothing shows while the answer is on its way. Under the
+  shelf: "4 more aren't shown in this profile." There's no Move To, Move to Trash… or Open File… there, and a
+  next episode is by the same rule. Nothing is moved or deleted: the next profile sees everything as before.
+  - **Video Finder, Explore and channels aren't in a child's profile** unless its ⋯ menu lets them in ("Video
+    Finder in This Profile", off as standard, for one made before too): no video there carries a rating. The
+    engine refuses them too (`kids.set`'s `videos`). Songs and the library's music videos are as they were.
+  - **A new child's profile starts at G and PG**, ticked in the sheet that makes it, with a line on what they do.
+- **A title never played starts straight away in the usual quality** (the owner's yes, 2026-12-24, to "a film
+  you've never played starts straight away in your usual quality. It may join a torrent you didn't pick
+  yourself"; `UsualWay` in the Kit). The usual is the quality and plugin last chosen by a click on Play or
+  Download beside a way to play, kept on this Mac for each profile. A card whose click means "play" (Continue
+  Watching, New Episodes, the player's Next Episode) with no way of its own yet plays by it, where it opened
+  the title's page; and a title's page has one Play at the head of its ways, saying what it plays ("Play ·
+  1080p"). It's chosen by the next episode's rule, a way its trackers say nobody has passed over; with nothing
+  that fits, the page opens to choose, as before. What's on this Mac still comes first, an episode that follows
+  by itself is as it was, and there's none of it in the Finder kept apart. The privacy policy says that a
+  torrent's trackers are asked at such a click too.
+
+2026-12-25. **Downloads of films, looked through and put right** (the engine).
+- A film watched again while it was downloading no longer stops for good when the download finishes: its
+  torrent is left when the player is shut. And the next episode from the same torrent is really
+  downloaded, where it was said to be here already, as the first one's file.
+- A film that comes in parts (from a plugin's address, or a web page) is never kept with a part missing.
+  Each part is asked for ten times over, and then the download says that not all of it came. One whose
+  site stops sending ends after three minutes, where it could stay at its percentage for ever and keep
+  the Mac awake.
+- Stop works while a film is being converted. Pressing Download again straight after Stop waits for the
+  one just stopped.
+- A film with many faults in it can no longer hold the converter up for good.
+- Quitting while a film is being copied into Movies leaves no hidden half of it there.
+- A way to play that names a file its torrent hasn't got plays the film that's chosen in its place.
+
+2026-12-25. **A settings file that can't be read is never written over** (the engine). The owner's plugins,
+sign-ins (with the TMDB key), paired devices, and what the devices say they have, are each kept in a
+file of their own.
+- One that couldn't be read for a moment was taken for an empty one, and the next change saved over all
+  of it. Now nothing is changed, and what was asked says so: "Try again in a moment."
+- A damaged one is put aside by another name in the same folder and a new one is begun. The engine
+  tells the app once, in words for the owner (`settings.put_aside`).
+- Two sign-ins saved at the same moment are both kept.
+
+2026-12-25. **Smaller faults of plugins, sharing and the export** (the engine), from the same look through.
+- Half an emoji in a plugin's words, or a rating that isn't a number, no longer leaves the page waiting
+  for ever.
+- Changing the Movies or Videos folder in Settings reaches every kind of download at once.
+- A video saved from the browser window no longer holds up everything else the app asks.
+- Switching sharing on doesn't look up this computer's name on the network any more, which could take
+  many seconds with everything else waiting.
+- The same film sent by two devices at once is kept once. Switching sharing off, or quitting, as one is
+  copied leaves no hidden half of it.
+- With one of the app's own starting plugins down, the others are kept at once and it's tried again every
+  few minutes. A plugin removed or moved while another is being read stays as the owner left it.
+- In a child's profile an export neither names nor holds a plugin for adults only, and the engine
+  refuses a download for the 18+ folder.
+- An import says which film it's copying, and quitting in the middle of one leaves no half of it.
+
+2026-12-25. **Ways to play as each plugin answers** (the engine's half). `addon.streams` asked with a `token`
+tells what each plugin gave the moment it answers or fails (`addon.answered`), with its place in the
+owner's order, so a page can fill as they come. The request's own answer is as it was, and an app that
+gives no token hears nothing new.
+- **On a title's page** (the app's half): the ways to play are there about a second after it opens, with a
+  line saying the rest are still being asked, and one that answers late is put at the end, so nothing moves
+  under the pointer (`WaysComing`, a video app's rule). What's chosen by itself, or for a whole season, still
+  goes by your order of plugins.
+- A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
+  down added eight seconds to every title's page.
+
+2026-12-24, night. **How the Mac app starts, runs and stops** (rules in `MenuBarSync`, `ProfileList` and
+`TransferStatus`, in the Kit):
+  - **Syncing starts whether or not the window does.** The engine, sharing and the login file waited for
+    the window's own first moment. On 8 December SwiftUI made no window, and at a start at login nothing
+    would have noticed. The app now starts them itself, once, and is in the menu bar from the first moment
+    of a start at login. The first Open Bear Media then shows the window, where one that came late was
+    hidden under the click, and it's looked for a second later in case none came.
+  - **macOS is told not to open the whole app again at login** ("Reopen windows when logging back in")
+    while the bear's own start is on. The built app only.
+  - **An export or import that's cut off says so.** It said "Exporting… 120 of 1,013", with its buttons off,
+    until the app was quit. Switching profile while one runs says it too.
+  - **An export chosen in one profile is looked at again in the next**: what it would have brought to the
+    first one stood under the second one's name.
+  - **"That didn't work" shows before a library is open too.** Make a New Library, Choose Library Folder…
+    and Rebuild the Index did nothing at all when they failed.
+  - **A wrong folder chosen as the library doesn't lose the right one**: the page for it offers the last
+    folder that opened (`Profile.openedRoot`). Another profile's folder is known however it's written.
+  - **A film from this Mac keeps its picture while an engine that stopped is started again.** Only its sound
+    went on.
+  - "What Was Watched, on Another Day" lists the days since it was first opened.
+  - The bear dragged out of the menu bar with the window away quits the app, as closing it does with the
+    switch off. It went on running, with nothing of it to see.
+  - What a device sent is written here before the engine lets go of it.
+  - A window closed while it's still going into full screen is asked out of it once more, two seconds on,
+    then left open. Closing did nothing from then on. (Not seen happen: a guard.)
+  - A channel's picture that couldn't be had is asked for again when the internet is back.
+  - Opened again while its last engine is still finishing, the app waits a minute and a half for the library
+    before it calls that a problem, not half a minute.
+
+For developers: `MUSICORG_BENCH_NO_WINDOW=<seconds>` starts the unseen copy with no window (macOS 15).
+
+2026-12-24, night. **"+N" and New Episodes don't wait hours on the Mac** (`SeriesProgress.learned`'s
+`reading`, `AppModel.relearnKept`; as the paired video apps have it). Which episodes are new was worked out
+only as a series was read: every six hours, or once a week for one that has ended. So a Watchlist series
+begun, here or on another device, showed no "+N" until then, and nor did an episode that came out in
+between:
+  - The episodes in memory are worked through again after an episode is watched or marked here, after a sync
+    that marked one, and whenever series are read (each at most every quarter of an hour). Nothing is asked
+    for, it isn't counted as a reading, and a series that says what it said before changes nothing on
+    the screen.
+  - A Watchlist series whose episodes aren't in memory, or in a profile that's put away, is read again
+    after a sync marked one of them (`SyncedRecords.Change.goneOn`), or once an episode it listed as coming is
+    out (`SeriesProgress.hasOneOutSince`).
+
+2026-12-25. **A damaged file of the app's own is told of in the app** (`OwnerNews` in the Kit). The engine
+puts it aside and says so (`settings.put_aside`), and the app only had it in its log: the sign-ins, plugins
+or paired devices were gone with no word why. It's now an alert, once for each file, over whichever page is
+showing, a library open or not. Two at once are told one after the other. It waits while another alert is up,
+under the loading screen, and while the app is only in the menu bar.
+
+2026-12-25. **A film opened with Bear Media from the Finder** (Open With), or dropped on its icon, plays in
+the film player, as Open File… plays one (`OpenWith` in the Kit, `AppDelegate.open`):
+  - It opens the kinds of video the app's pages list, and never as the standard app for them. A kind that no
+    other app on the Mac opens may still open with it on a double click.
+  - The window comes first: from the menu bar, the Dock, or behind another. When the film is what started the
+    app, it waits for the library and for the loading screen to go.
+  - Several opened together play the first that's a video. A film that's playing is shut first, as its ✕ does.
+  - A film from the 18+ folder opened this way, or with Open File…, leaves nothing remembered, as on its own
+    page. Open File… remembered where it had got to.
+  - Not in a child's profile kept to some ratings, as Open File… isn't there: it says so. Nor a film from the
+    18+ folder in any child's profile.
+
+2026-12-24, night. **The music side, read through and put right.** Fourteen things a read of the code
+found:
+  - **Download Video works whatever the video's shape.** A size is now the picture's real number of lines:
+    800 for a wide film's 1080p, 1920 for an upright one's. Only 144, 240, 360, 480, 720 and 1080 were
+    taken, so a wide-screen video failed every time. The size chosen is still the only one fetched.
+  - **A video that couldn't be looked for just now can be tried again.** One failed look-up greyed the
+    button out for that song until the app was quit.
+  - **Download and Find Missing Lyrics hold up nothing else.** Plans for downloads, lyrics and covers are
+    made on a thread of their own, and applied on another, one after another; hearts, plays and the playing
+    song's lyrics waited behind them. A song found by a search is handed back as it was found, so it isn't
+    looked up a second time.
+  - **Songs picked in a list stay picked when the list changes** (`PickedSongs` in the Kit). The highlight
+    stayed at the same places, over other songs, and Delete Downloads would have taken those.
+  - **Closing "What music would you like today?" stops it.** Its picks started to play later, over whatever
+    was on by then.
+  - **Why a download didn't start is on the screen**, under the song or on its card, not only in a tooltip;
+    from a page with no Try Again it's said in a box.
+  - **An answer of the engine's that can't be read says which and where** (`UnreadAnswer` in the Kit), in
+    the log and on the screen, by the request's and the field's names. Never what the answer said.
+  - Deleting a download while another is under way waits for it. It said it hadn't worked after a minute,
+    and then the song went.
+  - A song that joins a playlist while the owner changes it stays in it (`playlist.set_tracks`'s `was`).
+  - A download tried again keeps the playlist it was for, and isn't lost if it can't be queued.
+  - **Import Playlists has Stop**, while a playlist is read and while its songs are looked for. What's been
+    found is kept, and Carry On looks for the rest.
+  - **Lyrics that couldn't be looked up say so**, not that there are none, and are looked for again when
+    the internet or the engine is back. Such a try no longer counts as the song's one in six hours.
+  - In the player: a place chosen on the bar while a song is still being found is where it starts; the last
+    song of the queue is counted once; a connection lost for half a minute isn't the end of a song that's
+    part way through (`FetchTries`); fan uploads are asked for again after a search that failed.
+  - After a switch of profile, an import's failure isn't said on the next profile's page, and Find doesn't
+    start from a playlist that isn't there.
+
+2026-12-24, night. **Update the Downloader, with a way back** (the owner's "All ten", to "an Update the
+Downloader button, with a way back. It fetches a new downloader from the internet when songs stop
+working"). Settings → Plugins, at the end of Downloads, says which downloader (yt-dlp) is in use and the
+day it came out, with **Update the Downloader…** and, once it has been updated, **Go Back to the One
+Before…**. The first is also beside a sentence that says the downloader may be why: songs failing one after
+another the same way, in Downloads and the player. Never beside a bot check, an age limit or the internet's
+trouble, which an update doesn't mend.
+  - Only from a click, after a question; the app never looks for a newer one by itself.
+  - **The new one goes beside the one in use, never over it.** `doctor --update-ytdlp` ran pip in the
+    engine's own Python until now: cut off half way (the Mac switched off), that leaves no downloader, or
+    half of one, and going back needed the internet. Now it's fetched into a folder of its own, loaded once
+    to see that it can be, and only then named in the settings, in one write. Cut off anywhere before that,
+    nothing has changed. Going back fetches nothing.
+  - So the engine goes on while it's fetched, and is stopped and started again only at the end, once a film
+    that's open is over. If it doesn't start with the new one, the app goes back by itself and says so.
+  - Only yt-dlp and its own part are fetched; what else it uses stays the engine's.
+  - Not promised: that a downloader that loads gets a song out of the service. That's what going back is for.
+  - Not in the packed app, whose engine is inside it: there's no button.
+
+2026-12-24, night. **Subtitles from your plugins, for a film that has none** (the owner's "All ten", to
+"subtitles from your plugins when a film has none. Your plugins would be told which film it is"). When a
+film or an episode opens with no subtitles in the standard language (Settings → Player → Language), the
+plugins that say they offer subtitles are asked for some. At most three are in the player's subtitles menu,
+under the film's own, each with its plugin's name. The first shows by itself only when the film's sound says
+it's in another language; otherwise they wait in the menu, or for S.
+  - A plugin is told which film or episode it is, as when it's asked for ways to play, and nothing of the
+    file. The privacy policy says so. Never for a film from the Finder kept apart, and never asked of a
+    plugin for adults only.
+  - New: `addon.subtitles` and `addon.subtitle_text`, and the module `subtitles`, which makes a stranger's
+    file into text that's surely subtitles (SRT, WebVTT or ASS), in whatever alphabet it was written, or
+    says plainly that it can't. The text goes to the player from memory; nothing is written.
+  - Tried only with made-up plugins.
+
+### 2026-12-24, night: one code to sync, and the paste boxes at the bottom of Settings
+
+The owner: "currently theres 2 ways to sync right? i always type the 6 code into the wrong one. Is it
+possible to make it only one 6 code to sync? instead of having so many options? ... also, the big boxes of
+shows already watched, and watchlisted and those that are in settings should be at the bottom, and not
+taking up so much space right at the top".
+
+**One code for every device:**
+- **The engine:** the code of `sharing.setup` is taken by `POST /sync/v1/pair` as well as by
+  `POST /sync/v1/setup`. Sent to `setup`, a video app is told every profile and given the plugins, as
+  before. Sent to `pair` (a phone player, an older video app, or one asked to pair only the account in
+  use), that device is paired with the profile that's open, and the answer names no other profile.
+- It works once, whichever way it's used, and of two devices sending it at the same moment one wins. The
+  five minutes, the wrong tries counted together, the minute's lock and the pass are as they were. A set-up
+  already begun goes on when the code after it pairs a phone.
+- No code is refused for being "the other kind" any more. A code that can't work now says so, and that
+  Add a Device shows one that does.
+- `sharing.status` has `code_used`: how the last code was used (`paired` or `set_up`), and the kind of
+  device. The list of devices couldn't always say: a device paired again takes its old place in it.
+- `sharing.pair` stays for an older app. Its code is taken by `POST /sync/v1/pair` alone.
+- **The app:** Settings → Sync has one button, Add a Device…, one code and one window. Pair a Device and
+  its window are gone, and the two notes are one. Afterwards the page says "iPhone is paired with “D”, and
+  can sync now", or that the device has every profile.
+- Closing the code's window as the code was used can't cut off the set-up it began, once the app knows of it.
+- The unseen copy's `codes=` step writes the one code, under both names the scripts read.
+
+**Paste a List** (Mark as Watched, Add to Watchlist) is the last thing in Settings now, at the end of
+General, and one closed row. Opened, it comes to the top of the window with the two cards as they were.
+- What's pasted and found is kept while it's closed, and the row says what's under way: "Adding… 12 of 40".
+- It's all put away when another profile is chosen: what was found went by the last one's ratings. Titles
+  still being added then are no longer said to have been marked in the next profile.
+- Stop, then Find These again, no longer shows the second look as finished when the first one ends.
+- The page's groups and their order are in the Kit now (`SettingsGroup`), so a test holds them.
+
+2026-12-24, night. **The queue goes on with what it can, and a finished download is kept.**
+  - **A folder copied in doesn't wait for downloads that can't go.** While the music service has paused us, or
+    downloads are held, songs are still copied in, edited and tidied; at the daily limit lyrics and covers are
+    looked up too. Songs are also copied in during the pause between two downloads. Nothing that asks the
+    service anything goes ahead of a pause, and its pace is the same.
+  - **A download that has arrived is kept when its lyrics or cover can't be asked for** (the internet gone, a
+    refusal, an answer that can't be read). It was thrown away and downloaded again, each time one of the
+    day's. Find Missing Lyrics finds them later. A refusal still pauses the queue. The album is asked for
+    before the download, so what stops the queue there costs none.
+  - An answer from the service that can't be read is a plain error now. Raw, it ended a whole folder's
+    matching; now that song comes in under its own name, and three in a row stop the matching, saying so. A
+    cover's server in trouble of its own (HTTP 5xx) is asked three times and pauses nothing.
+  - **Timed lyrics are asked for by a client of their own** (`_timed_lyrics`). For that request ytmusicapi
+    1.12.3 turns its client into the phone app's, and two at once could leave every later search asked as the
+    phone app until the engine stopped. A search that found nothing isn't kept for 30 days any more.
+  - **An MP3 with two genres or two artists in one field can be copied in and edited** (`tags._save`): written
+    to ID3v2.3 they came back joined another way, and the write was refused.
+  - **A song deleted in the Finder can be downloaded again**, and its rip copied in. It was "already in the
+    library" until the index was rebuilt. One on a drive that's away still counts as the library's.
+  - One song whose lyrics need a download, met at the daily limit, waits for room and lets the hundreds behind
+    it go on. With the internet gone, Find Missing Lyrics waits for it instead of failing its songs. A job that
+    met no internet once isn't failed for it days later. A full drive holds what's copied in too, not only
+    downloads. A download the journal knows nothing of stays in the list, saying so.
+
+2026-12-25. **A folder copied in says how it ended, and a job stopped part way is finished.**
+  - **The Import page follows a folder being copied in** (`queue.copied`): how many are in so far, then how many
+    came and which couldn't, each with why. It said they were "being copied" and nothing more. Try Again reads
+    the folder again and offers what's left. A copying still under way when the app was closed is shown again.
+  - **It says before anything is copied when the songs won't all fit** (`room_mb`). What fits is copied, and the
+    rest waits until there's room: at least 1 GB of the drive stays free. The songs show up in the lists as they
+    arrive, every half a minute, not once all are in.
+  - **A song whose job stopped once it was in isn't fetched or copied again** (`_put_in_by_this_batch`). The engine
+    stopping, or the index busy, between the two landed it twice, the second as " (2)"; one step later it never
+    got its `.lrc` and cover. Run again, the job finds its file in the journal and does what's left.
+  - **An edit or a delete stopped part way is finished too.** The song had its new name, or was gone, and the
+    lists still had the old one until the index was rebuilt; a deleted song's `.lrc`, heart and places in
+    playlists stayed.
+  - AIFF, WMA and protected `.m4p` files in the folder are counted as left out. The page named AIFF and counted
+    none.
+  - Find Missing Lyrics looks for a song's `.lrc` before it opens the song, and each of its jobs reads only
+    what's new in the journal (`fileops.read_edits`), not all of it.
+  - A song whose tags couldn't be read once, for a disk's error, is read again. It stayed nameless until its file
+    changed.
+  - A song that can't be downloaded because its video is saved, or the other way round, says which one is here.
+    What can be kept is as it was.
+
 2026-12-25. **Trailer shows the trailer, and the songs lined up come back after it** (`TrailerTurn` in the Kit).
 On a film's or a series' page it was only heard, until the big player was opened and put on Video by hand,
 and it took the place of the songs that were playing, for good. It opens the big player now, with its
@@ -5530,3 +5844,5 @@ answer, and only the times another plugin did answer count, so a home without in
 plugin for adults only. Kept in the app's own settings on this Mac.
   - Engine: `addon.streams` and `addon.search` say who was asked and who answered (`asked`). Saying it
     hasn't what was asked for (an HTTP 4xx) is an answer.
+  - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
+    counted, either way: it wasn't given its time.

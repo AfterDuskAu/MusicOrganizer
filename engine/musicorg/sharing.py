@@ -26,11 +26,12 @@ What the owner was promised, and where each promise is kept:
   never deleted or changed, only the lists it's in. What a phone sends is checked and
   bounded before any of it is kept, and none of its own words but a playlist's name
   is kept at all.
-- **Paired once, by a six-digit code** the computer shows when asked (`sharing.pair`).
-  A code is good once and for five minutes; five wrong codes and every code is refused
-  for a minute. The device is given a long random key, which it sends with every
-  request after that. What's kept of the key is its SHA-256, in `devices.json` in the
-  app's settings folder (through `config`), for this profile. A device that pairs
+- **Paired once, by a six-digit code** the computer shows when asked (`sharing.setup`;
+  `sharing.pair` for an app from before 2026-12-24). A code is good once and for five
+  minutes; five wrong codes and every code is refused for a minute. The device is given
+  a long random key, which it sends with every request after that. What's kept of the key
+  is its SHA-256, in `devices.json` in the app's settings folder (through `config`), for
+  this profile. A device that pairs
   again takes its old place in that list instead of a second one (2026-10-11): it's
   known by the key it still has, or by an id of its own making that it sends with the
   code, of which only the SHA-256 is kept too. **A device may unpair itself**
@@ -76,12 +77,18 @@ What the owner was promised, and where each promise is kept:
   a way to automatically pair the accounts to any new devices? So that i dont have to pair
   every new device to each account, and it grabs the plugins, etc from that account?";
   asked, they chose that it still takes a code, and that every plugin is copied, one set
-  up by its own address too). The app shows a set-up code (`Share.new_setup_code`, with
+  up by its own address too). The app shows a code (`Share.new_setup_code`, with
   its profiles); a device that sends it (`POST /sync/v1/setup`) is told each profile's
   name, child mark and Australian ratings, given the add-ons' names and addresses (never
   one for adults only) and a pass good for five minutes, and pairs each of its accounts
   with its profile by that pass (`POST /sync/v1/pair`), one key each, as by hand. Nothing
   is paired without a code, and the profiles are kept only in memory, with the code.
+- **It's the one code for every device** (2026-12-24, the owner: "currently theres 2 ways to
+  sync right? i always type the 6 code into the wrong one. Is it possible to make it only
+  one 6 code to sync?"). The same code sent to `POST /sync/v1/pair` (a phone player, an
+  older video app, or one asked to pair only the account in use) pairs that device with the
+  profile that's open. It works once, whichever way it's used. Until then there were two
+  codes, each refused where the other was meant.
 - **The plugins at every sync** (the same day, later; the owner: "you can do all the worth
   fixing or adding"): a device paired with any profile may ask for the same plugins
   whenever it syncs (`GET /sync/v1/plugins`), with the hashes of the computer's profiles
@@ -117,6 +124,7 @@ import re
 import secrets
 import select
 import socket
+import socketserver
 import stat
 import threading
 import time
@@ -161,7 +169,7 @@ HOST = ""
 # the owner's devices sync.
 LOOPBACK_ENV = "MUSICORG_SHARE_LOOPBACK"
 LOOPBACK_HOST = "127.0.0.1"
-CODE_LIFE_S = 300  # a pairing code is good for five minutes
+CODE_LIFE_S = 300  # a code is good for five minutes
 WRONG_TRIES = 5  # this many wrong codes…
 LOCK_S = 60  # …and every code is refused for this long
 REBUILD_LEAST_S = 5.0  # a file the list doesn't name: the list is made again, this often at most
@@ -188,7 +196,11 @@ SETUP = "setup"
 # device may ask for the computer's plugins at every sync (`GET /sync/v1/plugins`).
 PLUGINS = "plugins"
 SETUP_PASS_S = 300  # a set-up pass is good for five minutes from when it's given
-MOST_PROFILES = 50  # profiles the app may give with a set-up code
+MOST_PROFILES = 50  # profiles the app may give with a code
+# How the last code was used, as the app is told (`code_used` in the status; docs/ENGINE_API.md,
+# Enums): one device was paired with it, or a video app was given every profile.
+USED_TO_PAIR = "paired"
+USED_TO_SET_UP = "set_up"
 MOST_PROFILE_NAME = 100  # characters of a profile's name, as a device is told it
 # The Australian ratings a child's profile may be kept to (the app's `AustralianRating`).
 RATINGS = ("G", "PG", "M", "MA15+", "R18+")
@@ -289,6 +301,7 @@ UPLOAD_KEEP_S = 2 * 24 * 3600  # what has arrived waits this long after its last
 # (state.json, the index) still need room to be saved (`tools.room_for`).
 ROOM_TO_SPARE = tools.ROOM_TO_SPARE
 KEEP_CHECK_S = 30.0  # while a film is copied into the Movies folder: still syncing, this often
+KEEP_STOP_S = 4.0  # how long that copy is given to stop, and clear up, when sharing is
 _UPLOAD_ID = re.compile(r"u-[0-9a-f]{24}")
 _CONTENT_RANGE = re.compile(r"bytes (?P<first>\d{1,15})-(?P<last>\d{1,15})/(?P<size>\d{1,15})")
 NOT_SHARED = "This computer isn't sharing its films just now: that's switched on in its Settings."
@@ -578,6 +591,11 @@ def _device_kind(given: object) -> str:
     """What kind of device is asking ("iPhone", "iPad"), kept short and plain. It's the
     device's own word, shown in Settings: never trusted with anything."""
     return given if isinstance(given, str) and _DEVICE_KIND.fullmatch(given) else "Device"
+
+
+def _same_code(sent: str, showing: str | None) -> bool:
+    """Whether what a device sent is the code that's showing (None: none is)."""
+    return showing is not None and hmac.compare_digest(sent.encode(), showing.encode())
 
 
 def _now() -> str:
@@ -1428,6 +1446,10 @@ class _WatchingWriter:
                 raise
             self.written[path] = made
 
+    def has(self, path: Path, made: int) -> bool:
+        """Whether that snapshot, or a newer one, is on the disk."""
+        return self.written.get(path, 0) >= made
+
 
 _watching_writer = _WatchingWriter()
 
@@ -1463,17 +1485,27 @@ def _save_watching_later() -> None:
 
 def flush() -> None:
     """Write what's kept in memory for the sync (2026-12-23): watching.json if it has
-    changed, and when each device last synced. Called as the engine stops."""
+    changed, and when each device last synced. Called as the engine stops: what the timer's
+    thread has taken to write is waited for (2026-12-25), since that thread ends with the
+    engine, wherever it had got to."""
     with _watching_lock:
         timer, _watching_timer[0] = _watching_timer[0], None
         if timer is not None:
             timer.cancel()
         snapshot = _watching_snapshot() if _watching_file["dirty"] else None
+        path, made = _watching_file["path"], _watching_file["made"]
     if snapshot is not None:
         try:
             _watching_writer.submit(snapshot)
         except ConfigError as exc:
             log.warning("sharing: %s", exc.message)
+    elif path is not None and made:
+        until = time.monotonic() + WATCHING_SAVE_S
+        while not (_watching_writer.has(path, made) or _watching_file["dirty"]):  # (one failed)
+            if time.monotonic() > until:
+                log.warning("sharing: what was watched was still being written at the stop")
+                break
+            time.sleep(0.02)
     _save_synced()
 
 
@@ -1782,7 +1814,7 @@ def profile_name(profile_id: str) -> str:
 
 
 def setup_profiles(given: object, *, for_code: bool = False) -> list[tuple[str, dict[str, Any]]]:
-    """The profiles the app gives with a set-up code (`sharing.setup`), checked: each
+    """The profiles the app gives with a code (`sharing.setup`), checked: each
     profile's id, and what a device is told of it (`profile`, `name`, `child`, for a child's
     kept to them, `ratings`, and `changed`, when those two were last changed on the computer,
     if the app says and it's a time: 2026-12-23). A child's given with ratings of which none is
@@ -2040,7 +2072,11 @@ def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
     been started again). One that can't be written is only logged: a sync, or the owner's
     own delete, never fails for it."""
     global _places
-    known = _places_known()
+    try:
+        known = _places_known()
+    except ConfigError as exc:
+        log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
+        return
     new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
     if not new and _places is not None and not _places[2]:
         return
@@ -2327,7 +2363,7 @@ def status_off(lib: Library) -> dict[str, Any]:
     return {"on": False, "port": None, "address": None, "name": lib.root.name,
             "service": SERVICE_TYPE, "devices": devices(), "pairing": False,
             "pairing_seconds_left": 0, "setting_up": False, "setting_up_seconds_left": 0,
-            "films": False, "awake": True}  # fmt: skip
+            "code_used": None, "films": False, "awake": True}  # fmt: skip
 
 
 class Share:
@@ -2372,18 +2408,22 @@ class Share:
         self._clock = clock
         self._lock = threading.Lock()
         self._http: _Listener | None = None
-        self._code: str | None = None
-        self._code_until = 0.0
-        # Setting up a video app with every profile (2026-11-06): the code on the screen
-        # and the profiles the app gave with it; once it's used, the pass that pairs each
-        # of those profiles once, and the ones not yet paired by it (by what a device is
-        # told a profile is called, to its id). In memory only.
+        # The code on the screen, and the profiles the app gave with it. It's taken for pairing
+        # one device and for setting up a video app with every profile (2026-12-24). Once a
+        # video app has used it (2026-11-06), the pass that pairs each of those profiles once,
+        # and the ones not yet paired by it (by what a device is told a profile is called, to
+        # its id). In memory only.
         self._setup_code: str | None = None
         self._setup_until = 0.0
         self._setup_profiles: list[tuple[str, dict[str, Any]]] = []
         self._pass: str | None = None
         self._pass_until = 0.0
         self._pass_left: dict[str, str] = {}
+        # An app's from before then, for pairing one device only (`sharing.pair`).
+        self._code: str | None = None
+        self._code_until = 0.0
+        # How the last code was used, and the kind of device that used it, for the app to say.
+        self._code_used: dict[str, str] | None = None
         self._wrong = 0
         self._locked_until = 0.0
         self._files: dict[str, SharedFile] = {}
@@ -2395,6 +2435,9 @@ class Share:
         self._film_files: dict[str, SharedFile] = {}  # the films list's, by id
         self._films_built_at: float | None = None
         self._uploading: set[str] = set()  # uploads a request is working on right now
+        self._keep_lock = threading.Lock()  # one film is copied into the Movies folder at a time
+        self._keeps: list[threading.Thread] = []  # those being copied, or waiting to be
+        self._sent_here: set[tuple[Path, str]] = set()  # the films devices sent, since it began
         self._remembered: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._turned_away_at: float | None = None
         self._awake_until = 0.0  # a paired device asked for something: awake until then
@@ -2428,7 +2471,9 @@ class Share:
 
     def stop(self) -> None:
         """Stop listening, at once: a file on its way to a phone is cut off too, and a
-        computer kept awake for a syncing device may sleep again."""
+        computer kept awake for a syncing device may sleep again. A film being copied into
+        the Movies folder stops there and takes what it had copied away with it (2026-12-24);
+        what a device sent of it stays, for the next try."""
         with self._lock:
             listener, self._http = self._http, None
             self._code = None
@@ -2443,6 +2488,9 @@ class Share:
             return
         listener.shutdown()
         listener.server_close()
+        until = time.monotonic() + KEEP_STOP_S
+        for worker in list(self._keeps):
+            worker.join(max(0.0, until - time.monotonic()))
         log.info("sharing: switched off")
 
     def status(self) -> dict[str, Any]:
@@ -2450,6 +2498,7 @@ class Share:
             now = self._clock()
             left = self._code_until - now if self._code else 0.0
             setting_up = self._setup_until - now if self._setup_code else 0.0
+            used = dict(self._code_used) if self._code_used else None
         on = self.listening
         return {
             "on": on,
@@ -2462,6 +2511,7 @@ class Share:
             "pairing_seconds_left": max(0, round(left)),
             "setting_up": setting_up > 0,
             "setting_up_seconds_left": max(0, round(setting_up)),
+            "code_used": used,
             "films": self.films,
             "awake": self.awake,
         }
@@ -2469,29 +2519,32 @@ class Share:
     # -- pairing --
 
     def new_code(self) -> dict[str, Any]:
-        """A fresh six-digit code for the computer's screen. Any code before it stops
-        working."""
+        """A fresh six-digit code for pairing one device only: an older app's, which has a
+        button for it (until 2026-12-24). Only `pair` takes it. One before it stops working."""
         if not self.listening:
             raise UserError("Switch sharing on first, then pair a device.")
         with self._lock:
+            self._code_used = None
             self._code = f"{secrets.randbelow(1_000_000):06d}"
             self._code_until = self._clock() + CODE_LIFE_S
             return {"code": self._code, "seconds": CODE_LIFE_S}
 
     def stop_pairing(self) -> None:
-        """The code is taken off the screen: it no longer works. A set-up code too, and
-        a set-up pass not yet used up (2026-11-06)."""
+        """The code is taken off the screen: it no longer works, for pairing or for setting
+        up, and nor does a set-up pass not yet used up (2026-11-06)."""
         with self._lock:
             self._code = None
             self._end_setup()
 
     def new_setup_code(self, profiles: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
-        """A fresh six-digit code for setting up a video app with every profile at once
-        (2026-11-06), and the profiles (`setup_profiles`) it's for. A set-up code before
-        it stops working; a pairing code doesn't: they're apart."""
+        """A fresh six-digit code for the computer's screen, and the app's profiles
+        (`setup_profiles`). It's the one code for every device (2026-12-24): `setup` takes it,
+        for a video app with every profile, and so does `pair`, for one device with the
+        profile that's open. One before it stops working."""
         if not self.listening:
             raise UserError("Switch sharing on first, then add a device.")
         with self._lock:
+            self._code_used = None
             self._setup_code = f"{secrets.randbelow(1_000_000):06d}"
             self._setup_until = self._clock() + CODE_LIFE_S
             self._setup_profiles = list(profiles)
@@ -2508,57 +2561,53 @@ class Share:
             return list(self._uploading)
 
     def _end_setup(self) -> None:
-        """No set-up code showing, and no pass working. Called holding `_lock`."""
+        """No code of `new_setup_code`'s showing, and no pass working. Called holding `_lock`."""
         self._setup_code, self._setup_profiles = None, []
         self._pass, self._pass_left = None, {}
 
     def _wrong_try(self, now: float) -> None:
-        """A wrong code, of either kind, or a wrong pass. Called holding `_lock`."""
+        """A wrong code, however it was sent, or a wrong pass. Called holding `_lock`."""
         self._wrong += 1
         if self._wrong >= WRONG_TRIES:
             self._wrong = 0
             self._locked_until = now + LOCK_S
 
+    def _wrong_code(self, now: float, *showing: str | None) -> tuple[int, dict[str, str]]:
+        """What a device that sent a wrong code is told, and the try counted. `showing` are
+        the codes it could have been. Called holding `_lock`."""
+        self._wrong_try(now)
+        if not any(showing):  # none was made, or it was used, taken away or has run out
+            return 403, refusal(
+                "wrong_code",
+                "That code doesn't work now. Choose Add a Device on the computer, then type the "
+                "code it shows.",
+            )
+        return 403, refusal("wrong_code", "That code isn't the one on the computer's screen.")
+
     def setup(self, code: str, device: object) -> tuple[int, dict[str, Any]]:
-        """A device has sent a set-up code (2026-11-06): (the HTTP status, the answer's
-        body). Right, it's told every profile the app gave with the code, the add-ons, and
-        a pass for pairing each profile once; nothing is paired yet. Wrong, it counts
-        with the pairing codes' wrong tries."""
+        """A video app has sent the code, to be set up with every profile (2026-11-06): (the
+        HTTP status, the answer's body). Right, it's told every profile the app gave with the
+        code, the add-ons, and a pass for pairing each profile once; nothing is paired yet.
+        The code is used up by it, for `pair` too."""
+        kind = _device_kind(device)
         with self._lock:
             now = self._clock()
             if now < self._locked_until:
                 return 429, refusal(
                     "too_many_tries", "Too many wrong codes. Wait a minute, then try again."
                 )
-            showing = self._setup_code if self._setup_code and now < self._setup_until else None
-            if showing is None or not hmac.compare_digest(code.encode(), showing.encode()):
-                self._wrong_try(now)
-                pairing = self._code if self._code and now < self._code_until else None
-                if pairing is not None and hmac.compare_digest(code.encode(), pairing.encode()):
-                    return 403, refusal(
-                        "wrong_code",
-                        "That's a code for pairing one account. To set up this device with "
-                        "every account, choose Add a Device on the computer, and type the code it "
-                        "shows.",
-                    )
-                if showing is None:
-                    return 403, refusal(
-                        "wrong_code",
-                        "The computer isn't showing a code for setting up a device now. Choose "
-                        "Add a Device there, then type the code it shows.",
-                    )
-                return 403, refusal(
-                    "wrong_code", "That code isn't the one on the computer's screen."
-                )
+            showing = self._setup_code if now < self._setup_until else None
+            if not _same_code(code, showing):
+                return self._wrong_code(now, showing)
             self._wrong = 0
             profiles = self._setup_profiles
             self._setup_code, self._setup_profiles = None, []  # a code works once
+            self._code_used = {"how": USED_TO_SET_UP, "device": kind}
             self._pass = secrets.token_urlsafe(32)
             self._pass_until = now + SETUP_PASS_S
             self._pass_left = {told["profile"]: profile_id for profile_id, told in profiles}
             given = self._pass
-        kind, many = _device_kind(device), len(profiles)
-        log.info("sharing: a device is being set up (%s, %d profiles)", kind, many)
+        log.info("sharing: a device is being set up (%s, %d profiles)", kind, len(profiles))
         self._tell()
         return 200, {
             "format": FORMAT,
@@ -2611,37 +2660,27 @@ class Share:
     def pair(
         self, code: str, device: object, *, header: str | None = None, its_id: object = None
     ) -> tuple[int, dict[str, Any]]:
-        """A phone has sent a code: (the HTTP status, the answer's body). `header` and
-        `its_id` are how a device paired before is known again (`_add_device`): they're
-        looked at only once the code is right."""
+        """A device has sent the code, to be paired with the profile that's open: (the HTTP
+        status, the answer's body). `header` and `its_id` are how a device paired before is
+        known again (`_add_device`): they're looked at only once the code is right. The code
+        is used up by it, for `setup` too; a set-up already begun with another goes on."""
+        kind = _device_kind(device)
         with self._lock:
             now = self._clock()
             if now < self._locked_until:
                 return 429, refusal(
                     "too_many_tries", "Too many wrong codes. Wait a minute, then try again."
                 )
-            showing = self._code if self._code and now < self._code_until else None
-            if showing is None or not hmac.compare_digest(code.encode(), showing.encode()):
-                self._wrong_try(now)
-                other = self._setup_code if now < self._setup_until else None
-                if other is not None and hmac.compare_digest(code.encode(), other.encode()):
-                    return 403, refusal(
-                        "wrong_code",
-                        "That's a code for setting up a device with every account. To pair just "
-                        "this one, choose Pair a Device on the computer.",
-                    )
-                if showing is None:
-                    return 403, refusal(
-                        "wrong_code",
-                        "The computer isn't showing a pairing code now. Ask it to pair a "
-                        "device, then type the code it shows.",
-                    )
-                return 403, refusal(
-                    "wrong_code", "That code isn't the one on the computer's screen."
-                )
+            showing = self._setup_code if now < self._setup_until else None
+            older = self._code if now < self._code_until else None  # an older app's
+            if _same_code(code, showing):
+                self._setup_code, self._setup_profiles = None, []  # a code works once
+            elif _same_code(code, older):
+                self._code = None
+            else:
+                return self._wrong_code(now, showing, older)
             self._wrong = 0
-            self._code = None  # a code works once
-        kind = _device_kind(device)
+            self._code_used = {"how": USED_TO_PAIR, "device": kind}
         key, again = _add_device(kind, header=header, its_id=its_id)
         log.info("sharing: a device was paired%s (%s)", " again" if again else "", kind)
         self._tell()
@@ -3036,11 +3075,20 @@ class Share:
         outcome: list[str | None] = []
 
         def keep() -> None:
+            folder = movies.joinpath(*note["folder"])
+            place = (folder, note["name"].casefold())
             try:
-                fileops.keep_media(
-                    part, movies.joinpath(*note["folder"]), f"{note['name']}.{note['type']}",
-                    cache=cache, allowed=[movies], forbidden=[self.lib.root],
-                )  # fmt: skip
+                with self._keep_lock:
+                    # The same film may have come from another device while this one was
+                    # arriving (2026-12-24: it was kept twice). A file of its name that no
+                    # device sent isn't taken for it: this one goes beside it.
+                    if place not in self._sent_here or not _named_already(folder, note["name"]):
+                        fileops.keep_media(
+                            part, folder, f"{note['name']}.{note['type']}",
+                            cache=cache, allowed=[movies], forbidden=[self.lib.root],
+                            should_stop=lambda: not self.listening,
+                        )  # fmt: skip
+                    self._sent_here.add(place)
             except (MusicOrgError, ValueError, OSError) as exc:
                 log.warning("sharing: a film sent from a device couldn't be kept: %s",
                             getattr(exc, "message", None) or exc)  # fmt: skip
@@ -3050,6 +3098,7 @@ class Share:
 
         # Copying a big film takes a while: the device is syncing all that time.
         worker = threading.Thread(target=keep, name="sharing-keep", daemon=True)
+        self._keeps = [one for one in self._keeps if one.is_alive()] + [worker]
         worker.start()
         while worker.is_alive():
             worker.join(KEEP_CHECK_S)
@@ -3171,6 +3220,13 @@ class _Listener(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], share: Share) -> None:
         super().__init__(address, _Handler)
         self.share = share
+
+    def server_bind(self) -> None:
+        """Without looking up this computer's name, which the server's own class does and
+        nothing here uses (2026-12-24): at home that asks the network, for as long as nobody
+        answers, and everything else the app asked waited behind the switch."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
 
     def verify_request(self, request: Any, client_address: Any) -> bool:
         """Only a caller at home is answered. Anyone else is dropped without a word."""

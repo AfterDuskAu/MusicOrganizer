@@ -37,7 +37,8 @@ public struct ImportCandidate: Decodable, Hashable, Sendable {
     public var result: SearchResult {
         SearchResult(
             videoId: videoId, title: title, artists: artists, album: album, durationS: durationS,
-            isExplicit: isExplicit, thumbnail: thumbnail)
+            isExplicit: isExplicit, thumbnail: thumbnail, albumBrowseId: albumBrowseId,
+            videoType: videoType, year: year)
     }
 
     /// The track as the engine gave it, to hand back.
@@ -143,6 +144,14 @@ public enum ImportRequest: Equatable, Sendable {
             return ["source": "soundcloud", "link": link, "token": Self.readingToken]
         }
     }
+
+    /// The same, told apart by a token of its own: a reading that was stopped goes on a while in
+    /// the engine, and how far that one has got isn't how far the next has.
+    public func params(token: String) -> [String: String] {
+        var asked = params
+        if asked["token"] != nil { asked["token"] = token }
+        return asked
+    }
 }
 
 /// Where `import.playlists` lists the owner's playlists to choose from (2026-12-23).
@@ -171,11 +180,15 @@ public struct FolderCopy: Equatable, Sendable {
     /// Files of a kind the library doesn't take (a WAV, an AIFF, a WebM).
     public var cantCome: Int
     public var megabytes: Double
+    /// How much the library's drive has room for; nil if it can't say (2026-12-24).
+    public var roomMegabytes: Double?
 
     public init(
         songs: Int = 0, unreadable: Int = 0, planId: String = "", found: Int = 0,
-        ownNames: Int = 0, already: Int = 0, cantCome: Int = 0, megabytes: Double = 0
+        ownNames: Int = 0, already: Int = 0, cantCome: Int = 0, megabytes: Double = 0,
+        roomMegabytes: Double? = nil
     ) {
+        self.roomMegabytes = roomMegabytes
         (self.songs, self.unreadable, self.planId) = (songs, unreadable, planId)
         (self.found, self.ownNames, self.already) = (found, ownNames, already)
         (self.cantCome, self.megabytes) = (cantCome, megabytes)
@@ -188,13 +201,27 @@ public struct FolderCopy: Equatable, Sendable {
         else { return nil }
         func count(_ value: Any?) -> Int { value as? Int ?? 0 }
         let skipped = plan["skipped"] as? [String: Any] ?? [:]
+        let leftOut = count(summary["left_out"])  // AIFF and the like, never read (2026-12-25)
         self.init(
-            songs: count(summary["songs"]), unreadable: count(summary["unreadable"]),
+            songs: count(summary["songs"]) + leftOut, unreadable: count(summary["unreadable"]),
             planId: planId, found: count(plan["with_details"]),
             ownNames: count(plan["adopts"]) + count(plan["unconfirmed"]),
             already: count(plan["duplicates"]) + count(skipped["already_in_library"]),
-            cantCome: count(plan["unsupported_format"]) + count(skipped["format_needs_a_download"]),
-            megabytes: (plan["disk_mb"] as? Double) ?? Double(count(plan["disk_mb"])))
+            cantCome: count(plan["unsupported_format"]) + count(skipped["format_needs_a_download"])
+                + leftOut,
+            megabytes: (plan["disk_mb"] as? Double) ?? Double(count(plan["disk_mb"])),
+            roomMegabytes: (summary["room_mb"] as? Double) ?? (summary["room_mb"] as? Int).map(Double.init))
+    }
+
+    /// Said before anything is copied, when the drive hasn't room for it all.
+    public var wontFit: String? {
+        guard let roomMegabytes, megabytes > roomMegabytes else { return nil }
+        func gb(_ mb: Double) -> String {
+            (mb / 1000).formatted(.number.precision(.fractionLength(0...1)))
+        }
+        return "They won't all fit: they take about \(gb(megabytes)) GB, and the drive your library "
+            + "is on has room for \(gb(roomMegabytes)) GB. What fits is copied in, and the rest "
+            + "waits until there's more room."
     }
 
     /// How many files the plan copies in.
@@ -219,6 +246,64 @@ public struct FolderCopy: Equatable, Sendable {
         if unreadable > 0 { parts.append("\(unreadable) that couldn't be read") }
         let read = "\(songs.formatted()) \(songs == 1 ? "song" : "songs") in the folder"
         return parts.isEmpty ? read + "." : read + ": " + parts.joined(separator: "; ") + "."
+    }
+}
+
+/// How a folder of songs being copied in stands: the engine's `queue.copied` (2026-12-24:
+/// nothing ever said how it ended, and a dozen songs could fail without a word).
+public struct CopiedIn: Decodable, Equatable, Sendable {
+    /// A song that couldn't be copied in, by its file's name, and why.
+    public struct Problem: Decodable, Equatable, Identifiable, Sendable {
+        public let jobId: Int
+        public let name: String
+        public let message: String?
+
+        public init(jobId: Int, name: String, message: String? = nil) {
+            (self.jobId, self.name, self.message) = (jobId, name, message)
+        }
+
+        public var id: Int { jobId }
+        public var why: String { Wording.plain(message ?? "It couldn't be copied in.") }
+    }
+
+    public let batchId: String?
+    public let copied: Int
+    /// Still to come, or being copied now.
+    public let waiting: Int
+    /// What holds the ones still to come, in words, if something does.
+    public let held: String?
+    /// How many couldn't be copied in; `problems` names the first two hundred.
+    public let failed: Int
+    public let problems: [Problem]
+    /// The folder they're copied from, while there's a song left to say it by.
+    public let folder: String?
+
+    public init(
+        batchId: String?, copied: Int = 0, waiting: Int = 0, held: String? = nil, failed: Int = 0,
+        problems: [Problem] = [], folder: String? = nil
+    ) {
+        (self.batchId, self.copied, self.waiting) = (batchId, copied, waiting)
+        (self.held, self.failed, self.problems, self.folder) = (held, failed, problems, folder)
+    }
+
+    public var isOver: Bool { waiting == 0 }
+
+    /// "12 of 300 copied into your library so far…", then "288 songs copied into your
+    /// library · 12 couldn't be".
+    public var words: String {
+        func songs(_ n: Int) -> String { "\(n.formatted()) song\(n == 1 ? "" : "s")" }
+        guard isOver else {
+            var said = "\(copied.formatted()) of \((copied + waiting + failed).formatted()) copied into "
+                + "your library so far, each showing up as it's copied. The folder itself isn't changed."
+            if failed > 0 { said += " \(songs(failed)) couldn't be." }
+            if let held { said += " " + Wording.plain(held) }
+            return said
+        }
+        if copied == 0 {
+            return failed == 0 ? "There's nothing left to copy in." : "\(songs(failed)) couldn't be copied in."
+        }
+        return "\(songs(copied)) copied into your library"
+            + (failed > 0 ? " · \(failed.formatted()) couldn't be." : ".")
     }
 }
 

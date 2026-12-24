@@ -18,7 +18,10 @@ struct MusicOrganizerApp: App {
         // Started by macOS at login (2026-11-30): with nothing to do this copy stops here,
         // before anything of it is made; else it starts in the menu bar alone.
         LoginStart.decide()
-        _model = State(initialValue: AppModel())
+        let model = AppModel()
+        _model = State(initialValue: model)
+        // The app's start isn't left to its window (`AppDelegate.begin`).
+        AppDelegate.model = model
         Theme.current.putOn()
         // Started as a plain program (`swift run`) the app would have no Dock icon or
         // menu bar; in the built app this changes nothing. At login, no Dock icon either.
@@ -30,6 +33,13 @@ struct MusicOrganizerApp: App {
 
     private var staysInMenuBar: Bool { MenuBarSync.staysWhenClosed(switchOn: keepSyncing, sharing: sharing) }
 
+    private func bearTakenOut() {
+        let what = MenuBarSync.bearTakenOut(
+            stays: staysInMenuBar, unseen: Snapshot.isOn, inMenuBar: model.inMenuBar)
+        if what != .nothing { keepSyncing = false }
+        if what == .switchedOffAndQuits { DispatchQueue.main.async { NSApp.terminate(nil) } }
+    }
+
     var body: some Scene {
         // The main window comes first: the first scene is the one opened at launch.
         Window(Self.mainWindowTitle, id: Self.mainWindowID) {
@@ -40,14 +50,13 @@ struct MusicOrganizerApp: App {
                 .background(WindowLook())
                 .background(MainWindowHook(model: model))
                 .task {
-                    delegate.model = model
-                    if !Snapshot.isOn, !LoginStart.intoMenuBar { NSApplication.shared.activate(ignoringOtherApps: true) }
-                    // macOS's login items kept in step with Settings → Sync (2026-11-30).
-                    LoginStart.startKeeping()
-                    await model.start()
+                    // Not at a start at login, unless it has been asked for since.
+                    if !Snapshot.isOn, !model.inMenuBar { NSApplication.shared.activate(ignoringOtherApps: true) }
+                    await model.start()  // begun before this by `AppDelegate.begin`; once only
                 }
         }
         .defaultSize(width: 1180, height: 760)
+        .leftUnmadeForBench()
         .commands {
             CommandGroup(after: .newItem) {
                 Button("Choose Library Folder…") { model.chooseLibrary() }
@@ -120,11 +129,21 @@ struct MusicOrganizerApp: App {
         MenuBarExtra(
             isInserted: Binding(
                 get: { staysInMenuBar && !Snapshot.isOn },
-                set: { if !$0, staysInMenuBar, !Snapshot.isOn { keepSyncing = false } })
+                set: { if !$0 { bearTakenOut() } })
         ) {
             MenuBarMenu().environment(model)
         } label: {
             Image(nsImage: MenuBar.bear)
         }
+    }
+}
+
+extension Scene {
+    /// Not made as the app starts, for `MUSICORG_BENCH_NO_WINDOW`; else as SwiftUI does by itself.
+    func leftUnmadeForBench() -> some Scene {
+        if #available(macOS 15.0, *) {
+            return defaultLaunchBehavior(Bench.opensAfter == nil ? .automatic : .suppressed)
+        }
+        return self
     }
 }

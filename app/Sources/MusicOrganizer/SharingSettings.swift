@@ -4,7 +4,7 @@ import SwiftUI
 /// Settings → Sharing (2026-10-04): sharing this profile's library with a phone player
 /// on the home network. The switch is off until the owner turns it on. The engine does
 /// the sharing and only ever lets a device read; this page switches it, shows where this
-/// Mac is, and pairs and removes devices.
+/// Mac is, and adds and removes devices.
 struct SharingSettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppModel.sharingKey) private var wanted = false
@@ -93,30 +93,19 @@ struct SharingSettings: View {
                 } else {
                     Text("No device is paired yet.").foregroundStyle(.secondary)
                 }
-                if let kind = model.justPaired {
-                    Label("\(kind) is paired, and can sync now.", systemImage: "checkmark.circle")
-                }
-                if model.justSetUp {
-                    Label(
-                        "The device has every profile, and is pairing an account for each.",
-                        systemImage: "checkmark.circle")
-                }
-                HStack {
-                    Button("Add a Device…", systemImage: "plus.rectangle.on.rectangle") { model.addDevice() }
-                    Button("Pair a Device…", systemImage: "plus") { model.pairDevice() }
-                }
-                .disabled(status?.on != true)
+                if let said = model.justAdded { Label(said, systemImage: "checkmark.circle") }
+                Button("Add a Device…", systemImage: "plus") { model.addDevice() }
+                    .disabled(status?.on != true)
                 SideNote(
-                    "Add a Device sets up a new video app with every profile at once: one code, and "
-                        + "each profile becomes an account there, paired with its own. It's told each "
-                        + "profile's name, whether it's a child's and the ratings a child's may see, and "
-                        + "copies your plugins (not one for adults only), with the set-up an address holds.")
-                SideNote(
-                    "Pair a Device pairs one account, or a phone player, with the profile that's open: "
-                        + "pair someone's tablet with their profile open. A video app then syncs their "
-                        + "watching whichever profile is open here, as long as the profile that's open has "
-                        + "syncing switched on. Removing a device stops it syncing; what's already on it "
-                        + "stays there.")
+                    "Add a Device shows one code, for any device. A video app gets an account for "
+                        + "every profile here, each paired with its own: it's told each profile's name, "
+                        + "whether it's a child's and the ratings a child's may see, and copies your "
+                        + "plugins (not one for adults only), with the set-up an address holds. A phone "
+                        + "player, or a video app you ask to pair only the account in use, is paired "
+                        + "with the profile that's open. A video app syncs each account's watching "
+                        + "whichever profile is open here, as long as the profile that's open has "
+                        + "syncing switched on. Removing a device stops it syncing; what's already on "
+                        + "it stays there.")
             }
         }
         .formStyle(.grouped)
@@ -134,13 +123,7 @@ struct SharingSettings: View {
         }
         .sheet(
             isPresented: Binding(
-                get: { model.pairingCode != nil }, set: { if !$0 { model.stopPairing() } })
-        ) {
-            PairDeviceSheet().environment(model).dressed()
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { model.setupCode != nil }, set: { if !$0 { model.stopPairing() } })
+                get: { model.deviceCode != nil }, set: { if !$0 { model.stopPairing() } })
         ) {
             AddDeviceSheet().environment(model).dressed()
         }
@@ -197,8 +180,10 @@ struct SharingSettings: View {
     }
 }
 
-/// The six-digit code a new video app types to be set up with every profile (2026-11-06).
-/// Closing this takes the code away.
+/// The six-digit code a device types to sync with this Mac: one code, whatever the device
+/// (2026-12-24, the owner: "currently theres 2 ways to sync right? i always type the 6 code into
+/// the wrong one. Is it possible to make it only one 6 code to sync?"). Closing this takes the
+/// code away.
 private struct AddDeviceSheet: View {
     @Environment(AppModel.self) private var model
 
@@ -206,16 +191,16 @@ private struct AddDeviceSheet: View {
         VStack(spacing: 14) {
             Text("Add a Device").font(.title3.weight(.semibold)).heading()
             Text(
-                "On the new tablet or TV, open the video app's Settings → Sync, choose Set Up From "
-                    + "Your Mac, and choose this Mac. Then type this code:"
+                "On the phone, tablet or TV, open Settings → Sync (on a phone player, its Sync page), "
+                    + "choose this Mac, and type this code:"
             )
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             TimelineView(.periodic(from: .now, by: 1)) { moment in
                 let left = Int(
-                    (model.setupUntil ?? .distantPast).timeIntervalSince(moment.date).rounded(.up))
+                    (model.deviceCodeUntil ?? .distantPast).timeIntervalSince(moment.date).rounded(.up))
                 VStack(spacing: 6) {
-                    if let code = model.setupCode, left > 0 {
+                    if let code = model.deviceCode, left > 0 {
                         Text(code.spaced)
                             .font(.system(size: 46, weight: .semibold))
                             .monospacedDigit()
@@ -228,8 +213,8 @@ private struct AddDeviceSheet: View {
                 }
             }
             Text(
-                "Every profile here becomes an account on it, each paired with its own, and your "
-                    + "plugins are copied to it."
+                "A video app gets an account for every profile here, and your plugins. A phone player "
+                    + "is paired with the profile that's open, “\(model.profiles.current.name)”."
             )
             .font(.callout)
             .foregroundStyle(.secondary)
@@ -245,46 +230,5 @@ private struct AddDeviceSheet: View {
         }
         .padding(24)
         .frame(width: 400)
-    }
-}
-
-/// The six-digit code a device types to be paired. Closing this takes the code away.
-private struct PairDeviceSheet: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Text("Pair a Device").font(.title3.weight(.semibold)).heading()
-            Text(
-                "On the device, open the player's Sync page and choose this Mac. Then type "
-                    + "this code:"
-            )
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            TimelineView(.periodic(from: .now, by: 1)) { moment in
-                let left = Int(
-                    (model.pairingUntil ?? .distantPast).timeIntervalSince(moment.date)
-                        .rounded(.up))
-                if let code = model.pairingCode, left > 0 {
-                    Text(code.spaced)
-                        .font(.system(size: 46, weight: .semibold))
-                        .monospacedDigit()
-                        .textSelection(.enabled)
-                    Text("It works once, for the next \(PairingCode.clock(left)).")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("That code has run out.").foregroundStyle(.secondary)
-                }
-            }
-            HStack {
-                Button("New Code") { model.pairDevice() }
-                Spacer()
-                Button("Done") { model.stopPairing() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(.top, 6)
-        }
-        .padding(24)
-        .frame(width: 380)
     }
 }

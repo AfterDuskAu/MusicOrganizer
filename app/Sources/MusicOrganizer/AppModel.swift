@@ -94,18 +94,52 @@ final class AppModel {
     /// on What's New, Find and YouTube Music). Kept for good, per profile.
     private(set) var heard = Set<String>()
     /// Something to tell the owner (a change the engine refused), shown as an alert.
-    var notice: String?
+    var notice: String? {
+        didSet { if notice == nil { tellNews() } }
+    }
     /// A name being asked for: a new playlist, or a new name for one.
     var namePrompt: NamePrompt?
     /// The song whose details are being edited by hand.
     var editing: Track?
     /// Something to explain to the owner that isn't a failure (a feature that's coming).
-    var info: Info?
+    var info: Info? {
+        didSet { if info == nil { tellNews() } }
+    }
 
     struct Info {
         let title: String
         let text: String
     }
+
+    /// What the engine has to say that nobody asked for, till it's been told (`OwnerNews`).
+    @ObservationIgnored private var news = OwnerNews()
+    @ObservationIgnored private var tellingNews: Task<Void, Never>?
+    /// The loading screen is up, or there's no window yet: said by `RootView`.
+    @ObservationIgnored var underLoadingScreen = true {
+        didSet { if !underLoadingScreen { tellNews() } }
+    }
+
+    /// The engine found one of the app's own files damaged, and put it aside (`settings.put_aside`).
+    func filePutAside(_ message: String) {
+        news.came(message)
+        tellNews()
+    }
+
+    /// The next of it, in the app's own alert, if it can be seen now. Asked again whenever that may have
+    /// changed: an alert shut, the loading screen gone, the window back from the menu bar.
+    private func tellNews() {
+        guard !news.waiting.isEmpty, tellingNews == nil else { return }
+        tellingNews = Task {
+            // A moment on: an alert that was just shut has to be gone, or the next doesn't show.
+            try? await Task.sleep(for: .milliseconds(400))
+            tellingNews = nil
+            let alertUp = notice != nil || info != nil
+            guard let text = news.next(alertUp: alertUp, seen: !underLoadingScreen && !inMenuBar) else { return }
+            if Bench.isOn { Bench.say("BENCH news: \(text)") }
+            info = Info(title: "One of Bear Media's Files Was Damaged", text: text)
+        }
+    }
+
     /// A song's video has the whole screen (`setPictureFullScreen`).
     private(set) var pictureFullScreen = false {
         didSet { videoOnlyInBigPlayer() }
@@ -136,6 +170,9 @@ final class AppModel {
     /// Every one found since the app opened, by its id: from Up Next or the player it's
     /// downloaded under the names it was shown by here.
     @ObservationIgnored private var uploadsFound: [String: SearchResult] = [:]
+    /// The songs searches found since the app opened, by id, to be handed back when one is
+    /// downloaded from the player too (`SearchResult.candidate`).
+    @ObservationIgnored private var songsFound: [String: SearchResult] = [:]
     private(set) var youtubeSearching = false
     /// The words and the place of the search on the page (or on its way), whatever has been typed
     /// in the box since; and which asking is the newest: an answer to an older one is dropped.
@@ -165,6 +202,8 @@ final class AppModel {
     private(set) var videoFor: [String: String] = [:]
     private(set) var findingVideoFor = Set<String>()
     private(set) var noVideoFor: [String: String] = [:]
+    /// Why the looking for a song's video failed: it can be tried again, unlike one with none.
+    private(set) var videoProblems: [String: String] = [:]
     @ObservationIgnored private var watchingDailyLimit = false
     /// What Download Automatically last started from.
     @ObservationIgnored private var lastAuto: [DiscoverSeed]?
@@ -197,15 +236,19 @@ final class AppModel {
     var channelSearches: [String: [ChannelRef]] = [:]
     /// The channels the owner follows (Videos → Channel), by name.
     private(set) var followedChannels: [ChannelRef] = []
-    /// Films being kept, or kept since the app opened, by what each goes by
-    /// (`PendingKeeps.Keep.id`): its torrent's id, or (2026-10-17) the web address it's
-    /// downloaded from. A download from an address is shown as a torrent's keep is.
+    /// Films being kept, or kept since the app opened, by what tells each from the rest
+    /// (`PendingKeeps.Keep.slot`): its torrent and which film of it (2026-12-24: only its
+    /// torrent until then), or (2026-10-17) the web address it's downloaded from. A download
+    /// from an address is shown as a torrent's keep is.
     private(set) var filmKeeps: [String: TorrentStatus] = [:]
     private var filmKeepTasks: [String: Task<Void, Never>] = [:]
     /// Which following of each download is the newest (`follow`): one that was stopped, or left with
     /// its profile, and begun again must not be written over or let go of by the old one as it ends
     /// (2026-12-23).
     @ObservationIgnored private var keepTickets: [String: Int] = [:]
+    /// The torrents downloaded from since the engine started: the engine may still have one from
+    /// its last film, so it's left before the next is asked of it (`KeepTurns.turn`).
+    @ObservationIgnored private var keptFrom: Set<String> = []
     /// The films being kept, or just kept, that Downloads lists: what each was asked
     /// for as, in the order asked. Not the ones kept from the Finder for adults.
     private(set) var listedKeeps: [PendingKeeps.Keep] = []
@@ -321,6 +364,9 @@ final class AppModel {
     @ObservationIgnored private var playlistsNewest = NewestAsked()
     /// Discover → Import Playlists: a playlist from elsewhere, and what was found of it.
     let importing = ImportPage()
+    /// Settings → General → Paste a List: what's pasted, found and being added in its two cards,
+    /// kept here so it's all there while they're closed (2026-12-24).
+    let pasting = PasteJobs()
     /// Library → Artists: the Discover side's artists, and the artist being looked at.
     let artistBrowser = ArtistBrowser()
     /// The page the Artists page's Back went to last: it's to be as it was left.
@@ -583,6 +629,12 @@ final class AppModel {
         mediaFavourites.toggle(item)
         keepFavourites()
         if !mediaFavourites.contains(item) { keepNameIfWatched(item) }
+        if item.type == "series" {
+            // The calendar goes by it (2026-12-24: a series just hearted wasn't on it, and one whose
+            // heart was taken off stayed, until some other series was read).
+            seriesRead += 1
+            if mediaFavourites.contains(item) { readNow(item) { [self] in mediaFavourites.contains(item) } }
+        }
         if mediaFavourites.contains(item), thumbsDown.contains(item) {
             thumbsDown.remove(item.id)
             keepThumbsDown()
@@ -669,16 +721,23 @@ final class AppModel {
             // Put (back) on with its episodes not read since the app opened: read now, as Mark as
             // Watched does, so a series being watched through has its "+N" at once rather than at
             // its next reading, up to six hours on.
-            let profile = profiles.currentId
-            Task {
-                guard let found = try? await ask(
-                    "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
-                    profiles.currentId == profile, watchlist.contains(item)
-                else { return }
-                learn(item, episodes: found.videos)
-            }
+            readNow(item) { [self] in watchlist.contains(item) }
         }
         followWatchlist()
+    }
+
+    /// A series' episodes read now, unless they have been since the app opened: taken in only if
+    /// they're `wanted` still when they come, in the same profile.
+    private func readNow(_ item: MediaItem, wanted: @escaping () -> Bool) {
+        guard seriesEpisodes[item.id] == nil else { return }
+        let profile = profiles.currentId
+        Task {
+            guard let found = try? await ask(
+                "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
+                profiles.currentId == profile, wanted()
+            else { return }
+            learn(item, episodes: found.videos)
+        }
     }
 
     /// As a profile's records are read (2026-12-20): what's on the Watchlist with no time it was
@@ -754,6 +813,12 @@ final class AppModel {
     var showsWatched = WatchedShown.saved() {
         didSet { WatchedShown.save(showsWatched) }
     }
+
+    /// The quality and plugin last chosen by hand on this Mac (`UsualWay`, a profile's).
+    private(set) var usualWay = UsualWay.saved()
+    /// The titles whose ways to play are being asked for, by the token the engine tells of them with.
+    @ObservationIgnored
+    private var waysAsked: [String: (coming: WaysComing, tell: @MainActor (WaysComing.Told) -> Void)] = [:]
 
     /// How far each film and episode begun got, on this Mac (`PartWatched`, a profile's).
     private(set) var begun = PartWatched.saved()
@@ -889,6 +954,7 @@ final class AppModel {
         if let made = mark(ids, watched, of: title) {
             canUndo(watched ? "Mark as Watched" : "Mark as Not Watched") { $0.takeBack([made]) }
         }
+        if let title { relearnKept([title], always: true) }
     }
 
     /// What one mark changed, for Edit → Undo: the films or episodes it changed and no others, and
@@ -1097,7 +1163,8 @@ final class AppModel {
     }
 
     /// Several series' episodes read: noted together, saved once, and the pages told once.
-    private func learn(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) {
+    /// `reading` false: they're the ones in memory (`SeriesProgress.learned`).
+    private func learn(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])], reading: Bool = true) {
         let read = read.filter { $0.series.type == "series" && !$0.episodes.isEmpty }
         guard !read.isEmpty else { return }
         Bench.time("learn") {
@@ -1109,7 +1176,7 @@ final class AppModel {
                 // (the owner, 2026-11-10, for every app).
                 progress.learned(
                     series.id, episodes: videos, finished: finished, listed: watchlist.contains(series),
-                    since: watchlist.since(series.id))
+                    since: watchlist.since(series.id), reading: reading)
             }
             (seriesEpisodes, seriesProgress) = (episodes, progress)
             keepProgress()
@@ -1127,8 +1194,10 @@ final class AppModel {
     /// seconds of work for the owner's hundred and fifty, and a page is being scrolled while
     /// they're read. **A series that says what it said before changes nothing on the screen**
     /// (`SeriesProgress.sameToShow`): only its reading time differs, and the pages aren't drawn
-    /// again for it.
-    private func learnAway(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) async {
+    /// again for it. `reading` false: the episodes in memory, worked through again (`relearnKept`).
+    private func learnAway(
+        _ read: [(series: MediaItem, episodes: [MediaDetails.Video])], reading: Bool = true
+    ) async {
         let wanted = read.filter { $0.series.type == "series" && !$0.episodes.isEmpty }
         guard !wanted.isEmpty else { return }
         let profile = profiles.currentId
@@ -1141,7 +1210,7 @@ final class AppModel {
         for one in wanted { since[one.series.id] = listed.since(one.series.id) }
         let following = since
         let worked = await Task.detached(priority: .userInitiated) {
-            progress.learning(asked, finished: done, since: following)
+            progress.learning(asked, finished: done, since: following, reading: reading)
         }.value
         guard profiles.currentId == profile else { return }  // another profile's records are here now
         Bench.time("learn") {
@@ -1154,15 +1223,20 @@ final class AppModel {
             var learned = seriesProgress
             learned.take(
                 worked, read: asked, from: progress, finished: done, since: following, finished: finished,
-                watchlist: watchlist)
+                watchlist: watchlist, reading: reading)
             _ = learned.onlyFollowing(watchlist)
-            // Put back here in one go.
-            var episodes = seriesEpisodes
-            for one in wanted { episodes[one.series.id] = one.episodes }
-            seriesEpisodes = episodes
-            clearWorked()
-            seriesRead += 1
-            if learned.sameToShow(as: seriesProgress) {
+            let same = learned.sameToShow(as: seriesProgress)
+            if reading {
+                // Put back here in one go.
+                var episodes = seriesEpisodes
+                for one in wanted { episodes[one.series.id] = one.episodes }
+                seriesEpisodes = episodes
+                clearWorked()
+                seriesRead += 1
+            } else if same {
+                return  // nothing was read, and nothing's new: nothing changes at all
+            }
+            if same {
                 noteProgressQuietly(learned)
             } else {
                 seriesProgress = learned
@@ -1172,17 +1246,38 @@ final class AppModel {
         }
     }
 
+    /// When each series' episodes in memory were last worked through again (`relearnKept`).
+    @ObservationIgnored private var relearned: [String: Date] = [:]
+
+    /// **Which episodes are new, worked out again from the episodes in memory** (2026-12-24, as the paired
+    /// video apps have it), without asking for them or counting as a reading. A "+N" was worked out only
+    /// as a series was read, so one on the Watchlist just begun, here or on another device, and one with
+    /// an episode out since had none for up to six hours, or a week for one that has ended. All together
+    /// and off the main thread (`learnAway`), and one that says what it said before changes nothing. Each
+    /// at most every quarter of an hour, unless `always` (an episode marked).
+    private func relearnKept(_ items: [MediaItem], always: Bool = false, now: Date = Date()) {
+        let kept = items.compactMap { item -> (series: MediaItem, episodes: [MediaDetails.Video])? in
+            guard item.type == "series", let episodes = seriesEpisodes[item.id],
+                always || relearned[item.id].map({ now.timeIntervalSince($0) > 15 * 60 }) ?? true
+            else { return nil }
+            return (item, episodes)
+        }
+        guard !kept.isEmpty else { return }
+        for one in kept { relearned[one.series.id] = now }
+        Task { await learnAway(kept, reading: false) }
+    }
+
     // MARK: a pasted list (2026-11-14, as the iPad has it since 2026-11-13)
 
     /// Titles the owner pasted into Settings and ticked, marked watched: a film by their word, a
     /// series every episode of it that's out (`SeriesProgress.everyOut`), its episodes read from
     /// its plugin when they haven't been — a few at a time, so the app stays its own while fifty
     /// are done, with `told` saying how many are through. It only adds. A paired device is given
-    /// it with the rest of the profile's watching, like any other mark. Returns the names of any
-    /// whose episodes couldn't be read. With another profile chosen part way, it stops there: the
+    /// it with the rest of the profile's watching, like any other mark. Returns any whose
+    /// episodes couldn't be read. With another profile chosen part way, it stops there: the
     /// list was the first one's (2026-12-23).
-    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [String] {
-        var missed: [String] = []
+    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [MediaItem] {
+        var missed: [MediaItem] = []
         var done = 0
         // The whole list is one thing to undo, not a mark at a time.
         var made: [MarkMade] = []
@@ -1222,7 +1317,7 @@ final class AppModel {
                         read = []
                     }
                 } else {
-                    missed.append(one.name)
+                    missed.append(one)
                 }
                 done += 1
                 told(done)
@@ -1544,7 +1639,12 @@ final class AppModel {
                 taken.append(one.id)
             }
         }
-        if !taken.isEmpty { _ = try? await ask("watching.done", ["ids": taken], as: Empty.self) }
+        if !taken.isEmpty {
+            // Written before the engine lets go of it (2026-12-24): the records wait a quarter of a second
+            // (`Records`), and what a device sent isn't sent again. `giveWatching` below writes it anyway.
+            saver.flush()
+            _ = try? await ask("watching.done", ["ids": taken], as: Empty.self)
+        }
         // The open profile's goes only if it has changed (`recordsLook`); the rest only when one of
         // them has (2026-12-23: until then every one was read and written out at every sync).
         await giveWatching(all: awayChanged)
@@ -1562,10 +1662,10 @@ final class AppModel {
     /// main thread (2026-11-14: about 30 ms of work with the owner's records, and a paired video app's
     /// sync brings one whenever another device changes anything), then put in place here.
     private func take(_ sent: WatchSync.State) async {
-        let (profile, was) = (profiles.currentId, syncedRecords)
+        let (profile, was, kept) = (profiles.currentId, syncedRecords, Set(seriesEpisodes.keys))
         var (made, change) = await Task.detached(priority: .utility) {
             var records = was
-            let change = records.take(sent)
+            let change = records.take(sent, episodesKept: kept)
             return (records, change)
         }.value
         // The profile may have been switched while it was being added up.
@@ -1577,7 +1677,7 @@ final class AppModel {
         let here = syncedRecords
         if here != was {
             made = here
-            change = made.take(sent)
+            change = made.take(sent, episodesKept: Set(seriesEpisodes.keys))
         }
         let parts = change.parts
         guard !parts.isEmpty else { return }
@@ -1619,11 +1719,13 @@ final class AppModel {
         // again from its episodes, as when it's put on or taken off here.
         learn(change.moved.compactMap { id in
             seriesEpisodes[id].flatMap { episodes in knownItem(id).map { (series: $0, episodes: episodes) } }
-        })
-        // One put on whose episodes haven't been read since the app opened: read now, as when it's put on
-        // here (2026-12-24: until then at its next reading, up to six hours on). Every series that's
+        }, reading: false)
+        // Begun, or gone on with, on a device: its "+N" now, not at its next reading.
+        relearnKept(change.goneOn.compactMap(knownItem), always: true)
+        // One of either whose episodes haven't been read since the app opened: read now, as when it's put
+        // on here (2026-12-24: until then at its next reading, up to six hours on). Every series that's
         // due, since only one reading goes on at a time and Home asks for them only once.
-        if change.moved.contains(where: { watchlist.contains(id: $0) && seriesEpisodes[$0] == nil }) {
+        if change.moved.union(change.goneOn).contains(where: { watchlist.contains(id: $0) && seriesEpisodes[$0] == nil }) {
             Task { await readSeries(ownSeries) }
         }
     }
@@ -1873,9 +1975,12 @@ final class AppModel {
         guard !readingSeries else { return }
         let due = items.filter {
             $0.type == "series"
-                && (force || (episodes && seriesEpisodes[$0.id] == nil)
+                && (force || (seriesEpisodes[$0.id] == nil && (episodes || seriesProgress.hasOneOutSince($0.id)))
                     || seriesProgress.isDue($0.id, every: 6 * 3600))
         }
+        // The rest: what's out by now, from the episodes in memory.
+        let read = Set(due.map(\.id))
+        relearnKept(items.filter { !read.contains($0.id) })
         guard !due.isEmpty else { return }
         let profile = profiles.currentId
         readingSeriesFor = profile
@@ -1976,12 +2081,15 @@ final class AppModel {
                 // episode of a series that has been played on this Mac: by the next-episode rule, from
                 // where it was left (2026-12-23). Else its page, at that episode (the page alone
                 // until then).
+                // One never played on this Mac, a film too: in the usual quality (2026-12-24, `UsualWay`).
                 if entry.kind == .series, let id = entry.episodeId {
-                    if let played = entry.played {
+                    if let played = entry.played ?? (usualWay == nil ? nil : Self.playedFromFile) {
                         carryOn(id, of: item, like: played)
                     } else {
                         openEpisode(id, of: item)
                     }
+                } else if entry.kind == .movie, usualWay != nil {
+                    startAsUsual(item, entry: entry)
                 } else {
                     open(item)
                 }
@@ -2017,6 +2125,90 @@ final class AppModel {
                 one, of: series, like: played, apart: false, episodes: episodes, afresh: false,
                 while: { self.isStillWanted(series.id, opened: opened) })
         }
+    }
+
+    /// A film with no way of its own here, played in the usual quality from where it was left
+    /// (`UsualWay`, 2026-12-24): the click on its card is the click to play it, and only then is a
+    /// torrent joined. Nothing that fits: its page opens, to choose.
+    private func startAsUsual(_ item: MediaItem, entry: WatchHistory.Entry) {
+        guard startingEpisode != item.id else { return }
+        startingEpisode = item.id
+        let (opened, profile) = (filmsOpened, profiles.currentId)
+        Task {
+            defer { if startingEpisode == item.id { startingEpisode = nil } }
+            guard await ratingsAllow(item) else { return }
+            let found = try? await ask(
+                "addon.streams", ["type": item.type, "id": item.id, "adult": false], as: StreamsAnswer.self)
+            let way = await wayAsUsual(in: found)
+            guard profiles.currentId == profile, isStillWanted(item.id, opened: opened) else { return }
+            guard let way else {
+                open(item)
+                return
+            }
+            play(way.stream, title: entry.playName ?? item.name, watching: entry, item: item)
+        }
+    }
+
+    /// Which of these ways to play is the usual one (`UsualWay.choose`), its torrents' trackers asked who
+    /// has them first, for a few seconds at most: nothing is joined to ask. Nil when nothing fits.
+    private func wayAsUsual(in found: StreamsAnswer?) async -> StreamsAnswer.Way? {
+        guard let found, let usual = usualWay else { return nil }
+        askWhoHas(UsualWay.alike(in: found, usual))
+        for look in 0...40 {
+            let choice = UsualWay.choose(in: found, like: usual) { stream in
+                let who = whoHas(stream)
+                return who == .asking && look == 40 ? .somebody : who  // not known by now: taken as it is
+            }
+            switch choice {
+            case .play(let way): return way
+            case .none: return nil
+            case .waiting: try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        return nil
+    }
+
+    /// A title's ways to play, for a page that fills as its plugins answer (2026-12-24, `WaysComing`):
+    /// `tell` is given what to show each time there's more, and last of all the whole answer. Throws
+    /// when they couldn't be asked, or not to the end.
+    func waysAsTheyCome(
+        type: String, id: String, adult: Bool, tell: @escaping @MainActor (WaysComing.Told) -> Void
+    ) async throws {
+        let token = UUID().uuidString
+        waysAsked[token] = (WaysComing(), tell)
+        defer { waysAsked[token] = nil }
+        let first = Task {
+            try? await Task.sleep(for: WaysComing.first)
+            waysSaid(token) { $0.show() }
+        }
+        defer { first.cancel() }
+        let whole = try await ask(
+            "addon.streams", ["type": type, "id": id, "adult": adult, "token": token], as: StreamsAnswer.self)
+        if let coming = waysAsked[token]?.coming { tell(coming.ended(whole)) }
+    }
+
+    /// Something of a title's ways has come, or their first second has passed. One nobody waits for any
+    /// more changes nothing.
+    private func waysSaid(_ token: String, _ change: (inout WaysComing) -> WaysComing.Told?) {
+        guard var asked = waysAsked[token] else { return }
+        let told = change(&asked.coming)
+        waysAsked[token] = asked
+        if let told { asked.tell(told) }
+    }
+
+    /// Who has a way to play, for the usual one's choice.
+    func whoHas(_ stream: MediaStream) -> UsualWay.Who {
+        guard stream.kind == "torrent", let hash = stream.infoHash else { return .somebody }
+        if swarmBook.isAsking(hash) { return .asking }
+        return swarmBook.seeds(of: hash) == 0 ? .nobody : .somebody
+    }
+
+    /// A way to play chosen by hand, by Play or Download beside it: the usual from now on. Never from
+    /// the Finder kept apart (its page doesn't say).
+    func chose(_ way: StreamsAnswer.Way) {
+        guard let chosen = UsualWay.chosen(way), chosen != usualWay else { return }
+        usualWay = chosen
+        UsualWay.save(chosen)
     }
 
     /// Another card clicked: what an earlier click asked for, a next episode being found or a film whose
@@ -2119,9 +2311,9 @@ final class AppModel {
                 return
             }
             // Its file is here (2026-12-23): played from it, though how the last one was played
-            // isn't known (it was watched on another device).
+            // isn't known (it was watched on another device). Else in the usual quality (2026-12-24).
             let isHere = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode) != nil
-            guard let played = entry?.played ?? (isHere ? Self.playedFromFile : nil) else {
+            guard let played = entry?.played ?? (isHere || usualWay != nil ? Self.playedFromFile : nil) else {
                 openEpisode(next.id, of: series)
                 return
             }
@@ -2185,16 +2377,12 @@ final class AppModel {
     private(set) var sharing: SharingStatus?
     /// Why sharing couldn't be switched on, or what's amiss with it, in plain words.
     private(set) var sharingNote: String?
-    /// The pairing code that's showing for a device to type, and when it stops working.
-    private(set) var pairingCode: PairingCode?
-    private(set) var pairingUntil: Date?
-    /// The kind of device the last code was used by ("iPhone"), to say so.
-    private(set) var justPaired: String?
-    /// The code showing for setting up a video app with every profile (2026-11-06: Add a
-    /// Device), and when it stops working; and whether one was just used.
-    private(set) var setupCode: PairingCode?
-    private(set) var setupUntil: Date?
-    private(set) var justSetUp = false
+    /// The code that's showing for a device to type (Add a Device: the one code for every
+    /// device since 2026-12-24), and when it stops working.
+    private(set) var deviceCode: PairingCode?
+    private(set) var deviceCodeUntil: Date?
+    /// Who used the last code, and how, to say so: "iPhone is paired with “D”…".
+    private(set) var justAdded: String?
     /// Why Last.fm couldn't be set up, in plain words.
     private(set) var lastfmNote: String?
 
@@ -2272,6 +2460,7 @@ final class AppModel {
     private(set) var channelPictures = ChannelPictures.saved()
     @ObservationIgnored private var picturesWanted: [String] = []
     @ObservationIgnored private var picturesAsked: Set<String> = []
+    @ObservationIgnored private var picturesMissed: Set<String> = []
     @ObservationIgnored private var findingPictures = false
     /// Looks for the strip macOS makes across the top of a full screen (`tidyFullScreenTopBar`).
     @ObservationIgnored private var fullScreenWatch: Timer?
@@ -2293,12 +2482,12 @@ final class AppModel {
         artistBrowser.findAlbum = { [weak self] id in
             try await Self.ask(self, "artist.album", ["browse_id": id], as: ArtistAlbum.self)
         }
-        importing.read = { [weak self] what in
+        importing.read = { [weak self] what, token in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
-            return try await self.readImport(what)
+            return try await self.readImport(what, token)
         }
         importing.list = { [weak self] place in try await self?.importPlaylists(from: place) ?? [] }
-        importing.find = { [weak self] tracks in try await self?.findImported(tracks) ?? [] }
+        importing.find = { [weak self] tracks, token in try await self?.findImported(tracks, token) ?? [] }
         importing.download = { [weak self] name, owned, songs, coming in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
             return try await self.downloadImport(
@@ -2321,6 +2510,10 @@ final class AppModel {
         importing.copyIn = { [weak self] found in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
             return try await self.copyFolderIn(found)
+        }
+        importing.lookAtCopying = { [weak self] batch in
+            try await Self.ask(
+                self, "queue.copied", batch.map { ["batch_id": $0 as Any] } ?? [:], as: CopiedIn.self)
         }
         for page in [whatsNew, find] {
             page.ask = { [weak self] seeds, count, shuffle, name, exclude in
@@ -2379,6 +2572,15 @@ final class AppModel {
         film.onEnded = { [weak self] in self?.filmEnded() }
         film.onGoneBack = { [weak self] in self?.goneBackFromTheEnd() }
         film.onLost = { [weak self] words in self?.giveUp(words) }
+        film.onTracks = { [weak self] in self?.lookForSubtitles() }
+        film.subtitleText = { [weak self] choice in
+            guard let self else { throw CancellationError() }
+            let names = PluginSubtitles.names(of: choice.language)
+            return try await self.ask(
+                "addon.subtitle_text", ["addon_id": choice.addonId, "url": choice.url, "languages": names],
+                as: PluginSubtitles.Words.self
+            ).text
+        }
         let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -2498,11 +2700,13 @@ final class AppModel {
 
     // MARK: starting and stopping
 
+    /// As the app starts, whatever becomes of its window (`AppDelegate.begin`, 2026-12-24).
     func start() async {
         // Once: a window SwiftUI made anew (one closed for good while the bear was in the
         // menu bar) doesn't start the app again.
         guard !appStarted else { return }
         appStarted = true
+        if inMenuBar { holdOffNap() }  // started at login: there may never be a window to put away
         Bench.mark("the app's own start")
         noteRecordsCopy()  // the day's copy, before anything of today's is written
         takeLeftPlace()  // where a film had got to when the app was last stopped hard
@@ -2585,7 +2789,10 @@ final class AppModel {
             forName: NSWindow.willExitFullScreenNotification, object: nil, queue: .main
         ) { [weak self] note in
             let window = note.object as? NSWindow
-            MainActor.assumeIsolated { self?.plainTitleBar(of: window, false) }
+            MainActor.assumeIsolated {
+                self?.plainTitleBar(of: window, false)
+                if let window, window === self?.puttingAway { self?.leavingFullScreen = true }
+            }
         }
         NotificationCenter.default.addObserver(
             forName: NSWindow.didEnterFullScreenNotification, object: nil, queue: .main
@@ -2611,9 +2818,7 @@ final class AppModel {
         // one's failing isn't said over it, and its library isn't opened twice.
         var mine: EngineProcess?
         do {
-            // An unseen copy's engine shares on this computer only (`UnseenCopy`, 2026-12-24).
-            let environment = ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
-            let engine = try EngineProcess(executable: executable, environment: environment)
+            let engine = try EngineProcess(executable: executable, environment: engineEnvironment)
             mine = engine
             self.engine = engine
             // This engine is given all that's watched afresh, whatever the last one was given: after
@@ -2630,14 +2835,25 @@ final class AppModel {
                         }
                         return
                     }
+                    if method == "settings.put_aside" {
+                        let said = params["message"] as? String ?? ""
+                        Task { @MainActor in self?.filePutAside(said) }
+                        return
+                    }
                     if method == "import.progress" {
                         let done = params["done"] as? Int ?? 0
-                        if params["token"] as? String == ImportRequest.readingToken {
+                        let token = params["token"] as? String ?? ""
+                        if token.hasPrefix(ImportRequest.readingToken) {
                             let total = params["of"] as? Int ?? 0
-                            Task { @MainActor in self?.importing.reading(done: done, of: total) }
+                            Task { @MainActor in self?.importing.reading(token, done: done, of: total) }
                             return
                         }
-                        Task { @MainActor in self?.importing.progress(done: done) }
+                        Task { @MainActor in self?.importing.progress(token, done: done) }
+                        return
+                    }
+                    if method == "addon.answered" {
+                        guard let part = AddonAnswered(params) else { return }
+                        Task { @MainActor in self?.waysSaid(part.token) { $0.heard(part) } }
                         return
                     }
                     if method == "discover.progress" {
@@ -2687,6 +2903,7 @@ final class AppModel {
                 as: Hello.self)
             guard self.engine === engine else { return }
             engineVersion = hello.engineVersion
+            downloader.heard(version: hello.ytdlpVersion, before: hello.ytdlpBefore)
             Bench.mark("the engine answered")
         } catch {
             guard mine == nil || engine === mine else { return }
@@ -2727,7 +2944,7 @@ final class AppModel {
         importing.engineStopped()
         if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
         announcer.stop()
-        (sharing, pairingCode) = (nil, nil)
+        (sharing, deviceCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
         let again = startEngineAgain() ? " Starting it again…" : ""
         phase = .failed("The engine stopped unexpectedly.\(again)" + (detail.map { "\n\($0)" } ?? ""))
@@ -2735,10 +2952,28 @@ final class AppModel {
     }
 
     func retry() {
-        Task {
-            stopEngine()
-            await connect()
-        }
+        Task { await startAfresh() }
+    }
+
+    /// The engine stopped, and started again.
+    func startAfresh() async {
+        stopEngine()
+        await connect()
+    }
+
+    /// What's added to the engine's environment: whose engine it is. (An unseen copy's shares on
+    /// this computer only: `UnseenCopy`, 2026-12-24.)
+    var engineEnvironment: [String: String] {
+        ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
+    }
+
+    /// Update the Downloader (2026-12-24): `DownloaderUpdate`.
+    let downloader = DownloaderUpdate()
+
+    /// The engine is at something that starting it again would cut off: a film that's open, or a
+    /// long piece of work (`rebuildIndex` names them).
+    var engineIsNeeded: Bool {
+        film.isOpen || rebuilding != nil || importing.folderIsWorking || isUndoingLyrics
     }
 
     // MARK: the library's index made again (2026-12-23)
@@ -2811,6 +3046,7 @@ final class AppModel {
             awayRetries = 0
             awayRetry?.cancel()
             awayRetry = nil
+            playOpenedWith()  // a film that started the app
         }
         retryWhileAway()
     }
@@ -2859,8 +3095,11 @@ final class AppModel {
         guard phase == .ready else { return }
         if Bench.isOn { Bench.say("BENCH internet: back") }
         internetBack += 1
+        lyricsTiming.internetIsBack()
+        askForLyricsAgain()
         for list in media.lists { list.internetIsBack() }
         Task { await media.load(self) }
+        askForMissedPictures()
         carryOnKeeps()
         readAgain()
     }
@@ -2904,6 +3143,8 @@ final class AppModel {
     /// The day each profile's copy was given, while the app runs (the profile's own setting says it
     /// only for the profile that was open then).
     @ObservationIgnored private var recordsGiven: [String: String] = [:]
+    /// Counts the copies the engine has kept, so the page that lists the days reads them again.
+    private(set) var recordsCopied = 0
 
     /// Takes the day's copy of the open profile's records, unless it was taken or given today.
     private func noteRecordsCopy() {
@@ -2934,6 +3175,7 @@ final class AppModel {
                 _ = try await connection.call("records.copy", ["profile": profile, "records": waiting.texts])
                 recordsCopies[profile] = nil
                 recordsGiven[profile] = waiting.day
+                recordsCopied += 1
                 if profile == profiles.currentId { UserDefaults.standard.set(waiting.day, forKey: RecordsCopy.dayKey) }
             } catch let error as RPCError where error.code == -32601 {
                 recordsCopies[profile] = nil
@@ -3074,17 +3316,23 @@ final class AppModel {
         panel.message = "Choose your Bear Media library folder (the one with Music inside)."
         panel.prompt = "Open Library"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let owner = profiles.profiles.first(where: {
-            $0.id != profiles.currentId && $0.libraryRoot == url.path
-        }) {
+        useLibrary(url.path)
+    }
+
+    /// The profile in use has its library at `folder` from now on: one just chosen, or, when that won't
+    /// open, the one before it again (`ProfileList.folderThatOpened`, 2026-12-24: the page for a wrong
+    /// folder didn't say where the right one was, and the app opened the wrong one again the next time).
+    func useLibrary(_ folder: String) {
+        if let owner = profiles.owner(of: folder, besides: profiles.currentId) {
             notice = ProfileList.Problem.sameFolder(owner.name).localizedDescription
             return
         }
-        profiles.setCurrentLibrary(url.path)
+        profiles.setCurrentLibrary(folder)
         saveProfiles()
         player.stop()
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
+        forgetTransfer()
         (libraryWarnings, lyricsSearch) = ([], nil)  // and so were these
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
@@ -3190,10 +3438,21 @@ final class AppModel {
             while let next = picturesWanted.popLast() {
                 let page = try? await ask(
                     "channel.videos", ["channel_id": next, "limit": 1], as: ChannelPage.self)
+                if page == nil { picturesMissed.insert(next) }  // no answer: asked again, once (below)
                 rememberPicture(page?.thumbnail, of: next)
             }
             findingPictures = false
         }
+    }
+
+    /// The channels there was no answer for, asked for again: the internet is back (2026-12-24: an
+    /// evening without it left their cards blank for as long as the app ran). Not each time a card is
+    /// made: a channel that's gone for good never answers.
+    private func askForMissedPictures() {
+        let missed = picturesMissed
+        picturesMissed = []
+        picturesAsked.subtract(missed)
+        for id in missed { wantPicture(of: id) }
     }
 
     /// A channel's picture as it is today, come by while reading the channel.
@@ -3201,6 +3460,46 @@ final class AppModel {
         guard let address, channelPictures.address(for: channelId) != address else { return }
         channelPictures.remember(address, for: channelId)
         channelPictures.save()
+    }
+
+    /// Open File… (Videos → Movies/Series): a video file from anywhere on this Mac, as a plain file.
+    func playFile(_ file: URL) {
+        // One in the 18+ folder leaves nothing behind however it's opened, as on its own page.
+        let apart = KeptPlace.of(file, movies: moviesFolder, videos: videosFolder) == .adult
+        if let why = OpenWith.whyNot(in: profiles.current, adult: apart) {
+            info = Info(title: "Not in This Profile", text: why)
+            return
+        }
+        if film.isOpen { closeFilm() }  // whose torrent, or Play All, is left as its ✕ leaves it
+        playFilm(file, title: file.deletingPathExtension().lastPathComponent, remembering: !apart)
+    }
+
+    /// A film macOS handed over to play (`AppDelegate`), till it's played (`OpenWith`).
+    @ObservationIgnored private var openWith = OpenWith()
+    @ObservationIgnored private var openingWith: Task<Void, Never>?
+
+    /// Open With → Bear Media, or a film dropped on the app's icon (2026-12-25).
+    func openFiles(_ files: [URL]) {
+        openWith.given(files)
+        playOpenedWith()
+    }
+
+    /// Played once it can be: looked at five times a second while the window is still coming, and again
+    /// when the library opens.
+    private func playOpenedWith() {
+        guard openWith.waiting != nil, openingWith == nil else { return }
+        openingWith = Task {
+            defer { openingWith = nil }
+            // Where the Movies folder is, for `playFile`: read as the library opens, and maybe not yet.
+            if phase == .ready, engineSettings == nil {
+                engineSettings = try? await ask("settings.get", [:], as: EngineSettings.self)
+            }
+            while phase == .ready, openWith.waiting != nil {
+                let seen = !underLoadingScreen && !inMenuBar && window?.isVisible == true
+                if let file = openWith.take(ready: true, seen: seen) { return playFile(file) }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
     }
 
     /// Play a film or a video file in the film player. The music stops for it.
@@ -3266,11 +3565,13 @@ final class AppModel {
             seriesProgress.finished(now.episodeId, of: id)
             keepProgress()
             recountWatched()
-            // Whether the series is watched now goes by its latest episode: read it if
-            // it never has been.
-            if seriesProgress.latest(of: id) == nil {
-                let series = now.series
+            // Whether the series is watched now goes by its latest episode: read it if it never has
+            // been. Which are new goes by the last one watched: from its episodes in memory, or read.
+            let series = now.series
+            if seriesProgress.latest(of: id) == nil || seriesEpisodes[id] == nil {
                 Task { await readSeries([series], force: true) }
+            } else {
+                relearnKept([series], always: true)
             }
         } else if finished.played(id, to: seconds, of: length) {
             keepFinished()
@@ -3302,6 +3603,8 @@ final class AppModel {
             guard let episodes, episodeNow?.episodeId == now.episodeId else { return }
             turn.playing?.episode?.episodes = episodes
             if !now.apart { learn(now.series, episodes: episodes) }
+            // In a child's profile, only of a series its ratings allow (2026-12-24).
+            guard await ratingsAllow(now.series), episodeNow?.episodeId == now.episodeId else { return }
             nextEpisode = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
             previousEpisode = NextEpisode.before(now.episodeId, in: episodes)
         }
@@ -3582,6 +3885,8 @@ final class AppModel {
         episodes: [MediaDetails.Video], afresh: Bool = true, start: StillWatching.Start = .byHand,
         while wanted: () -> Bool
     ) async -> Bool {
+        // In a child's profile, a next episode is by its ratings as everything else is (2026-12-24).
+        guard await ratingsAllow(series), wanted() else { return false }
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
         if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode),
@@ -3604,7 +3909,15 @@ final class AppModel {
         // Only if it's still wanted: the owner may have shut the film, or started
         // something else, while the next one was looked for.
         guard wanted() else { return false }
-        guard let found, let way = NextEpisode.way(in: found, like: played) else {
+        // No way of its own to go by (the last one was a file here, or was played on another device): in
+        // the usual quality, at a click (2026-12-24, `UsualWay`). One that follows by itself never is:
+        // Settings → Player's switch is for a way like the last one's.
+        var (way, like) = (found.flatMap { NextEpisode.way(in: $0, like: played) }, played)
+        if played == Self.playedFromFile, !apart, start == .byHand, let usual = usualWay {
+            (way, like) = (await wayAsUsual(in: found), usual)
+            guard wanted() else { return false }
+        }
+        guard let way else {
             // Not to be had the way the last one was played: the owner is asked, on
             // the episode's own page.
             if film.isOpen { closeFilm() }
@@ -3621,7 +3934,7 @@ final class AppModel {
         play(
             way.stream, title: next.name(in: series.name),
             watching: apart ? nil : .watching(series, episode: next),
-            episode: EpisodeNow(series: series, episodeId: next.id, played: played, apart: apart, episodes: episodes),
+            episode: EpisodeNow(series: series, episodeId: next.id, played: like, apart: apart, episodes: episodes),
             afresh: afresh, start: start)
         return true
     }
@@ -3713,8 +4026,11 @@ final class AppModel {
 
     /// The app's own window (`MainWindowHook`), kept while it's put away in the menu bar.
     @ObservationIgnored weak var window: NSWindow?
-    /// The window is put away and the bear is in the menu bar (`closeWindow`).
-    private(set) var inMenuBar = false
+    /// The window is put away and the bear is in the menu bar (`closeWindow`). From the first moment of
+    /// a start at login, before there's a window, and if SwiftUI never makes one (2026-12-24: it was
+    /// noted only as the window was put away, so without one nothing was tried again, and the window
+    /// asked for first was hidden under the click).
+    private(set) var inMenuBar = LoginStart.intoMenuBar
     /// Held while the window is away, so that macOS doesn't slow the app down as it does one
     /// with nothing showing (App Nap): a device's watching is taken and handed on at once. The
     /// Mac may still sleep.
@@ -3754,14 +4070,39 @@ final class AppModel {
         closeFilm()  // open, or only asked for: none opens out of sight either
         if window.styleMask.contains(.fullScreen) {
             // Out of full screen first: put away there, it would leave an empty space.
-            puttingAway = window
+            (puttingAway, leavingFullScreen) = (window, false)
             let pictureGivesItBack = pictureFullScreen && tookTheScreen
             if pictureFullScreen { setPictureFullScreen(false) }
             if !pictureGivesItBack { window.toggleFullScreen(nil) }
+            lookItLeaves(window)
             return
         }
         if pictureFullScreen { setPictureFullScreen(false) }
         putWindowAway(window)
+    }
+
+    /// macOS has begun taking the window that's being put away out of full screen.
+    @ObservationIgnored private var leavingFullScreen = false
+
+    /// Whether macOS did begin (`MenuBarSync.leavingStep`, 2026-12-24): asked while it's still taking the
+    /// window into full screen, it may pass it over, and the window was then never put away, and ⌘Q, ⌘W
+    /// and the red button did nothing from then on.
+    private func lookItLeaves(_ window: NSWindow, askedAgain: Bool = false) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + MenuBarSync.leavingCheckDelay) { [weak self, weak window] in
+            guard let self, let window else { return }
+            let stillFull = window === self.puttingAway && window.styleMask.contains(.fullScreen)
+            switch MenuBarSync.leavingStep(
+                stillFull: stillFull, leaving: self.leavingFullScreen, askedAgain: askedAgain)
+            {
+            case .wait: return
+            case .askAgain:
+                window.toggleFullScreen(nil)
+                self.lookItLeaves(window, askedAgain: true)
+            case .giveUp:
+                self.puttingAway = nil
+                self.backFromMenuBar()  // the window is still here: closing it works again
+            }
+        }
     }
 
     /// ⌘W: the window in front; the app's own goes by `closeWindow`.
@@ -3775,12 +4116,12 @@ final class AppModel {
 
     /// Started by macOS at login (`LoginStart`, 2026-11-30): the window SwiftUI makes is
     /// unseen and lets clicks through from its first moment, and is put away as soon as it's on
-    /// the screen, so there's only the bear; everything else starts as ever. Once only: a window
-    /// SwiftUI makes anew later is the owner's.
+    /// the screen, so there's only the bear; everything else starts as ever. Once only, and not
+    /// one the owner has asked for before it was made (`MenuBarSync.putsNewWindowAway`).
     func startInMenuBar() {
-        guard let window, !startedInMenuBar else { return }
+        guard let window, MenuBarSync.putsNewWindowAway(doneAlready: startedInMenuBar, inMenuBar: inMenuBar)
+        else { return }
         startedInMenuBar = true
-        inMenuBar = true
         // Held as it goes, so that its becoming key meanwhile isn't taken for its coming back.
         puttingAway = window
         if !Snapshot.isOn {
@@ -3824,16 +4165,19 @@ final class AppModel {
     private func putWindowAway(_ window: NSWindow) {
         window.orderOut(nil)
         if !Snapshot.isOn { NSApp.setActivationPolicy(.accessory) }
-        if awayActivity == nil {
-            awayActivity = ProcessInfo.processInfo.beginActivity(
-                options: .userInitiatedAllowingIdleSystemSleep,
-                reason: "Syncing with paired devices from the menu bar")
-        }
+        holdOffNap()
         retryWhileAway()  // put away with syncing stopped
         // Pictures kept ready to show, up to 450 MB of them, with nothing to show them in: read
         // again as they're needed (2026-12-23). What's on the pages stays, as they were left.
         Pictures.forgetAll()
         Covers.shared.forgetAll()
+    }
+
+    private func holdOffNap() {
+        guard awayActivity == nil else { return }
+        awayActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Syncing with paired devices from the menu bar")
     }
 
     /// The window back from the menu bar (the bear's menu, the app opened again), as it was
@@ -3847,6 +4191,7 @@ final class AppModel {
             return false
         }
         if !Snapshot.isOn { NSApp.setActivationPolicy(.regular) }
+        if window.isMiniaturized { window.deminiaturize(nil) }  // in the Dock (`openFiles`)
         seenAgain(window)  // asked for before the login start had put it away
         if Snapshot.isOn { window.orderFront(nil) } else { window.makeKeyAndOrderFront(nil) }
         backFromMenuBar()
@@ -3869,6 +4214,7 @@ final class AppModel {
         // The owner is here to press Try Again; and what's due is read for them to see.
         awayRetry?.cancel()
         awayRetry = nil
+        tellNews()  // what waited for the window
         // Its page said it was being started again, and the window went away before it was.
         if syncingStopped, engine == nil { retry() }
         readAgain()
@@ -4035,7 +4381,9 @@ final class AppModel {
 
     /// The engine's own word on a torrent while its film plays or is being downloaded.
     private func liveStatus(of hash: String) -> TorrentStatus? {
-        if let keeping = filmKeeps[hash], keeping.isKeeping, keeping.swarm != nil { return keeping }
+        for keep in listedKeeps + adultKeeps where keep.infoHash == hash {
+            if let keeping = filmKeeps[keep.slot], keeping.isKeeping, keeping.swarm != nil { return keeping }
+        }
         if filmTorrent == hash, film.isOpen, let status = filmStatus, status.swarm != nil { return status }
         return nil
     }
@@ -4346,6 +4694,7 @@ final class AppModel {
         moviesFree = free
         keptShelf = KeptShelf(files, titles: keptTitles)
         keptShelfLooked = true
+        await forgetGoneKeeps()
         await giveFilmTitles()
         Task { await lookUpKeptTitles() }
     }
@@ -4431,7 +4780,8 @@ final class AppModel {
     }
 
     /// The next episode after one played from its file, when it isn't here too: there's no
-    /// plugin or quality to match, so its page opens for the owner to choose.
+    /// plugin or quality to match, so it's played in the usual quality (`UsualWay`, 2026-12-24), or
+    /// with none yet its page opens for the owner to choose.
     static let playedFromFile = NextEpisode.Played(addonId: "", quality: "file")
 
     /// Play a film or an episode that's on this Mac, from its file: as its title when
@@ -4472,16 +4822,19 @@ final class AppModel {
     func trashKept(_ card: KeptShelf.Card, only files: [KeptFile]? = nil) {
         let paths = (files ?? card.files).map(\.file.url.path)
         Task {
+            // One that won't go (being converted, say) doesn't keep the rest (2026-12-24).
+            var stayed: [KeptTrash.Stayed] = []
             for path in paths {
                 do {
                     _ = try await ask("media.trash", ["path": path], as: Empty.self)
                     conversionNotes[path] = nil
                 } catch {
-                    notice = error.localizedDescription
-                    break
+                    stayed.append(KeptTrash.Stayed(path: path, why: error.localizedDescription))
                 }
             }
+            if let said = KeptTrash.said(stayed, of: paths.count) { notice = said }
             keptArrived += 1
+            await forgetGoneKeeps()
         }
     }
 
@@ -4534,6 +4887,7 @@ final class AppModel {
                 notice = error.localizedDescription
             }
             keptArrived += 1  // gone, or (it was gone already) not there to list
+            await forgetGoneKeeps()
         }
     }
 
@@ -4671,7 +5025,6 @@ final class AppModel {
         _ stream: MediaStream, of film: MediaItem, episode: MediaDetails.Video?, year: String?,
         apart: Bool = false, addon: String? = nil
     ) {
-        guard let id = stream.keepId, filmKeeps[id]?.isKeeping != true else { return }
         // Settings → Downloads: made into a file phones and tablets play, unless switched off.
         let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
         guard
@@ -4683,7 +5036,65 @@ final class AppModel {
             anotherCopy = AnotherCopy(keep: keep, file: kept)
             return
         }
-        startKeep(keep)
+        take(keep)
+    }
+
+    /// What a way to play on a page says of its own download, never another episode's of the same
+    /// torrent (2026-12-24: `KeepTurns.shown`).
+    func keepShown(_ way: PendingKeeps.Keep) -> KeepTurns.Shown {
+        KeepTurns.shown(way, listed: listedKeeps + adultKeeps, waiting: seasonWaiting, statuses: filmKeeps)
+    }
+
+    /// A download asked for: fetched now, or put in line behind another film of its torrent
+    /// (`KeepTurns.turn`), which is true.
+    @discardableResult
+    private func take(_ keep: PendingKeeps.Keep) -> Bool {
+        guard !keepShown(keep).isComing else { return false }  // it's on its way already
+        // Asked for before, and ended: asked afresh.
+        for old in listedKeeps + adultKeeps where old.isSame(as: keep) { filmKeeps[old.slot] = nil }
+        var pending = PendingKeeps.load()
+        let remembered = pending.keeps.contains { $0.isSame(as: keep) }  // one that couldn't be asked about
+        let turn = KeepTurns.turn(
+            of: keep, underWay: torrentUnderWay(keep.infoHash) && !remembered, waiting: seasonWaiting,
+            askedBefore: keptFrom.contains(keep.infoHash))
+        guard turn != .now else {
+            startKeep(keep)
+            return false
+        }
+        listedKeeps.removeAll { $0.isSame(as: keep) }
+        adultKeeps.removeAll { $0.isSame(as: keep) }
+        var queue = SeasonQueue.load()
+        queue.add(keep)
+        queue.save()
+        if remembered {
+            pending.remove(keep.id)
+            pending.save()
+        }
+        seasonWaiting = queue.waiting
+        keepNextWaiting(of: keep.infoHash)
+        return turn == .waits
+    }
+
+    /// Stop Downloading on a page: that way's own download, or its place in the line.
+    func stopDownloading(_ way: PendingKeeps.Keep) {
+        switch keepShown(way) {
+        case .coming(let keep, _): stopKeepingFilm(keep)
+        case .waiting(let keep): dropWaiting(keep)
+        case .free, .ended: break
+        }
+    }
+
+    /// A download whose file has gone (to the Trash, or moved) is off the list, and can be asked
+    /// for again (2026-12-24: its page said where it had been put until the app was opened again).
+    func forgetGoneKeeps() async {
+        let kept = filmKeeps.filter { $0.value.keptPath != nil }
+        guard !kept.isEmpty else { return }
+        let gone = await Task.detached { KeepTurns.gone(kept) }.value
+        for slot in gone where filmKeeps[slot] == kept[slot] {
+            filmKeeps[slot] = nil
+            listedKeeps.removeAll { $0.slot == slot }
+            adultKeeps.removeAll { $0.slot == slot }
+        }
     }
 
     /// The film's file on this Mac, or the episode's, if it has one.
@@ -4710,7 +5121,7 @@ final class AppModel {
     func downloadAnotherCopy() {
         guard let asked = anotherCopy else { return }
         anotherCopy = nil
-        startKeep(asked.keep)
+        take(asked.keep)
     }
 
     /// A keep asked for: remembered until it's in the Movies folder, so it carries on if
@@ -4734,7 +5145,7 @@ final class AppModel {
         var of: Int
     }
 
-    /// The episodes waiting for another episode of the same torrent to be kept first
+    /// The episodes (and films) waiting for another one of the same torrent to be kept first
     /// (`SeasonQueue`, kept on this Mac), for Downloads to list.
     private(set) var seasonWaiting: [PendingKeeps.Keep] = SeasonQueue.load().waiting {
         didSet { keepingChanged() }
@@ -4745,7 +5156,7 @@ final class AppModel {
     /// What's on its way, for which episodes a season still wants: the keeps being fetched
     /// (or not heard from yet), and the episodes waiting their turn.
     var keepsComing: [PendingKeeps.Keep] {
-        listedKeeps.filter { filmKeeps[$0.id]?.isKeeping ?? true } + seasonWaiting
+        listedKeeps.filter { filmKeeps[$0.slot]?.isKeeping ?? true } + seasonWaiting
     }
 
     /// Download Season (2026-11-06): each of these episodes by the next-episode rule
@@ -4778,16 +5189,7 @@ final class AppModel {
                 if let ways, let way = SeasonDownload.way(in: ways, like: chosen),
                     let keep = PendingKeeps.Keep(way.stream, convert: convert, of: series, part: one, year: year)
                 {
-                    let hash = keep.infoHash
-                    if !keep.isAddress, torrentUnderWay(hash) || seasonWaiting.contains(where: { $0.infoHash == hash }) {
-                        var queue = SeasonQueue.load()
-                        queue.add(keep)
-                        queue.save()
-                        seasonWaiting = queue.waiting
-                        waiting += 1
-                    } else {
-                        startKeep(keep)
-                    }
+                    if take(keep) { waiting += 1 }
                     started += 1
                 } else {
                     missing.append(one)
@@ -4805,7 +5207,7 @@ final class AppModel {
     /// Whether a film of this torrent is being kept, or is remembered as being kept.
     private func torrentUnderWay(_ hash: String) -> Bool {
         let hash = hash.lowercased()
-        return filmKeepTasks[hash] != nil || filmKeeps[hash]?.isKeeping == true
+        return filmKeepTasks[hash] != nil
             || PendingKeeps.load().keeps.contains { !$0.isAddress && $0.infoHash == hash }
     }
 
@@ -4815,7 +5217,8 @@ final class AppModel {
     /// a time.
     private func keepNextWaiting(of hash: String) {
         let hash = hash.lowercased()
-        guard seasonWaiting.contains(where: { $0.infoHash == hash }), !torrentUnderWay(hash),
+        let child = profiles.current.isChild  // one from the Finder for adults waits (`carryOnKeeps`)
+        guard seasonWaiting.contains(where: { $0.infoHash == hash && !(child && $0.isApart) }), !torrentUnderWay(hash),
             filmTorrent?.lowercased() != hash
         else { return }
         let profile = profiles.currentId
@@ -4826,7 +5229,7 @@ final class AppModel {
             guard profiles.currentId == profile, !torrentUnderWay(hash), filmTorrent?.lowercased() != hash
             else { return }
             var queue = SeasonQueue.load()
-            guard let next = queue.next(of: hash) else { return }
+            guard let next = queue.next(of: hash, child: child) else { return }
             queue.save()
             seasonWaiting = queue.waiting
             startKeep(next)
@@ -4845,13 +5248,16 @@ final class AppModel {
     /// stopped. `quietly`: one carried on when the app opened, where a failure (no
     /// network yet, say) isn't put in front of the owner; it's tried again next time.
     private func follow(_ keep: PendingKeeps.Keep, quietly: Bool) {
-        let id = keep.id
+        let (id, slot) = (keep.id, keep.slot)
         guard filmKeepTasks[id] == nil else { return }
+        // Its own row, as each episode of one torrent follows another (2026-12-24: they were all
+        // shown as the first of them).
         if keep.isApart {
-            if !adultKeeps.contains(where: { $0.id == id }) { adultKeeps.append(keep) }
-        } else if !listedKeeps.contains(where: { $0.id == id }) {
-            listedKeeps.append(keep)
+            adultKeeps = KeepTurns.listing(keep, in: adultKeeps)
+        } else {
+            listedKeeps = KeepTurns.listing(keep, in: listedKeeps)
         }
+        if !keep.isAddress { keptFrom.insert(keep.infoHash) }
         let ticket = keepTickets[id, default: 0] + 1
         keepTickets[id] = ticket
         filmKeepTasks[id] = Task {
@@ -4859,13 +5265,13 @@ final class AppModel {
             do {
                 var status = try await keepStatus(keep.keepMethod, keep.asked, of: keep)
                 guard keepTickets[id] == ticket else { return }
-                filmKeeps[id] = status
+                filmKeeps[slot] = status
                 while status.isKeeping {
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, keepTickets[id] == ticket else { return }
                     status = try await keepStatus(keep.statusMethod, keep.which, of: keep)
                     guard keepTickets[id] == ticket else { return }
-                    filmKeeps[id] = status
+                    filmKeeps[slot] = status
                 }
                 // One from a web address given up on with the internet away: it's asked for again
                 // when that's back (`carryOnKeeps`), as one that couldn't be asked about is.
@@ -4876,11 +5282,11 @@ final class AppModel {
                 pending.save()
                 keepingChanged()
                 // Known from now on as the title it was downloaded from the page of.
-                if let path = filmKeeps[id]?.keptPath, let film = keep.film { noteKept(film, at: path) }
+                if let path = status.keptPath, let film = keep.film { noteKept(film, at: path) }
                 keptArrived += 1
                 // Known to be here at once, wherever it's carried on with from (2026-12-23: only
                 // Movies/Series looked, so the next episode was fetched though it had arrived).
-                if filmKeeps[id]?.keptPath != nil { Task { await lookAtKeptFilms() } }
+                if status.keptPath != nil { Task { await lookAtKeptFilms() } }
                 // Another episode of the same torrent waiting its turn (Download Season),
                 // asked for once this follow-up has ended and the torrent is free.
                 if !keep.isAddress { Task { keepNextWaiting(of: keep.infoHash) } }
@@ -4892,7 +5298,7 @@ final class AppModel {
                 else { return }
                 // Said in its row, with Try Again. Still remembered: it's asked for again when the
                 // internet is back, and as the app opens.
-                filmKeeps[id] = TorrentStatus(
+                filmKeeps[slot] = TorrentStatus(
                     state: "failed", peers: 0, bytesPerSecond: 0, progress: 0,
                     keepError: error.localizedDescription)
                 if !quietly { notice = error.localizedDescription }
@@ -4902,11 +5308,12 @@ final class AppModel {
 
     /// Try Again beside a film's download that failed (2026-12-23, as a song's has had).
     func tryKeepAgain(_ keep: PendingKeeps.Keep) {
-        guard filmKeepTasks[keep.id] == nil, filmKeeps[keep.id]?.isKeeping != true else { return }
+        guard !keep.isAddress || filmKeepTasks[keep.id] == nil, filmKeeps[keep.slot]?.isKeeping != true
+        else { return }
         // A plugin's address that has run out is turned away for good: the plugin is asked once more
         // for its ways, and the one of the same quality taken (2026-12-23, the second audit). With
         // none, or the internet away, the same address is asked again, as before.
-        if PendingKeeps.Keep.hasRunOut(filmKeeps[keep.id]?.keepError), keep.canAskAgain, let film = keep.film,
+        if PendingKeeps.Keep.hasRunOut(filmKeeps[keep.slot]?.keepError), keep.canAskAgain, let film = keep.film,
             let connection = engine?.connection
         {
             Task {
@@ -4914,17 +5321,15 @@ final class AppModel {
                     "addon.streams", ["type": film.type, "id": keep.partId ?? film.id, "adult": false],
                     as: StreamsAnswer.self)
                 if let renewed = answer.flatMap(keep.renewed(by:)) {
-                    stopKeepingFilm(keep.id)  // the old address: let go, and forgotten
+                    stopKeepingFilm(keep)  // the old address: let go, and forgotten
                     startKeep(renewed)
                 } else {
-                    filmKeeps[keep.id] = nil
-                    startKeep(keep)
+                    take(keep)
                 }
             }
             return
         }
-        filmKeeps[keep.id] = nil
-        startKeep(keep)
+        take(keep)
     }
 
     /// The last profile's film downloads are let go of here as another is chosen (2026-12-23): they
@@ -4939,6 +5344,7 @@ final class AppModel {
         }
         filmKeepTasks = [:]
         (filmKeeps, listedKeeps, adultKeeps, seasonFinding) = ([:], [], [], [:])
+        keptFrom = []
         for window in browserWindows { window.shutNow() }
         (browserWindows, browserSaves, browserStops) = ([], [], [:])
         // The next profile's own, read from its settings.
@@ -4956,12 +5362,10 @@ final class AppModel {
         return try await ask(method, asked, as: TorrentStatus.self)
     }
 
-    /// The owner has changed their mind about a film being kept (`id`: what its keep goes
-    /// by, a torrent's id or a web address).
-    func stopKeepingFilm(_ id: String) {
-        let address = id.contains("://")
-        let key = address ? id : id.lowercased()
-        let page = keep(key).flatMap { $0.isPage ? $0 : nil }
+    /// The owner has changed their mind about a film being kept: it's the one of its torrent
+    /// that's under way (`KeepTurns.shown`).
+    func stopKeepingFilm(_ keep: PendingKeeps.Keep) {
+        let (address, key) = (keep.isAddress, keep.id)
         var pending = PendingKeeps.load()
         pending.remove(key)
         pending.save()
@@ -4969,12 +5373,12 @@ final class AppModel {
         filmKeepTasks[key]?.cancel()
         filmKeepTasks[key] = nil
         keepTickets[key, default: 0] += 1
-        filmKeeps[key] = nil
-        listedKeeps.removeAll { $0.id == key }
-        adultKeeps.removeAll { $0.id == key }
-        if let page {
+        filmKeeps[keep.slot] = nil
+        listedKeeps.removeAll { $0.slot == keep.slot }
+        adultKeeps.removeAll { $0.slot == keep.slot }
+        if keep.isPage {
             // A page's video, said by its page, its place there and its quality.
-            Task { _ = try? await ask(page.stopMethod, page.which, as: Empty.self) }
+            Task { _ = try? await ask(keep.stopMethod, keep.which, as: Empty.self) }
             return
         }
         if address {
@@ -4994,21 +5398,20 @@ final class AppModel {
     /// The number on Downloads' row in the sidebar: what's arrived, and what's on its
     /// way (songs, videos, and movies being kept).
     var downloadsBadge: Int {
-        let keeping = listedKeeps.filter { filmKeeps[$0.id]?.isKeeping ?? true }.count
-        return downloaded.count + pending.filter(\.isActive).count + keeping + seasonWaiting.count
+        let keeping = listedKeeps.filter { filmKeeps[$0.slot]?.isKeeping ?? true }.count
+        return downloaded.count + pending.filter(\.isActive).count + keeping + seasonWaiting.filter { !$0.isApart }.count
     }
 
     /// Downloads' ✕ on a film that's been kept, or couldn't be: off the list. (One still
     /// on its way is stopped with `stopKeepingFilm`.) The same on Videos → 18+.
-    func dismissKeep(_ id: String) {
-        let key = id.contains("://") ? id : id.lowercased()
+    func dismissKeep(_ keep: PendingKeeps.Keep) {
         // One that failed is still remembered, to be asked for again by itself when the internet is
         // back or the app opens: off the list, it's forgotten (2026-12-23), so no torrent is
         // joined again that the owner has let go of.
-        if PendingKeeps.load().keeps.contains(where: { $0.id == key }) { return stopKeepingFilm(key) }
-        if filmKeeps[key]?.keepError != nil { filmKeeps[key] = nil }
-        listedKeeps.removeAll { $0.id == key }
-        adultKeeps.removeAll { $0.id == key }
+        if PendingKeeps.load().keeps.contains(where: { $0.isSame(as: keep) }) { return stopKeepingFilm(keep) }
+        filmKeeps[keep.slot] = nil
+        listedKeeps.removeAll { $0.slot == keep.slot }
+        adultKeeps.removeAll { $0.slot == keep.slot }
     }
 
     /// When the app opens: the films that were still being kept when it closed carry on.
@@ -5079,6 +5482,7 @@ final class AppModel {
     /// would have led on to the next).
     private func letGoOfAsked() {
         turn.letGo()
+        openWith.letGo()
         (startingEpisode, findingNextEpisode) = (nil, false)
         playingAll.goesOn(with: episodeNow?.series.id)
     }
@@ -5110,6 +5514,11 @@ final class AppModel {
     }
 
     private func loadFollowedChannels() async {
+        // Not in a child's profile that doesn't let them in: the engine refuses it too (2026-12-24).
+        guard profiles.current.showsVideos else {
+            followedChannels = []
+            return
+        }
         followedChannels =
             (try? await ask("channel.followed", [:], as: ChannelsAnswer.self).channels) ?? []
     }
@@ -5117,16 +5526,17 @@ final class AppModel {
     /// Keep a video that isn't music (gaming, news, sports, learning, a podcast) in Media
     /// in the Downloads folder: its largest picture up to `height`. It goes through the
     /// same paced queue as a song, counts as one of the day's downloads, and shows in
-    /// Downloads while it's on its way. Nothing of it goes into the library.
-    func keepVideo(_ video: SearchResult, height: Int = 1080) {
+    /// Downloads while it's on its way. Nothing of it goes into the library. `saysWhy`: one
+    /// that can't be started is said in a box, since the page it's asked from doesn't say it.
+    func keepVideo(_ video: SearchResult, height: Int = 1080, saysWhy: Bool = true) {
         var wanted: [String: Any] = [
             "video_id": video.videoId, "title": video.title,
-            "height": PendingDownload.keptHeight(upTo: height),
+            "height": height,
         ]
         if let channel = video.artists.first { wanted["channel"] = channel }
         if let length = video.durationS { wanted["duration_s"] = length }
         if let picture = video.thumbnail { wanted["thumbnail"] = picture }
-        startDownload(video.videoId, ["media": [wanted]])
+        startDownload(video.videoId, ["media": [wanted]], saysWhy: saysWhy)
     }
 
     /// Whether this video was played as itself (from a channel or a search of videos),
@@ -5362,8 +5772,8 @@ final class AppModel {
 
     /// Make a profile with a library folder of its own, and switch to it. The engine
     /// makes the library when it's first opened; nothing of anyone else's is touched.
-    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false) throws {
-        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild)
+    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false, ratings: Set<String> = []) throws {
+        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild, ratings: ratings)
         saveProfiles()
         switchProfile(to: made.id)
     }
@@ -5373,7 +5783,10 @@ final class AppModel {
     func setChild(_ id: String, _ isChild: Bool) {
         profiles.setChild(id, isChild)
         saveProfiles()
-        Task { await applyKids() }
+        Task {
+            await applyKids()
+            await loadFollowedChannels()  // they aren't in a child's (`showsVideos`)
+        }
     }
 
     /// In a child's profile: let a song with no clean version be shown as it is, or not.
@@ -5383,6 +5796,16 @@ final class AppModel {
         Task { await applyKids() }
     }
 
+    /// In a child's profile: let Video Finder, Explore and channels in, or not.
+    func setAllowsVideos(_ id: String, _ allows: Bool) {
+        profiles.setAllowsVideos(id, allows)
+        saveProfiles()
+        Task {
+            await applyKids()
+            await loadFollowedChannels()
+        }
+    }
+
     /// Tell the engine whether the profile in use is a child's. The engine keeps no
     /// mark of its own: it's told each time it opens, and whenever the mark changes.
     private func applyKids() async {
@@ -5390,7 +5813,8 @@ final class AppModel {
         let profile = profiles.current
         do {
             _ = try await connection.call(
-                "kids.set", ["on": profile.isChild, "allow_explicit": profile.allowsExplicit])
+                "kids.set",
+                ["on": profile.isChild, "allow_explicit": profile.allowsExplicit, "videos": profile.allowsVideos])
         } catch {
             notice = error.localizedDescription
         }
@@ -5399,8 +5823,11 @@ final class AppModel {
     // MARK: TMDB (2026-11-05)
 
     /// Whether the computer has a TMDB key (Settings → Plugins → TMDB). Without one,
-    /// everything is as it was before TMDB: no TMDB list, no filter, no cast's photos.
-    private(set) var tmdbHasKey = false {
+    /// everything is as it was before TMDB: no TMDB list, no language filter, no cast's photos; but
+    /// a child's profile kept to some ratings shows nothing, since none is known (`TitleRules`).
+    var tmdbHasKey: Bool { tmdbKey == true }
+    /// The same, nil until the engine has said.
+    private var tmdbKey: Bool? {
         didSet { media.tmdb = tmdbHasKey }
     }
     /// What TMDB said of the titles the pages list.
@@ -5410,15 +5837,64 @@ final class AppModel {
     @ObservationIgnored var pageRecommendedKept: [String: PageRecommended] = [:]
 
     /// What a page shows of its titles: by the original language chosen (Movie Finder and
-    /// Series Finder), and in a child's profile by the ratings allowed. Nothing, without a key.
+    /// Series Finder), and in a child's profile by the ratings allowed.
     func titleRules(language: String) -> TitleRules {
-        guard tmdbHasKey else { return TitleRules() }
-        return TitleRules(language: language, ratings: profiles.current.ratingsKept)
+        TitleRules.of(language: language, ratings: profiles.current.ratingsKept, key: tmdbKey)
     }
 
-    /// Whether the computer has a TMDB key: asked each time the engine opens.
+    // MARK: a child's ratings on what's here already (2026-12-24)
+
+    /// What this profile shows of some films and series, by its ratings alone (`Sifted`): everything,
+    /// unless it's a child's kept to some.
+    func sifted<One>(_ all: [One], title: (One) -> MediaItem?) -> Sifted<One> {
+        guard let decide = ratingDecision else { return Sifted(shown: all) }
+        return Sifted(all, title: title, decide: decide)
+    }
+
+    /// How a title is decided by this profile's ratings; nil when it isn't kept to any.
+    var ratingDecision: ((MediaItem) -> TitleRules.Decision)? {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return nil }
+        return { [titles] in titles.decide($0, rules, languageToo: false) }
+    }
+
+    /// What a page of these is looked at again for: nothing, in a profile not kept to any rating.
+    func askingRatings(_ items: [MediaItem?]) -> [String] {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return [] }
+        return [titles.asking(rules, languageToo: false)] + items.map { $0?.id ?? "" }
+    }
+
+    /// Have their ratings asked for, where this profile goes by them.
+    func lookAtRatings(of items: [MediaItem?]) {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return }
+        titles.look(items.compactMap { $0 }.filter { !$0.id.isEmpty }, rules, languageToo: false, model: self)
+    }
+
+    /// Whether this profile's ratings allow a title, asked of TMDB if it isn't known yet and waited
+    /// for as long as answers come. Not known is no.
+    private func ratingsAllow(_ item: MediaItem) async -> Bool {
+        guard ratingDecision != nil else { return true }
+        lookAtRatings(of: [item])
+        var patience = StillComing(most: 40)
+        while ratingDecision?(item) == .waiting, patience.goesOn(titles.answers) {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return ratingDecision.map { $0(item) == .show } ?? true
+    }
+
+    /// Whether the computer has a TMDB key: asked each time the engine opens. A question that fails
+    /// leaves the answer from before; with none yet, it's asked again in a while.
     func readTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.status", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.status", [:], as: TMDBStatus.self) {
+            tmdbKey = said.hasKey
+        } else if tmdbKey == nil {
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                if tmdbKey == nil, engine?.connection != nil { await readTMDB() }
+            }
+        }
         // TMDB's genres, for its lists' menus (2026-11-11, TMDB the standard plugin).
         await media.readTMDBGenres(self)
     }
@@ -5426,7 +5902,7 @@ final class AppModel {
     /// Save the owner's TMDB key, once TMDB has taken it. Nil when it's saved; else why not.
     func connectTMDB(_ key: String) async -> String? {
         do {
-            tmdbHasKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
+            tmdbKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
             await media.readTMDBGenres(self)
             return nil
         } catch {
@@ -5435,7 +5911,7 @@ final class AppModel {
     }
 
     func forgetTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.forget", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.forget", [:], as: TMDBStatus.self) { tmdbKey = said.hasKey }
     }
 
     /// A rating ticked, or unticked, for a child's profile.
@@ -5583,10 +6059,11 @@ final class AppModel {
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
         (libraryWarnings, lyricsSearch) = ([], nil)
         (pending, starting, startProblems) = ([], [], [:])
+        (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
-        (sharing, sharingNote, pairingCode, justPaired, rebuilt) = (nil, nil, nil, nil, nil)
-        (setupCode, justSetUp) = (nil, false)
+        (sharing, sharingNote, deviceCode, justAdded, rebuilt) = (nil, nil, nil, nil, nil)
+        pasting.reset()  // what was found went by the last profile's ratings
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (removedLog, puttingBack, removedAsked) = ([], [], false)
         searchText = ""
@@ -5598,6 +6075,8 @@ final class AppModel {
         (findingPlaylists, playlistsStamp) = (false, nil)
         closePlaylist()
         importing.reset()
+        forgetTransfer()
+        (picturesAsked, picturesMissed) = ([], [])  // each profile keeps the pictures it found
         artistBrowser.reset()
         trail.clearAll()
         artistCameFrom = nil
@@ -5617,7 +6096,7 @@ final class AppModel {
         noteRecordsCopy()  // the next profile's day's copy, as its records stand before any change
         readRecords()
         followWatchlist()
-        seriesEpisodes = [:]
+        (seriesEpisodes, relearned) = ([:], [:])
         channelNews = ChannelNews.load(from: channelNewsFile)  // the next profile's own
         seriesRead += 1
         changedRecords()  // the next profile's: nothing worked out from the last one's holds
@@ -5640,6 +6119,7 @@ final class AppModel {
         seriesProgress = SeriesProgress.saved()
         markedTitles = MarkedTitles.saved()
         showsWatched = WatchedShown.saved()
+        usualWay = UsualWay.saved()
         begun = PartWatched.saved()
         namedAt = nil  // another profile's, or another day's: its unknown titles are looked for
         channelPictures = ChannelPictures.saved()
@@ -5664,20 +6144,23 @@ final class AppModel {
                 saveProfiles()
             }
             // The engine of the app's last time may still be stopping, and has the library
-            // till it's gone (twenty seconds at most): waited for, behind the bear, before
-            // it's called a problem (the owner, 2026-10-17, met that screen on reopening).
+            // till it's gone: waited for, behind the bear, before it's called a problem (the
+            // owner, 2026-10-17, met that screen on reopening). Its twenty seconds begin only once
+            // it has done with what it was asked last, which on a busy disk can take a minute: so a
+            // minute and a half (2026-12-24; half a minute until then).
             var waited = 0
             while true {
                 do {
                     _ = try await connection.call("library.open", ["root": folder.path])
                     break
-                } catch let error as RPCError where error.code == RPCError.locked && waited < 30 {
+                } catch let error as RPCError where error.code == RPCError.locked && waited < 90 {
                     waited += 1
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
             guard stillThisOne() else { return }
             Bench.mark("the library was opened")
+            if profiles.libraryOpened(folder.path, for: profiles.currentId) { saveProfiles() }
             // Before anything is looked up: a child's profile finds only clean songs.
             await applyKids()
             Bench.mark("the profile's kind was told")
@@ -5689,6 +6172,7 @@ final class AppModel {
             guard stillThisOne() else { return }
             phase = .ready
             tellListening()  // what was held while there was no engine to tell (`stopEngine`)
+            askForLyricsAgain()
             Task { await giveRecordsCopy() }  // taken when the records were read
             // A paired video app's watching: what devices sent while the app was shut is
             // taken before the first page shows (Home's Continue Watching), and the engine is
@@ -5998,6 +6482,22 @@ final class AppModel {
     private(set) var importPreview: TransferSummary?
     private(set) var transferProblem: String?
     @ObservationIgnored private var transferWatch: Task<Void, Never>?
+    /// Goes up when the library or the profile changes: an answer asked for before is another's.
+    @ObservationIgnored private var transferRound = 0
+    /// Goes up then, and at each look at an export: an answer for other tick-boxes isn't shown either.
+    @ObservationIgnored private var previewRound = 0
+
+    /// Another library, or another profile's: how its last export or import ended isn't this one's, nor
+    /// is what the chosen export would bring (2026-12-24). The export chosen stays chosen, since the page
+    /// itself says to make a new profile, switch to it and import there: what it would bring here is
+    /// worked out when the page is next shown (`MovingSettings`).
+    private func forgetTransfer() {
+        // One still under way is cut off by it: said, since what it was making isn't whole.
+        if let kind = transfer?.working?.kind { notice = TransferStatus.cutOff(kind) }
+        transferWatch?.cancel()
+        (transferRound, previewRound) = (transferRound + 1, previewRound + 1)
+        (transfer, importPreview, transferProblem) = (nil, nil, nil)
+    }
 
     func loadProfileContents() {
         Task { profileContents = try? await ask("profile.contents", [:], as: ProfileContents.self) }
@@ -6017,6 +6517,7 @@ final class AppModel {
         // An export is packed from the settings themselves, not from the records in memory
         // (`SettingsCarrier.pack`): whatever is waiting goes into them first (`Records`).
         saver.flush()
+        let mine = transferRound
         Task {
             do {
                 _ = try await ask(
@@ -6024,8 +6525,10 @@ final class AppModel {
                     ["folder": url.path, "parts": parts, "profile": profiles.current.name,
                      "app": SettingsCarrier.pack()],
                     as: Empty.self)
-                watchTransfer()
+                guard mine == transferRound else { return }
+                watchTransfer("export")
             } catch {
+                guard mine == transferRound else { return }
                 transferProblem = error.localizedDescription
             }
         }
@@ -6048,19 +6551,25 @@ final class AppModel {
     func previewImport(parts: [String]) {
         guard let folder = importFolder else { return }
         (importPreview, transferProblem) = (nil, nil)
+        previewRound += 1
         guard !parts.isEmpty else { return }
+        let mine = previewRound
         Task {
             do {
-                importPreview = try await ask(
+                let found = try await ask(
                     "profile.import", ["folder": folder.path, "parts": parts, "dry_run": true],
                     as: TransferSummary.self)
+                guard mine == previewRound else { return }
+                importPreview = found
             } catch {
+                guard mine == previewRound else { return }
                 (importFolder, transferProblem) = (nil, error.localizedDescription)
             }
         }
     }
 
     func forgetImport() {
+        previewRound += 1
         (importFolder, importPreview, transferProblem) = (nil, nil, nil)
     }
 
@@ -6068,23 +6577,32 @@ final class AppModel {
     func importProfile(parts: [String]) {
         guard let folder = importFolder else { return }
         transferProblem = nil
+        let mine = transferRound
         Task {
             do {
                 _ = try await ask(
                     "profile.import", ["folder": folder.path, "parts": parts], as: Empty.self)
-                watchTransfer()
+                guard mine == transferRound else { return }
+                watchTransfer("import")
             } catch {
+                guard mine == transferRound else { return }
                 transferProblem = error.localizedDescription
             }
         }
     }
 
     /// Asked once a second while an export or an import runs, until it has ended.
-    private func watchTransfer() {
+    private func watchTransfer(_ kind: String) {
         transferWatch?.cancel()
         transferWatch = Task {
             while !Task.isCancelled {
-                guard let said = try? await ask("profile.transfer", [:], as: TransferStatus.self) else { return }
+                let said = try? await ask("profile.transfer", [:], as: TransferStatus.self)
+                guard !Task.isCancelled else { return }
+                guard let said, !TransferStatus.wasCutOff(said) else {
+                    // The engine stopped, and the export or import with it (2026-12-24).
+                    (transfer, transferProblem) = (nil, TransferStatus.cutOff(kind))
+                    return
+                }
                 transfer = said
                 if said.working == nil {
                     if let last = said.last, last.kind == "import", last.ok {
@@ -6383,7 +6901,11 @@ final class AppModel {
         if let index = listening.playlists.firstIndex(where: { $0.id == playlist.id }) {
             listening.playlists[index].trackIds = ids
         }
-        playlistCall("playlist.set_tracks", ["playlist_id": playlist.id, "track_ids": ids])
+        // With the list it was changed from: a song the engine has put in it since (an import's,
+        // a phone's), which isn't in this copy yet, stays in it.
+        playlistCall(
+            "playlist.set_tracks",
+            ["playlist_id": playlist.id, "track_ids": ids, "was": playlist.trackIds])
     }
 
     private func playlistCall(_ method: String, _ params: [String: Any]) {
@@ -6457,6 +6979,7 @@ final class AppModel {
                     ["query": query, "limit": limit], as: SearchAnswer.self)
                 guard youtubeAsked.isNewest(mine) else { return }
                 youtubeResults = found.results
+                for song in found.results { songsFound[song.videoId] = song }
                 if !onSoundCloud { findUploads(for: query, among: found.results) }
                 youtubeKidsNote = found.kidsNote
                 youtubeLimit = limit
@@ -6484,10 +7007,13 @@ final class AppModel {
         else { return }
         youtubeUploadsFor = query
         Task {
-            guard let found = try? await connection.call(
-                "search.uploads", ["query": query], as: SearchAnswer.self),
-                youtubeUploadsFor == query
-            else { return }
+            let found = try? await connection.call(
+                "search.uploads", ["query": query], as: SearchAnswer.self)
+            guard youtubeUploadsFor == query else { return }
+            guard let found else {  // not asked, then: the same words searched for again ask
+                youtubeUploadsFor = ""
+                return
+            }
             let released = Set(youtubeResults.map(\.videoId))
             youtubeUploads = found.results.filter { !released.contains($0.videoId) }
             for upload in youtubeUploads { uploadsFound[upload.videoId] = upload }
@@ -6613,7 +7139,10 @@ final class AppModel {
     }
 
     /// Download one song into the library. Only ever called by the owner's click.
-    func download(_ result: SearchResult) { downloadSong(result.videoId) }
+    func download(_ result: SearchResult) {
+        if result.candidate != nil { songsFound[result.videoId] = result }
+        downloadSong(result.videoId)
+    }
 
     // MARK: Play Options, switched on a page for now
 
@@ -6754,9 +7283,9 @@ final class AppModel {
 
     /// Download one of Discover's picks. The engine is handed the pick back as it gave
     /// it, so it doesn't look the song up a second time.
-    func download(_ pick: DiscoverPick) {
+    func download(_ pick: DiscoverPick, saysWhy: Bool = false) {
         startDownload(
-            pick.videoId, ["video_ids": [pick.videoId], "candidates": [pick.candidate]])
+            pick.videoId, ["video_ids": [pick.videoId], "candidates": [pick.candidate]], saysWhy: saysWhy)
     }
 
     /// Whether a pick could still be downloaded: not in the library, not on its way.
@@ -6867,11 +7396,14 @@ final class AppModel {
 
     /// Read a playlist from where it lives: a YouTube or YouTube Music link, or one of
     /// the signed-in Spotify account's playlists.
-    private func readImport(_ what: ImportRequest) async throws -> ImportedPlaylist {
+    private func readImport(
+        _ what: ImportRequest, _ token: String = ImportRequest.readingToken
+    ) async throws -> ImportedPlaylist {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
-        return try await connection.call("import.playlist", what.params, as: ImportedPlaylist.self)
+        return try await connection.call(
+            "import.playlist", what.params(token: token), as: ImportedPlaylist.self)
     }
 
     /// The playlists the owner has in one place: the signed-in Spotify account, the Music
@@ -6888,15 +7420,10 @@ final class AppModel {
     /// Copy in the songs of a folder that was read (Import Playlists → Apple Music → Copy
     /// In Song Files): the engine's plan is applied, and the queue copies each. The click
     /// is the owner's yes; the folder itself is only ever read.
-    private func copyFolderIn(_ found: FolderCopy) async throws -> String {
-        _ = try await ask("plan.apply", ["plan_id": found.planId], as: BatchAnswer.self)
+    private func copyFolderIn(_ found: FolderCopy) async throws -> CopiedIn {
+        let batch = try await ask("plan.apply", ["plan_id": found.planId], as: BatchAnswer.self)
         await refreshDownloads()
-        let count = found.copies
-        return "\(count.formatted()) \(count == 1 ? "song is" : "songs are") being copied into "
-            + "your library, each showing up as it's copied. The folder itself isn't changed."
-            + (found.ownNames > 0
-                ? " Those under their own names wait in Review, where you can say what they are."
-                : "")
+        return CopiedIn(batchId: batch.batchId, waiting: found.copies)
     }
 
     // MARK: Accounts (for reading playlists)
@@ -7063,58 +7590,42 @@ final class AppModel {
             }
         } else {
             announcer.stop()
-            (justPaired, justSetUp) = (nil, false)
+            justAdded = nil
         }
-        // A code that has been used comes off the screen, and Settings says who used it.
-        if pairingCode != nil, !status.pairing {
-            if let device = status.newDevices(since: before).last { justPaired = device.device }
-            pairingCode = nil
-        }
-        // A set-up code that has been used too: the device pairs each of its accounts next.
-        // One that ran out just goes.
-        if setupCode != nil, status.settingUp != true {
-            justSetUp = (setupUntil ?? .distantPast) > Date()
-            setupCode = nil
+        // A code that has been used comes off the screen, and Settings says who was paired, or
+        // that the device has every profile. One that ran out just goes.
+        if deviceCode != nil, status.settingUp != true {
+            justAdded = status.codeUsed?.said(profile: profiles.current.name)
+            deviceCode = nil
         }
     }
 
-    /// Show a six-digit code for setting up a video app with every profile at once
-    /// (2026-11-06): the engine is given each profile's name, child mark and ratings with
-    /// it, which it tells the device that types the code. It works once, for a few minutes.
+    /// Show the six-digit code a device types, the same one for every device (2026-12-24). The
+    /// engine is given each profile's name, child mark and ratings with it (2026-11-06), which
+    /// it tells a video app that asks for every profile; a phone player, or a video app that
+    /// asks for one account only, is paired with the profile that's open. It works once, for a
+    /// few minutes.
     func addDevice() {
         guard let connection = engine?.connection else { return }
-        (justPaired, justSetUp) = (nil, false)
+        justAdded = nil
         let profiles = DeviceSetup.profiles(self.profiles)
         Task {
             do {
                 let code = try await connection.call(
                     "sharing.setup", ["profiles": profiles], as: PairingCode.self)
-                setupUntil = Date().addingTimeInterval(Double(code.seconds))
-                setupCode = code
+                deviceCodeUntil = Date().addingTimeInterval(Double(code.seconds))
+                deviceCode = code
             } catch {
                 sharingNote = error.localizedDescription
             }
         }
     }
 
-    /// Show a six-digit code for a device to type. It works once, for a few minutes.
-    func pairDevice() {
-        guard let connection = engine?.connection else { return }
-        justPaired = nil
-        Task {
-            do {
-                let code = try await connection.call("sharing.pair", as: PairingCode.self)
-                pairingUntil = Date().addingTimeInterval(Double(code.seconds))
-                pairingCode = code
-            } catch {
-                sharingNote = error.localizedDescription
-            }
-        }
-    }
-
-    /// The code's window was closed: the code stops working (a set-up code too).
+    /// The code's window was closed: the code stops working. Not when it went because the code
+    /// was used: a video app may still be pairing its accounts, and stopping would end that.
     func stopPairing() {
-        (pairingCode, setupCode) = (nil, nil)
+        guard deviceCode != nil else { return }
+        deviceCode = nil
         guard let connection = engine?.connection else { return }
         Task {
             if let found = try? await connection.call(
@@ -7128,7 +7639,7 @@ final class AppModel {
     /// Unpair a device: it can't sync again until it's paired again. Its copies stay.
     func forgetDevice(_ id: String) {
         guard let connection = engine?.connection else { return }
-        justPaired = nil
+        justAdded = nil
         Task {
             do {
                 sharingSaid(
@@ -7142,12 +7653,12 @@ final class AppModel {
     }
 
     /// Which of these songs the owner has, and what the rest are on YouTube Music.
-    private func findImported(_ tracks: [ImportTrack]) async throws -> [ImportFound] {
+    private func findImported(_ tracks: [ImportTrack], _ token: String) async throws -> [ImportFound] {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
         return try await connection.call(
-            "import.find", ["tracks": tracks.map(\.params), "token": "import"],
+            "import.find", ["tracks": tracks.map(\.params), "token": token],
             as: ImportFindAnswer.self
         ).found
     }
@@ -7178,8 +7689,10 @@ final class AppModel {
         if !adding.isEmpty {
             let answer = try await connection.call(
                 "playlist.set_tracks",
-                ["playlist_id": playlist.id, "track_ids": playlist.trackIds + adding],
-                as: PlaylistsAnswer.self)
+                [
+                    "playlist_id": playlist.id, "track_ids": playlist.trackIds + adding,
+                    "was": playlist.trackIds,
+                ], as: PlaylistsAnswer.self)
             listening.playlists = answer.playlists
         }
         let wanted = songs.filter {
@@ -7250,7 +7763,7 @@ final class AppModel {
         return queueStatus?.holdUp { $0.formatted(date: .omitted, time: .shortened) }
     }
 
-    private func refreshQueueStatus() async {
+    func refreshQueueStatus() async {
         guard let connection = engine?.connection else { return }
         if let found = try? await connection.call("queue.status", as: QueueStatus.self),
             found != queueStatus
@@ -7308,10 +7821,15 @@ final class AppModel {
     }
 
     /// Download a YouTube Music song (by its id) into the library.
-    /// A fan's mashup goes with the names it was found by, wherever Download was pressed.
+    /// A fan's mashup goes with the names it was found by, wherever Download was pressed, and a
+    /// song that was found goes as it was found, so it isn't looked up again.
     func downloadSong(_ videoId: String) {
         var options: [String: Any] = ["video_ids": [videoId]]
-        if let upload = uploadsFound[videoId] { options["candidates"] = [UploadSearch.candidate(upload)] }
+        if let upload = uploadsFound[videoId] {
+            options["candidates"] = [UploadSearch.candidate(upload)]
+        } else if let song = songsFound[videoId]?.candidate {
+            options["candidates"] = [song]
+        }
         startDownload(videoId, options)
     }
 
@@ -7337,34 +7855,54 @@ final class AppModel {
     }
 
     /// Queue a download and return at once: it then shows at the top of Discover →
-    /// Downloads until it arrives.
-    private func startDownload(_ videoId: String, _ options: [String: Any]) {
+    /// Downloads until it arrives. One that can't even be queued isn't in Downloads, so its
+    /// button says why (`downloadState`), or, asked from a page with none, a box (`saysWhy`).
+    private func startDownload(_ videoId: String, _ options: [String: Any], saysWhy: Bool = false) {
         guard downloadState(of: videoId) != .working, let connection = engine?.connection
         else { return }
         suggestAgain([videoId])
         starting.insert(videoId)
         startProblems[videoId] = nil
+        let ended = pending.filter { $0.videoId == videoId && !$0.isActive }
         Task {
             do {
-                // An earlier try that ended badly leaves the list: this one takes its place.
-                for old in pending where old.videoId == videoId && !old.isActive {
-                    _ = try? await connection.call(
-                        "queue.dismiss", ["job_id": old.jobId], as: DownloadsAnswer.self)
+                let again = options["video_ids"] == nil ? false : try await triedAgain(ended, connection)
+                if !again {
+                    let plan = try await connection.call(
+                        "plan.create", ["kind": "download", "options": options], as: PlanAnswer.self)
+                    guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
+                    _ = try await connection.call(
+                        "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
+                    // An earlier try that ended badly leaves the list, now that this one has
+                    // taken its place: before, one that couldn't be queued was lost with it.
+                    for old in ended {
+                        _ = try? await connection.call(
+                            "queue.dismiss", ["job_id": old.jobId], as: DownloadsAnswer.self)
+                    }
                 }
-                let plan = try await connection.call(
-                    "plan.create", ["kind": "download", "options": options], as: PlanAnswer.self)
-                guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
-                _ = try await connection.call(
-                    "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
             } catch {
                 startProblems[videoId] = error.localizedDescription
-                // What went wrong in full, never which song: Try Again's own words are short,
-                // and only its tooltip has them (2026-12-21: six tries left nothing to go by).
+                if saysWhy { notice = error.localizedDescription }
+                // What went wrong in full, never which song (2026-12-21: six tries left
+                // nothing to go by).
                 Self.downloadLog.error("a download wasn't started: \(String(describing: error), privacy: .public)")
             }
             await refreshDownloads()
             starting.remove(videoId)
             watchDownloads()
+        }
+    }
+
+    /// A song whose earlier try ended badly is tried again from that one's own job, as Downloads'
+    /// Try Again does, so it still goes into the playlist it was for. False with none, or when
+    /// it has left the list meanwhile.
+    private func triedAgain(_ ended: [PendingDownload], _ connection: RPCConnection) async throws -> Bool {
+        guard let old = ended.first(where: { !$0.video }) else { return false }
+        do {
+            _ = try await connection.call("queue.retry", ["job_id": old.jobId], as: DownloadsAnswer.self)
+            return true
+        } catch let error as RPCError where error.code == RPCError.notFound {
+            return false
         }
     }
 
@@ -7491,6 +8029,7 @@ final class AppModel {
         if findingVideoFor.contains(track.id) { return .working("Finding the video…") }
         if let why = noVideoFor[track.id] { return .unavailable(why) }
         let showing = player.current?.id == track.id ? player.video?.source.videoId : nil
+        if showing == nil, let why = videoProblems[track.id] { return .failed(why) }
         guard let videoId = showing ?? videoFor[track.id] else { return .ready }
         if everything.videoIDs.contains(videoId) { return .saved }
         switch downloadState(of: videoId) {
@@ -7502,17 +8041,19 @@ final class AppModel {
 
     /// Download Video on the player page. The video showing is saved at the size showing
     /// (or at its sharpest, if Settings → Downloads says so: `saveVideo`); otherwise the
-    /// song's official video is found first and saved at its sharpest, up to 1080p (the
-    /// most a saved video may be).
+    /// song's official video is found first and saved at its sharpest: the first size the
+    /// engine lists, which is never more than the 1080p a saved video may be. A size is always
+    /// the picture's own number of lines, as the engine gave it (800 for a wide film's 1080p).
     func downloadVideoOf(_ track: Track) {
         if let videoId = track.videoId, isOwnVideo(videoId) {
             // Not a song's video: it's kept in Downloads, at the size showing at most.
-            let showing = player.current?.id == track.id ? player.video?.quality.height : nil
+            let showing = player.current?.id == track.id ? player.video : nil
+            let size = Player.alwaysBestDownload ? showing?.source.qualities.first : showing?.quality
             keepVideo(
                 SearchResult(
                     videoId: videoId, title: track.title, artists: track.artist.map { [$0] } ?? [],
                     durationS: track.durationS, thumbnail: track.artUrl),
-                height: Player.alwaysBestDownload ? 1080 : showing ?? 1080)
+                height: size?.height ?? 1080, saysWhy: false)
             return
         }
         if player.current?.id == track.id, let showing = player.video {
@@ -7521,6 +8062,7 @@ final class AppModel {
         }
         guard let findVideo = player.findVideo, !findingVideoFor.contains(track.id) else { return }
         findingVideoFor.insert(track.id)
+        videoProblems[track.id] = nil
         Task {
             defer { findingVideoFor.remove(track.id) }
             do {
@@ -7529,24 +8071,22 @@ final class AppModel {
                     return
                 }
                 videoFor[track.id] = found.videoId
-                let quality = found.qualities.first { $0.height <= 1080 } ?? found.qualities.last
-                guard let quality else { return }
+                let quality = found.qualities[0]
                 startDownload(
                     found.videoId,
                     ["videos": [["video_id": found.videoId, "height": quality.height, "fps": quality.fps]]])
             } catch {
-                noVideoFor[track.id] = error.localizedDescription
+                videoProblems[track.id] = error.localizedDescription
             }
         }
     }
 
     /// Save the video that's playing into the library, whole, at the picture size
     /// that's showing; or, if Settings → Downloads says always the highest quality, at
-    /// its sharpest (up to 1080p, the most a saved video may be) whatever is showing.
+    /// its sharpest whatever is showing.
     /// It lands in Downloads, like a downloaded song.
     func saveVideo(_ showing: ShowingVideo) {
-        let sharpest = showing.source.qualities.first { $0.height <= 1080 }
-        let quality = Player.alwaysBestDownload ? sharpest ?? showing.quality : showing.quality
+        let quality = Player.alwaysBestDownload ? showing.source.qualities[0] : showing.quality
         let wanted: [String: Any] = [
             "video_id": showing.source.videoId, "height": quality.height, "fps": quality.fps,
         ]
@@ -7791,18 +8331,25 @@ final class AppModel {
     /// the Edit Details sheet. Nothing is saved until the owner saves the sheet.
     func findLyrics(
         title: String, artist: String, album: String, for track: Track
-    ) async -> (text: String, timed: Bool, source: String?)? {
-        guard let connection = engine?.connection else { return nil }
+    ) async -> LyricsAsked {
+        guard let connection = engine?.connection else { return .couldntBeAsked }
         var asked: [String: Any] = ["title": title]
         if !artist.isEmpty { asked["artist"] = artist }
         if !album.isEmpty { asked["album"] = album }
         if let length = track.durationS { asked["duration_s"] = length }
         if let videoId = track.sourceId { asked["video_id"] = videoId }
         guard let found = try? await connection.call("lyrics.find", asked, as: FoundLyrics.self)
-        else { return nil }
-        if let synced = found.synced, !synced.isEmpty { return (synced, true, found.source) }
-        if let plain = found.plain, !plain.isEmpty { return (plain, false, found.source) }
-        return nil
+        else { return .couldntBeAsked }
+        if let synced = found.synced, !synced.isEmpty { return .found(synced, timed: true, source: found.source) }
+        if let plain = found.plain, !plain.isEmpty { return .found(plain, timed: false, source: found.source) }
+        return found.complete == false ? .couldntBeAsked : .none
+    }
+
+    /// What came of looking for a song's lyrics: there being none is told from not knowing.
+    enum LyricsAsked {
+        case found(String, timed: Bool, source: String?)
+        case none
+        case couldntBeAsked
     }
 
     func saveEdit(
@@ -7887,11 +8434,13 @@ final class AppModel {
                 "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
             batches.append(batch.batchId)
         }
-        // Each is a file moved: they're over almost as soon as they're asked for.
+        // Each is a file moved: they're over almost as soon as they're asked for, unless a
+        // download is under way, which the queue finishes first. Waited for as long as it takes:
+        // one still in the queue after a minute was said not to have worked, and then went.
         var failed: String?
         for batch in batches {
             var jobs: [JobsAnswer.Job] = []
-            for _ in 0..<200 {
+            while true {
                 jobs = try await connection.call("queue.jobs", ["batch_id": batch], as: JobsAnswer.self).jobs
                 if jobs.allSatisfy(\.isOver) { break }
                 try await Task.sleep(for: .milliseconds(300))
@@ -7940,6 +8489,11 @@ final class AppModel {
 
     // MARK: lyrics
 
+    /// The internet or the engine is back: the lyrics that couldn't be looked up are.
+    private func askForLyricsAgain() {
+        if lyrics.state == .couldntBeAsked { showLyrics(for: player.current) }
+    }
+
     private func showLyrics(for track: Track?) {
         (lyrics.videoTiming, timingOf) = (.none, nil)
         if lyrics.trackPath != track?.path { lyricsNote = nil }
@@ -7950,15 +8504,18 @@ final class AppModel {
         // Looked up for now and never saved: a song played from YouTube Music, and a
         // saved video (which keeps no lyrics of its own).
         let lookUpId = track.videoId ?? (track.isVideo ? track.sourceId : nil)
-        guard let connection = engine?.connection, track.mayHaveLyrics,
-            !(track.videoId.map(apartVideos.contains) ?? false)
-        else {
+        guard track.mayHaveLyrics, !(track.videoId.map(apartVideos.contains) ?? false) else {
             lyrics.show(.missing, for: track.path)
+            return
+        }
+        guard let connection = engine?.connection else {
+            lyrics.show(.couldntBeAsked, for: track.path)
             return
         }
         lyrics.show(.loading, for: track.path)
         Task {
             var found: TrackLyrics?
+            var couldntBeAsked = false
             if track.isVideo, let asked = videoLyricsRequest(for: track, full: false) {
                 // A saved video: lyrics already timed to it (by Karaoke, earlier), if any.
                 found = try? await connection.call(
@@ -7970,9 +8527,11 @@ final class AppModel {
                 if let album = track.album { asked["album"] = album }
                 if let length = track.durationS { asked["duration_s"] = length }
                 found = try? await connection.call("lyrics.find", asked, as: TrackLyrics.self)
+                couldntBeAsked = found?.couldntBeAsked ?? true
             } else if found == nil {
                 found = try? await connection.call(
                     "library.lyrics", ["path": track.path], as: TrackLyrics.self)
+                couldntBeAsked = found == nil
             }
             // The song changed meanwhile, or lyrics timed to its video are already up.
             guard lyrics.trackPath == track.path, lyrics.forVideo == nil else { return }
@@ -7986,7 +8545,7 @@ final class AppModel {
             } else if let plain = found?.plain, !plain.isEmpty {
                 lyrics.show(.plain(plain), for: track.path)
             } else {
-                lyrics.show(.missing, for: track.path)
+                lyrics.show(couldntBeAsked ? .couldntBeAsked : .missing, for: track.path)
             }
         }
     }
@@ -8066,7 +8625,7 @@ final class AppModel {
     func timeLyricsByItself() {
         guard let what = untimedLyrics, let track = player.current else { return }
         lyricsTiming.noteTried(what)
-        if player.video != nil || track.isVideo { return karaoke(byItself: true) }
+        if player.video != nil || track.isVideo { return karaoke(byItself: what) }
         guard let connection = engine?.connection else { return }
         var asked: [String: Any] = ["title": track.title]
         if let videoId = track.videoId {
@@ -8080,6 +8639,7 @@ final class AppModel {
         (lyrics.videoTiming, timingOf) = (.working, nil)
         Task {
             let found = try? await connection.call("lyrics.time", asked, as: TrackLyrics.self)
+            if found == nil { lyricsTiming.noteFailed(what) }  // that says nothing of the song
             await refreshQueueStatus()  // lining two sounds up counts as a download
             let lines = found?.synced.map(LRC.parse) ?? []
             // Kept for the next time it's played: they're not saved in the library.
@@ -8096,7 +8656,9 @@ final class AppModel {
     /// The Karaoke button: line the lyrics up with the video that's playing, whatever it
     /// takes. The engine reads the video's sound and its captions from YouTube (once:
     /// the answer is kept, so the same video is in time by itself from then on).
-    func karaoke(byItself: Bool = false) {
+    /// `byItself`: what's being timed with no click (`timeLyricsByItself`).
+    func karaoke(byItself what: String? = nil) {
+        let byItself = what != nil
         guard let track = player.current, let connection = engine?.connection,
             lyrics.videoTiming != .working,
             var asked = videoLyricsRequest(for: track, showing: player.video, full: true)
@@ -8108,6 +8670,7 @@ final class AppModel {
         Task {
             let found = try? await connection.call(
                 "lyrics.for_video", asked.params, as: TrackLyrics.self)
+            if found == nil, let what { lyricsTiming.noteFailed(what) }
             // Fetching the video's sound counted as a download: the counter shows it.
             await refreshQueueStatus()
             guard let track = player.stillOn(track),
@@ -8116,8 +8679,11 @@ final class AppModel {
             let lines = found?.synced.map(LRC.parse) ?? []
             guard !lines.isEmpty else {
                 // With nobody having asked, and no words on the screen, there's nothing to say.
-                lyrics.videoTiming = byItself && !lyrics.hasLyrics ? .none : .failed
-                if !byItself { lyricsNote = found?.note }  // why, when the engine says
+                // Nor when nothing could be asked: it's tried again by itself.
+                lyrics.videoTiming = byItself && (!lyrics.hasLyrics || found == nil) ? .none : .failed
+                if !byItself {  // why, when the engine says
+                    lyricsNote = found == nil ? Self.lyricsNotAsked : found?.note
+                }
                 return
             }
             lyrics.show(
@@ -8140,39 +8706,45 @@ final class AppModel {
         lyricsNote = nil
         Task {
             defer { if lyrics.videoTiming == .working { lyrics.videoTiming = .none } }
-            let found = await findLyrics(
+            let asked = await findLyrics(
                 title: track.title, artist: track.artist ?? track.albumArtist ?? "",
                 album: track.album ?? "", for: track)
             guard let track = player.stillOn(track) else { return }
-            guard let found else {
-                lyricsNote = "No lyrics were found for this song."
+            guard case .found(let text, let timed, _) = asked else {
+                if case .none = asked {
+                    lyricsNote = "No lyrics were found for this song."
+                } else {
+                    lyricsNote = Self.lyricsNotAsked
+                }
                 return
             }
-            if !found.timed, lyrics.hasLyrics {
+            if !timed, lyrics.hasLyrics {
                 lyricsNote = "Only the plain lyrics it has already were found; nothing timed."
                 return
             }
             let ownSong = track.trackId != nil && track.videoId == nil && !track.isVideo
             if ownSong {
                 do {
-                    try await saveEdit(of: track, changes: [:], lyrics: found.text, coverFile: nil)
-                    lyricsNote = found.timed
+                    try await saveEdit(of: track, changes: [:], lyrics: text, coverFile: nil)
+                    lyricsNote = timed
                         ? "Timed lyrics found and saved with the song."
                         : "Lyrics found and saved with the song (not timed)."
                 } catch {
                     lyricsNote = error.localizedDescription
                 }
             } else {
-                let lines = found.timed ? LRC.parse(found.text) : []
+                let lines = timed ? LRC.parse(text) : []
                 if !lines.isEmpty {
                     lyrics.show(.synced(lines), for: track.path)
                     lyrics.follow(player.clock.time)
                 } else {
-                    lyrics.show(.plain(found.text), for: track.path)
+                    lyrics.show(.plain(text), for: track.path)
                 }
             }
         }
     }
+
+    static let lyricsNotAsked = "The lyrics couldn't be looked up just now. Try again in a moment."
 
     /// What's been tried by itself while the app has been open.
     private var lyricsTiming = LyricsTiming()
@@ -8342,6 +8914,27 @@ final class AppModel {
         if key != .escape { keyPresses += 1 }
     }
 
+    /// A film has opened and its tracks are known: with no subtitles in the standard language, the
+    /// plugins that offer them are asked, once, told the title's kind and id and nothing of the file
+    /// (`PluginSubtitles`, 2026-12-24). Nothing is said when there are none, or a plugin can't answer.
+    private func lookForSubtitles() {
+        let (started, language) = (turn.playing, FilmPlayer.language)
+        let what = started?.episode?.series ?? started?.item ?? started?.entry?.item
+            ?? started?.entry.flatMap { knownItem($0.id) }
+        let id = started?.episode?.episodeId ?? started?.entry.map { $0.episodeId ?? $0.id } ?? started?.item?.id
+        guard let started, let type = what?.type, let id,
+            PluginSubtitles.areAsked(film.tracks, language: language, id: id, apart: started.apart || filmApart)
+        else { return }
+        let mine = filmsOpened
+        Task {
+            let found = try? await ask(
+                "addon.subtitles", ["type": type, "id": id, "languages": PluginSubtitles.names(of: language)],
+                as: PluginSubtitles.Answer.self)
+            guard let found, filmsOpened == mine, film.isOpen else { return }
+            film.offer(PluginSubtitles.choices(found.subtitles, language: language))
+        }
+    }
+
     @ObservationIgnored private var nowPlayingCentre: NowPlayingCentre?
     /// The film that's open is one nothing is remembered of (the Finder kept apart, or Videos →
     /// 18+): Now Playing doesn't name it.
@@ -8423,10 +9016,13 @@ private struct FoundLyrics: Decodable {
     let synced: String?
     let plain: String?
     let source: String?
+    let complete: Bool?
 }
 
 private struct Hello: Decodable {
     let engineVersion: String
+    let ytdlpVersion: String?
+    let ytdlpBefore: String?
 }
 
 /// The lyrics of the song that's playing, and the line being sung.
@@ -8439,6 +9035,8 @@ final class LyricsModel {
         case synced([LyricLine])
         case plain(String)
         case missing
+        /// Nobody could be asked (the internet is away, the engine is starting): it isn't known.
+        case couldntBeAsked
     }
 
     private(set) var state: State = .nothingPlaying

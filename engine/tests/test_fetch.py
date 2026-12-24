@@ -47,6 +47,9 @@ class Site:
     pages: dict[str, Page] = field(default_factory=dict)
     folder: Path | None = None  # files served as they are (a playlist and its parts)
     cut_after: dict[str, int] = field(default_factory=dict)  # the next answer stops there
+    hang_after: dict[str, int] = field(default_factory=dict)  # ...or stops there, and hangs on
+    refusals: dict[str, int] = field(default_factory=dict)  # as many answers are "not just now"
+    over: threading.Event = field(default_factory=threading.Event)  # the test has ended
     no_ranges: bool = False
     asked: list[dict[str, str | None]] = field(default_factory=list)
 
@@ -63,6 +66,9 @@ def serve(site: Site) -> Iterator[str]:
             site.asked.append({"path": path, "range": self.headers.get("Range"),
                                "if_range": self.headers.get("If-Range")})  # fmt: skip
             page = site.pages.get(path)
+            if site.refusals.get(path, 0) > 0:
+                site.refusals[path] -= 1
+                page = Page(b"", status=503)
             if page is None and site.folder is not None:
                 found = site.folder / path.lstrip("/")
                 if found.is_file():
@@ -102,6 +108,13 @@ def serve(site: Site) -> Iterator[str]:
                 self.wfile.flush()
                 self.close_connection = True
                 return
+            hang = site.hang_after.get(path)
+            if hang is not None:
+                self.wfile.write(body[:hang])
+                self.wfile.flush()
+                site.over.wait(60)
+                self.close_connection = True
+                return
             self.wfile.write(body)
 
     listener = ThreadingHTTPServer((LOOPBACK, 0), Handler)
@@ -110,6 +123,7 @@ def serve(site: Site) -> Iterator[str]:
     try:
         yield f"http://{LOOPBACK}:{listener.server_address[1]}"
     finally:
+        site.over.set()
         listener.shutdown()
         listener.server_close()
 
@@ -396,6 +410,211 @@ def test_a_playlist_of_parts_is_joined_into_one_film(
     refused = waited(fetching, address + "/live")
     assert "live stream" in refused["keep_error"] and refused["kept_path"] is None
     assert sorted(p.name for p in (movies() / naming.ADULT_DIR).iterdir()) == ["A Film.mp4"]
+
+
+# ---- a playlist whose parts don't all come (2026-12-24) ----------------------------------------
+
+
+def in_parts(folder: Path) -> Path:
+    """A film of eight one-second parts, `film.m3u8`; and `sizes.m3u8`, which offers it beside
+    a smaller one, `small.m3u8`. (The first few parts are read twice: for the length too.)"""
+    for name, size, rate in (("film", "320x240", "300k"), ("small", "160x120", "60k")):
+        subprocess.run(
+            [str(tools.require("ffmpeg")), "-nostdin", "-y", "-v", "error",
+             "-f", "lavfi", "-i", f"testsrc=duration=8:size={size}:rate=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=8",
+             "-c:v", "libx264", "-b:v", rate, "-g", "10", "-pix_fmt", "yuv420p", "-c:a", "aac",
+             "-f", "hls", "-hls_time", "1", "-hls_list_size", "0", "-hls_playlist_type", "vod",
+             str(folder / f"{name}.m3u8")],
+            check=True, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    (folder / "sizes.m3u8").write_text(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=320x240\nfilm.m3u8\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=90000,RESOLUTION=160x120\nsmall.m3u8\n"
+    )
+    return folder
+
+
+@pytest.fixture(scope="module")
+def parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return in_parts(tmp_path_factory.mktemp("parts"))
+
+
+GONE = Page(b"", status=404)
+
+
+@pytest.mark.parametrize(
+    ("playlist", "lost"),
+    [
+        ("film.m3u8", "film4.ts"),  # a hole in the middle
+        ("film.m3u8", "film7.ts"),  # without its end
+        ("sizes.m3u8", "film5.ts"),  # of the size that's downloaded
+    ],
+)
+def test_a_playlist_with_a_part_that_never_comes_isnt_kept(
+    site: tuple[Site, str], parts: Path, playlist: str, lost: str
+) -> None:
+    """ffmpeg leaves the part out and ends well: a film with a hole in it was kept as done."""
+    served, address = site
+    served.folder = parts
+    served.pages[f"/{lost}"] = GONE
+    fetching, url = fetcher(), f"{address}/{playlist}"
+    fetching.keep(url, "A Film")
+    ended = waited(fetching, url)
+    assert ended["kept_path"] is None and "Not all of the film came" in ended["keep_error"]
+    assert not movies().exists() or list(movies().iterdir()) == []
+    assert left_in_cache() == []
+    # The part is there again: Download gets all of it.
+    del served.pages[f"/{lost}"]
+    fetching.keep(url, "A Film")
+    assert waited(fetching, url)["kept_path"] == str(movies() / "A Film.mp4")
+
+
+def test_a_playlist_with_a_part_cut_short_isnt_kept(site: tuple[Site, str], parts: Path) -> None:
+    served, address = site
+    served.folder = parts
+    served.cut_after["/film6.ts"] = 2000
+    fetching, url = fetcher(), address + "/film.m3u8"
+    fetching.keep(url, "A Film")
+    ended = waited(fetching, url)
+    assert ended["kept_path"] is None and "Not all of the film came" in ended["keep_error"]
+
+
+def pictures(film: Path) -> int:
+    """How many pictures a film has, each counted."""
+    said = subprocess.run(
+        [str(tools.require("ffprobe")), "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(film)],
+        capture_output=True, text=True, timeout=60)  # fmt: skip
+    return int(said.stdout.split()[0].strip(","))
+
+
+def test_a_part_refused_for_a_moment_is_asked_for_again(
+    site: tuple[Site, str], parts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fetch, "_playlist_length", lambda url: 8.0)  # (it isn't what's refused)
+    served, address = site
+    served.folder = parts
+    served.refusals["/film6.ts"] = 6  # (ffmpeg asks five times of itself)
+    fetching, url = fetcher(), address + "/film.m3u8"
+    fetching.keep(url, "A Film")
+    ended = waited(fetching, url)
+    assert ended["keep_error"] is None and Path(ended["kept_path"]).is_file()
+    assert [asked["path"] for asked in served.asked].count("/film6.ts") == 7
+    assert pictures(Path(ended["kept_path"])) == 80  # eight seconds of ten: none left out
+
+
+def test_a_part_missing_from_a_size_that_isnt_used_is_no_matter(
+    site: tuple[Site, str], parts: Path
+) -> None:
+    served, address = site
+    served.folder = parts
+    served.pages["/small0.ts"] = GONE
+    fetching, url = fetcher(), address + "/sizes.m3u8"
+    fetching.keep(url, "A Film")
+    ended = waited(fetching, url)
+    assert ended["keep_error"] is None
+    found = convert.streams_of(Path(ended["kept_path"]))["streams"]
+    assert [s["height"] for s in found if s["codec_type"] == "video"] == [240]
+
+
+def test_a_playlist_that_stops_coming_is_given_up(
+    site: tuple[Site, str], parts: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ffmpeg waits for a part without end, and the computer was kept awake for it."""
+    monkeypatch.setattr(fetch, "PLAYLIST_QUIET_S", 1.5)
+    served, address = site
+    served.folder = parts
+    served.hang_after["/film6.ts"] = 2000
+    fetching, url = fetcher(), address + "/film.m3u8"
+    fetching.keep(url, "A Film")
+    ended = waited(fetching, url, 20)
+    assert ended["kept_path"] is None and "stopped sending the film" in ended["keep_error"]
+    assert fetching.busy() is None and left_in_cache() == []
+
+
+# ---- Stop, and the engine stopping, once it has all come ----------------------------------------
+
+
+@pytest.fixture
+def converting(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """A film that takes for ever to convert, until it's told to stop: set once it has begun."""
+    begun = threading.Event()
+
+    def run(source: Path, target: Path, wanted: Any, *, progress: Any, should_stop: Any) -> None:
+        target.write_bytes(b"half made")
+        progress(0.4)
+        begun.set()
+        while not should_stop():
+            time.sleep(0.01)
+        raise convert.ConvertError("Converting was stopped.")
+
+    monkeypatch.setattr(convert, "run", run)
+    return begun
+
+
+def test_stop_ends_a_download_being_converted(
+    site: tuple[Site, str], mkv: bytes, converting: threading.Event
+) -> None:
+    """It did nothing for as long as the film was converted, and then the film turned up."""
+    served, address = site
+    served.pages["/a.mkv"] = Page(mkv)
+    fetching, url = fetcher(), address + "/a.mkv"
+    fetching.keep(url, "A Film", convert=True)
+    assert converting.wait(20)
+    job = fetching._find(url)
+    assert job is not None
+    fetching.stop(url)
+    until = time.monotonic() + 10
+    while not job.ended and time.monotonic() < until:
+        time.sleep(0.01)
+    assert job.ended and job.kept_path is None and job.keep_error is None
+    assert not movies().exists() or list(movies().iterdir()) == []
+    # What arrived stays its two days; the half-made copy doesn't.
+    assert left_in_cache() == [f"{job.id}.json", f"{job.id}.part"]
+
+
+def test_a_film_being_copied_as_the_engine_stops_leaves_nothing_behind(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copying, real = threading.Event(), fileops._sync_file
+    fetching = fetcher()
+
+    def slowly(fd: int) -> None:
+        if fetching._find(url) is not None and fetching._find(url).copying:  # type: ignore[union-attr]
+            copying.set()
+            fetching._stopping.wait(10)
+            time.sleep(0.3)
+        real(fd)
+
+    monkeypatch.setattr(fileops, "_sync_file", slowly)
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    url = address + "/a.mp4"
+    fetching.keep(url, "A Film")
+    assert copying.wait(20)
+    assert [p.name.startswith(".musicorg-") for p in movies().iterdir()] == [True]
+    job = fetching._find(url)
+    fetching.stop_all()
+    assert list(movies().iterdir()) == []
+    assert job is not None and job.kept_path is None and job.keep_error is None
+
+
+def test_a_download_asked_for_again_waits_for_the_one_stopped(
+    site: tuple[Site, str], mp4: bytes
+) -> None:
+    """Both would have written the same file."""
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    fetching, url = fetcher(), address + "/a.mp4"
+    before = fetch._Fetch(fetch.fetch_id(url), url, "A Film", (), False, None)
+    fetching._jobs[before.id] = before
+    fetching.stop(url)
+    fetching.keep(url, "A Film")
+    time.sleep(0.3)
+    assert served.asked == [] and fetching.status(url)["keeping"] is True
+    before.ended = True
+    assert waited(fetching, url)["kept_path"] == str(movies() / "A Film.mp4")
 
 
 def test_what_isnt_a_film_is_never_kept(site: tuple[Site, str]) -> None:

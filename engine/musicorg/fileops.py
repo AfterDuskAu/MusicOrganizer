@@ -19,7 +19,8 @@ guarantees of docs/LIBRARY_CONTRACT.md section 6. In order below:
   a torrent's resume data, 2026-10-17), a film arriving from a paired device into
   that cache (`write_upload_part`, `write_upload_note`; 2026-10-16), and a film fetched
   from a plugin's web address into it (`write_fetched_part`, `write_fetched_note`;
-  2026-10-17)
+  2026-10-17); and the folders Update the Downloader fetches a yt-dlp into, in the app's
+  settings folder (`make_downloader_folder` and its neighbours; 2026-12-24)
 
 The journal
 -----------
@@ -46,7 +47,8 @@ regular files and empty folders inside `_Staging/`; an empty name a move reserve
 didn't use (contract 6.4); during undo, folders the undone batch created that are empty
 again; and folders in `Music/` left empty by moves (`remove_empty_folders`, step 09d).
 "Empty" ignores `.DS_Store` and the other junk names, which go with the folder.
-Outside the library, only the app's own cache is ever deleted from; a film or video the
+Outside the library, only the app's own cache is ever deleted from, and the app's own
+downloaders that aren't used any more (`forget_downloader_folder`); a film or video the
 owner chose goes from the Movies or videos folder to the Trash (`trash_media`).
 """
 
@@ -59,6 +61,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import sys
@@ -549,10 +552,92 @@ def _id_day(made_id: str) -> date | None:
 def read_journal(lib: LibraryPaths | _HasPaths, *, since: str = "") -> dict[str, BatchRecord]:
     """Every batch in the journal, oldest first; with `since`, only those begun in the files
     of that day and after (`read_batch`). Needs no lock."""
+    return _batches_of(_journal_lines(_paths_of(lib), since))
+
+
+@dataclass
+class _EditsRead:
+    """How far `read_edits` has read a journal, and what it kept of it."""
+
+    files: list[tuple[str, int]] = field(default_factory=list)  # each with its size then
+    read_to: int = 0  # how far the last of them was read: to the end of a line
+    ids: set[str] = field(default_factory=set)
+    records: list[dict[str, Any]] = field(default_factory=list)
+
+    def goes_on(self, files: list[tuple[str, int]]) -> bool:
+        """Whether these files are the ones read, the last one longer or not, and new ones."""
+        if not self.files:
+            return True
+        last = len(self.files) - 1
+        return (
+            len(files) > last
+            and files[:last] == self.files[:last]
+            and files[last][0] == self.files[last][0]
+            and files[last][1] >= self.files[last][1]
+        )
+
+
+_edits_read: dict[Path, _EditsRead] = {}
+_edits_lock = threading.Lock()
+
+
+def read_edits(lib: LibraryPaths | _HasPaths) -> dict[str, BatchRecord]:
+    """The journal's `edit` batches and what undid them, as `read_journal` tells them.
+
+    The journal is only ever added to, so what was read of it is kept, and only what's new
+    is read (2026-12-25: each job of a long lyrics run adds to it and asks for the owner's
+    edits, and read all of it again, 22 MB for the owner, some 1,400 times). Needs no lock."""
     paths = _paths_of(lib)
+    with _edits_lock:
+        files = [(name, size) for name, size, _ in journal_stamp(paths)]
+        known = _edits_read.get(paths.journal)
+        if known is None or not known.goes_on(files):
+            known = _EditsRead()
+        for name, size in files[max(len(known.files) - 1, 0) :]:
+            again = bool(known.files) and known.files[-1][0] == name
+            start = known.read_to if again else 0
+            try:
+                with open(paths.journal / name, "rb") as file:
+                    file.seek(start)
+                    data = file.read()
+            except OSError as exc:
+                log.warning("Couldn't read the journal file %s: %s", name, exc)
+                _edits_read.pop(paths.journal, None)  # all of it is read again next time
+                return _batches_of(_journal_lines(paths))
+            known.read_to = start + _keep_edits(known, data)
+            known.files = [*(known.files[:-1] if again else known.files), (name, size)]
+        _edits_read[paths.journal] = known
+        return _batches_of(known.records)
+
+
+def _keep_edits(known: _EditsRead, data: bytes) -> int:
+    """Keep the lines of `edit` batches and their undoing; how many bytes were read, up to
+    a last line that isn't all there yet."""
+    lines = data.split(b"\n")
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            if number == len(lines):
+                return len(data) - len(raw)
+            continue  # damaged: `read_journal` says so
+        if not isinstance(record, dict):
+            continue
+        batch_id = record.get("batch_id")
+        if record.get("type") == "batch_start" and isinstance(batch_id, str):
+            if record.get("kind") == "edit" or record.get("undo_of") in known.ids:
+                known.ids.add(batch_id)
+        if isinstance(record.get("type"), str) and batch_id in known.ids:
+            known.records.append(record)
+    return len(data)
+
+
+def _batches_of(records: Iterable[dict[str, Any]]) -> dict[str, BatchRecord]:
     batches: dict[str, BatchRecord] = {}
     ops: dict[tuple[str, int], OpRecord] = {}
-    for record in _journal_lines(paths, since):
+    for record in records:
         kind = record["type"]
         batch_id = record.get("batch_id")
         if not isinstance(batch_id, str):
@@ -3278,6 +3363,62 @@ def write_fetched_note(path: Path, text: str, *, cache: Path) -> None:
     much of it has arrived), in `<cache>/fetched/`, under the same guards as
     `write_fetched_part`. Replaced whole, as `write_upload_note` replaces its note."""
     _write_part_note(_fetched_file(path, cache), text, "a film being fetched")
+
+
+# ---- the downloaders fetched by Update the Downloader (2026-12-24) -------------------------
+
+
+def _downloader_folder(folder: Path, root: Path) -> Path:
+    """`folder`, checked: a real folder directly inside `root`, the one the app keeps its
+    fetched downloaders in, and never a link."""
+    folder, root = Path(folder).absolute(), Path(root).absolute()
+    if _key(folder.parent) != _key(root) or _is_link(folder) or not folder.is_dir():
+        raise OutsideLibraryError(f"{folder} isn't one of the app's own downloaders.")
+    return folder
+
+
+def make_downloader_folder(root: Path) -> Path:
+    """A new, empty folder in `root` (`config.downloaders_folder`) for pip to put one
+    downloader in. Its name is one no other has, so nothing there is ever written over."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=stamp, dir=root))
+    except OSError as exc:
+        raise FileOperationError(
+            f"Couldn't make a folder for the new downloader: {exc.strerror or exc}."
+        ) from exc
+
+
+def settle_downloader_folder(folder: Path, *, root: Path) -> None:
+    """Have the disk itself hold everything in a downloader's folder, before the settings
+    say to use it. pip doesn't: with the power cut a moment after an update, the settings
+    could have named a downloader whose files were still empty."""
+    folder = _downloader_folder(folder, root)
+    try:
+        for parent, _, names in os.walk(folder):
+            for name in names:
+                # Windows flushes only a file that's open for writing.
+                with open(os.path.join(parent, name), "r+b" if os.name == "nt" else "rb") as f:
+                    os.fsync(f.fileno())
+            _sync_folder(Path(parent))
+        _sync_folder(folder.parent)
+    except OSError as exc:
+        raise FileOperationError(
+            f"The new downloader couldn't be saved: {exc.strerror or exc}."
+        ) from exc
+
+
+def forget_downloader_folder(folder: Path, *, root: Path) -> None:
+    """Delete one downloader that isn't used any more, or one that didn't arrive whole.
+    Only a real folder directly inside `root`; a link in it is removed, never followed.
+    Deleted outright, as the app's cache is: it's a program's files, there to be fetched
+    again, and nothing of the owner's."""
+    folder = _downloader_folder(folder, root)
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        log.warning("Couldn't clear the downloader %s: %s", folder.name, exc.strerror or exc)
 
 
 def _write_new(target: Path, data: bytes, remove_placeholder: Callable[[Path], object]) -> Path:

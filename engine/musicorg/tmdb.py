@@ -172,6 +172,10 @@ class TmdbError(UserError):
     """TMDB said no, or couldn't be reached. The message is for the owner."""
 
 
+class Unreached(TmdbError):
+    """TMDB wasn't reached at all (no internet): nothing it said."""
+
+
 class _NotFound(TmdbError):
     """TMDB has no such title or person."""
 
@@ -198,9 +202,11 @@ def _http(path: str, params: dict[str, Any], key: str) -> tuple[int, Any]:
         except requests.exceptions.ConnectionError:
             # A connection kept open that TMDB has since closed: asked once more, afresh.
             response = _session().get(address, params=asked, headers=headers, timeout=TIMEOUT_S)
-    except requests.exceptions.RequestException:
+    except requests.exceptions.RequestException as exc:
         # Not the exception's own words: they hold the address, and the key may be in it.
-        raise TmdbError(
+        # One it was reached for and never answered (a read that timed out) isn't being offline.
+        away = isinstance(exc, requests.exceptions.ConnectionError)
+        raise (Unreached if away else TmdbError)(
             "TMDB couldn't be reached. Check the internet connection and try again."
         ) from None
     try:
@@ -590,7 +596,9 @@ def _first_country(said: dict[str, list[tuple[bool, str]]]) -> str | None:
 # ---- facts: original language and Australian rating -------------------------------------
 
 
-def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[str, Any]]:
+def facts(
+    titles: list[dict[str, Any]], want: Iterable[str], unreached: list[str] | None = None
+) -> dict[str, dict[str, Any]]:
     """Each title's original language and Australian rating (as `want` asks), by its id:
     `{id: {"language", "rating"}}`, a value None when TMDB doesn't say. Asked for `days` too
     (2026-12-23), a film's own have `"days": {"cinema"?, "home"?}`, the days it's first in
@@ -599,7 +607,9 @@ def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[s
     can't be asked about (an id of another kind) has both None. A title TMDB couldn't be
     asked about just now (no connection, TMDB busy or failing) is left out, to be asked
     again (2026-11-09: given as None, it was hidden from a child as "not rated" until the
-    app was opened again)."""
+    app was opened again). Those left out because TMDB wasn't reached at all are put in
+    `unreached` (2026-12-24): being offline says nothing of the title, so the app doesn't
+    count it as a try."""
     wanted = set(want) & {"language", "rating", "days"}
     nothing: dict[str, Any] = {"language": None, "rating": None}
     _saved()  # not set up: said once, not for every title
@@ -633,6 +643,8 @@ def facts(titles: list[dict[str, Any]], want: Iterable[str]) -> dict[str, dict[s
         except TmdbError as exc:
             if _refused(exc):
                 raise
+            if isinstance(exc, Unreached) and unreached is not None:
+                unreached.append(title_id)
             return None  # not known now: left out, and asked again
         return said
 

@@ -43,6 +43,7 @@ import subprocess
 import sys
 import threading
 import unicodedata
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -166,6 +167,37 @@ def _at_low_priority(command: list[str]) -> tuple[list[str], dict[str, Any]]:
     return ([NICE, "-n", "10", *command] if os.access(NICE, os.X_OK) else command), {}
 
 
+class Said:
+    """What ffmpeg says of its work (its stderr), read on a thread of its own as it says it
+    (2026-12-24). It was read only once ffmpeg had finished: a film with many faults in it
+    filled the pipe between the two with words, ffmpeg waited for somebody to read them, and
+    the engine for ffmpeg to go on, for good. `heard` is given each line."""
+
+    def __init__(
+        self, process: subprocess.Popen[str], heard: Callable[[str], None] | None = None
+    ) -> None:
+        self._last: deque[str] = deque(maxlen=1)
+        self._heard = heard
+        self._thread = threading.Thread(target=self._read, args=(process.stderr,), daemon=True)
+        self._thread.start()
+
+    def _read(self, stream: Any) -> None:
+        try:
+            for line in stream:
+                line = line.strip()
+                if line:
+                    self._last.append(line)
+                    if self._heard is not None:
+                        self._heard(line)
+        except (OSError, ValueError):
+            pass  # it was stopped, and the pipe closed
+
+    def last(self) -> str:
+        """Its last words, once it has finished."""
+        self._thread.join(5)
+        return self._last[0] if self._last else "no details"
+
+
 def run(
     source: Path,
     target: Path,
@@ -190,7 +222,8 @@ def run(
         )  # fmt: skip
     except OSError as exc:
         raise ConvertError(f"The converter couldn't be started: {exc}") from exc
-    assert process.stdout is not None and process.stderr is not None
+    assert process.stdout is not None
+    said = Said(process)
     try:
         for line in process.stdout:
             if should_stop is not None and should_stop():
@@ -202,15 +235,13 @@ def run(
                     progress(min(max(int(value) / 1_000_000 / wanted.duration_s, 0.0), 1.0))
                 except ValueError:
                     pass
-        said = process.stderr.read()
         code = process.wait()
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
     if code != 0:
-        detail = (said.strip().splitlines() or ["no details"])[-1]
-        raise ConvertError(f"{source.name} couldn't be converted: {detail}")
+        raise ConvertError(f"{source.name} couldn't be converted: {said.last()}")
     if progress is not None:
         progress(1.0)
 

@@ -13,11 +13,12 @@ platform defaults. Tests use it so they never touch the real settings.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ from musicorg import costs
 from musicorg.errors import ConfigError, ProfileRemovedError
 from musicorg.state import _sync as _sync_file
 from musicorg.state import _sync_folder, _today, copies_to_let_go
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "MusicOrganizer"
 CONFIG_FILE_NAME = "config.json"
@@ -276,11 +279,42 @@ class Config:
             ) from exc
 
 
-def remember_ytdlp_versions(versions: dict[str, str | None]) -> None:
-    """Record the yt-dlp versions from before an update (`doctor --update-ytdlp`), for
-    `doctor --rollback-ytdlp`."""
+# ---- the downloader (yt-dlp) the engine runs on (2026-12-24) --------------------------------
+
+# The one that came with the engine, in its own Python. It's never changed, so there's always
+# one that works to go back to.
+OWN_DOWNLOADER = "own"
+_DOWNLOADER_NAME = re.compile(r"[0-9A-Za-z_-]{1,60}")
+
+
+def downloaders_folder() -> Path:
+    """Where the downloaders fetched by Update the Downloader are, each in a folder of its
+    own: `downloader/` in the app's settings folder. `fileops` makes and clears them."""
+    return app_dirs().config / "downloader"
+
+
+def downloader() -> tuple[str, str | None]:
+    """Which downloader is in use, and the one before it, if there's one to go back to: each
+    the name of its folder in `downloaders_folder`, or `OWN_DOWNLOADER`. Settings that can't
+    be read, or that say something else, mean the engine's own."""
+    try:
+        kept = Config.load().data.get("downloader")
+    except ConfigError:
+        kept = None
+    if not isinstance(kept, dict):
+        return OWN_DOWNLOADER, None
+    in_use, before = (
+        name if isinstance(name, str) and _DOWNLOADER_NAME.fullmatch(name) else None
+        for name in (kept.get("in_use"), kept.get("before"))
+    )
+    return in_use or OWN_DOWNLOADER, before
+
+
+def save_downloader(in_use: str, before: str | None) -> None:
+    """Take this downloader up from the engine's next start on: the one step of an update
+    that changes anything, written whole or not at all."""
     cfg = Config.load()
-    cfg.data["ytdlp_previous"] = dict(versions)
+    cfg.data["downloader"] = {"in_use": in_use, "before": before}
     cfg.save()
 
 
@@ -338,6 +372,100 @@ def not_removed(profile: str) -> None:
         raise ProfileRemovedError()
 
 
+# ---- a file that can't be read is never written over (2026-12-24) --------------------------
+# Until then one that couldn't be read for a moment (too many files open, a fault of the disk)
+# was taken for one that isn't there: the next save wrote "nothing, and this one more" over it,
+# and the owner's plugins, sign-ins or paired devices were gone.
+
+# What's said to the owner of a damaged one, after where it was put.
+_BEGIN_AGAIN = {
+    "accounts.json": "Your sign-ins and your TMDB key were in it: sign in again where you need "
+    "to, in Settings.",
+    "devices.json": "Your paired devices were in it: pair them again in Settings → Sync.",
+    "addons.json": "Your plugins were in it: Bear Media starts again with its own few, and "
+    "yours can be added again in Settings → Plugins.",
+    "devicefilms.json": "The films on your devices were in it: each device says again what it "
+    "has at its next sync.",
+}
+_aside_lock = threading.Lock()
+_untold: list[dict[str, str]] = []  # put aside, and nobody to tell yet
+_tell: Callable[[dict[str, str]], None] | None = None
+
+
+class _Damaged(Exception):
+    """One of these files isn't what this module writes."""
+
+
+def when_put_aside(tell: Callable[[dict[str, str]], None] | None) -> None:
+    """Have `tell` hear of each damaged file as it's put aside, once: `{"file", "kept_as",
+    "message"}`, the message for the owner. One put aside before is told now."""
+    global _tell
+    with _aside_lock:
+        _tell = tell
+        waiting = list(_untold) if tell is not None else []
+        del _untold[: len(waiting)]
+    for said in waiting:
+        if tell is not None:
+            tell(said)
+
+
+def _look_in(path: Path, part: str, kind: type) -> dict[str, Any] | None:
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ConfigError(
+            f"Bear Media couldn't read its own file {path.name} just now "
+            f"({exc.strerror or exc}), so nothing was changed. Try again in a moment."
+        ) from exc
+    except (ValueError, RecursionError):
+        raise _Damaged from None
+    if not isinstance(loaded, dict) or not isinstance(loaded.get(part, kind()), kind):
+        raise _Damaged
+    return loaded
+
+
+def _read_whole(path: Path, part: str, kind: type) -> dict[str, Any] | None:
+    """What one of these files holds (`part` is what it's for, a `kind`), or None when it
+    isn't there. A damaged one is put aside under another name, and the owner told, before
+    it's taken for none. ConfigError when it's there and can't be read: whoever meant to
+    change it stops there, and it stays as it is."""
+    try:
+        return _look_in(path, part, kind)
+    except _Damaged:
+        pass
+    with _aside_lock:
+        try:
+            # Again, now that nobody else is at it: a whole one may be in its place by now.
+            return _look_in(path, part, kind)
+        except _Damaged:
+            aside, n = path.with_name(f"{path.stem}.damaged-{_today()}{path.suffix}"), 1
+            while aside.exists():
+                n += 1
+                aside = path.with_name(f"{path.stem}.damaged-{_today()}-{n}{path.suffix}")
+            try:
+                os.rename(path, aside)
+            except OSError as exc:
+                raise ConfigError(
+                    f"Bear Media's own file {path.name} is damaged, and couldn't be put aside "
+                    f"({exc.strerror or exc}), so nothing was changed."
+                ) from exc
+        said = {
+            "file": path.name,
+            "kept_as": aside.name,
+            "message": f"Bear Media's file {path.name} was damaged, so it was put aside, as "
+            f"{aside.name} in the app's settings folder. {_BEGIN_AGAIN.get(path.name, '')}".strip(),
+        }
+        tell = _tell
+        if tell is None:
+            _untold.append(said)
+    log.warning("config: %s was damaged; it was put aside as %s", path.name, aside.name)
+    if tell is not None:
+        tell(said)
+    return None
+
+
 # ---- sign-ins (imports, v0.3) --------------------------------------------------------------
 
 ACCOUNTS_FILE_NAME = "accounts.json"
@@ -350,13 +478,13 @@ def accounts_path() -> Path:
     return app_dirs().config / ACCOUNTS_FILE_NAME
 
 
+# One change of accounts.json at a time: each reads the whole file, and writes it back changed.
+_accounts_lock = threading.Lock()
+
+
 def _accounts_file() -> dict[str, Any]:
-    """The whole of accounts.json. A missing or damaged file reads as empty."""
-    try:
-        loaded = json.loads(accounts_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return loaded if isinstance(loaded, dict) else {}
+    """The whole of accounts.json. A missing or damaged file reads as empty (`_read_whole`)."""
+    return _read_whole(accounts_path(), "profiles", dict) or {}
 
 
 def _all_accounts() -> dict[str, dict[str, Any]]:
@@ -402,12 +530,13 @@ def load_computer_account(service: str) -> dict[str, Any]:
 
 def save_computer_account(service: str, account: dict[str, Any] | None) -> None:
     """Save one of the computer's own keys, or remove it (`None`)."""
-    computer = _computer_accounts()
-    if account is None:
-        computer.pop(service, None)
-    else:
-        computer[service] = dict(account)
-    _write_accounts(_all_accounts(), computer)
+    with _accounts_lock:
+        computer = _computer_accounts()
+        if account is None:
+            computer.pop(service, None)
+        else:
+            computer[service] = dict(account)
+        _write_accounts(_all_accounts(), computer)
 
 
 def load_accounts() -> dict[str, dict[str, Any]]:
@@ -421,17 +550,18 @@ def save_account(service: str, account: dict[str, Any] | None) -> None:
     """Save one service's sign-in for this profile, or remove it (`None`). Written
     atomically, and readable by this user only (the temp file it's written through is
     made that way)."""
-    everyone = _all_accounts()
-    mine = everyone.get(current_profile()) or {}
-    if account is None:
-        mine.pop(service, None)
-    else:
-        mine[service] = dict(account)
-    if mine:
-        everyone[current_profile()] = mine
-    else:
-        everyone.pop(current_profile(), None)
-    _write_accounts(everyone, _computer_accounts())
+    with _accounts_lock:
+        everyone = _all_accounts()
+        mine = everyone.get(current_profile()) or {}
+        if account is None:
+            mine.pop(service, None)
+        else:
+            mine[service] = dict(account)
+        if mine:
+            everyone[current_profile()] = mine
+        else:
+            everyone.pop(current_profile(), None)
+        _write_accounts(everyone, _computer_accounts())
 
 
 # ---- devices paired for sharing (2026-10-04) -----------------------------------------------
@@ -448,15 +578,9 @@ def devices_path() -> Path:
 
 
 def _all_devices() -> dict[str, list[dict[str, Any]]]:
-    """Every profile's paired devices. A missing or damaged file reads as none: the
-    owner just pairs again."""
-    try:
-        loaded = json.loads(devices_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    profiles = loaded.get("profiles") if isinstance(loaded, dict) else None
-    if not isinstance(profiles, dict):
-        return {}
+    """Every profile's paired devices. A missing or damaged file reads as none
+    (`_read_whole`): the owner just pairs again."""
+    profiles = (_read_whole(devices_path(), "profiles", dict) or {}).get("profiles") or {}
     return {
         k: [dict(d) for d in v if isinstance(d, dict)]
         for k, v in profiles.items()
@@ -704,13 +828,9 @@ def device_films_path() -> Path:
 
 def load_device_films() -> list[dict[str, Any]]:
     """`[{"device", "profile", "kind", "at", "films": [...], "wanted": [...]}]`, one for each
-    device that has said. A missing or damaged file reads as none: each device says
-    again at its next sync (what the owner asked for is asked again)."""
-    try:
-        loaded = json.loads(device_films_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return []
-    found = loaded.get("devices") if isinstance(loaded, dict) else None
+    device that has said. A missing or damaged file reads as none (`_read_whole`): each
+    device says again at its next sync (what the owner asked for is asked again)."""
+    found = (_read_whole(device_films_path(), "devices", list) or {}).get("devices")
     return [dict(one) for one in found if isinstance(one, dict)] if isinstance(found, list) else []
 
 
@@ -718,11 +838,7 @@ def load_film_places() -> list[str]:
     """The places films in the Movies folder have been in (`sharing`, 2026-12-23), so one
     the owner deleted or moved isn't taken back from a device: hashes, the oldest first,
     never a name. Missing or damaged reads as none."""
-    try:
-        loaded = json.loads(device_films_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return []
-    found = loaded.get("places") if isinstance(loaded, dict) else None
+    found = (_read_whole(device_films_path(), "devices", list) or {}).get("places")
     return [one for one in found if isinstance(one, str)] if isinstance(found, list) else []
 
 
@@ -758,12 +874,8 @@ def addons_path() -> Path:
 
 def load_addons() -> list[dict[str, Any]] | None:
     """The add-ons the owner has, in their order. None when none were ever saved (the
-    app then starts with its own few); a damaged file reads the same way."""
-    try:
-        loaded = json.loads(addons_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    listed = loaded.get("addons") if isinstance(loaded, dict) else None
+    app then starts with its own few); a damaged file reads the same way (`_read_whole`)."""
+    listed = (_read_whole(addons_path(), "addons", list) or {}).get("addons")
     if not isinstance(listed, list):
         return None
     return [dict(one) for one in listed if isinstance(one, dict)]
@@ -772,11 +884,7 @@ def load_addons() -> list[dict[str, Any]] | None:
 def addons_offered() -> list[str] | None:
     """The addresses of the app's own add-ons that have been put in the owner's list at
     some time (so one they removed isn't put back by itself). None: not kept yet."""
-    try:
-        loaded = json.loads(addons_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    offered = loaded.get("offered") if isinstance(loaded, dict) else None
+    offered = (_read_whole(addons_path(), "addons", list) or {}).get("offered")
     if not isinstance(offered, list):
         return None
     return [one for one in offered if isinstance(one, str)]

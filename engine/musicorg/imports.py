@@ -334,13 +334,17 @@ def copy_in_folder(
 
     found = match.run(lib, index, source_ids=[source_id], progress=finding, sample=False)
     plan = pipeline.plan_adopt(lib, index, matched=True, unconfirmed=True, source_ids=[source_id])
+    room = queue.room_to_copy(lib.root)
     return {
         "source_id": source_id,
         "songs": read.files,
         "unreadable": read.unreadable,
+        "left_out": read.left_out,  # AIFF, WMA and the like: they aren't in `songs`
         "looked_for": found.items,
         "plan_id": plan.plan_id,
         "summary": plan.summary,
+        # How much the drive has room for (2026-12-24): the page says so if they won't fit.
+        "room_mb": None if room is None else round(room / 1e6, 1),
     }
 
 

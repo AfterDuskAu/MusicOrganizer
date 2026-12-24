@@ -81,6 +81,48 @@ public enum TwoGenresNote {
     }
 }
 
+/// A row of Home's made from a plugin's list, while it has no cards to show (2026-12-24, found by a
+/// review: with no plugin to give the list it said "Loading…" for good, and in a child's profile it
+/// said nothing was rated for it after the first page alone).
+public enum EmptyRow {
+    /// How many titles of a list are looked through for one a child's profile may see.
+    public static let mostLookedThrough = 200
+
+    /// What it says. `loaded`: the plugins' own lists have been read (`trouble`: why they couldn't
+    /// be); `hasList`: a plugin gives the row's; `problem`: why that list has nothing; `turnedAway`:
+    /// it has titles, and this profile's ratings leave out every one so far; `goesOn`: more of them
+    /// are being asked for, or about.
+    public static func said(
+        loaded: Bool, trouble: String?, hasList: Bool, problem: String?, turnedAway: Bool, goesOn: Bool
+    ) -> String {
+        guard loaded else { return trouble ?? "Loading…" }
+        guard hasList else { return "None of your plugins gives this list." }
+        if turnedAway, !goesOn, problem == nil { return "Nothing here is rated for this profile." }
+        return problem ?? "Loading…"
+    }
+
+    /// Whether more of the list is asked for, as a Finder asks by itself: everything of it so far
+    /// (`found` titles) has been turned away, nothing of it is still being asked about.
+    public static func readsOn(found: Int, waiting: Bool, more: Bool, problem: String?) -> Bool {
+        found > 0 && found < mostLookedThrough && !waiting && more && problem == nil
+    }
+}
+
+/// Whether what a list shows still answers what's asked for, so it isn't asked again.
+public enum ListOnShow {
+    /// `problem`: something is said under it, or in its place; `failed`: because it couldn't be had.
+    /// A Finder asks again whenever there's a problem. A row of Home's (`homeRow`) is asked each
+    /// time it's scrolled to, so there only a list that couldn't be had is: a list by two genres
+    /// that has come to its end was read again each time, eight pages of each (2026-12-24).
+    public static func answers(
+        same: Bool, problem: Bool, failed: Bool, wantsFresh: Bool, homeRow: Bool, old: Bool
+    ) -> Bool {
+        guard same, !wantsFresh else { return false }
+        if homeRow { return !failed && !old }
+        return !problem
+    }
+}
+
 /// The newest of a page's askings for its list. A search typed and then cleared before
 /// its answer came, or a genre changed while the list before it was still arriving: the
 /// later asking is the one wanted, and the earlier one's answer, whenever it comes, is

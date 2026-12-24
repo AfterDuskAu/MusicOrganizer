@@ -26,18 +26,22 @@ final class ImportPage {
         /// Ready to copy in: what it would bring.
         case ready(FolderCopy)
         case copying(FolderCopy)
-        case started(String)
+        /// In the queue: how many are in, and which couldn't be (2026-12-24).
+        case copied(CopiedIn)
+        case nothingNew(String)
         case failed(String)
     }
 
-    typealias Read = (_ what: ImportRequest) async throws -> ImportedPlaylist
+    /// `token`: what this reading (this looking) says how far it's got by.
+    typealias Read = (_ what: ImportRequest, _ token: String) async throws -> ImportedPlaylist
     typealias List = (_ from: PlaylistLister) async throws -> [SpotifyPlaylist]
-    typealias Find = (_ tracks: [ImportTrack]) async throws -> [ImportFound]
+    typealias Find = (_ tracks: [ImportTrack], _ token: String) async throws -> [ImportFound]
     typealias Download = (
         _ name: String, _ owned: [String], _ songs: [ImportCandidate], _ onTheirWay: [String]
     ) async throws -> String
     typealias StartFolder = (_ path: String) async throws -> Void
-    typealias CopyIn = (_ found: FolderCopy) async throws -> String
+    typealias CopyIn = (_ found: FolderCopy) async throws -> CopiedIn
+    typealias LookAtCopying = (_ batch: String?) async throws -> CopiedIn
 
     private(set) var phase = Phase.idle
     /// The playlist's name where it came from: the owner's playlist gets the same one.
@@ -70,6 +74,12 @@ final class ImportPage {
     /// A folder of song files being copied in.
     private(set) var folder = FolderPhase.idle
     private(set) var folderName = ""
+    /// Where that folder is, to read it again.
+    private(set) var folderPath: String?
+    /// Whether some of its songs came in under their own names, which wait in Review.
+    private(set) var someWaitInReview = false
+    /// The copying the owner has closed the page on: it isn't shown by itself again.
+    @ObservationIgnored private var putAway: String?
 
     @ObservationIgnored var read: Read?
     @ObservationIgnored var list: List?
@@ -77,11 +87,15 @@ final class ImportPage {
     @ObservationIgnored var download: Download?
     @ObservationIgnored var startFolder: StartFolder?
     @ObservationIgnored var copyIn: CopyIn?
+    @ObservationIgnored var lookAtCopying: LookAtCopying?
     /// What was asked for last, for Try Again.
     private(set) var lastAsked: ImportRequest?
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var chunkStart = 0
+
+    private var readingToken: String { "\(ImportRequest.readingToken)-\(run)" }
+    private var findingToken: String { "import-\(run)" }
 
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
@@ -106,7 +120,7 @@ final class ImportPage {
         (tooLong, downloading, filePlaylists, readDone, readOf) = (false, false, [], 0, 0)
         (playlists, listProblems, lastAsked) = ([:], [:], nil)
         // The engine is started again for the other library, and a folder's job ends with it.
-        (folder, folderName) = (.idle, "")
+        (folder, folderName, folderPath, putAway) = (.idle, "", nil, nil)
     }
 
     /// The engine stopped (it's being started again, or it ended by itself): a folder it
@@ -152,10 +166,11 @@ final class ImportPage {
         let mine = run
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)
         (readDone, readOf) = (0, 0)
+        let token = readingToken
         if case .file = what {} else { filePlaylists = [] }
         Task {
             do {
-                let playlist = try await read(what)
+                let playlist = try await read(what, token)
                 guard mine == run else { return }
                 name = playlist.name
                 if case .file = what { filePlaylists = playlist.playlists ?? [] }
@@ -171,6 +186,18 @@ final class ImportPage {
                 phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Stop, pressed while a playlist is read or its songs are looked for: a long one held every
+    /// control here for half an hour (2026-12-24). What's been found is kept, and Carry On looks
+    /// for the rest. What the engine is still on comes to nothing.
+    func stop() {
+        switch phase {
+        case .reading: phase = .idle
+        case .finding: phase = .ready
+        default: return
+        }
+        run += 1
     }
 
     /// Look for the songs that haven't been looked for yet (after the looking stopped
@@ -190,7 +217,7 @@ final class ImportPage {
             let end = min(start + Imports.atOnce, rows.count)
             chunkStart = start
             do {
-                let found = try await find(rows[start..<end].map(\.track))
+                let found = try await find(rows[start..<end].map(\.track), findingToken)
                 guard mine == run else { return }
                 for (offset, answer) in found.enumerated() where start + offset < rows.count {
                     rows[start + offset].found = answer
@@ -207,14 +234,14 @@ final class ImportPage {
     }
 
     /// The engine says how far one lot of songs has got.
-    func progress(done: Int) {
-        if phase == .finding { self.done = min(chunkStart + done, rows.count) }
+    func progress(_ token: String, done: Int) {
+        if phase == .finding, token == findingToken { self.done = min(chunkStart + done, rows.count) }
     }
 
     /// The engine says how far the reading of a playlist has got (one read a track at a
     /// time: SoundCloud's).
-    func reading(done: Int, of total: Int) {
-        if phase == .reading { (readDone, readOf) = (done, total) }
+    func reading(_ token: String, done: Int, of total: Int) {
+        if phase == .reading, token == readingToken { (readDone, readOf) = (done, total) }
     }
 
     /// Make the owner's playlist of the same name, put the songs they already have in
@@ -228,7 +255,7 @@ final class ImportPage {
         downloading = true
         let mine = run
         Task {
-            defer { downloading = false }
+            defer { if mine == run { downloading = false } }
             do {
                 let words = try await download(name, owned, songs, coming)
                 guard mine == run else { return }
@@ -244,6 +271,7 @@ final class ImportPage {
                 ticked = []
                 note = .started(words)
             } catch {
+                guard mine == run else { return }  // another profile's page by now
                 note = .failed(error.localizedDescription)
             }
         }
@@ -255,7 +283,7 @@ final class ImportPage {
     /// come to `folderSaid`. Nothing is copied yet.
     func readFolder(_ path: String) {
         guard !folderIsWorking, let startFolder else { return }
-        folderName = URL(fileURLWithPath: path).lastPathComponent
+        (folderName, folderPath) = (URL(fileURLWithPath: path).lastPathComponent, path)
         folder = .working(IndexRebuild(message: "Starting…"))
         Task {
             do {
@@ -273,7 +301,7 @@ final class ImportPage {
         case nil: folder = .working(said)
         case .failed(let why): folder = .failed(why)
         case .read(let found):
-            folder = found.copies > 0 ? .ready(found) : .started(Self.nothingNew(found))
+            folder = found.copies > 0 ? .ready(found) : .nothingNew(Self.nothingNew(found))
         }
     }
 
@@ -288,15 +316,38 @@ final class ImportPage {
         folder = .copying(found)
         Task {
             do {
-                folder = .started(try await copyIn(found))
+                folder = .copied(try await copyIn(found))
+                someWaitInReview = found.ownNames > 0
             } catch {
                 folder = .failed(error.localizedDescription)
             }
         }
     }
 
+    /// Ask the engine how the copying stands, while it's going on.
+    func lookAgain() async {
+        guard case .copied(let was) = folder, !was.isOver, let lookAtCopying,
+            let now = try? await lookAtCopying(was.batchId),
+            case .copied(let still) = folder, still.batchId == was.batchId, now != still
+        else { return }
+        folder = .copied(now)
+    }
+
+    /// A folder still being copied in when the app was closed goes on by itself once it's
+    /// opened again: the page says how it stands.
+    func findCopying() async {
+        guard folder == .idle, let lookAtCopying, let now = try? await lookAtCopying(nil),
+            folder == .idle, !now.isOver, now.batchId != putAway
+        else { return }
+        folderPath = now.folder
+        folderName = now.folder.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Your song files"
+        (folder, someWaitInReview) = (.copied(now), false)
+    }
+
     func closeFolder() {
-        if !folderIsWorking { (folder, folderName) = (.idle, "") }
+        if folderIsWorking { return }
+        if case .copied(let stands) = folder { putAway = stands.batchId }
+        (folder, folderName) = (.idle, "")
     }
 
     static func nothingNew(_ found: FolderCopy) -> String {

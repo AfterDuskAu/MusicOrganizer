@@ -130,14 +130,72 @@ public enum MenuBarSync {
     /// hadn't made its window, so nothing started (no engine, no library) until it was opened a
     /// second time. Why isn't known: a test app like it made its window after every kind of quit
     /// tried (its window put away, closed, its Dock icon gone, killed), and macOS had no saved
-    /// window state on the Mac. So it's made when it's missing: only at the owner's own start
-    /// (`ownersStart`; at login the window is meant to be away), never in the unseen copy, not
-    /// once it's been closed to the menu bar or the app hidden (the owner's doing), and not when
-    /// it's showing.
+    /// window state on the Mac. So it's made when it's missing: never in the unseen copy, not
+    /// while the app is in the menu bar (closed to it, or started there at login and not opened
+    /// since) or hidden (the owner's doing), and not when it's showing.
     public static func mainWindowMissing(
-        ownersStart: Bool, unseen: Bool, windowShowing: Bool, inMenuBar: Bool, hidden: Bool
+        unseen: Bool, windowShowing: Bool, inMenuBar: Bool, hidden: Bool
     ) -> Bool {
-        ownersStart && !unseen && !windowShowing && !inMenuBar && !hidden
+        !unseen && !windowShowing && !inMenuBar && !hidden
+    }
+
+    /// Whether the window SwiftUI has just made at a start at login is to be put away unseen. The app is
+    /// in the menu bar from the first moment of such a start, window or none (2026-12-24), so this is
+    /// true until the owner asks for the window: one asked for before it was made (the bear's Open Bear
+    /// Media, the Dock) is shown, where until then it was put away under the click. Once only
+    /// (`doneAlready`): a window made anew later is the owner's.
+    public static func putsNewWindowAway(doneAlready: Bool, inMenuBar: Bool) -> Bool {
+        inMenuBar && !doneAlready
+    }
+
+    // MARK: out of full screen on the way to the menu bar (2026-12-24)
+
+    /// What to do about a window that was asked out of full screen to be put away, some seconds on.
+    public enum LeavingStep: Equatable, Sendable {
+        case wait, askAgain, giveUp
+    }
+
+    /// How long after it was asked it's looked at, and again after that.
+    public static let leavingCheckDelay: TimeInterval = 2
+
+    /// macOS may pass over being asked while it's still taking the window into full screen. Closing
+    /// then waited for good for the window to come out, and every close after it did nothing. So it's
+    /// asked once more, and then the closing is given up, with the window left as it is. `stillFull`: it
+    /// is still in full screen, waiting to be put away. `leaving`: macOS has begun taking it out, however
+    /// long that takes on a busy Mac: asked again then, it might go back in.
+    public static func leavingStep(stillFull: Bool, leaving: Bool, askedAgain: Bool) -> LeavingStep {
+        guard stillFull, !leaving else { return .wait }
+        return askedAgain ? .giveUp : .askAgain
+    }
+
+    // MARK: the bear taken out of the menu bar by hand (2026-12-24)
+
+    /// What the bear being dragged out of the menu bar (⌘-drag) does.
+    public enum BearTakenOut: Equatable, Sendable {
+        /// It went for another reason (the switch, or nothing shared any more), or it's the unseen copy.
+        case nothing
+        /// Settings → Sync's switch is turned off.
+        case switchedOff
+        /// The same, and the window is away: with no bear there'd be nothing left to see of an app that
+        /// still ran and shared, so it quits, as closing it does with the switch off.
+        case switchedOffAndQuits
+    }
+
+    public static func bearTakenOut(stays: Bool, unseen: Bool, inMenuBar: Bool) -> BearTakenOut {
+        guard stays, !unseen else { return .nothing }
+        return inMenuBar ? .switchedOffAndQuits : .switchedOff
+    }
+
+    // MARK: macOS opening the app again at login (2026-12-24)
+
+    /// macOS opens an app that was running at shutdown again at the next login ("Reopen windows when
+    /// logging back in"), beside the login file's own start: the whole app, window and all, where the
+    /// owner wants only the bear. So it's told not to while the login file starts it. It counts how often
+    /// it's told, so it's told only when that changes: `isTold`, what it was told last. Nil: nothing to
+    /// tell it. The built app only, as the login file is (`builtApp`).
+    public static func tellsNotToReopen(wanted: Bool, builtApp: Bool, isTold: Bool) -> Bool? {
+        guard builtApp, wanted != isTold else { return nil }
+        return wanted
     }
 
     /// What a start of the app does.

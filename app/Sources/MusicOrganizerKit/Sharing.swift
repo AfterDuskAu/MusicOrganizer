@@ -59,20 +59,45 @@ public struct SharingStatus: Decodable, Equatable, Sendable {
     /// What a share is announced as on the network (Bonjour).
     public let service: String
     public let devices: [Device]
-    /// Whether a pairing code is showing and still works.
+    /// Whether an older app's code, for pairing one device only (`sharing.pair`), is showing.
     public let pairing: Bool
     public let pairingSecondsLeft: Int
     /// Whether kept movies and downloaded videos are shared too. Nil from an engine
     /// that doesn't say.
     public let films: Bool?
-    /// Whether a code for setting up a video app with every profile is showing and still
-    /// works (2026-11-06: Add a Device). Nil from an engine from before it.
+    /// Whether the code Add a Device shows is showing and still works (2026-11-06; the one code
+    /// for every device since 2026-12-24). Nil from an engine from before it.
     public let settingUp: Bool?
+    /// How the last code was used. Nil until it is (one that ran out never was).
+    public let codeUsed: CodeUsed?
+
+    /// Who used the code Add a Device showed, and how: it pairs one device with the profile
+    /// that's open, or tells a video app every profile (2026-12-24, the owner: "Is it possible
+    /// to make it only one 6 code to sync?").
+    public struct CodeUsed: Decodable, Equatable, Sendable {
+        /// "paired" or "set_up" (docs/ENGINE_API.md, Enums).
+        public let how: String
+        /// The kind of device it says it is ("iPhone").
+        public let device: String
+
+        public init(how: String, device: String) {
+            self.how = how
+            self.device = device
+        }
+
+        /// What Settings → Sync says once the code is gone; `profile` is the one that's open.
+        public func said(profile: String) -> String {
+            how == "set_up"
+                ? "The device has every profile, and is pairing an account for each."
+                : "\(device) is paired with “\(profile)”, and can sync now."
+        }
+    }
 
     public init(
         on: Bool, port: Int? = nil, address: String? = nil, name: String = "",
         service: String = "", devices: [Device] = [], pairing: Bool = false,
-        pairingSecondsLeft: Int = 0, films: Bool? = nil, settingUp: Bool? = nil
+        pairingSecondsLeft: Int = 0, films: Bool? = nil, settingUp: Bool? = nil,
+        codeUsed: CodeUsed? = nil
     ) {
         self.on = on
         self.port = port
@@ -84,6 +109,7 @@ public struct SharingStatus: Decodable, Equatable, Sendable {
         self.pairingSecondsLeft = pairingSecondsLeft
         self.films = films
         self.settingUp = settingUp
+        self.codeUsed = codeUsed
     }
 
     /// What to type into a phone that can't find this Mac by itself: the address and the
@@ -91,12 +117,6 @@ public struct SharingStatus: Decodable, Equatable, Sendable {
     public var whereToFind: String? {
         guard on, let address, !address.isEmpty, let port else { return nil }
         return "\(address):\(port)"
-    }
-
-    /// The devices paired since `before` was read: the ones a code was just used by.
-    public func newDevices(since before: SharingStatus?) -> [Device] {
-        let known = Set((before?.devices ?? []).map(\.id))
-        return devices.filter { !known.contains($0.id) }
     }
 
     static func date(_ text: String?) -> Date? {
@@ -128,8 +148,8 @@ public enum DeviceSetup {
     }
 }
 
-/// A pairing code the engine made (`sharing.pair`), for the screen. It works once, and
-/// for `seconds` from when it was made.
+/// The code the engine made for the screen (`sharing.setup`): the one code for every device
+/// (2026-12-24). It works once, and for `seconds` from when it was made.
 public struct PairingCode: Decodable, Equatable, Sendable {
     public let code: String
     public let seconds: Int

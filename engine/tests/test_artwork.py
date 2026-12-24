@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from musicorg import artwork, youtube
-from musicorg.errors import YouTubeError
+from musicorg.errors import PictureServerError, YouTubeError
 from musicorg.youtube import Album
 
 
@@ -114,3 +114,22 @@ def test_art_url_a_picture_or_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_fetch_image_only_https() -> None:
     with pytest.raises(YouTubeError, match="https"):
         youtube.fetch_image("http://example.com/a.jpg")
+
+
+def test_a_picture_that_cant_be_had_now_isnt_remembered_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    thumbs = (("https://lh3.googleusercontent.com/x=w60-h60", 60, 60),)
+    album = Album("MPREb_3", "Tunes", ("Band",), "2020", 9, False, (), thumbs)
+    monkeypatch.setattr(youtube, "get_album", lambda browse_id, **kw: album)
+
+    def trouble(url: str) -> bytes:
+        raise PictureServerError(f"{url} answered HTTP 503.")
+
+    monkeypatch.setattr(youtube, "fetch_image", trouble)
+    with pytest.raises(PictureServerError):
+        artwork.album_art("MPREb_3")
+    with pytest.raises(PictureServerError):
+        artwork.art_from_url("https://img.example/cover.jpg")
+    monkeypatch.setattr(youtube, "fetch_image", lambda url: picture(1200, 1200))
+    assert artwork.album_art("MPREb_3") is not None

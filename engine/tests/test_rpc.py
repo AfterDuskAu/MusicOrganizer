@@ -26,7 +26,7 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import browse, config, fileops, library, queue, rpc, scan, tools, youtube
+from musicorg import addons, browse, config, fileops, library, queue, rpc, scan, tools, youtube
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -121,7 +121,7 @@ def opened(server: rpc.Server, root: Path) -> rpc.Server:
 def test_hello_comes_first(server: rpc.Server) -> None:
     assert code(server, "library.status") == rpc.INVALID_REQUEST
     hello = result(server, "engine.hello", client="mac-app", client_version="0.2.0")
-    assert set(hello) == {"engine_version", "schema_version", "ytdlp_version",
+    assert set(hello) == {"engine_version", "schema_version", "ytdlp_version", "ytdlp_before",
                           "ytmusicapi_version", "capabilities"}  # fmt: skip
     assert "review.decide" in hello["capabilities"]
     assert hello["ytdlp_version"] and hello["ytmusicapi_version"]
@@ -170,7 +170,7 @@ def test_the_queues_requests_have_a_lane_of_their_own(
     result(server, "engine.hello", client="pytest")
     let_go, order = threading.Event(), []
     assert set(rpc.QUEUE_LANE) == {"queue.status", "queue.downloads", "queue.tally",
-                                   "queue.dismiss", "queue.retry"}  # fmt: skip
+                                   "queue.copied", "queue.dismiss", "queue.retry"}  # fmt: skip
     for method in rpc.QUEUE_LANE:
         said = lambda _, method=method: let_go.wait(10) and order.append(method) or {}  # noqa: E731
         monkeypatch.setitem(server.methods, method, said)
@@ -191,6 +191,50 @@ def test_the_queues_requests_have_a_lane_of_their_own(
         time.sleep(0.01)
     assert [m["id"] for m in out.lines() if m.get("id") in (1, 2, 3, 4)] == [4, 1, 2, 3]
     assert order == ["queue.downloads", "queue.dismiss", "queue.status"]
+
+
+def test_making_and_applying_a_plan_holds_up_nothing_else(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: Download looked its song up on the main line, and Find Missing Lyrics
+    read every song on it: hearts, plays and the playing song's lyrics waited behind them.
+    The rest of the plans are made at once, and stay on it. Plans are applied one after
+    another, so one asked for twice at once is still taken once."""
+    result(server, "engine.hello", client="pytest")
+    let_go, order = threading.Event(), []
+
+    def slow(params: dict[str, Any]) -> dict[str, Any]:
+        order.append(params.get("kind") or params["plan_id"])
+        let_go.wait(10)
+        order.append("done")
+        return {}
+
+    monkeypatch.setitem(server.methods, "plan.create", slow)
+    monkeypatch.setitem(server.methods, "plan.apply", slow)
+    monkeypatch.setitem(server.methods, "engine.ping", lambda _: {"pong": True})
+    asked: list[tuple[str, dict[str, Any]]] = [
+        ("plan.create", {"kind": "download"}), ("plan.create", {"kind": "lyrics"}),
+        ("plan.create", {"kind": "artwork"}), ("plan.apply", {"plan_id": "first"}),
+        ("plan.apply", {"plan_id": "second"}), ("engine.ping", {}),
+    ]  # fmt: skip
+    for number, (method, params) in enumerate(asked, start=1):
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        server.handle_line(json.dumps(line).encode() + b"\n")
+    until = time.monotonic() + 5
+    while not [m for m in out.lines() if m.get("id") == 6] or len(order) < 4:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert set(order) == {"download", "lyrics", "artwork", "first"}  # "second" waits its turn
+    assert [m["id"] for m in out.lines() if m.get("id") in range(1, 7)] == [6]
+    let_go.set()
+    until = time.monotonic() + 10
+    while len([m for m in out.lines() if m.get("id") in range(1, 6)]) < 5:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert order.index("second") > order.index("done")
+    for kind in ("edit", "remove", "share", "adopt", None, ["download"]):
+        message = {"method": "plan.create", "params": {"kind": kind}}
+        assert not rpc._answered_aside(message), kind
 
 
 def test_the_index_is_tidied_only_while_the_engine_is_quiet(
@@ -892,6 +936,11 @@ def test_a_search_typed_goes_ahead_of_a_batch_of_look_ups(
     monkeypatch.setattr(youtube, "search_songs", search)
     result(opened, "search.ytmusic", query="band")
     assert marked == [True] and not youtube.is_waited_on()
+    # So is a Download somebody pressed (2026-12-24).
+    monkeypatch.setattr(youtube, "get_track", lambda _: marked.append(youtube.is_waited_on()))
+    result(opened, "plan.create", kind="download", options={"video_ids": ["abcdefghijk"]})
+    assert marked == [True, True] and not youtube.is_waited_on()
+    assert not rpc._is_waited_on("plan.create", {"kind": "lyrics"})
     assert rpc.WAITED_ON <= set(opened.methods)
     assert not {m for m in rpc.WAITED_ON if m.startswith(("discover.", "import.", "plan."))}
 
@@ -906,7 +955,8 @@ def test_a_childs_profile_only_finds_clean_songs(
     # Anyone else's search is as it was, with nothing added.
     assert set(result(opened, "search.ytmusic", query="band")) == {"results"}
 
-    assert result(opened, "kids.set", on=True) == {"on": True, "allow_explicit": False}
+    assert result(opened, "kids.set", on=True) == {
+        "on": True, "allow_explicit": False, "videos": False}  # fmt: skip
     found = result(opened, "search.ytmusic", query="band")
     assert [r["title"] for r in found["results"]] == ["Sun"]
     assert found["kids_note"] == "No clean version was found for: Loud (Band)."
@@ -919,8 +969,51 @@ def test_a_childs_profile_only_finds_clean_songs(
 
     # Off again: the switch doesn't outlive the mark.
     assert result(opened, "kids.set", on=False, allow_explicit=True) == {
-        "on": False, "allow_explicit": False}  # fmt: skip
+        "on": False, "allow_explicit": False, "videos": False}  # fmt: skip
     assert code(opened, "kids.set") == rpc.INVALID_PARAMS
+
+
+def test_a_childs_profile_has_no_videos_or_channels_unless_theyre_let_in(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: a video there carries no rating, so nobody can say it's for a child."""
+    asked: list[str] = []
+    monkeypatch.setattr(youtube, "search_videos", lambda query, limit: asked.append(query) or [])
+    monkeypatch.setattr(youtube, "search_channels", lambda query, limit: asked.append(query) or [])
+    monkeypatch.setattr(youtube, "channel_videos", lambda *_: pytest.fail("a channel was read"))
+    monkeypatch.setattr(addons, "named", lambda addon_id: {"id": addon_id})
+    monkeypatch.setattr(addons, "kept_to", lambda adult: [])
+    for name in ("catalog", "search", "details", "streams"):
+        monkeypatch.setattr(addons, name, lambda *a, **k: asked.append("plugin") or {"items": []})
+    refused: list[tuple[str, dict[str, Any]]] = [
+        ("video.search", {"query": "trains"}),
+        ("channel.search", {"query": "trains"}),
+        ("channel.videos", {"channel_id": "UC1"}),
+        ("channel.follow", {"channel_id": "UC1", "on": True}),
+        ("channel.followed", {}),
+        ("addon.catalog", {"addon_id": "a", "type": "channel", "id": "all"}),
+        ("addon.search", {"type": "channel", "query": "trains"}),
+        ("addon.details", {"type": "channel", "id": "UC1"}),
+        ("addon.streams", {"type": "channel", "id": "UC1"}),
+        ("plan.create", {"kind": "download", "options": {"media": [{"video_id": "x"}]}}),
+    ]
+    result(opened, "kids.set", on=True)
+    for method, params in refused:
+        reply = call(opened, method, **params)
+        assert reply["error"]["code"] == rpc.USER_ERROR, method
+        assert reply["error"]["message"] == "That isn't part of this profile.", method
+    assert asked == []
+    # Films and series are asked about as ever: their ratings are the app's to go by.
+    result(opened, "addon.search", type="movie", query="trains")
+    # Let in, or anyone else's profile: as before.
+    for said in ({"on": True, "videos": True}, {"on": False}):
+        result(opened, "kids.set", **said)
+        assert result(opened, "video.search", query="trains") == {"videos": []}
+        assert result(opened, "channel.search", query="trains") == {"channels": []}
+        assert result(opened, "channel.followed") == {"channels": []}
+        result(opened, "addon.search", type="channel", query="trains")
+    # The switch doesn't outlive the mark.
+    assert result(opened, "kids.set", on=False, videos=True)["videos"] is False
 
 
 # ---- `musicorg serve` as a real process -------------------------------------------------
@@ -1168,8 +1261,23 @@ def test_stream_jobs_and_the_new_plan_kinds(
     planned = result(opened, "plan.create", kind="download",
                      options={"videos": [{"video_id": "abcdefghijk", "height": 720}]})  # fmt: skip
     assert (planned["summary"]["downloads"], planned["summary"]["videos"]) == (1, 1)
-    odd_size = {"videos": [{"video_id": "abcdefghijk", "height": 700}]}
-    assert code(opened, "plan.create", kind="download", options=odd_size) == rpc.USER_ERROR
+    # A size is the picture's own number of lines (2026-12-24): a wide film's 1080p is 800
+    # or 804, and an upright one's 1920. Its room is reckoned as the nearest size measured.
+    for height, mb in ((800, 35.5), (804, 35.5), (1080, 101.9), (1920, 101.9), (106, 7.0)):
+        sized = {"videos": [{"video_id": "abcdefghijk", "height": height}]}
+        planned = result(opened, "plan.create", kind="download", options=sized)
+        assert planned["summary"]["videos"] == 1, height
+        assert planned["summary"]["disk_mb"] == mb, height
+        made = result(opened, "plan.get", plan_id=planned["plan_id"])["plan"]["operations"]
+        assert made[0]["params"]["height"] == height
+        wanted = {"video_id": "abcdefghijk", "title": "A match", "height": height}
+        kept = result(opened, "plan.create", kind="download", options={"media": [wanted]})
+        assert kept["summary"]["kept"] == 1, height
+    for height in (0, 49, 1921, 720.0, "720", True, None):
+        sized = {"videos": [{"video_id": "abcdefghijk", "height": height}]}
+        assert code(opened, "plan.create", kind="download", options=sized) == rpc.USER_ERROR
+        wanted = {"media": [{"video_id": "abcdefghijk", "title": "A match", "height": height}]}
+        assert code(opened, "plan.create", kind="download", options=wanted) == rpc.USER_ERROR
     assert code(opened, "plan.create", kind="download", options={"video_ids": ["bad id"]}) == (
         rpc.USER_ERROR
     )
@@ -1243,11 +1351,19 @@ def test_lyrics_for_a_song_played_from_youtube(
     monkeypatch.setattr(lyrics, "find", find)
     found = result(opened, "lyrics.find", title="Song", artist="Band", duration_s=187,
                    video_id="abcdefghijk")  # fmt: skip
-    assert found == {"synced": "[00:01.00]Made-up", "plain": "Made-up", "source": "LRCLIB"}
+    assert found == {"synced": "[00:01.00]Made-up", "plain": "Made-up", "source": "LRCLIB",
+                     "complete": True}  # fmt: skip
     assert (asked[0].title, asked[0].artist, asked[0].duration_s, asked[0].video_id) == (
         "Song", "Band", 187.0, "abcdefghijk",
     )  # fmt: skip
     assert code(opened, "lyrics.find") == rpc.INVALID_PARAMS
+    # Nothing found because somewhere couldn't be asked is told from there being none.
+    monkeypatch.setattr(
+        lyrics, "find", lambda query, *, cache=None: lyrics.Found("not_found", complete=False)
+    )
+    assert result(opened, "lyrics.find", title="Song") == {
+        "synced": None, "plain": None, "source": None, "complete": False,
+    }  # fmt: skip
 
 
 # ---- the queue starts again by itself ----------------------------------------------------
@@ -1326,10 +1442,13 @@ def test_where_kept_movies_and_videos_go_can_be_chosen(
     films, clips = tmp_path / "Big Disk" / "Films", tmp_path / "Big Disk" / "Clips"
     films.mkdir(parents=True)
     clips.mkdir()
+    opened._fetching()  # a download from an address has been asked for before (2026-12-24)
     said = result(opened, "settings.set", movies_folder=str(films))
+    assert opened._fetcher is not None and opened._fetcher.movies == films
     assert (said["movies_folder"], said["videos_folder"]) == (str(films), usual["videos_folder"])
     assert said["movies_folder_default"] == usual["movies_folder"]
     said = result(opened, "settings.set", videos_folder=str(clips))
+    assert (opened._fetcher.movies, opened._fetcher.videos) == (films, clips)
     assert (said["movies_folder"], said["videos_folder"]) == (str(films), str(clips))
     assert config.media_folders() == {"movies": films, "media": clips}
     assert said["daily_cap"] == usual["daily_cap"]  # nothing else is touched
@@ -1415,6 +1534,71 @@ def test_a_childs_engine_hides_adults_only_add_ons(opened: rpc.Server) -> None:
     assert code(opened, "addon.mark", addon_id="a.b", adult=True) == rpc.USER_ERROR
     result(opened, "kids.set", on=False)
     assert len(result(opened, "addon.list")["addons"]) == 2
+
+
+def test_half_an_emoji_in_an_answer_is_still_an_answer(server: rpc.Server, out: Capture) -> None:
+    """2026-12-24: a plugin that cuts its words at so many characters sent one, the answer
+    couldn't be written, and the app waited for it for good."""
+    server.methods["addon.catalog"] = lambda _: {"items": ["Caf\u00e9 \ud83c"]}
+    result(server, "engine.hello", client="pytest")
+    line = {"jsonrpc": "2.0", "id": 9, "method": "addon.catalog", "params": {}}
+    server.handle_line(json.dumps(line).encode() + b"\n")
+    until = time.monotonic() + 5
+    while not (said := [m for m in out.lines() if m.get("id") == 9]):
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert said[0]["result"] == {"items": ["Caf\u00e9 ?"]}
+
+
+def test_ways_to_play_are_told_as_each_add_on_answers(
+    opened: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from musicorg import addons
+
+    offers = [{"name": "stream", "types": ["movie"], "id_prefixes": []}]
+    config.save_addons([
+        {"id": f"a.{name}", "name": name, "version": "1", "types": ["movie"], "catalogs": [],
+         "address": f"https://{name}.invalid/manifest.json", "base": f"https://{name}.invalid",
+         "resources": offers, "adult": name == "grown"}
+        for name in ("one", "grown", "two", "three")
+    ], offered=list(addons.STARTING))  # fmt: skip
+
+    def http(url: str) -> Any:
+        host = url[8:].split(".")[0]
+        time.sleep({"one": 0.3, "two": 0.0, "three": 0.15}[host])
+        if host == "three":
+            raise addons.AddonError("three.invalid couldn't be reached.")
+        return {"streams": [{"url": f"https://{host}.invalid/film.mp4", "name": "1080p"}]}
+
+    monkeypatch.setattr(addons, "_http", http)
+    asked = {"type": "movie", "id": "tt1"}
+    whole = result(opened, "addon.streams", **asked)
+    assert out.notes("addon.answered") == []  # an app that doesn't ask for them hears nothing
+    assert result(opened, "addon.streams", **asked, token="t1") == whole
+    told = out.notes("addon.answered")
+    assert [(one["token"], one["place"], one["of"]) for one in told] == [
+        ("t1", 1, 3), ("t1", 2, 3), ("t1", 0, 3),
+    ]  # fmt: skip
+    one, two = whole["sources"]
+    assert [part["source"] for part in told] == [two, None, one]
+    assert [part["problem"] for part in told] == [None, whole["problems"][0], None]
+
+
+def test_a_childs_profile_downloads_nothing_for_adults(opened: rpc.Server) -> None:
+    result(opened, "kids.set", on=True)
+    for method, more in (("torrent.keep", {"info_hash": "ab" * 20}),
+                         ("stream.keep", {"url": "https://x.invalid/a.mp4"})):  # fmt: skip
+        reply = call(opened, method, title="A Film", kind="adult", **more)
+        assert reply["error"]["code"] == rpc.USER_ERROR
+        assert "isn't part of this profile" in reply["error"]["message"]
+
+
+def test_the_browser_windows_pieces_have_a_lane_of_their_own() -> None:
+    """2026-12-24: each piece, flushed right to the disk, held up everything else."""
+    methods = {m for m in rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO())).methods
+               if m.startswith("browser.")}  # fmt: skip
+    assert methods == rpc.BROWSER_LANE
+    assert {m for m, lane in rpc.LANE_OF.items() if lane == "browser"} == rpc.BROWSER_LANE
 
 
 def test_a_list_by_two_genres_is_asked_on_with_its_reading(

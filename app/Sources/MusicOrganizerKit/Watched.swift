@@ -112,10 +112,13 @@ public struct Finished: Equatable, Sendable {
     }
 
     /// Which of these titles have anything of them watched, looked for in one go through every id.
-    public func titles(among wanted: Set<String>) -> Set<String> {
+    public func titles(among wanted: Set<String>) -> Set<String> { Self.titles(of: days.keys, among: wanted) }
+
+    /// Which of these titles these films or episodes are, or are of.
+    static func titles(of ids: some Sequence<String>, among wanted: Set<String>) -> Set<String> {
         var found = Set<String>()
         guard !wanted.isEmpty else { return found }
-        for id in days.keys {
+        for id in ids {
             // The id itself, then each part of it before a colon ("kitsu:12:3", "kitsu:12", "kitsu").
             var part = id[...]
             while true {
@@ -211,6 +214,8 @@ public struct SeriesProgress: Equatable, Sendable {
         /// When its newest episode listed comes out, coming ones included (2026-12-23): a series
         /// whose newest is over a year old has ended, and is read once a week (`isDue`).
         public var newest: Date?
+        /// When the next of its episodes comes out, as last read (2026-12-24: `hasOneOutSince`).
+        public var next: Date?
 
         public init(
             latest: String?, caughtUp: String?, read: Date, seen: String? = nil, fresh: [String]? = nil,
@@ -243,15 +248,17 @@ public struct SeriesProgress: Equatable, Sendable {
     public func latest(of id: String) -> String? { series[id]?.latest }
 
     /// A series' episodes have been read. `listed`: it's on the Watchlist, followed since `since`
-    /// (`Watchlist.since`: when it was put on, else when this Mac first saw it there).
+    /// (`Watchlist.since`: when it was put on, else when this Mac first saw it there). `reading` false:
+    /// they're the episodes kept from before, worked through again for what's out and watched by now, so
+    /// when it was last read stays as it was (2026-12-24, as the paired video apps have it).
     public mutating func learned(
         _ id: String, episodes: [MediaDetails.Video], finished: Finished, now: Date = Date(), listed: Bool = false,
-        since: Date? = nil
+        since: Date? = nil, reading: Bool = true
     ) {
         let out = Self.out(in: episodes, now: now)
         let latest = out.last?.id
         let isNew = series[id] == nil
-        var known = series[id] ?? Known(latest: nil, caughtUp: nil, read: now)
+        var known = series[id] ?? Known(latest: nil, caughtUp: nil, read: .distantPast)
         // The latest episode out when the owner last watched any of it, in the last
         // `followingFor` (one left long ago isn't being followed): what came out since is new.
         let lastWatched = episodes.compactMap { finished.day(of: $0.id) }.max()
@@ -269,8 +276,10 @@ public struct SeriesProgress: Equatable, Sendable {
         {
             known.seen = watchedSeen
         }
-        (known.latest, known.read) = (latest, now)
+        known.latest = latest
+        if reading { known.read = now }
         known.newest = episodes.compactMap(\.releasedAt).max()
+        known.next = episodes.compactMap(\.releasedAt).filter { $0 > now }.min()
         if let latest, finished.contains(latest) { known.caughtUp = latest }
         // What's out after the last one seen; with none of it left to watch, everything
         // out now has been seen. (One seen that's gone from the list is the same.)
@@ -325,12 +334,13 @@ public struct SeriesProgress: Equatable, Sendable {
     /// thread it was what made the Watchlist and Home stutter while they read them.
     public func learning(
         _ read: [(id: String, episodes: [MediaDetails.Video], listed: Bool)], finished: Finished,
-        now: Date = Date(), since: [String: Date] = [:]
+        now: Date = Date(), since: [String: Date] = [:], reading: Bool = true
     ) -> SeriesProgress {
         var made = self
         for one in read {
             made.learned(
-                one.id, episodes: one.episodes, finished: finished, now: now, listed: one.listed, since: since[one.id])
+                one.id, episodes: one.episodes, finished: finished, now: now, listed: one.listed,
+                since: since[one.id], reading: reading)
         }
         return made
     }
@@ -345,9 +355,11 @@ public struct SeriesProgress: Equatable, Sendable {
     public mutating func take(
         _ learned: SeriesProgress, read: [(id: String, episodes: [MediaDetails.Video], listed: Bool)],
         from before: SeriesProgress, finished then: Finished, since thenSince: [String: Date],
-        finished: Finished, watchlist: Watchlist, now: Date = Date()
+        finished: Finished, watchlist: Watchlist, now: Date = Date(), reading: Bool = true
     ) {
-        for one in read {
+        // Kept episodes worked through again are let go of where the series was read meanwhile: what
+        // was read is newer than they are.
+        for one in read where reading || series[one.id]?.read == before.series[one.id]?.read {
             let listed = watchlist.contains(id: one.id)
             let since = watchlist.since(one.id)
             let steady =
@@ -356,7 +368,9 @@ public struct SeriesProgress: Equatable, Sendable {
             if steady {
                 series[one.id] = learned.series[one.id]
             } else {
-                self.learned(one.id, episodes: one.episodes, finished: finished, now: now, listed: listed, since: since)
+                self.learned(
+                    one.id, episodes: one.episodes, finished: finished, now: now, listed: listed, since: since,
+                    reading: reading)
             }
         }
     }
@@ -517,6 +531,13 @@ public struct SeriesProgress: Equatable, Sendable {
             wait = max(interval, Self.endedEvery - Self.spread(id))
         }
         return now.timeIntervalSince(known.read) > wait
+    }
+
+    /// Whether an episode that was still to come when the series was last read is out by now: read at
+    /// five with one out at seven, its "+1" waited until eleven (2026-12-24). For a series whose episodes
+    /// aren't in memory; one whose are has them worked through again (`learned`'s `reading`).
+    public func hasOneOutSince(_ id: String, now: Date = Date()) -> Bool {
+        series[id]?.next.map { $0 <= now } ?? false
     }
 
     /// A series whose newest episode is this old has ended.

@@ -56,7 +56,7 @@ struct GenrePage: View {
         let anime = kind == "anime"
         let rules = model.titleRules(language: originalLanguage)
         let language = anime ? OriginalLanguage.all : rules.language
-        let filtering = !rules.wanted(languageToo: !anime).isEmpty
+        let filtering = rules.leavesOut(languageToo: !anime)
         let titles = model.titles
         let showingWatched = model.showsWatched
         let keep: (MediaItem) -> Bool = { item in
@@ -70,16 +70,16 @@ struct GenrePage: View {
         return MediaGrid(
             list: list, width: 140, keep: keep,
             waiting: filtering && titles.isWaiting(list.items, rules, languageToo: !anime),
-            mayAskMore: !filtering
-                || titles.waitingCount(list.items, rules, languageToo: !anime) < TitleFilter.lookingAhead,
+            mayAskMore: MovieFinderView.mayAskMore(
+                of: list, rules: rules, titles: titles, languageToo: !anime, filtering: filtering),
             noneKept: MovieFinderView.noneKept(showingWatched: showingWatched, rules: rules, trouble: titles.trouble),
-            menu: true, anime: anime,
+            trouble: titles.trouble, menu: true, anime: anime,
             open: { model.open(anime ? $0.asAnime : $0) }
         ) {
             Task { await load(true) }
         }
         .task(id: "\(MovieFinderView.key(from))|\(genre)|\(language)|\(list.askingsAgain)") { await load(false) }
-        .task(id: "\(list.items.count)|\(rules.wanted(languageToo: !anime))") {
+        .task(id: "\(list.items.count)|\(titles.asking(rules, languageToo: !anime))") {
             if filtering { titles.look(list.items, rules, languageToo: !anime, model: model) }
         }
     }

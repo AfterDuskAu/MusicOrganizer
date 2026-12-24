@@ -167,6 +167,9 @@ def new_track_id() -> str:
 # ---- reading ---------------------------------------------------------------------------
 
 
+NOT_READ = "couldn't read its tags"  # the warning of a file none of whose tags were read
+
+
 def read_tags(path: PurePath | str) -> TrackTags:
     """A file's tags. Never raises for a messy or unsupported file: what couldn't be read
     is in `warnings`. Raises NotFoundError if there's no file."""
@@ -179,7 +182,7 @@ def read_tags(path: PurePath | str) -> TrackTags:
     try:
         audio = mutagen.File(path)
     except Exception as exc:  # mutagen raises many kinds of error for broken files
-        return TrackTags(warnings=[f"{path.name}: couldn't read its tags ({exc})"])
+        return TrackTags(warnings=[f"{path.name}: {NOT_READ} ({exc})"])
     backend = _backend(audio)
     if backend is None:
         kind = type(audio).__name__ if audio is not None else "unknown"
@@ -366,6 +369,10 @@ def _save(audio: mutagen.FileType) -> None:
         for frame in kept:
             id3.add(frame)
         options["v2_version"] = 3
+        # ID3v2.4 keeps two genres (or artists) apart in one field; v2.3 can't, and mutagen
+        # would join them with "/", which doesn't read back as they were read: the write was
+        # refused, and a song tagged by Picard or foobar2000 couldn't be copied in (2026-12-24).
+        options["v23_sep"] = MULTI_VALUE_SEPARATOR
     audio.save(**options)
 
 

@@ -16,6 +16,11 @@ struct RootView: View {
     var body: some View {
         ZStack {
             page
+            // A film has the whole window while it plays: over whichever page is there, so one from
+            // this Mac keeps its picture and its controls while an engine that stopped by itself is
+            // started again (2026-12-24: only its sound went on, under what the page said of that). An
+            // overlay, so its controls can never change the window's layout.
+            if model.film.isOpen { Color.clear.overlay { FilmPlayerView() } }
             // The loading film, while the app gets ready (the owner, 2026-10-17; the film
             // since 2026-11-05, the name in particles since 2026-11-06); the page is made
             // under it, so it's there the moment it fades.
@@ -28,10 +33,32 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.6), value: loading)
+        .onChange(of: loading, initial: true) { model.underLoadingScreen = loading }
         // Nothing of the window's own over the loading film's sky but its three buttons, and
         // none over a film either (`AppModel.topBarAway`). Here, at the window's outermost
         // view: this rule overrules any further in.
         .toolbar(model.topBarAway || loading ? .hidden : .automatic, for: .windowToolbar)
+        // Here and not with the pages (2026-12-24): a button that failed before a library was open (Make a
+        // New Library, Choose Library Folder…, Rebuild the Index) did nothing at all.
+        .alert(
+            "That didn't work", isPresented: Binding(
+                get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
+        ) {
+            Button("OK") {}
+            if model.downloader.offered, model.downloader.stage == nil, Downloader.isPerhapsWhy(model.notice) {
+                Button("Update the Downloader…") { model.downloader.asking = .update }
+            }
+        } message: {
+            Text(model.notice ?? "")
+        }
+        .alert(
+            model.info?.title ?? "", isPresented: Binding(
+                get: { model.info != nil }, set: { if !$0 { model.info = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(model.info?.text ?? "")
+        }
     }
 
     @ViewBuilder
@@ -79,6 +106,11 @@ struct RootView: View {
                 Message(symbol: "exclamationmark.triangle", title: "Something's not right", text: message) {
                     Button("Try Again") { model.retry() }
                         .buttonStyle(.borderedProminent)
+                    // Another folder was chosen, and it won't open: back to the one that did.
+                    if let before = model.profiles.folderThatOpened {
+                        Button("Open “\((before as NSString).lastPathComponent)”") { model.useLibrary(before) }
+                            .help(before)
+                    }
                     Button("Choose Library Folder…") { model.chooseLibrary() }
                 }
             }
@@ -511,10 +543,8 @@ struct MainView: View {
         // Over everything, the player bar included: the whole screen's own controls take
         // over.
         .overlay {
-            if model.film.isOpen {
-                // A film has the whole window while it plays.
-                FilmPlayerView().environment(model)
-            } else if model.pictureFullScreen {
+            // (A film is over all of this: `RootView`.)
+            if !model.film.isOpen, model.pictureFullScreen {
                 FullScreenPicture().environment(model)
             }
         }
@@ -522,25 +552,10 @@ struct MainView: View {
         .modifier(PlayerPageOpening(shown: $showNowPlaying))
         .sheet(item: $model.namePrompt) { NameSheet(prompt: $0).dressed() }
         .sheet(item: $model.editing) { EditSheet(track: $0).environment(model).dressed() }
-        .alert(
-            "That didn't work", isPresented: Binding(
-                get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
-        ) {
-            Button("OK") {}
-        } message: {
-            Text(model.notice ?? "")
-        }
-        .alert(
-            model.info?.title ?? "", isPresented: Binding(
-                get: { model.info != nil }, set: { if !$0 { model.info = nil } })
-        ) {
-            Button("OK") {}
-        } message: {
-            Text(model.info?.text ?? "")
-        }
         .modifier(AddingAgainQuestion())
         .modifier(AnotherCopyQuestion())
         .modifier(DeletingQuestions())
+        .modifier(DownloaderQuestion())
         // Several downloads at once are a batch: the plan is shown before anything is queued.
         .alert(
             model.batch.map { "Download \($0.count) \($0.count == 1 ? "song" : "songs")?" } ?? "",
@@ -791,7 +806,8 @@ struct MainView: View {
     /// Whether a row may be in this profile's sidebar at all: the rows for adults (the
     /// Finder kept apart, and Videos → 18+) never are in a child's.
     private func offered(_ entry: SidebarItem) -> Bool {
-        SidebarRows.offered(entry.key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(
+            entry.key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     /// Take a row out of the sidebar. It comes back from Customise Sidebar.
@@ -1264,8 +1280,11 @@ struct MainView: View {
                     let ways = answer?.ways ?? []
                     if ways.indices.contains(at - 1) {
                         model.film.volume = 0
+                        model.chose(ways[at - 1])
                         model.play(ways[at - 1].stream, title: item.name, watching: .watching(item), item: item)
-                        Bench.say("BENCH playway: \(item.name), way \(at) of \(ways.count)")
+                        Bench.say(
+                            "BENCH playway: \(item.name), way \(at) of \(ways.count); the usual is "
+                                + "\(model.usualWay.map { "\($0.quality ?? "?") from \($0.addonId)" } ?? "none")")
                     } else {
                         Bench.say("BENCH playway: \(item.name) has \(ways.count) ways")
                     }
@@ -1298,6 +1317,16 @@ struct MainView: View {
                 // The player's Try Another Way, and which way it offers.
                 Bench.say("BENCH tryanother: \(model.stuck?.another.map { $0.stream.key } ?? "nothing offered")")
                 model.tryAnotherWay()
+            } else if step.name.hasPrefix("carryon=") {
+                // Home's New Episodes, this series' card clicked.
+                let id = String(step.name.dropFirst("carryon=".count))
+                if let item = model.newEpisodeSeries.first(where: { $0.id == id }) { model.carryOn(item) }
+                Bench.say("BENCH carryon: \(id)")
+            } else if step.name.hasPrefix("kidvideos=") {
+                // Video Finder let into a child's profile, or taken out, as its ⋯ menu does.
+                let id = String(step.name.dropFirst("kidvideos=".count))
+                model.setAllowsVideos(id, !(model.profiles.profile(id)?.allowsVideos ?? false))
+                Bench.say("BENCH kidvideos: \(id) \(model.profiles.profile(id)?.showsVideos ?? false)")
             } else if step.name == "nextepisode" {
                 // Next Episode, as the Controls menu and the keyboard's media keys have it, which reach
                 // it whatever the player is showing.
@@ -1399,7 +1428,7 @@ struct MainView: View {
                 }
             } else if step.name.hasPrefix("paste=") || step.name.hasPrefix("pastelist=") {
                 // These titles marked watched, or with `pastelist=` put on the Watchlist, as a pasted
-                // list's ticked ones are (Settings → Profile → Paste a List):
+                // list's ticked ones are (Settings → General → Paste a List):
                 // `paste=movie:tt0000001:Name+series:tt0000002:Name`.
                 let named = step.name.drop { $0 != "=" }.dropFirst()
                 let items = named.split(separator: "+").compactMap { one -> MediaItem? in
@@ -1413,8 +1442,12 @@ struct MainView: View {
                     Bench.say("BENCH pastelist: \(model.addToWatchlist(pasted: items)) put on the Watchlist")
                 } else {
                     let missed = await model.markWatched(pasted: items, told: { _ in })
-                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
+                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed.map(\.name))")
                 }
+            } else if step.name.hasPrefix("pastetext=") {
+                // Words put in the Mark as Watched box, as pasting them does: `pastetext=One|Two`.
+                model.pasting.watched.typed = step.name.dropFirst("pastetext=".count)
+                    .split(separator: "|").joined(separator: "\n")
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
                 // is left out of Recommended and on the calendar.
@@ -1445,9 +1478,11 @@ struct MainView: View {
                         + "address \(status?.address ?? "-"), devices "
                         + "\((status?.devices ?? []).map { "\($0.device) (\($0.lastSynced ?? "never"))" })")
             } else if step.name.hasPrefix("codes=") {
-                // Pair a Device's code and Add a Device's, kept fresh in files in a folder for as long
-                // as the app runs (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: both,
-                // with when each stops working), for devices pairing with an unseen copy.
+                // Add a Device's code, kept fresh in files in a folder for as long as the app runs, for
+                // devices pairing with an unseen copy. It's the one code for every device since
+                // 2026-12-24, and is still written under both names the scripts read, from when there
+                // were two (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: with when
+                // it stops working). Used under one name, a new one is there within seconds.
                 // Only while the share is on this computer only (127.0.0.1): a code that could pair
                 // a device on the home network is never written down (CLAUDE.md: never logged).
                 let folder = URL(fileURLWithPath: String(step.name.dropFirst("codes=".count)), isDirectory: true)
@@ -1469,17 +1504,17 @@ struct MainView: View {
                             continue
                         }
                         if model.sharing?.on == true {
-                            if model.pairingCode == nil || (model.pairingUntil ?? .distantPast) < soon { model.pairDevice() }
-                            if model.setupCode == nil || (model.setupUntil ?? .distantPast) < soon { model.addDevice() }
+                            if model.deviceCode == nil || (model.deviceCodeUntil ?? .distantPast) < soon { model.addDevice() }
                         }
                         try? await Task.sleep(for: .seconds(2))
-                        let pair = model.pairingCode?.code ?? "", setup = model.setupCode?.code ?? ""
-                        let until = { (date: Date?) in date.map { ISO8601DateFormatter().string(from: $0) } ?? "-" }
-                        let both = "pair \(pair) until \(until(model.pairingUntil))\nsetup \(setup) until \(until(model.setupUntil))\n"
+                        let code = model.deviceCode?.code ?? ""
+                        let until = model.deviceCodeUntil.map { ISO8601DateFormatter().string(from: $0) } ?? "-"
+                        let both = "pair \(code) until \(until)\nsetup \(code) until \(until)\n"
                         if both != written {
                             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            try? (pair + "\n").write(to: folder.appendingPathComponent("pair-code.txt"), atomically: true, encoding: .utf8)
-                            try? (setup + "\n").write(to: folder.appendingPathComponent("setup-code.txt"), atomically: true, encoding: .utf8)
+                            for name in ["pair-code.txt", "setup-code.txt"] {
+                                try? (code + "\n").write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                            }
                             try? both.write(to: folder.appendingPathComponent("codes.txt"), atomically: true, encoding: .utf8)
                             written = both
                         }
@@ -1724,6 +1759,15 @@ struct MainView: View {
                     }
                 }
                 return  // (this view goes with the window: the steps end here, and it quits itself)
+            } else if step.name.hasPrefix("openwith=") {
+                // A film opened with the app from the Finder: macOS hands it to the app's delegate.
+                let files = step.name.dropFirst("openwith=".count).split(separator: "+")
+                AppDelegate.open(files.map { URL(fileURLWithPath: String($0)) })
+            } else if step.name == "putaside" {
+                // Two of the app's own files damaged, as the engine says it of each.
+                for file in ["one.json", "two.json"] {
+                    model.filePutAside("Bear Media's file \(file) was damaged, so it was put aside. (A check.)")
+                }
             } else if step.name == "menubar" {
                 await model.sayMenuBar()
             } else if step.name == "picture" {
@@ -1898,9 +1942,18 @@ struct PageView: View {
             // The arrows aren't Home's while a page is open over it.
             HomeView(isActive: looked)
         case .videoFinder:
-            VideoFinderView()
+            // Not in a child's profile that doesn't let it in (2026-12-24).
+            if model.profiles.current.showsVideos {
+                VideoFinderView()
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .channels:
-            ChannelsView(isActive: active)
+            if model.profiles.current.showsVideos {
+                ChannelsView(isActive: active)
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .movies:
             MoviesSeriesView(isActive: active)
         case .watchlist:
@@ -2324,7 +2377,7 @@ private struct CustomiseSidebar: View {
 
     /// The rows this profile may have at all (none for adults in a child's).
     private func offered(_ key: String) -> Bool {
-        SidebarRows.offered(key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     private func change(_ edit: (inout SidebarLayout) -> Void) {

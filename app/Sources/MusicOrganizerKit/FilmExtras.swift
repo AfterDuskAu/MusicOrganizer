@@ -149,11 +149,20 @@ public struct FilmPositions: Equatable, Sendable {
     /// the owner: "Fix the sync", after the iPad died part way through an episode and the
     /// tablet that took over wasn't where they were up to). Until then this Mac's own place
     /// always won, however much later the film was watched on a device, or here another way.
-    /// Nil: from its beginning. Both have their times (this Mac's has since its first version).
+    /// Nil: from its beginning, as one the history has watched to its end since is (its place there
+    /// is 0). Both have their times (this Mac's has since its first version).
     public static func start(own: Place?, history: Place?) -> Double? {
-        guard let history else { return own?.seconds }
-        guard let own else { return history.seconds }
-        return history.at > own.at ? history.seconds : own.seconds
+        guard let left = [own, history].compactMap({ $0 }).max(by: { $0.at < $1.at }), left.seconds > 0
+        else { return nil }
+        // Left at the same moment (the history is this Mac's own, noted with it): this way's.
+        if let own, own.at == left.at { return own.seconds }
+        return left.seconds
+    }
+
+    /// Whether a film at `seconds` of `length` is over: in its last minute and a half, or past nine
+    /// tenths of it (`Finished.mark`). It starts again next time.
+    public static func isOver(_ seconds: Double, of length: Double) -> Bool {
+        length > 0 && (seconds > length - endS || seconds >= length * Finished.mark)
     }
 
     /// Whether a film has moved since its place was last noted. One that hasn't isn't noted again
@@ -170,7 +179,8 @@ public struct FilmPositions: Equatable, Sendable {
     public static func elsewhere(
         _ entry: WatchHistory.Entry, playedTo seconds: Double, pausedAt: Date
     ) -> Double? {
-        guard let place = entry.place, place.at > pausedAt, abs(place.seconds - seconds) > 5 else { return nil }
+        guard let place = entry.place, place.seconds > 0, place.at > pausedAt, abs(place.seconds - seconds) > 5
+        else { return nil }
         return place.seconds
     }
 
@@ -186,7 +196,7 @@ public struct FilmPositions: Equatable, Sendable {
         _ key: String, to seconds: Double, of length: Double, subtitlesLater: Double = 0, now: Date = Date()
     ) {
         guard length > 0 else { return }
-        if seconds < Self.startS || seconds > length - Self.endS || seconds >= length * Finished.mark {
+        if seconds < Self.startS || Self.isOver(seconds, of: length) {
             places[key] = nil
             return
         }

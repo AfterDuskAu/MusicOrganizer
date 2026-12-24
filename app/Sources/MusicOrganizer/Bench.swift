@@ -43,7 +43,7 @@ import os
 ///   step took written out
 /// - `settings=<part>`: the Settings page gone to this group ("profile", "player", "plugins",
 ///   "sync", "general") or part of one ("play", "downloads", "lyrics", "addons", "sharing",
-///   "deleted", "moving", "look", "legal"), with the Settings page showing
+///   "deleted", "moving", "look", "legal", "paste"), with the Settings page showing
 /// - `flip=<key>`: a yes-or-no setting switched over, by its saved name
 /// - `fullscreen`: the window sent into macOS's full screen, or brought out of it, as the
 ///   green button does it (only a copy that's seen can: it takes the whole screen)
@@ -71,6 +71,11 @@ import os
 /// - `redbutton`, `quitkey`, `reopen`: the window's red button clicked, ⌘Q, and the app opened
 ///   again from the Finder (macOS's question to the app's delegate); with the bear in the menu
 ///   bar (2026-11-30) the first two put the window away and the third brings it back
+/// - `openwith=<path>[+<path>…]`: these files opened with the app, as Open With in the Finder or a
+///   drop on its icon does. (`MUSICORG_BENCH_OPEN_WITH=<path>`, in the unseen copy: that one handed
+///   over before the app has begun, as when it's what starts it.)
+/// - `putaside`: two of the app's own files said to be damaged, as the engine says it: each is
+///   told in an alert of its own, written out as it is ("BENCH news")
 /// - `menubar`: where the window is, whether the engine answers and shares, whether App Nap is
 ///   held off, and what ⌘W and ⌘Q are in the menus; whether the start was macOS's at login
 ///   (the app started with `--menu-bar-at-login`, as the agent starts it), whether the window
@@ -126,8 +131,8 @@ import os
 ///   `<name>-2.png` and on (with `MUSICORG_SNAPSHOT`)
 /// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an
 ///   unseen copy, which shares on this computer only)
-/// - `codes=<folder>`: Pair a Device's and Add a Device's codes kept fresh in files there, only
-///   while the share is on this computer only (127.0.0.1: an unseen copy's)
+/// - `codes=<folder>`: Add a Device's code kept fresh in files there, only while the share is on
+///   this computer only (127.0.0.1: an unseen copy's)
 /// - `likes`: the open profile's hearts, thumbs downs and Watchlist
 /// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
 /// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
@@ -146,6 +151,7 @@ import os
 ///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
 /// - `paste=<kind>:<id>:<name>+…`, `pastelist=…`: these titles marked watched, or put on the
 ///   Watchlist, as a pasted list's are
+/// - `pastetext=<line>|<line>…`: these lines put in Paste a List's Mark as Watched box
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
@@ -204,6 +210,30 @@ enum Bench {
     static var nextStep = 0
     /// While a `switches=` step's switches are under way: the steps wait for the last.
     static var switching = false
+    /// `MUSICORG_BENCH_NO_WINDOW=<seconds>` (the unseen copy only; macOS 15): SwiftUI is told not to make
+    /// the main window as the app starts, as on 8 December, and that many seconds later the app is opened
+    /// as the bear's Open Bear Media does it. Before and after, where the window is and whether the engine
+    /// answers and shares are written out (`openLater`); then the steps, which need a window, are taken.
+    static let opensAfter: Double? = Snapshot.isOn
+        ? ProcessInfo.processInfo.environment["MUSICORG_BENCH_NO_WINDOW"].flatMap(Double.init) : nil
+
+    @MainActor static func openLater(_ model: AppModel) {
+        guard let seconds = opensAfter else { return }
+        Task { @MainActor in
+            for opened in [false, true] {
+                try? await Task.sleep(for: .seconds(opened ? 1.5 : seconds))
+                let window = MainWindowNet.mainWindow
+                say("BENCH no window: opened \(opened), made \(window != nil), showing \(window?.isVisible == true)")
+                await model.sayMenuBar()
+                if !opened, !model.showWindow() { MainWindowNet.make() }
+            }
+        }
+    }
+
+    /// `MUSICORG_BENCH_OPEN_WITH=<path>` (`openwith=`, above): a film that's what started the app.
+    static let openedWith: URL? = Snapshot.isOn
+        ? ProcessInfo.processInfo.environment["MUSICORG_BENCH_OPEN_WITH"].map { URL(fileURLWithPath: $0) } : nil
+
     /// The app isn't to quit when its last window closes (`windownet`).
     static var holdsOpen = false
     private static let meter = BusyMeter()

@@ -236,9 +236,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(
             PendingDownload(jobId: 1, state: "queued", video: true, height: 1080, kept: true).kind,
             "Video, up to 1080p · to Videos")
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 2160), 1080)
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 700), 480)
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 100), 144)
     }
 
     func testListeningReadsMovedDownloadsAndOlderAnswers() throws {
@@ -415,6 +412,51 @@ final class RPCConnectionTests: XCTestCase {
             line.append(more)
         }
         return try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+    }
+
+    /// 2026-12-24: from 7 to 21 December no download could be started, and all anyone was told was
+    /// that "the data couldn't be read because it isn't in the correct format". Now it says which
+    /// request's answer it was and where in it, and never anything the answer said.
+    func testAnAnswerThatCantBeReadSaysWhere() async throws {
+        struct Plan: Decodable {
+            struct Summary: Decodable { let diskMb: Int }
+            struct Song: Decodable { let title: String }
+            let planId: String
+            let summary: Summary
+            let songs: [Song]?
+            let plays: [String: Int]?
+        }
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        func said(_ result: String) async throws -> String {
+            let asked = Task { try await connection.call("plan.create", as: Plan.self) }
+            let id = try XCTUnwrap(readRequest(toEngine)["id"] as? Int)
+            fromEngine.write(Data("{\"jsonrpc\": \"2.0\", \"id\": \(id), \"result\": \(result)}\n".utf8))
+            do {
+                _ = try await asked.value
+                XCTFail("it was read")
+                return ""
+            } catch let error as RPCError {
+                XCTAssertEqual(error.code, RPCError.unread)
+                return error.message
+            }
+        }
+        let decimal = try await said(#"{"plan_id": "p", "summary": {"disk_mb": "a secret"}}"#)
+        XCTAssertTrue(decimal.contains("(plan.create: summary.diskMb isn't what was expected)"), decimal)
+        XCTAssertFalse(decimal.contains("secret"))
+        let gone = try await said(#"{"plan_id": "p"}"#)
+        XCTAssertTrue(gone.contains("(plan.create: summary is missing)"), gone)
+        let empty = try await said(#"{"plan_id": null, "summary": {"disk_mb": 1}}"#)
+        XCTAssertTrue(empty.contains("(plan.create: planId is empty)"), empty)
+        let song = try await said(
+            #"{"plan_id": "p", "summary": {"disk_mb": 1}, "songs": [{"title": "A Song"}, {"title": 7}]}"#)
+        XCTAssertTrue(song.contains("(plan.create: songs[].title isn't what was expected)"), song)
+        // A name in a table of names came with the answer: it isn't given.
+        let table = try await said(
+            #"{"plan_id": "p", "summary": {"disk_mb": 1}, "plays": {"A Song": "often"}}"#)
+        XCTAssertTrue(table.contains("(plan.create: plays.… isn't what was expected)"), table)
+        XCTAssertFalse(table.contains("A Song"))
+        try? fromEngine.close()
     }
 
     /// How much memory this process holds, in bytes, as Activity Monitor counts it.
@@ -1047,6 +1089,11 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(FindChoice.seeds(of: [rock, FindChoice(start: .artist)], playlists: []), [])
         XCTAssertEqual(FindChoice.seeds(of: [trip], playlists: []), [])
         XCTAssertEqual(FindChoice.seeds(of: [], playlists: []), [])
+        // Its playlist deleted, or another profile's: the first there is takes its place.
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_1"]), trip)
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_3"]).playlistId, "pl_2")
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_3"]).id, trip.id)
+        XCTAssertEqual(trip.among(playlists: []), trip)
         XCTAssertEqual(FindChoice(start: .mostPlayed).seeds(playlists: []), [.mostPlayed])
         XCTAssertEqual(FindChoice(start: .topArtist).seeds(playlists: []), [.topArtist])
         // Never more than the engine takes.
@@ -2031,14 +2078,25 @@ final class SharingTests: XCTestCase {
         XCTAssertNil(SharingStatus(on: true, port: nil, address: address).whereToFind)
     }
 
-    func testWhoWasJustPaired() {
-        let phone = SharingStatus.Device(id: "d_1", device: "iPhone")
-        let tablet = SharingStatus.Device(id: "d_2", device: "iPad")
-        let before = SharingStatus(on: true, devices: [phone])
-        let after = SharingStatus(on: true, devices: [phone, tablet])
-        XCTAssertEqual(after.newDevices(since: before), [tablet])
-        XCTAssertEqual(after.newDevices(since: nil), [phone, tablet])
-        XCTAssertEqual(before.newDevices(since: after), [])
+    /// One code for every device (2026-12-24): the engine says how the last one was used, and
+    /// Settings → Sync says who was paired, or that the device has every profile.
+    func testHowTheCodeWasUsedIsSaid() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func said(_ used: String) throws -> String? {
+            let json = """
+                {"on": true, "port": 40000, "address": null, "name": "A Library", "service": "s",
+                 "devices": [], "pairing": false, "pairing_seconds_left": 0,
+                 "setting_up": false, "setting_up_seconds_left": 0, "code_used": \(used)}
+                """
+            return try decoder.decode(SharingStatus.self, from: Data(json.utf8)).codeUsed?.said(profile: "D")
+        }
+        XCTAssertEqual(
+            try said(#"{"how": "paired", "device": "iPhone"}"#), "iPhone is paired with “D”, and can sync now.")
+        XCTAssertEqual(
+            try said(#"{"how": "set_up", "device": "iPad"}"#),
+            "The device has every profile, and is pairing an account for each.")
+        XCTAssertNil(try said("null"), "nobody used it: it's still showing, or it ran out")
     }
 
     func testADevicesLine() {
@@ -3062,15 +3120,40 @@ final class FilmExtrasTests: XCTestCase {
         XCTAssertEqual(FilmPositions.start(own: own, history: FilmPositions.Place(seconds: 1700, at: early)), 1800)
     }
 
-    func testOnlyAnEntryLeftPartWayIsAPlace() {
+    func testAFilmFinishedElsewhereSinceStartsAtItsBeginning() {
+        // 2026-12-24: half of it here, the rest on a device. Months later it opened here at the half.
+        let early = Date(timeIntervalSince1970: 1_000_000)
+        let later = early.addingTimeInterval(3600)
+        func entry(_ seconds: Double, _ length: Double, _ at: Date) -> WatchHistory.Entry {
+            WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: seconds, length: length, at: at)
+        }
+        let own = FilmPositions.Place(seconds: 3000, at: early)
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(5900, 6000, later).place))
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(5500, 6000, later).place))  // past nine tenths
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(520, 600, later).place))  // its last 90 seconds
+        XCTAssertNil(FilmPositions.start(own: nil, history: entry(5900, 6000, later).place))
+        // Watched again here since, part way: there.
+        let again = FilmPositions.Place(seconds: 1200, at: later.addingTimeInterval(60))
+        XCTAssertEqual(FilmPositions.start(own: again, history: entry(5900, 6000, later).place), 1200)
+        // Only started there, or hardly begun: this Mac's own place stays.
+        XCTAssertEqual(FilmPositions.start(own: own, history: entry(0, 0, later).place), 3000)
+        XCTAssertEqual(FilmPositions.start(own: own, history: entry(10, 6000, later).place), 3000)
+        // Paused here while it was finished there: played on, it isn't sent back to its beginning.
+        XCTAssertNil(FilmPositions.elsewhere(entry(5900, 6000, later), playedTo: 3000, pausedAt: early))
+    }
+
+    func testAnEntrysPlaceIsWhereItWasLeftOrItsBeginning() {
         let at = Date(timeIntervalSince1970: 1_000_000)
         var entry = WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: 1800, length: 6000, at: at)
         XCTAssertEqual(entry.place, FilmPositions.Place(seconds: 1800, at: at))
-        // Only started (no place and no length yet), hardly begun, or watched: not a place.
-        for (seconds, length) in [(0.0, 0.0), (10, 6000), (5500, 6000)] {
+        // Only started (no place and no length yet), or hardly begun: not a place.
+        for (seconds, length) in [(0.0, 0.0), (10, 6000)] {
             (entry.seconds, entry.length) = (seconds, length)
             XCTAssertNil(entry.place, "\(seconds) of \(length)")
         }
+        // Watched: its beginning.
+        (entry.seconds, entry.length) = (5500, 6000)
+        XCTAssertEqual(entry.place, FilmPositions.Place(seconds: 0, at: at))
     }
 
     func testAnEntryOnlyStartedElsewhereKeepsThePlaceHere() {

@@ -22,6 +22,24 @@ public struct NewestAsked: Equatable, Sendable {
     public func isNewest(_ asked: Int) -> Bool { asked == count }
 }
 
+/// Answers that come one at a time, waited for as long as they keep coming (2026-12-24: a pasted
+/// list's titles in a child's profile were given six seconds for their ratings, and with hundreds
+/// asked about at once the last of them were left out as not known).
+public struct StillComing: Equatable, Sendable {
+    /// How many looks in a row may find no new answer before it's given up.
+    private let most: Int
+    private var last: Int?
+    private var quiet = 0
+
+    public init(most: Int) { self.most = most }
+
+    /// Whether to look again. `answers`: how many have come in all, to anybody.
+    public mutating func goesOn(_ answers: Int) -> Bool {
+        if answers != last { (last, quiet) = (answers, 0) } else { quiet += 1 }
+        return quiet < most
+    }
+}
+
 /// A day as the pages of picks count them: this Mac's own. (Until 2026-12-23 it was Greenwich's,
 /// so in Australia a new day's songs came at ten or eleven in the morning.)
 public enum LocalDay {

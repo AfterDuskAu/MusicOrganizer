@@ -227,6 +227,10 @@ public struct KeptShelf: Equatable, Sendable {
 
     public init() { (movies, series, anime) = ([], [], []) }
 
+    init(movies: [Card], series: [Card], anime: [Card]) {
+        (self.movies, self.series, self.anime) = (movies, series, anime)
+    }
+
     /// The files, a card each film or show, the newest first; with each one's plugin
     /// title where `titles` knows it.
     public init(_ files: [KeptFile], titles: KeptTitles) {

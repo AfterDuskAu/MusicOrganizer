@@ -21,8 +21,12 @@ public struct LyricsTiming: Sendable {
     public static let waitS = 10.0
     /// When a song or video that couldn't be timed may be tried again while the app stays open.
     static let againAfterS = 6 * 3600.0
+    /// When one that couldn't even be asked about may be (2026-12-24): the internet was away, or
+    /// the engine was starting. That says nothing of the song, so it doesn't wait the six hours.
+    static let againAfterFailureS = 600.0
 
     private var tried: [String: Date] = [:]
+    private var failed: [String: Date] = [:]
 
     public init() {}
 
@@ -39,9 +43,20 @@ public struct LyricsTiming: Sendable {
     }
 
     public func isDue(_ what: String, now: Date = Date()) -> Bool {
+        if let last = failed[what] { return now.timeIntervalSince(last) >= Self.againAfterFailureS }
         guard let last = tried[what] else { return true }
         return now.timeIntervalSince(last) >= Self.againAfterS
     }
 
-    public mutating func noteTried(_ what: String, now: Date = Date()) { tried[what] = now }
+    public mutating func noteTried(_ what: String, now: Date = Date()) {
+        (tried[what], failed[what]) = (now, nil)
+    }
+
+    /// It was tried, and nothing could be asked.
+    public mutating func noteFailed(_ what: String, now: Date = Date()) {
+        (tried[what], failed[what]) = (nil, now)
+    }
+
+    /// The internet is back: what couldn't be asked about is due again at once.
+    public mutating func internetIsBack() { failed = [:] }
 }

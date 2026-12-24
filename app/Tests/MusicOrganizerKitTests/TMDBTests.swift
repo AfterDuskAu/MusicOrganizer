@@ -48,6 +48,40 @@ final class TMDBTests: XCTestCase {
         XCTAssertTrue(AustralianRating.shown(["MA15+", "G"]) == "G, MA15+")
     }
 
+    func testWithoutAKeyAChildsRatingsStayAndNothingIsShown() {
+        // 2026-12-24: with no key the rules were none, and a child's profile was shown everything.
+        let child = TitleRules.of(language: "en", ratings: ["G"], key: false)
+        XCTAssertEqual(child.language, "")
+        XCTAssertTrue(child.leavesOut(languageToo: true))
+        XCTAssertEqual(child.wanted(languageToo: true), [])  // nobody to ask
+        XCTAssertEqual(child.decide(nil, languageToo: true), .hide)
+        XCTAssertNotNil(child.needsKey)
+        XCTAssertEqual(child.noneKept(trouble: "TMDB is away."), child.needsKey)
+        // What was found while there was a key still counts.
+        XCTAssertEqual(child.decide(TitleFacts(id: "a", language: nil, rating: "G"), languageToo: true), .show)
+        // Not known yet whether there is one: nothing is shown, and nothing is said of a key.
+        let early = TitleRules.of(language: "en", ratings: ["G"], key: nil)
+        XCTAssertEqual(early.decide(nil, languageToo: true), .waiting)
+        XCTAssertEqual(early.wanted(languageToo: true), [])
+        XCTAssertNil(early.needsKey)
+        // Everyone else, without a key: everything, whatever language was chosen.
+        for key in [false, nil] as [Bool?] {
+            let open = TitleRules.of(language: "en", ratings: nil, key: key)
+            XCTAssertFalse(open.leavesOut(languageToo: true))
+            XCTAssertEqual(open.decide(nil, languageToo: true), .show)
+            XCTAssertNil(open.needsKey)
+        }
+        XCTAssertEqual(TitleRules.of(language: "en", ratings: nil, key: true).wanted(languageToo: true), ["language"])
+    }
+
+    func testAFinderWithNothingKeptSaysWhy() {
+        XCTAssertEqual(TitleRules(ratings: ["G"]).noneKept(trouble: nil), "Nothing here is rated for this profile.")
+        XCTAssertEqual(
+            TitleRules(ratings: ["G"]).noneKept(trouble: "TMDB is away."),
+            "TMDB is away. What isn't known yet is left out; it's asked again in ten minutes.")
+        XCTAssertTrue(TitleRules(language: "en").noneKept(trouble: nil).hasPrefix("Nothing here was first made in English"))
+    }
+
     func testAChildsProfileIsKeptToTheRatingsTickedAndOnlyAChilds() throws {
         var list = ProfileList(firstNamed: "Me", libraryRoot: "/x")
         let kid = try list.add(name: "Kid", libraryRoot: "/y", isChild: true, newId: { "kid" })

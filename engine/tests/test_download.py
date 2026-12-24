@@ -529,6 +529,25 @@ def test_video_lists_the_pictures_the_app_can_show(
     ]  # fmt: skip
     assert StreamYDL.calls == [("https://www.youtube.com/watch?v=abcdefghijk", False)]
 
+    # A size goes by both its sides: a wide film's 1080p is 1920 across, an upright one's is
+    # 1920 down, and an old video's H.264 1440p isn't listed however few lines it has.
+    def heights(*pictures: dict[str, Any], **more: Any) -> list[int]:
+        StreamYDL.info = {"url": "https://example.invalid/audio", "format_id": "140",
+                          "duration": 245, "formats": list(pictures), **more}  # fmt: skip
+        return [q.height for q in youtube.video("abcdefghijk", fresh=True).qualities]
+
+    wide = (picture("264", 1066, width=2560), picture("137", 800, width=1920),
+            picture("136", 534, width=1280))  # fmt: skip
+    assert heights(*wide) == [800, 534]
+    upright = (picture("264", 2560, width=1440), picture("137", 1920, width=1080),
+               picture("136", 1280, width=720))  # fmt: skip
+    assert heights(*upright) == [1920, 1280]
+    # A long video's, which come as segments, the same.
+    long = [dict(p, protocol="m3u8_native", ext="mp4") for p in wide]
+    sound = {"format_id": "234", "protocol": "m3u8_native", "vcodec": "none",
+             "acodec": "mp4a.40.2", "url": "https://example.invalid/234"}  # fmt: skip
+    assert heights(*long, sound, duration=900) == [800, 534]
+
     StreamYDL.info = {"url": "https://example.invalid/audio", "format_id": "140"}
     assert youtube.video("abcdefghijk", fresh=True).qualities == ()
     with pytest.raises(YouTubeError):
@@ -589,12 +608,17 @@ def test_download_video_asks_for_one_picture_size_joined_to_format_140(
     assert FakeYoutubeDL.calls[2]["format"] == (
         f"{picture}+140/{picture}+bestaudio[format_id^=140-][format_id!*=drc]"
     )
+    # A wide picture by its own number of lines, exactly; above 1080 only an upright one.
+    youtube.download_video(VIDEO, dest, height=804)
+    assert "[protocol=https][height=804][fps<=?30]+140" in FakeYoutubeDL.calls[-1]["format"]
+    youtube.download_video(VIDEO, dest, height=1920)
+    assert "[height=1920][width<=?1080][fps<=?30]+140" in FakeYoutubeDL.calls[-1]["format"]
 
 
 def test_download_video_refuses_what_it_cant_do(
     fake_ydl: Callable[..., None], dest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for height in (0, 99, True, "720", 5000):
+    for height in (0, 49, True, "720", 1921):
         with pytest.raises(YouTubeError, match="picture height"):
             youtube.download_video(VIDEO, dest, height=height)  # type: ignore[arg-type]
     with pytest.raises(YouTubeError):
