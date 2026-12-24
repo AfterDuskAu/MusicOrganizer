@@ -402,9 +402,18 @@ final class RPCConnectionTests: XCTestCase {
         return (connection, requests.fileHandleForReading, answers.fileHandleForWriting)
     }
 
-    func readRequest(_ handle: FileHandle) throws -> [String: Any] {
-        var line = Data()
-        while !line.contains(0x0A) { line.append(handle.availableData) }
+    /// One request read from the engine's end, after what of it was read already (`start`). A
+    /// pipe closed before a whole one came fails the test, never spins for ever.
+    func readRequest(_ handle: FileHandle, after start: Data = Data()) throws -> [String: Any] {
+        var line = start
+        while !line.contains(0x0A) {
+            let more = handle.availableData
+            guard !more.isEmpty else {
+                XCTFail("our end was closed before a whole request was written")
+                throw RPCError(code: RPCError.closed, message: "ended early")
+            }
+            line.append(more)
+        }
         return try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
     }
 
@@ -687,11 +696,14 @@ final class RPCConnectionTests: XCTestCase {
         connection.start()
         let long = String(repeating: "a", count: 1_000_000)  // far more than a pipe holds
         let call = Task { try await connection.call("watching.set", ["watching": long]) }
-        try await Task.sleep(for: .milliseconds(300))  // it's writing now, waiting for the engine to read
+        // Its first bytes are here, so it's writing; and with the pipe full again behind them it
+        // can't finish until more is read (no guess at how soon it starts: a busy runner).
+        let first = toEngine.availableData
+        XCTAssertFalse(first.isEmpty)
         let began = Date()
         connection.close()
         XCTAssertLessThan(Date().timeIntervalSince(began), 0.2)
-        let request = try readRequest(toEngine)
+        let request = try readRequest(toEngine, after: first)
         XCTAssertEqual(request["method"] as? String, "watching.set")
         XCTAssertEqual((request["params"] as? [String: Any])?["watching"] as? String, long)
         let ended = expectation(description: "our end closed once it was written")
@@ -705,6 +717,26 @@ final class RPCConnectionTests: XCTestCase {
         } catch let error as RPCError {
             XCTAssertEqual(error.code, RPCError.closed)
         }
+    }
+
+    /// Asked after a close, a request is refused at once: not after waiting for a long one under
+    /// way to be written (an engine that has stopped reading would keep it waiting for ever).
+    func testARequestAfterACloseIsRefusedAtOnceWhileALongOneIsBeingWritten() async throws {
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        let long = String(repeating: "a", count: 1_000_000)
+        let call = Task { try await connection.call("watching.set", ["watching": long]) }
+        let first = toEngine.availableData  // it's writing, and can't finish until more is read
+        XCTAssertFalse(first.isEmpty)
+        connection.close()
+        let refused = expectation(description: "refused at once")
+        DispatchQueue.global().async {
+            if !connection.tell("torrent.keeping", ["hashes": []]) { refused.fulfill() }
+        }
+        await fulfillment(of: [refused], timeout: 2)
+        _ = try readRequest(toEngine, after: first)  // the long one, written whole
+        try fromEngine.close()
+        _ = try? await call.value
     }
 }
 

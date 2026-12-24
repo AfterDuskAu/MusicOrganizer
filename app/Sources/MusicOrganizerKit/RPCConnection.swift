@@ -142,6 +142,11 @@ public final class RPCConnection: @unchecked Sendable {
 
     /// One line written, never once our end has been closed or asked to be: `closedError` then.
     private func write(_ line: Data) throws {
+        // Asked to close already: said at once, not after waiting for a long write to finish.
+        lock.lock()
+        let early = closeAsked
+        lock.unlock()
+        if early { throw Self.closedError }
         writing.lock()
         defer { doneWriting() }
         lock.lock()
