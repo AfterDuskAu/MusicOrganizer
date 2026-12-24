@@ -973,6 +973,19 @@ def test_lyrics_set_by_hand_while_a_plan_waited_stay(
     assert tags.read_tags(adopted).lyrics is None
 
 
+def test_only_a_song_without_timed_lyrics_is_opened_to_plan_them(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every song's tags were read before its `.lrc` was looked for: minutes, for a big
+    library on a slow disk (2026-12-25)."""
+    adopted.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    monkeypatch.setattr(tags, "read_tags", lambda path: pytest.fail(f"{path} was opened"))
+    plan = pipeline.plan_lyrics(lib, index, untimed=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"timed": 1})
+    plan = pipeline.plan_lyrics(lib, index, missing=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"has_lyrics": 1})
+
+
 def test_a_recheck_is_only_for_songs_with_lyrics(lib: Library, index: Index, adopted: Path) -> None:
     plan = pipeline.plan_lyrics(lib, index, recheck=True)
     assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"no_lyrics": 1})
@@ -4520,6 +4533,26 @@ def test_a_video_saved_on_request(
     assert music_files(lib) == ["Videos/Band/Melody.mp4"]  # and no cover.jpg beside it
 
 
+def test_whats_here_already_is_said_a_song_or_a_video(
+    lib: Library, index: Index, videos: FakeVideoDownloads
+) -> None:
+    """A saved video keeps the song with its id out, and the other way round: "already in
+    the library" named neither, and the owner had only the other one (2026-12-25)."""
+    waiting = pipeline.plan_download(lib, index, [VIDEO_V])  # the song, asked for first
+    save_video(lib, index)
+    plan = pipeline.plan_download(lib, index, [VIDEO_V])
+    assert plan.operations == []
+    assert plan.summary["skipped"] == {"already_in_library_as_a_video": 1}
+    pipeline.apply(lib, index, waiting.plan_id)
+    run_queue(lib)
+    assert "Already in the library as a video." in [job["last_error"] for job in jobs(lib)]
+    assert music_files(lib) == ["Videos/Band/Melody.mp4"]
+
+    row = {"rel_path": "Music/Band/Melody.m4a"}
+    assert pipeline._other_kind([row], True) == "_as_a_song"
+    assert pipeline._other_kind([row], False) == ""
+
+
 def test_a_saved_video_says_which_version_it_is(
     lib: Library, index: Index, videos: FakeVideoDownloads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5588,3 +5621,194 @@ def test_a_rip_of_a_song_deleted_in_the_finder_is_copied_in(
     (lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.m4a").unlink()
     plan = pipeline.plan_adopt(lib, index, matched=True)
     assert [op.action for op in plan.operations] == ["adopt_details"]
+
+
+# ---- a job run again after the engine stopped part way (2026-12-25) ---------------------
+
+
+def stop_before_the_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The new file is in the library, and the index can't be told of it the first time."""
+    put, stops = Index.put_library_tracks, [1]
+
+    def stop_once(self: Index, rows: Any) -> Any:
+        if stops:
+            stops.pop()
+            raise RuntimeError("the engine stopped here")
+        return put(self, rows)
+
+    monkeypatch.setattr(Index, "put_library_tracks", stop_once)
+
+
+STOPS = pytest.mark.parametrize("stop", [stop_before_the_index, stop_in_the_sidecar_step])
+
+
+def ended(lib: Library, batch_id: str) -> tuple[str, int]:
+    (job,) = [j for j in jobs(lib) if j["batch_id"] == batch_id]
+    return job["state"], job["attempts"]
+
+
+@STOPS
+def test_a_download_that_stops_once_its_in_isnt_fetched_again(
+    lib: Library,
+    index: Index,
+    downloads: FakeDownloads,
+    monkeypatch: pytest.MonkeyPatch,
+    stop: Any,
+) -> None:
+    """The song was in and the index or its `.lrc` wasn't: it was downloaded again as
+    " (2)", or was "already in the library" and never had its lyrics and cover."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    extras = pipeline.Extras(synced_lyrics=SYNCED, cover=cover(500), cover_mime=tags.JPEG)
+    monkeypatch.setattr(pipeline, "EXTRAS", [lambda query: extras])
+    (playlist,) = listening.create_playlist(lib, "Mine")
+    stop(monkeypatch)
+    plan = pipeline.plan_download(lib, index, [VIDEO_A], playlist_id=playlist["id"])
+    batch_id = apply_and_run(lib, index, plan)
+
+    assert ended(lib, batch_id) == ("done", 2) and downloads.calls == [VIDEO_A]
+    assert music_files(lib) == [
+        "Band/Tunes (2020)/03 Melody.lrc",
+        "Band/Tunes (2020)/03 Melody.m4a",
+        "Band/Tunes (2020)/cover.jpg",
+    ]
+    (row,) = index.library_tracks()
+    assert (row["title"], row["source_id"]) == ("Melody", VIDEO_A)
+    (mine,) = listening.get(lib)["playlists"]
+    assert mine["track_ids"] == [row["musicorg_id"]]
+    pipeline.undo(lib, batch_id)
+    assert music_files(lib) == [] and index.library_tracks() == []
+
+
+def test_a_saved_video_that_stops_once_its_in_isnt_fetched_again(
+    lib: Library, index: Index, videos: FakeVideoDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop_before_the_index(monkeypatch)
+    batch_id = save_video(lib, index)
+    assert ended(lib, batch_id) == ("done", 2) and len(videos.calls) == 1
+    assert music_files(lib) == ["Videos/Band/Melody.mp4"]
+    assert [row["source_id"] for row in index.library_tracks()] == [VIDEO_V]
+
+
+@STOPS
+def test_a_rip_with_its_details_that_stops_once_its_in_isnt_copied_again(
+    lib: Library,
+    index: Index,
+    rips: Path,
+    samples: dict[str, Path],
+    album_lookups: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    stop: Any,
+) -> None:
+    monkeypatch.setattr(pipeline, "EXTRAS", [lambda query: pipeline.Extras(synced_lyrics=SYNCED)])
+    iid = own_rip(index, rips, samples["mp3"], "Band - Melody")
+    stop(monkeypatch)
+    batch_id = apply_and_run(lib, index, pipeline.plan_adopt(lib, index, matched=True))
+    assert ended(lib, batch_id) == ("done", 2)
+    assert music_files(lib) == [
+        "Band/Tunes (2020)/03 Melody.lrc",
+        "Band/Tunes (2020)/03 Melody.mp3",
+    ]
+    assert len(index.library_tracks()) == 1 and item_state(index, iid) == ("adopted", [])
+
+
+def test_a_rip_copied_in_as_it_is_that_stops_once_its_in_isnt_copied_again(
+    lib: Library,
+    index: Index,
+    rips: Path,
+    samples: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    iid = own_rip(index, rips, samples["mp3"], "Band - Melody", state_="review")
+    other = own_rip(index, rips, samples["m4a"], "Band - Other Song", state_="review")
+    stop_before_the_index(monkeypatch)
+    adopt_unconfirmed(lib, index)
+    assert sorted(job["attempts"] for job in jobs(lib)) == [1, 2]
+    assert len([name for name in music_files(lib) if name.endswith((".mp3", ".m4a"))]) == 2
+    assert sorted(Path(row["origin_path"]).name for row in index.library_tracks()) == [
+        "Band - Melody.mp3",
+        "Band - Other Song.m4a",
+    ]
+    assert [item_state(index, each)[0] for each in (iid, other)] == ["review", "review"]
+
+
+def test_an_edit_that_stops_after_its_move_is_finished_when_run_again(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The song had its new name and the index its old one, so it was in no list until the
+    index was rebuilt."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    adopted.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    before = music_files(lib)
+    stop_after_one_move(monkeypatch)
+    batch_id = edit(lib, index, rel, changes={"title": "New Name", "artist": "Other Band",
+                                              "album_artist": "Other Band"})  # fmt: skip
+    assert ended(lib, batch_id) == ("done", 2)
+    (row,) = index.library_tracks()
+    assert (row["title"], row["artist"]) == ("New Name", "Other Band")
+    song = lib.root / row["rel_path"]
+    assert song.is_file() and song.with_suffix(".lrc").is_file()
+    assert not adopted.exists() and not adopted.with_suffix(".lrc").exists()
+    pipeline.undo(lib, batch_id)
+    assert music_files(lib) == before and tags.read_tags(adopted).title == "Melody"
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_delete_that_stops_part_way_is_finished_when_run_again(
+    lib: Library,
+    index: Index,
+    downloads: FakeDownloads,
+    fake_trash: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    keep: bool,
+) -> None:
+    """The song had gone, and its row, its `.lrc` and its heart stayed."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A]))
+    (row,) = index.library_tracks()
+    song = lib.root / row["rel_path"]
+    song.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    listening.set_favourite(lib, row["musicorg_id"], True)
+    name = "supersede" if keep else "trash"
+    take, stops = getattr(fileops, name), [1]
+
+    def stop_after_one(*args: Any, **kw: Any) -> Any:
+        taken = take(*args, **kw)
+        if stops:
+            stops.pop()
+            raise RuntimeError("the engine stopped here")
+        return taken
+
+    monkeypatch.setattr(fileops, name, stop_after_one)
+    batch_id = apply_and_run(
+        lib, index, pipeline.plan_remove(lib, index, [row["rel_path"]], keep=keep)
+    )
+    assert ended(lib, batch_id) == ("done", 2)
+    assert music_files(lib) == [] and index.library_tracks() == []
+    assert listening.get(lib)["favourites"] == []
+    if keep:  # and it comes back whole, its heart with it
+        pipeline.put_back(lib, batch_id)
+        assert song.is_file() and song.with_suffix(".lrc").is_file()
+        assert listening.get(lib)["favourites"] == [row["musicorg_id"]]
+
+
+def test_a_song_that_took_a_deleted_ones_place_is_left_alone(
+    lib: Library,
+    index: Index,
+    downloads: FakeDownloads,
+    fake_trash: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A file with another id where the plan's song was: never this job's to delete."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A]))
+    (row,) = index.library_tracks()
+    plan = pipeline.plan_remove(lib, index, [row["rel_path"]])
+    batch_id = pipeline.apply(lib, index, plan.plan_id).batch_id
+    song = lib.root / row["rel_path"]
+    tags.write_tags(song, tags.TrackTags(musicorg_id="t_another"))
+    run_queue(lib)
+    assert ended(lib, batch_id)[0] == "needs_review"
+    assert song.is_file() and fake_trash.sent == []

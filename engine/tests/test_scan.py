@@ -110,6 +110,16 @@ def test_a_scan_indexes_the_audio(lib: Library, index: Index, rips: Path) -> Non
     assert garbage["codec"] is None
 
 
+def test_songs_of_a_kind_that_isnt_read_are_counted(lib: Library, index: Index, rips: Path) -> None:
+    """The Import page says AIFF files are left out, and never counted any (2026-12-25)."""
+    for name in ("One.aiff", "Two.WMA", "Sub Folder/Three.m4p", "Clip.mp4", "Notes.txt", "._x.aif"):
+        (rips / name).write_bytes(b"made up")
+    add(lib, index, rips)
+    result = scan.scan(lib, index)
+    assert (result.files, result.left_out) == (7, 3)
+    assert result.to_dict()["left_out"] == 3
+
+
 def test_the_source_is_left_exactly_as_it_was(lib: Library, index: Index, rips: Path) -> None:
     drake = rips / "Drake - Hotline Bling (Official Video).mp3"
     link_target = place(drake, rips.parent / "Elsewhere" / "linked.mp3")

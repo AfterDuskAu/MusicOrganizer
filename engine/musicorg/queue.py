@@ -1330,6 +1330,43 @@ def _download_row(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+COPY_PROBLEMS = 200  # how many of the songs that couldn't be copied in are named
+
+
+def copied(paths: LibraryPaths, batch_id: str | None = None) -> dict[str, Any]:
+    """How a folder of songs being copied in stands (`queue.copied`, 2026-12-24: nothing
+    ever said how it ended, and twelve of three hundred could fail without a word): how
+    many are in, how many are still to come and what holds them, and those that couldn't
+    be, each with why. The newest such batch, or `batch_id`. Needs no lock."""
+    with open_queue(paths, write=False) as store:
+        if batch_id is None:
+            batch_id, _ = store.tally("adopt")
+        if batch_id is None:
+            return {"batch_id": None, "copied": 0, "waiting": 0, "held": None, "failed": 0,
+                    "problems": [], "item_id": None}  # fmt: skip
+        done, waiting = store.copies(batch_id)
+        ended = store.jobs(batch_id=batch_id, states=TRIED_AGAIN)
+        held = _no_room(paths.root) if waiting else None
+        first = store.first_waiting(batch_id) if waiting else None
+    if first is not None and held is None:
+        held = first["last_error"]  # why it's to be tried again, if it has been tried
+    some = first or (ended[0] if ended else None)
+    return {
+        "batch_id": batch_id, "copied": done, "waiting": waiting, "held": held,
+        "failed": len(ended), "item_id": some["item_id"] if some else None,
+        "problems": [{"job_id": job["id"], "name": _file_name(job), "message": job["last_error"]}
+                     for job in ended[:COPY_PROBLEMS]],
+    }  # fmt: skip
+
+
+def _file_name(job: dict[str, Any]) -> str:
+    """The name of the file a job copies in."""
+    ops = job["payload"].get("ops") if isinstance(job.get("payload"), dict) else None
+    op = ops[0] if isinstance(ops, list) and ops and isinstance(ops[0], dict) else {}
+    params = op.get("params") if isinstance(op.get("params"), dict) else {}
+    return Path(str(params.get("rip") or "")).name
+
+
 def dismiss_download(lib: Library, job_id: int) -> None:
     """Take one of the owner's downloads off the list: one still waiting is cancelled
     before it starts, one that ended without the song is just no longer shown. One
@@ -1468,6 +1505,13 @@ def graceful_ctrl_c() -> Iterator[Callable[[], bool]]:
 
 def _iso(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def room_to_copy(root: Path) -> int | None:
+    """How many bytes of songs can be copied into the library before the queue holds them
+    for want of room (`_no_room`). None if the drive can't say."""
+    free = _free_bytes(root)
+    return None if free is None else max(0, free - ROOM_TO_DOWNLOAD)
 
 
 def _no_room(root: Path) -> str | None:

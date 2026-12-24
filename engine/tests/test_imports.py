@@ -818,3 +818,87 @@ def test_a_folder_copied_in_over_rpc(
     assert finished["ok"] is True and finished["summary"]["songs"] == 2
     assert finished["summary"]["plan_id"].startswith("p_")
     assert code(opened, "import.folder") == rpc.INVALID_PARAMS
+
+
+def test_a_copied_folder_says_how_it_ended(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-24: once they were "being copied", nothing said how it went."""
+    assert result(opened, "queue.copied") == {
+        "batch_id": None, "copied": 0, "waiting": 0, "held": None, "failed": 0, "problems": [],
+        "folder": None,
+    }  # fmt: skip
+    mine, _ = folders(tmp_path, samples)
+    started: list[bool] = []
+    monkeypatch.setattr(opened, "start_queue", lambda: started.append(True))
+    result(opened, "import.folder", path=str(mine))
+    wait_job(opened)
+    summary = out.notes("job.finished")[0]["summary"]
+    assert summary["room_mb"] == 499_000  # the drive's 500 GB, but the last one
+    batch_id = result(opened, "plan.apply", plan_id=summary["plan_id"])["batch_id"]
+    assert started
+    here = result(opened, "queue.copied", batch_id=batch_id)
+    assert (here["copied"], here["waiting"], here["held"]) == (0, 2, None)
+    assert here["folder"] == str(mine.resolve())
+
+    lib = opened.lib
+    assert lib is not None
+    monkeypatch.setattr(queue, "_free_bytes", lambda _: 10**8)
+    full = result(opened, "queue.copied")
+    assert full["waiting"] == 2 and "0.1 GB free" in full["held"]
+    monkeypatch.setattr(queue, "_free_bytes", lambda _: 500 * 1000**3)
+
+    (mine / "Band" / "Tunes" / "Nobody - Rare Song.m4a").unlink()  # gone since it was read
+    run_queue(lib)
+    ended = result(opened, "queue.copied")  # the newest one, with no batch given
+    assert (ended["batch_id"], ended["copied"], ended["waiting"]) == (batch_id, 1, 0)
+    (problem,) = ended["problems"]
+    assert (ended["failed"], problem["name"]) == (1, "Nobody - Rare Song.m4a")
+    assert "changed" in problem["message"] or "isn't there" in problem["message"]
+    assert ended["folder"] == str(mine.resolve())
+
+
+def test_songs_the_library_has_arent_counted_as_copied(
+    lib: Library,
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+    album_lookups: list[tuple[str, str]],  # noqa: F811
+) -> None:
+    mine, _ = folders(tmp_path, samples)
+    twin = mine / "Band" / "Tunes" / "Band - Melody.m4a"  # the same song, a second file
+    shutil.move(mine / "Band" / "Tunes" / "Nobody - Rare Song.m4a", twin)
+    searches["band melody"] = [candidate("melodyAAAAA", "Melody", ("Band",), 3, album="Tunes")]
+    with open_index(lib.paths, write=True) as index:
+        found = imports.copy_in_folder(lib, index, mine)
+        assert (found["summary"]["with_details"], found["summary"]["duplicates"]) == (1, 1)
+        pipeline.apply(lib, index, found["plan_id"])
+    run_queue(lib)
+    stands = queue.copied(lib.paths)
+    assert (stands["copied"], stands["waiting"], stands["failed"]) == (1, 0, 0)
+
+
+def test_the_list_hears_of_songs_copied_in_as_they_arrive(
+    opened: rpc.Server,  # noqa: F811
+    out: Capture,  # noqa: F811
+    tmp_path: Path,
+    samples: dict[str, Path],
+    searches: dict[str, list[Candidate]],
+) -> None:
+    """Told once at the start and again when the run ends, not only at its end: two notes
+    where a folder of thousands gave one, hours on."""
+    mine, _ = folders(tmp_path, samples)
+    result(opened, "import.folder", path=str(mine))
+    wait_job(opened)
+    before = len(out.notes("library.changed"))
+    result(opened, "plan.apply", plan_id=out.notes("job.finished")[0]["summary"]["plan_id"])
+    thread = opened._queue_thread
+    if thread is not None:
+        thread.join(30)
+    told = out.notes("library.changed")[before:]
+    assert [note["tracks_changed"] for note in told] == [1, 2]

@@ -5511,3 +5511,25 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
     it go on. With the internet gone, Find Missing Lyrics waits for it instead of failing its songs. A job that
     met no internet once isn't failed for it days later. A full drive holds what's copied in too, not only
     downloads. A download the journal knows nothing of stays in the list, saying so.
+
+2026-12-25. **A folder copied in says how it ended, and a job stopped part way is finished.**
+  - **The Import page follows a folder being copied in** (`queue.copied`): how many are in so far, then how many
+    came and which couldn't, each with why. It said they were "being copied" and nothing more. Try Again reads
+    the folder again and offers what's left. A copying still under way when the app was closed is shown again.
+  - **It says before anything is copied when the songs won't all fit** (`room_mb`). What fits is copied, and the
+    rest waits until there's room: at least 1 GB of the drive stays free. The songs show up in the lists as they
+    arrive, every half a minute, not once all are in.
+  - **A song whose job stopped once it was in isn't fetched or copied again** (`_put_in_by_this_batch`). The engine
+    stopping, or the index busy, between the two landed it twice, the second as " (2)"; one step later it never
+    got its `.lrc` and cover. Run again, the job finds its file in the journal and does what's left.
+  - **An edit or a delete stopped part way is finished too.** The song had its new name, or was gone, and the
+    lists still had the old one until the index was rebuilt; a deleted song's `.lrc`, heart and places in
+    playlists stayed.
+  - AIFF, WMA and protected `.m4p` files in the folder are counted as left out. The page named AIFF and counted
+    none.
+  - Find Missing Lyrics looks for a song's `.lrc` before it opens the song, and each of its jobs reads only
+    what's new in the journal (`fileops.read_edits`), not all of it.
+  - A song whose tags couldn't be read once, for a disk's error, is read again. It stayed nameless until its file
+    changed.
+  - A song that can't be downloaded because its video is saved, or the other way round, says which one is here.
+    What can be kept is as it was.

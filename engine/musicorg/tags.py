@@ -167,6 +167,9 @@ def new_track_id() -> str:
 # ---- reading ---------------------------------------------------------------------------
 
 
+NOT_READ = "couldn't read its tags"  # the warning of a file none of whose tags were read
+
+
 def read_tags(path: PurePath | str) -> TrackTags:
     """A file's tags. Never raises for a messy or unsupported file: what couldn't be read
     is in `warnings`. Raises NotFoundError if there's no file."""
@@ -179,7 +182,7 @@ def read_tags(path: PurePath | str) -> TrackTags:
     try:
         audio = mutagen.File(path)
     except Exception as exc:  # mutagen raises many kinds of error for broken files
-        return TrackTags(warnings=[f"{path.name}: couldn't read its tags ({exc})"])
+        return TrackTags(warnings=[f"{path.name}: {NOT_READ} ({exc})"])
     backend = _backend(audio)
     if backend is None:
         kind = type(audio).__name__ if audio is not None else "unknown"

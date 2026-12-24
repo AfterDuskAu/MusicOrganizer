@@ -1263,6 +1263,28 @@ class QueueStore:
         )
         return batch_id, {str(row["state"]): int(row["n"]) for row in counted}
 
+    def copies(self, batch_id: str) -> tuple[int, int]:
+        """Of a batch of songs copied in (`queue.copied`): how many have been, and how many
+        jobs aren't over. A song the library had already is only linked to it, and isn't
+        counted as copied."""
+        rows = self._rows(
+            "SELECT state, COUNT(*) AS n FROM jobs WHERE batch_id = ? AND (state != 'done' OR "
+            "json_extract(payload_json, '$.ops[0].action') IS NOT 'adopt_duplicate') "
+            "GROUP BY state",
+            (batch_id,),
+        )
+        states = {str(row["state"]): int(row["n"]) for row in rows}
+        return states.get("done", 0), states.get("queued", 0) + states.get("running", 0)
+
+    def first_waiting(self, batch_id: str) -> dict[str, Any] | None:
+        """The first of a batch's jobs that's waiting, one that has been tried before others."""
+        rows = self._rows(
+            "SELECT * FROM jobs WHERE batch_id = ? AND state = 'queued' "
+            "ORDER BY next_attempt_at IS NULL, id LIMIT 1",
+            (batch_id,),
+        )
+        return _job(rows[0]) if rows else None
+
     def update_job(self, job_id: int, now: str, **fields: Any) -> None:
         """Set some of a job's columns (state, attempts, next_attempt_at, last_error,
         reason)."""

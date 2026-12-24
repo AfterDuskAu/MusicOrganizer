@@ -195,6 +195,7 @@ class ScanResult:
     unchanged: int = 0
     gone: int = 0
     unreadable: int = 0  # indexed, but ffprobe couldn't read the audio
+    left_out: int = 0  # songs of a kind that isn't read at all: AIFF, WMA, protected .m4p
     skipped_links: int = 0
     skipped_libraries: list[str] = field(default_factory=list)
     unreadable_folders: list[str] = field(default_factory=list)
@@ -209,6 +210,7 @@ class ScanResult:
 class _Walk:
     skip: frozenset[str]
     links: int = 0
+    left_out: int = 0
     libraries: list[str] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
     unlooked: list[str] = field(default_factory=list)  # files that couldn't be looked at
@@ -274,6 +276,7 @@ def scan(
                 continue
             todo.append(_Todo(source_id, root, rel, path, info, old is not None, recheck=same))
         result.skipped_links += walk.links
+        result.left_out += walk.left_out
         result.skipped_libraries += walk.libraries
         result.unreadable_folders += walk.unreadable
         gone = [
@@ -362,6 +365,12 @@ def _walk(
                 or (videos and naming.is_video_path(_rel(root, path)))
             ):
                 yield _rel(root, path), path, info
+            elif (
+                stat.S_ISREG(info.st_mode)
+                and naming.is_audio_name(name)
+                and path.suffix.lower() != naming.VIDEO_SUFFIX
+            ):
+                walk.left_out += 1
 
 
 def _analyse(job: _Todo) -> dict[str, Any]:

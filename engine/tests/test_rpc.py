@@ -170,7 +170,7 @@ def test_the_queues_requests_have_a_lane_of_their_own(
     result(server, "engine.hello", client="pytest")
     let_go, order = threading.Event(), []
     assert set(rpc.QUEUE_LANE) == {"queue.status", "queue.downloads", "queue.tally",
-                                   "queue.dismiss", "queue.retry"}  # fmt: skip
+                                   "queue.copied", "queue.dismiss", "queue.retry"}  # fmt: skip
     for method in rpc.QUEUE_LANE:
         said = lambda _, method=method: let_go.wait(10) and order.append(method) or {}  # noqa: E731
         monkeypatch.setitem(server.methods, method, said)

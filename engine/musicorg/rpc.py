@@ -149,7 +149,7 @@ def _wall_now() -> datetime:
 # started again after a minute, five times in a row at most, and says so in `queue.state`.
 WORKER_RESTART_S = 60.0
 WORKER_RESTARTS = 5
-SWAP_TELL_EVERY_S = 30.0  # library.changed for swapped songs, at most this often
+SWAP_TELL_EVERY_S = 30.0  # library.changed for songs swapped or copied in, at most this often
 PREMIUM_CHECK_SONGS = 3  # songs looked at for Premium before it's taken as not there
 SWEEP_EVERY_S = 3600.0  # the app's cache cleared of what's sat unused too long (`sweep_caches`)
 REVIEW_STATES = ("review", "not_found", "matched_auto")
@@ -202,8 +202,9 @@ FILM_LANE = frozenset(
 # Taking a download off the list is answered in turn with them, so a list asked for before it
 # never arrives after it, putting the row back for a moment.
 QUEUE_LANE = frozenset(
-    {"queue.status", "queue.downloads", "queue.tally", "queue.dismiss", "queue.retry"}
-)
+    {"queue.status", "queue.downloads", "queue.tally", "queue.copied", "queue.dismiss",
+     "queue.retry"}
+)  # fmt: skip
 # The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
 # as the app opens, when everything else is being asked for, what devices sent included.
 RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
@@ -605,6 +606,7 @@ class Server:
             "artist.album": self.artist_album,
             "queue.jobs": self.queue_jobs,
             "queue.tally": self.queue_tally,
+            "queue.copied": self.queue_copied,
             "queue.downloads": self.queue_downloads,
             "queue.dismiss": self.queue_dismiss,
             "queue.retry": self.queue_retry,
@@ -928,8 +930,9 @@ class Server:
 
             def ended(job: dict[str, Any], job_state: str) -> None:
                 # A swapped song has a new file, and often a new name: the app reads the
-                # library again as the swap goes, not only when the run stops, hours on.
-                if job["kind"] != "swap" or job_state != "done":
+                # library again as the swap goes, not only when the run stops, hours on. And
+                # a song copied in is there to be played (2026-12-24).
+                if job["kind"] not in ("swap", "adopt") or job_state != "done":
                     return
                 now = time.monotonic()
                 if now - told[0] >= SWAP_TELL_EVERY_S:
@@ -2747,6 +2750,19 @@ class Server:
             # Why its songs are waiting (the swap's sign-in), while some are.
             "held": problem if states.get("queued") else None,
         }  # fmt: skip
+
+    def queue_copied(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How a folder being copied in stands: a batch's, or the newest there was, with the
+        folder itself, for the Import page to say after the app is opened again."""
+        lib = self._library()
+        found = queue.copied(lib.paths, want(params, "batch_id", str))
+        item_id, folder = found.pop("item_id"), None
+        if item_id is not None:
+            with self._index() as index:
+                item = index.item(item_id)
+            source = state.sources(lib.load_state().data).get(item["source_id"]) if item else None
+            folder = source.get("path") if source else None
+        return {**found, "folder": folder}
 
     def queue_downloads(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"downloads": queue.downloads(self._library().paths)}
