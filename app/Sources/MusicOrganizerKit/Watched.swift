@@ -375,6 +375,12 @@ public struct SeriesProgress: Equatable, Sendable {
         return changed
     }
 
+    /// These series are due to be read again, whenever they last were (`isDue`): put on the Watchlist
+    /// by a sync, what's new of them goes by that, and only their episodes say it.
+    public mutating func readAgain(_ ids: Set<String>) {
+        for id in ids where series[id] != nil { series[id]?.read = .distantPast }
+    }
+
     /// Films or episodes marked watched, or not, by the owner, from a menu: one, every episode
     /// before one, or every episode of a series that's out (a series' card, 2026-11-11: "Add a
     /// new option as mark as watched, this would include every episode in it"). Episodes say

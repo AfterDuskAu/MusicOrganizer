@@ -225,6 +225,7 @@ public enum SettingsCarrier {
             }
         }
         func moment(_ time: Date) -> Date { min(time, now) }
+        let before = SyncedRecords(savedIn: defaults)
 
         let listKeys = [
             Watchlist.key, Watchlist.takenOffKey, Watchlist.addedKey, Watchlist.takenOffAtKey,
@@ -315,6 +316,12 @@ public enum SettingsCarrier {
                 MarkedTitles(Array((marked.items + fresh).prefix(MarkedTitles.most))).save(in: defaults)
             }
         }
+        // The names follow what was taken off, as after a sync (2026-12-24): a watched title an export
+        // took off the Watchlist keeps its name, and one whose mark it took off lets it go.
+        var joined = SyncedRecords(savedIn: defaults)
+        let names = joined.marked
+        joined.followNames(from: before, came: SyncedRecords(savedIn: export).titles)
+        if joined.marked != names { joined.marked.save(in: defaults) }
 
         if holds([FilmPositions.key]) {
             var places = FilmPositions.saved(in: defaults).places

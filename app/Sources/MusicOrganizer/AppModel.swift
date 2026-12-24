@@ -1480,17 +1480,16 @@ final class AppModel {
         saver.flush()
         // The records as they are now; written out and encoded off the main thread (2026-11-09:
         // for a profile with two thousand titles watched, a few seconds at each of a paired
-        // device's syncs, the window unable to answer meanwhile).
-        var records = [profiles.currentId: (watchlist, finished, history, thumbsDown, rowRemovals, mediaFavourites)]
+        // device's syncs, the window unable to answer meanwhile). The other profiles' are read from
+        // where they're put away there too (2026-12-24).
+        let (open, current) = (syncedRecords, profiles.currentId)
+        var away: [String: PutAwayProfile] = [:]
         if all {
-            for profile in profiles.profiles where profile.id != profiles.currentId {
-                let away = putAwayWatching(of: profile.id)
-                records[profile.id] = (
-                    away.watchlist, away.finished, away.history, away.thumbsDown, away.removals, away.favourites
-                )
+            for profile in profiles.profiles where profile.id != current {
+                away[profile.id] = putAwayProfile(profile.id)
             }
         }
-        let given = records
+        let others = away
         let encoded = await Task.detached(priority: .utility) {
             // Its keys in order, always the same (2026-12-23): without that JSONEncoder writes them
             // in another order each time, so what's given below was never the same as last time,
@@ -1498,12 +1497,9 @@ final class AppModel {
             // out several times.
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
-            return given.compactMapValues { record -> Data? in
-                try? encoder.encode(
-                    WatchSync.state(
-                        watchlist: record.0, finished: record.1, history: record.2, thumbsDown: record.3,
-                        removals: record.4, hearts: record.5))
-            }
+            var given = [current: open]
+            for (id, var profile) in others { given[id] = profile.records().records }
+            return given.compactMapValues { try? encoder.encode($0.state) }
         }.value
         for (id, data) in encoded {
             if watchingGiven[id] == data {
@@ -1537,112 +1533,13 @@ final class AppModel {
         var taken: [String] = []  // let go of in the engine: what was added up (`WatchSync.isTaken`)
         for one in answer.sent {
             let openWhenLooked = profiles.currentId
-            defer {
-                if WatchSync.isTaken(for: one.profile, openWhenLooked: openWhenLooked, openNow: profiles.currentId) {
-                    taken.append(one.id)
-                }
+            if one.profile == openWhenLooked {
+                await take(one.watching)
+            } else if await take(one.watching, putAway: one.profile) {
+                awayChanged = true
             }
-            if one.profile == profiles.currentId {
-                // Added up off the main thread (2026-11-14: about 30 ms of work with the
-                // owner's records, and a paired video app's sync brings one whenever another
-                // device changes anything), then put in place here.
-                let (was, wasDone, wasPlaces) = (watchlist, finished, history)
-                let named = markedTitles
-                var (merged, unnamed) = await Task.detached(priority: .utility) {
-                    () -> ((Watchlist, Finished, WatchHistory)?, Set<String>) in
-                    var (list, done, places) = (was, wasDone, wasPlaces)
-                    guard WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
-                    else { return (nil, []) }
-                    return ((list, done, places), named.unmarked(from: wasDone, to: done))
-                }.value
-                // The profile may have been switched while it was being added up.
-                if one.profile == profiles.currentId {
-                    // Something changed here while it was added up (a title taken off, a film
-                    // marked: the main thread isn't held while it's away): added up again, here,
-                    // with what's here now, or that click would be lost under it, and a take-off
-                    // never sent (2026-12-21, found by a review).
-                    if watchlist != was || finished != wasDone || history != wasPlaces || markedTitles != named {
-                        var (list, done, places) = (watchlist, finished, history)
-                        merged = WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
-                            ? (list, done, places) : nil
-                        unnamed = merged == nil ? [] : markedTitles.unmarked(from: finished, to: done)
-                    }
-                    if let (merged, done, places) = merged {
-                        var list = merged
-                        // Put on there with no time: first seen here now (2026-12-20, `Watchlist.since`).
-                        list.seeFirst()
-                        // On or off the Watchlist now (taking off travels, 2026-12-20): its new
-                        // episodes are worked out again from its episodes, as when it's put on or
-                        // taken off here.
-                        let moved = Set(watchlist.items.map(\.id)).symmetricDifference(list.items.map(\.id))
-                        (watchlist, finished, history) = (list, done, places)
-                        watchingMerges += 1
-                        keepWatchlist()
-                        keepFinished()
-                        keepHistory()
-                        // Marked Not Watched there: a name kept only for the mark goes with it.
-                        if !unnamed.isEmpty {
-                            var names = markedTitles
-                            names.letGo(unnamed)
-                            keepMarkedTitles(names)
-                        }
-                        seriesProgress.notice(finished)
-                        keepProgress()
-                        seriesRead += 1
-                        let relearn = moved.compactMap { id in
-                            seriesEpisodes[id].flatMap { episodes in knownItem(id).map { (series: $0, episodes: episodes) } }
-                        }
-                        if !relearn.isEmpty { learn(relearn) }
-                        var progress = seriesProgress
-                        if progress.onlyFollowing(watchlist) {
-                            seriesProgress = progress
-                            keepProgress()
-                        }
-                    }
-                    // The hearts and thumbs downs it sent (2026-11-17, hearts 2026-12-23), added here
-                    // and now (a few hundred titles at most), so a heart or a thumbs down given
-                    // meanwhile counts; a title with both settled as on every side (`Likes`). Put
-                    // back only when something changed.
-                    var (down, hearts) = (thumbsDown, mediaFavourites)
-                    let downs = WatchSync.mergeLikes(one.watching, hearts: &hearts, thumbsDown: &down)
-                    if downs {
-                        if down != thumbsDown {
-                            thumbsDown = down
-                            keepThumbsDown()
-                        }
-                        if hearts != mediaFavourites {
-                            mediaFavourites = hearts
-                            keepFavourites()
-                        }
-                        watchingMerges += 1
-                    }
-                    if merged != nil || downs { recountWatched() }
-                    // Its removals from Home's rows (2026-12-12), the later of two kept: added to a
-                    // copy, and put back only when one changed (as the thumbs downs), so a sync
-                    // that brings nothing new doesn't draw Home again.
-                    var removals = rowRemovals
-                    if WatchSync.mergeHidden(one.watching, into: &removals) {
-                        rowRemovals = removals
-                        watchingMerges += 1
-                        keepRowRemovals()
-                    }
-                }
-            } else if profiles.profile(one.profile) != nil {
-                var records = putAwayWatching(of: one.profile)
-                let wasDone = records.finished
-                let watching = WatchSync.merge(
-                    one.watching, into: &records.watchlist, finished: &records.finished, history: &records.history)
-                let downs = WatchSync.mergeLikes(
-                    one.watching, hearts: &records.favourites, thumbsDown: &records.thumbsDown)
-                let removals = WatchSync.mergeHidden(one.watching, into: &records.removals)
-                if watching || downs || removals {
-                    records.marked.letGo(records.marked.unmarked(from: wasDone, to: records.finished))
-                    records.watchlist.seeFirst()
-                    records.progress.notice(records.finished)
-                    records.progress.onlyFollowing(records.watchlist)
-                    putAway(records, of: one.profile)
-                    awayChanged = true
-                }
+            if WatchSync.isTaken(for: one.profile, openWhenLooked: openWhenLooked, openNow: profiles.currentId) {
+                taken.append(one.id)
             }
         }
         if !taken.isEmpty { _ = try? await ask("watching.done", ["ids": taken], as: Empty.self) }
@@ -1650,6 +1547,103 @@ final class AppModel {
         // them has (2026-12-23: until then every one was read and written out at every sync).
         await giveWatching(all: awayChanged)
         nameUnknownWatched()  // a series that came only as its watched episodes, looked for by name
+    }
+
+    /// The open profile's records that a sync adds to.
+    private var syncedRecords: SyncedRecords {
+        SyncedRecords(
+            watchlist: watchlist, finished: finished, history: history, progress: seriesProgress,
+            thumbsDown: thumbsDown, favourites: mediaFavourites, removals: rowRemovals, marked: markedTitles)
+    }
+
+    /// What a device sent, added to the open profile's records (`SyncedRecords.take`): added up off the
+    /// main thread (2026-11-14: about 30 ms of work with the owner's records, and a paired video app's
+    /// sync brings one whenever another device changes anything), then put in place here.
+    private func take(_ sent: WatchSync.State) async {
+        let (profile, was) = (profiles.currentId, syncedRecords)
+        var (made, change) = await Task.detached(priority: .utility) {
+            var records = was
+            let change = records.take(sent)
+            return (records, change)
+        }.value
+        // The profile may have been switched while it was being added up.
+        guard profile == profiles.currentId else { return }
+        // Something changed here while it was added up (a title taken off, a film marked, a heart
+        // given: the main thread isn't held while it's away): added up again, here, with what's here
+        // now, or that click would be lost under it, and a take-off never sent (2026-12-21, found by
+        // a review).
+        let here = syncedRecords
+        if here != was {
+            made = here
+            change = made.take(sent)
+        }
+        let parts = change.parts
+        guard !parts.isEmpty else { return }
+        // Only what changed is put back, so a sync that brings nothing new draws nothing again.
+        if parts.contains(.watchlist) {
+            watchlist = made.watchlist
+            keepWatchlist()
+        }
+        if parts.contains(.finished) {
+            finished = made.finished
+            keepFinished()
+        }
+        if parts.contains(.history) {
+            history = made.history
+            keepHistory()
+        }
+        if parts.contains(.progress) {
+            seriesProgress = made.progress
+            keepProgress()
+        }
+        if parts.contains(.thumbsDown) {
+            thumbsDown = made.thumbsDown
+            keepThumbsDown()
+        }
+        if parts.contains(.favourites) {
+            mediaFavourites = made.favourites
+            keepFavourites()
+        }
+        if parts.contains(.removals) {
+            rowRemovals = made.removals
+            keepRowRemovals()
+        }
+        if parts.contains(.marked) { keepMarkedTitles(made.marked) }
+        watchingMerges += 1
+        // The calendar lays out its days again.
+        if !parts.isDisjoint(with: [.watchlist, .finished, .history]) { seriesRead += 1 }
+        if parts != [.removals] { recountWatched() }
+        // On or off the Watchlist now (taking off travels, 2026-12-20): its new episodes are worked out
+        // again from its episodes, as when it's put on or taken off here.
+        learn(change.moved.compactMap { id in
+            seriesEpisodes[id].flatMap { episodes in knownItem(id).map { (series: $0, episodes: episodes) } }
+        })
+        // One put on whose episodes haven't been read since the app opened: read now, as when it's put on
+        // here (2026-12-24: until then at its next reading, up to six hours on). Every series that's
+        // due, since only one reading goes on at a time and Home asks for them only once.
+        if change.moved.contains(where: { watchlist.contains(id: $0) && seriesEpisodes[$0] == nil }) {
+            Task { await readSeries(ownSeries) }
+        }
+    }
+
+    /// What a device sent, added to the records of a profile where they're put away, off the main thread
+    /// too (since 2026-12-24; until then all of it was read, added up and written out in the window's own
+    /// time). They're there when that profile is opened. Returns whether anything changed.
+    private func take(_ sent: WatchSync.State, putAway id: String) async -> Bool {
+        guard profiles.profile(id) != nil else { return false }
+        let was = putAwayProfile(id)
+        let made = await Task.detached(priority: .utility) { was.taking(sent) }.value
+        // Opened meanwhile, it isn't put away any more (`WatchSync.isTaken`); removed, it's gone.
+        guard profiles.currentId != id, profiles.profile(id) != nil else { return false }
+        // Its settings changed meanwhile (opened and left again): added up again, here, with them now.
+        let now = putAwayProfile(id)
+        guard let kept = now.isSame(as: was) ? made : now.taking(sent) else { return false }
+        UserDefaults.standard.set(kept.settings, forKey: Self.settingsKey(id))
+        return true
+    }
+
+    private func putAwayProfile(_ id: String) -> PutAwayProfile {
+        PutAwayProfile(UserDefaults.standard.dictionary(forKey: Self.settingsKey(id)) ?? [:])
     }
 
     /// The round that's looking for the films and series watched here that nothing names, and when
@@ -1710,91 +1704,6 @@ final class AppModel {
                 self.recountWatched()
             }
         }
-    }
-
-    /// A profile's watching where it's put away while another profile is open.
-    private struct PutAwayWatching {
-        var watchlist: Watchlist
-        var finished: Finished
-        var history: WatchHistory
-        var progress: SeriesProgress
-        /// Its thumbs downs (2026-11-17), and its hearts, which a thumbs down sent never takes off.
-        var thumbsDown: ThumbsDown
-        var favourites: MediaFavourites
-        /// Its removals from Home's rows (2026-12-12).
-        var removals: RowRemovals
-        /// The names kept for its marks (2026-12-24): one goes when a sync takes its mark off.
-        var marked: MarkedTitles
-    }
-
-    private func putAwayWatching(of id: String) -> PutAwayWatching {
-        var stash = UserDefaults.standard.dictionary(forKey: Self.settingsKey(id)) ?? [:]
-        // Entry by entry (2026-12-23, `KeptRecords`); one there and not to be read at all is put
-        // aside in the profile's own settings before anything is saved in its place (`putAway`).
-        var aside = false
-        func list<T: Decodable>(_ key: String, as type: T.Type) -> [T]? {
-            guard let data = stash[key] as? Data else { return nil }
-            if let read = KeptRecords.list(T.self, from: data) { return read }
-            (aside, stash) = (true, KeptRecords.puttingAside(key, in: stash))
-            return nil
-        }
-        func table<T: Decodable>(_ key: String, as type: T.Type) -> [String: T]? {
-            guard let data = stash[key] as? Data else { return nil }
-            if let read = KeptRecords.table(T.self, from: data) { return read }
-            (aside, stash) = (true, KeptRecords.puttingAside(key, in: stash))
-            return nil
-        }
-        defer { if aside { UserDefaults.standard.set(stash, forKey: Self.settingsKey(id)) } }
-        let history = WatchHistory(list(WatchHistory.key, as: WatchHistory.Entry.self) ?? [])
-        let unmarked = Set(stash[Finished.unmarkedKey] as? [String] ?? [])
-        // The times of the take-offs and of what was put on (2026-12-20).
-        func times(_ key: String) -> [String: Date] { table(key, as: Date.self) ?? [:] }
-        let unmarkedAt = times(Finished.unmarkedAtKey)
-        return PutAwayWatching(
-            watchlist: Watchlist(
-                list(Watchlist.key, as: MediaItem.self) ?? [],
-                takenOff: Set(stash[Watchlist.takenOffKey] as? [String] ?? []), added: times(Watchlist.addedKey),
-                takenOffAt: times(Watchlist.takenOffAtKey), firstSeen: times(Watchlist.firstSeenKey)),
-            // Never opened since what's finished was kept: what its history says, as when it opens.
-            finished: Finished(
-                table(Finished.key, as: Date.self) ?? Finished.seeded(from: history).days, unmarked: unmarked,
-                unmarkedAt: unmarkedAt),
-            history: history,
-            progress: SeriesProgress(table(SeriesProgress.key, as: SeriesProgress.Known.self) ?? [:]),
-            thumbsDown: ThumbsDown(
-                list(ThumbsDown.key, as: MediaItem.self) ?? [],
-                takenOff: Set(stash[ThumbsDown.takenOffKey] as? [String] ?? []), added: times(ThumbsDown.addedKey),
-                takenOffAt: times(ThumbsDown.takenOffAtKey)),
-            favourites: MediaFavourites(
-                list(MediaFavourites.key, as: MediaItem.self) ?? [], added: times(MediaFavourites.addedKey),
-                takenOffAt: times(MediaFavourites.takenOffAtKey)),
-            removals: RowRemovals(list(RowRemovals.key, as: RowRemovals.Removal.self) ?? []),
-            marked: MarkedTitles(list(MarkedTitles.key, as: MediaItem.self) ?? []))
-    }
-
-    private func putAway(_ records: PutAwayWatching, of id: String) {
-        var stash = UserDefaults.standard.dictionary(forKey: Self.settingsKey(id)) ?? [:]
-        let encoder = JSONEncoder()
-        stash[Watchlist.key] = try? encoder.encode(records.watchlist.items)
-        stash[Watchlist.takenOffKey] = records.watchlist.takenOff.sorted()
-        stash[Watchlist.addedKey] = try? encoder.encode(records.watchlist.added)
-        stash[Watchlist.takenOffAtKey] = try? encoder.encode(records.watchlist.takenOffAt)
-        stash[Watchlist.firstSeenKey] = try? encoder.encode(records.watchlist.firstSeen)
-        stash[Finished.key] = try? encoder.encode(records.finished.days)
-        stash[Finished.unmarkedKey] = records.finished.unmarked.sorted()
-        stash[Finished.unmarkedAtKey] = try? encoder.encode(records.finished.unmarkedAt)
-        stash[WatchHistory.key] = try? encoder.encode(records.history.entries)
-        stash[SeriesProgress.key] = try? encoder.encode(records.progress.series)
-        stash[ThumbsDown.key] = try? encoder.encode(records.thumbsDown.items)
-        stash[ThumbsDown.takenOffKey] = records.thumbsDown.takenOff.sorted()
-        stash[ThumbsDown.addedKey] = try? encoder.encode(records.thumbsDown.added)
-        stash[ThumbsDown.takenOffAtKey] = try? encoder.encode(records.thumbsDown.takenOffAt)
-        stash[MediaFavourites.key] = try? encoder.encode(records.favourites.items)
-        stash[MediaFavourites.addedKey] = try? encoder.encode(records.favourites.added)
-        stash[MediaFavourites.takenOffAtKey] = try? encoder.encode(records.favourites.takenOffAt)
-        stash[RowRemovals.key] = try? encoder.encode(records.removals.all)
-        stash[MarkedTitles.key] = try? encoder.encode(records.marked.items)
-        UserDefaults.standard.set(stash, forKey: Self.settingsKey(id))
     }
 
     /// Home's Continue Watching Series: part way through an episode, or between episodes
@@ -5629,6 +5538,7 @@ final class AppModel {
         markedTitles = MarkedTitles.saved()
         showsWatched = WatchedShown.saved()
         begun = PartWatched.saved()
+        namedAt = nil  // another profile's, or another day's: its unknown titles are looked for
         channelPictures = ChannelPictures.saved()
         notSuggested = NotSuggested.saved()
         takeLeftPlace()
@@ -5719,6 +5629,11 @@ final class AppModel {
             await forgetRemovedProfiles()  // any removed while it wasn't running
             filmTitlesGiven = nil  // a new engine knows none of them
             if !keptShelfLooked { await lookAtKeptFilms() } else { await giveFilmTitles() }
+            guard stillThisOne() else { return }
+            // A series a device sent only as its watched episodes, to this profile while it was put
+            // away: looked for by name now, as after a sync while it's open (2026-12-24: it waited
+            // for the hour's reading).
+            nameUnknownWatched()
         } catch {
             guard stillThisOne() else { return }
             phase = .failed(error.localizedDescription)

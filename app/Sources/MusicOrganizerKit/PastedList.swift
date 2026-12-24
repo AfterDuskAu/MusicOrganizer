@@ -550,6 +550,18 @@ public struct MarkedTitles: Equatable, Sendable {
         return before.titles(among: named).subtracting(now.titles(among: named))
     }
 
+    /// Titles whose names are at hand, and that no list here knows now (`known`: the Watchlist's, the
+    /// hearts', the history's), a sync having taken them off: one that's watched keeps its name, in the
+    /// room left, as one taken off here does. Without it, it left the Watchlist's Watched until the
+    /// plugins had been asked who it was (2026-12-24).
+    public mutating func keep(_ titles: [MediaItem], known: Set<String>, finished: Finished) {
+        var seen = known
+        let left = titles.filter { seen.insert($0.id).inserted }
+        guard !left.isEmpty else { return }
+        let watched = finished.titles(among: Set(left.map(\.id)))
+        noteSpare(left.filter { watched.contains($0.id) })
+    }
+
     /// These names aren't kept any more. What else knows the title (the Watchlist, a heart, the
     /// history) has its own. Returns whether anything changed.
     @discardableResult

@@ -4992,7 +4992,7 @@ past a child's profile unchecked; these are the edges:
   explicit (Spotify, Deezer, Apple Music, a YouTube Music playlist's own song): it took the
   explicit one and then said there was no clean version.
 
-### 2026-12-23, night: the engine's side for devices, films and what it costs (writer E2)
+### 2026-12-23, night: the engine's side for devices, films and what it costs
 
 From the second audit's reports on the apps together, resources and the Mac's films. Everything
 is added beside what was there: an app or a device from before works as it did.
@@ -5029,7 +5029,7 @@ is added beside what was there: an app or a device from before works as it did.
   Not tried with real devices, or with the app's side of `sharing.film_titles`,
   `sharing.forget_profile`, `media.stop_converting` and `unless`.
 
-### 2026-12-23, night: the engine's half of four of the owner's yeses (writer E2)
+### 2026-12-23, night: the engine's half of four of the owner's yeses
 
 The owner said yes to eighteen ideas from the second audit; these four need the engine.
 
@@ -5052,7 +5052,7 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
 - **Checked:** the engine's tests, each new rule's failing without it. Not tried with the owner's
   TMDB key, with real devices, or with the app's side of any of the four.
 
-### 2026-12-24: what a second reader found in the engine's side of both, put right (writer E2)
+### 2026-12-24: what a second reader found in the engine's side of both, put right
 
 - **A removed profile is gone whole, and stays gone.** A part of its removal that failed (a full
   disk) left the parts after it for good, and a request on its way at that moment, the app's or a
@@ -5085,7 +5085,7 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
   is remembered relative to the Movies folder, so a folder changed in Settings is taken for the same.
 - **Checked:** the engine's tests; each new one fails on the engine as it was.
 
-### Writer E1 (2026-12-23, night): the engine's side of the music page findings
+### 2026-12-23, night: the engine's side of the music pages, after the second audit
 
 - **The song list no longer waits for the disk.** `library.tracks` looked at every song, its `.lrc` and its cover before each answer (22 seconds on average on the owner's busy disk). It's answered from the index now; a look at the disk follows on a thread of its own, one at a time and never within a minute of the last, and `library.changed` is sent only if something isn't as the list had it. `"look": true` (File → Refresh) looks first. What the engine changes itself is noted as it's written (`fileops.changed_since`) and looked at in the next answer. The first list after this update still looks at every song, once.
 - **Look-ups of new songs don't ask the disk either:** what the owner has (`discover.owned_songs`) is kept until the index's songs or the journal change.
@@ -5106,7 +5106,7 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
   - A timing worked out by what's heard is there right after Edit Details, before the list has been asked for again.
 - **Checked** with the engine's tests only, no request made to any service. Not timed on the owner's disk.
 
-### 2026-12-23, night: A2, app, music
+### 2026-12-23, night: the Mac app's music pages, after the second audit
 
 - **The newest search wins** (Music Finder): an answer to a search typed over, or put away, is dropped; Show More keeps the songs already found when it fails, and says why.
 - **Discover's songs are asked for again on a later day**, and when a page holds fewer than its menu says (Home's row asks for twenty, and What's New then showed twenty of its fifty): What's New, Covers & Remixes, Home's Recommended Songs, and the artists beside the Artists page. Only when the page is come to, never while it's looked at and never with songs ticked; the old ones stay until the new ones are here, and one that fails isn't tried again by itself for half an hour. `DiscoverPage` moved into the Kit for this, with tests.
@@ -5123,7 +5123,7 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
 - **Covers & Remixes shows its songs as they're found**, with how far it has got under them; the finished answer puts them in order, and what was ticked meanwhile stays ticked.
 - **Settings → Deleted Items** says that a song put back has its heart, plays, listening time and places in playlists again.
 
-### 2026-12-23, night: A1, the second audit's films and devices (the Mac app)
+### 2026-12-23, night: the Mac app's films and devices, after the second audit
 
 - **An import adds, and never replaces** (`SettingsCarrier.join`). Bringing back a profile's
   export used to write its Watchlist, what's watched, the history, hearts, thumbs downs and
@@ -5237,7 +5237,7 @@ The owner said yes to eighteen ideas from the second audit; these four need the 
 - **Small copies of covers not read in 90 days are cleared**, once a month, a minute after the app
   opens (`CoverCopies`). A changed cover got a new copy and the old one stayed for good. A copy read
   has its date moved on at most once a month.
-- **What a second reader found in groups 3 and 4, put right before they were committed:**
+- **What a second reader found in the last of these, put right before they were committed:**
   - Leaving a page asks only while a stream's parts are still being fetched from it. It asked,
     and Leave and Stop threw the save away, while a whole file was being put together, or once
     every part was with the engine.
@@ -5343,8 +5343,7 @@ nothing with an engine from before.
   - The green checks are counted again after a profile's import. The switch for the next way to play
     travels with an export. The daily copy's limit fits the engine's.
 
-2026-12-24, morning. **The joined Mac app looked at in an unseen copy** (`audit-2-2026-12-23/mac-unseen-look.md`
-in the main chat's notes). Two faults found and put right:
+2026-12-24, morning. **The joined Mac app looked at in an unseen copy.** Two faults found and put right:
   - **Switching profiles quickly stopped the app.** A request asked of the engine just before a switch
     stopped it went on to be written, on another thread, while the engine's input was being closed under
     it: Foundation answers that with an exception no `try` catches. As old as the connection (1 Oct).
@@ -5424,3 +5423,25 @@ behind by a mark**:
     (`MarkedTitles.unmarked`).
   - The bench's `film` line says how many started by themselves and whether it asks; `paste=` marks titles
     as a pasted list does.
+
+2026-12-24, evening. **What a device sends is added the same way to every profile**, open or put away
+(`SyncedRecords` in the Kit). The app had the steps twice, once for the profile that's open and once for
+the others, and the two had come to differ. One now, for both:
+  - **A watched title stays under Watched when a device takes it off the Watchlist, or takes its heart
+    off.** Its name is kept, as it is when that's done here. Until now it could leave Watched until the
+    plugins had been asked who it was, an hour or more.
+  - **A series a device puts on the Watchlist has its "+N" at once.** If its episodes hadn't been read
+    since the app opened, that waited for their next reading: up to six hours, or a week for a series that
+    has ended. For a profile that's put away, it's as the profile is opened.
+  - **A series a device sent only as its watched episodes, to a profile that's put away,** is looked for by
+    name as that profile is opened, not at the next hour.
+  - **Another profile's records are read, added to and written out away from the window**, as the open
+    one's already were, when a device sends to it and when every profile's is given. If that profile is
+    opened meanwhile, what was sent waits and is added as it opens; if its settings changed, it's added
+    again to them as they are then.
+  - **A title watched on a device but taken off the Watchlist here** since it was put on there, comes in
+    with its name, so it's under Watched at once.
+  - Only what a sync changed is saved and drawn again; until now the Watchlist, what's watched and the
+    history all were.
+  - An import, and a day's copy added back, had the same two faults with names (one lost by a take-off, one
+    left behind by a Not Watched): they go by the same rule now (`SyncedRecords.followNames`).

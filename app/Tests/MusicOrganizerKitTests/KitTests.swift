@@ -3307,8 +3307,9 @@ final class SentWatchingTests: XCTestCase {
         // The open profile's, switched from while it was being added up: skipped, so it waits for
         // the next look, which adds it to that profile's put-away records (2026-12-24).
         XCTAssertFalse(WatchSync.isTaken(for: "a", openWhenLooked: "a", openNow: "b"))
-        // One whose profile was opened while it was looked at as put away: it was added there.
-        XCTAssertTrue(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "b"))
+        // One whose profile was opened while it was added up as put away: its records aren't put away
+        // any more, so it wasn't added, and waits for the next look too.
+        XCTAssertFalse(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "b"))
     }
 }
 
