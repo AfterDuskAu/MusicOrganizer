@@ -3,8 +3,10 @@ the album lookup, the search cache and the rate limiter."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,8 +20,10 @@ from musicorg import youtube
 from musicorg.errors import (
     DownloadError,
     OfflineError,
+    PictureServerError,
     ReplayMissError,
     VideoUnavailableError,
+    YouTubeError,
     YouTubePausedError,
 )
 from musicorg.youtube import Album, AlbumTrack, RateLimiter
@@ -742,3 +746,125 @@ def test_a_search_result_says_how_often_it_has_been_played() -> None:
     assert found and all(c.plays for c in found[:3])
     assert found[0].plays == "497M"  # as YouTube Music writes it
     assert youtube.Candidate.from_dict(found[0].to_dict()) == found[0]
+
+
+# ---- an answer that can't be read, and a slow-down (2026-12-24) --------------------------
+
+
+def answering(monkeypatch: pytest.MonkeyPatch, exc: Exception) -> None:
+    """The music service, live, whose every answer ends in `exc`."""
+
+    def live(ask: Any) -> Any:
+        raise exc
+
+    monkeypatch.delenv(youtube.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(youtube, "fetch_live", live)
+
+
+@pytest.mark.parametrize("odd", [KeyError("musicShelf"), YTMusicServerError("HTTP 404: Gone")])
+def test_an_answer_that_cant_be_read_is_an_error_a_song_can_do_without(
+    monkeypatch: pytest.MonkeyPatch, odd: Exception
+) -> None:
+    """Raw, it went past everything that lets a song be kept without its lyrics or album."""
+    answering(monkeypatch, odd)
+    with pytest.raises(YouTubeError, match="couldn't be read") as caught:
+        youtube.get_album("MPREb_1")
+    assert caught.value.__cause__ is odd
+    with pytest.raises(YouTubeError, match="couldn't be read"):
+        youtube.get_lyrics("abcdefghijk")
+
+
+def test_a_slow_down_isnt_taken_for_an_odd_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, YTMusicServerError("Server returned HTTP 429: Too Many Requests."))
+    with pytest.raises(YTMusicServerError):
+        youtube.get_album("MPREb_1")
+
+
+def picture_server(monkeypatch: pytest.MonkeyPatch, codes: list[int]) -> list[str]:
+    """`requests.get` answering with `codes` in turn; the addresses asked for."""
+    asked: list[str] = []
+
+    class Answer:
+        headers = {"content-type": "image/jpeg"}
+        content = b"a picture"
+
+        def __init__(self, code: int) -> None:
+            self.status_code = code
+
+        def raise_for_status(self) -> None:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    def get(url: str, **_: Any) -> Answer:
+        asked.append(url)
+        return Answer(codes[len(asked) - 1])
+
+    monkeypatch.delenv(youtube.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(youtube, "_LIMITER", RateLimiter(0, 0, sleep=lambda s: None))
+    return asked
+
+
+def test_a_picture_servers_own_trouble_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cover's server answering 503 paused every download for half an hour."""
+    url = "https://pictures.example/a.jpg"
+    asked = picture_server(monkeypatch, [503, 502, 500])
+    with pytest.raises(PictureServerError, match="HTTP 500"):
+        youtube.fetch_image(url)
+    assert len(asked) == 3 and youtube.limiter().failures == 0
+    asked = picture_server(monkeypatch, [503, 200])
+    assert youtube.fetch_image(url) == b"a picture"
+    assert len(asked) == 2
+
+
+def test_a_search_that_found_nothing_isnt_believed_for_a_month(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache = DictCache()
+    monkeypatch.setattr(youtube, "_fetch", lambda kind, key, live: [])
+    assert youtube.search_songs("Band Melody", cache=cache) == []
+    assert youtube.find_video("Melody", "Band", cache=cache) is None
+    assert cache.saved == {}
+
+
+def test_timed_lyrics_never_turn_the_other_look_ups_into_the_phone_apps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real ytmusicapi, with only its requests stood in for: two songs' lyrics and a
+    search under way at once. What each was asked as is what ytmusicapi would have sent."""
+    import ytmusicapi
+
+    asked: list[tuple[str, str]] = []
+    inside, go_on = threading.Event(), threading.Event()
+
+    def send(self: Any, endpoint: str, body: dict[str, Any], *_: Any) -> dict[str, Any]:
+        who = self.context["context"]["client"]["clientName"]
+        asked.append((endpoint, who))
+        if endpoint == "browse":
+            inside.set()
+            assert go_on.wait(10)
+        return {}
+
+    monkeypatch.delenv(youtube.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(ytmusicapi.YTMusic, "_send_request", send)
+    monkeypatch.setattr(youtube, "_LIMITER", RateLimiter(0, 0, sleep=lambda s: None))
+    monkeypatch.setattr(youtube, "_client", None)
+    monkeypatch.setattr(youtube, "_lyrics_client", None)
+    monkeypatch.setattr(
+        ytmusicapi.YTMusic, "get_watch_playlist", lambda self, **_: {"lyrics": "MPLYt_1"}
+    )
+
+    def lyrics_of(video_id: str) -> None:
+        with contextlib.suppress(YouTubeError):  # the stand-in's answer holds no lyrics
+            youtube.get_lyrics(video_id)
+
+    songs = [threading.Thread(target=lyrics_of, args=(v,)) for v in ("songAAAAAAA", "songBBBBBBB")]
+    for song in songs:
+        song.start()
+    assert inside.wait(10)
+    youtube.search_songs("Band Melody")
+    go_on.set()
+    for song in songs:
+        song.join(10)
+    youtube.search_songs("Band Melody")
+    assert [who for endpoint, who in asked if endpoint == "browse"] == ["ANDROID_MUSIC"] * 2
+    assert {who for endpoint, who in asked if endpoint == "search"} == {"WEB_REMIX"}

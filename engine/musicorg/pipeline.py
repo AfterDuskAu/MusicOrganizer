@@ -236,13 +236,18 @@ def _owner_versions(title: object) -> list[str]:
     return list(normalize.parse_owner_title(title).version_tokens)
 
 
-def _extras(query: ExtrasQuery) -> Extras:
+def _extras(ctx: JobContext, query: ExtrasQuery) -> Extras:
     """Everything the hooks give. A hook that fails only costs its extra: missing lyrics
-    never fail a job."""
+    never fail a job, nor does no internet or a refusal while they're asked for: the song
+    is here, and Find Missing Lyrics finds them later (2026-12-24)."""
     found = Extras()
     for hook in EXTRAS:
         try:
             got = hook(query)
+        except YouTubeBlockedError as exc:
+            log.warning("%s is kept without what %s gives: %s", query.candidate.video_id, hook, exc)
+            ctx.went_without(exc)
+            continue
         except (UserError, OSError) as exc:
             log.warning("No extras for %s from %s: %s", query.candidate.video_id, hook, exc)
             continue
@@ -507,7 +512,7 @@ def plan_adopt(
         linked: list[fileops.PlanOp] = []
         for video_id, group in wanted.items():
             group.sort(key=lambda g: _rip_quality(g[0], g[3]), reverse=True)
-            in_library = bool(index.library_tracks_with_source_id(video_id))
+            in_library = bool(browse.songs_of(lib, index, video_id))
             for n, (item, chosen, rip, source) in enumerate(group):
                 if n == 0 and not in_library:
                     details += 1
@@ -1045,6 +1050,13 @@ def replace_job(ctx: JobContext) -> Outcome:
         if existing is not None and not payload.get("stage_only"):
             return _link_to_existing(ctx, index, live, video_id, existing)
 
+        names = state.names(ctx.lib.load_state().data)
+        candidate = _preferred(candidate, names)
+        # Asked for before the download: what can stop the queue here does it before one of
+        # the day's downloads is spent, and never costs a finished one (2026-12-24).
+        album = AlbumInfo()
+        if not payload.get("stage_only"):
+            album = _preferred_album(_album(candidate, index), names)
         premium = _song_premium()
         path, info = ctx.download(video_id, premium=premium)
         problem = _check_download(path, info, candidate, premium=premium is not None)
@@ -1075,12 +1087,9 @@ def replace_job(ctx: JobContext) -> Outcome:
             first = results[0][1]
             return Outcome.needs_review(first.reason, first.why)
 
-        names = state.names(ctx.lib.load_state().data)
-        candidate = _preferred(candidate, names)
-        album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
-        extras = _extras(ExtrasQuery(candidate, album, probe.duration_s,
-                                     _versions(passed[0]), index, its_own=True))  # fmt: skip
+        extras = _extras(ctx, ExtrasQuery(candidate, album, probe.duration_s,
+                                          _versions(passed[0]), index, its_own=True))  # fmt: skip
         new_tags = _download_tags(
             candidate, album, extras, info, probe, passed[0], float(passed[0].params["score"])
         )
@@ -1477,7 +1486,7 @@ def _adopt_with_details(ctx: JobContext, index: Index, op: fileops.PlanOp) -> Ou
     prior, was_at = upgrade if upgrade is not None else (None, None)
     staged = prior if prior is not None else fileops.stage_copy(ctx.batch, rip)
     probe = tags.probe(staged)
-    extras = _extras(ExtrasQuery(candidate, album, probe.duration_s, _versions(op), index))
+    extras = _extras(ctx, ExtrasQuery(candidate, album, probe.duration_s, _versions(op), index))
     current = tags.read_tags(staged)
     change = _details_tags(op, candidate, album, extras, current, probe, rip)
     fileops.write_tags(ctx.batch, staged, change)
@@ -2278,7 +2287,7 @@ def plan_download(
         )
         if not isinstance(video_id, str) or not known_kind:
             raise UserError(f"{video_id!r} isn't a YouTube video id or a SoundCloud track's.")
-        if index.library_tracks_with_source_id(video_id):
+        if browse.songs_of(lib, index, video_id):
             skipped["already_in_library"] = skipped.get("already_in_library", 0) + 1
             return None
         if video_id in given:
@@ -2468,15 +2477,16 @@ def download_job(ctx: JobContext) -> Outcome:
     video_id = str(op.params["video_id"])
     candidate = Candidate.from_dict(op.params["candidate"])
     with open_index(ctx.lib.paths, write=True) as index:
-        have = [
-            row
-            for row in index.library_tracks_with_source_id(video_id)
-            if not naming.is_video_path(row["rel_path"])
-        ]
-        if index.library_tracks_with_source_id(video_id):
+        here = browse.songs_of(ctx.lib, index, video_id)
+        have = [row for row in here if not naming.is_video_path(row["rel_path"])]
+        if here:
             if have:  # it arrived another way meanwhile: the playlist still gets it
                 _join_playlist(ctx.lib, op, have[0].get("musicorg_id"))
             return Outcome.done("Already in the library.")
+        names = state.names(ctx.lib.load_state().data)
+        candidate = _preferred(candidate, names)
+        # Before the download, as `replace_job` does and for the same reason.
+        album = _preferred_album(_album(candidate, index), names)
         from_soundcloud = youtube.is_soundcloud(video_id)
         premium = None if from_soundcloud else _song_premium()
         path, info = ctx.download(video_id, premium=premium)
@@ -2486,13 +2496,10 @@ def download_job(ctx: JobContext) -> Outcome:
         )  # fmt: skip
         if problem is not None:
             return Outcome.needs_review(*problem)
-        names = state.names(ctx.lib.load_state().data)
-        candidate = _preferred(candidate, names)
-        album = _preferred_album(_album(candidate, index), names)
         probe = tags.probe(path)
         versions = _versions(op)  # what the official title names: a remix's lyrics are its own
         extras = _extras(
-            ExtrasQuery(candidate, album, probe.duration_s, versions, index, its_own=True)
+            ctx, ExtrasQuery(candidate, album, probe.duration_s, versions, index, its_own=True)
         )
         new_tags = tags.TrackTags(
             title=candidate.title,
@@ -2557,7 +2564,7 @@ def _download_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
     candidate = Candidate.from_dict(op.params["candidate"])
     height = int(op.params["height"])
     with open_index(ctx.lib.paths, write=True) as index:
-        if index.library_tracks_with_source_id(video_id):
+        if browse.songs_of(ctx.lib, index, video_id):
             return Outcome.done("Already in the library.")
         path, info = ctx.download_video(video_id, height, op.params.get("fps"))
         problem = _check_video(path, info, candidate, height)
@@ -2565,7 +2572,7 @@ def _download_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
             return Outcome.needs_review(*problem)
         candidate = _preferred(candidate, state.names(ctx.lib.load_state().data))
         probe = tags.probe(path)
-        cover = _video_cover(candidate)
+        cover = _video_cover(ctx, candidate)
         artist = ", ".join(candidate.artists) or None
         first = candidate.artists[0] if candidate.artists else None
         new_tags = tags.TrackTags(
@@ -2625,12 +2632,16 @@ def _check_video(
     return None
 
 
-def _video_cover(candidate: Candidate) -> artwork.Art | None:
+def _video_cover(ctx: JobContext, candidate: Candidate) -> artwork.Art | None:
     """The video's own picture, as its cover. A video without one is still saved."""
     if not candidate.thumbnail:
         return None
     try:
         return artwork.art_from_url(candidate.thumbnail)
+    except YouTubeBlockedError as exc:
+        log.warning("The video %s is kept without its cover: %s", candidate.video_id, exc)
+        ctx.went_without(exc)
+        return None
     except (UserError, OSError) as exc:
         log.warning("No cover for the video %s: %s", candidate.video_id, exc)
         return None

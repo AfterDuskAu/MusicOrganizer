@@ -131,10 +131,11 @@ def test_a_youtube_playlist_is_read_with_its_name_and_songs() -> None:
 
 
 def test_a_playlist_youtube_wont_show(monkeypatch: pytest.MonkeyPatch) -> None:
-    def refuse(kind: str, key: str, live: Any) -> Any:
+    def refuse(live: Any) -> Any:
         raise KeyError("contents")  # what ytmusicapi does with a private playlist's page
 
-    monkeypatch.setattr(youtube, "_fetch", refuse)
+    monkeypatch.delenv(youtube.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(youtube, "fetch_live", refuse)
     with pytest.raises(YouTubeError, match="Unlisted or Public"):
         youtube.playlist("PLabc_DEF-123456789")
     with pytest.raises(YouTubeError, match="isn't a playlist's id"):

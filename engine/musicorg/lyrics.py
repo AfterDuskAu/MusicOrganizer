@@ -89,7 +89,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from musicorg import __version__, youtube
-from musicorg.errors import ReplayMissError, YouTubeError
+from musicorg.errors import OfflineError, ReplayMissError, YouTubeError
 from musicorg.normalize import SOFT_VERSION_KINDS, compare_key, parse_title
 
 log = logging.getLogger(__name__)
@@ -448,6 +448,8 @@ def _live(path: str, params: dict[str, Any]) -> Any:
         response = requests.get(API + path, params=params, timeout=TIMEOUT_S,
                                 headers={"User-Agent": USER_AGENT})  # fmt: skip
     except requests.exceptions.RequestException as exc:
+        if youtube.is_offline(exc):  # nobody's trouble but the line's: a job waits for it
+            raise OfflineError() from exc
         raise YouTubeError(f"LRCLIB couldn't be reached: {exc}") from exc
     if response.status_code == 404:
         return None

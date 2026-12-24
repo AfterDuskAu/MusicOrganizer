@@ -31,7 +31,7 @@ from typing import Any
 from PIL import Image, UnidentifiedImageError
 
 from musicorg import youtube
-from musicorg.errors import YouTubeError
+from musicorg.errors import PictureServerError, YouTubeError
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ def album_art(browse_id: str, *, cache: Any | None = None) -> Art | None:
         if album.thumbnails:
             url, _, _ = album.thumbnails[-1]
             art = prepare(youtube.fetch_image(youtube.sized_thumbnail(url, MAX_PX)))
+    except PictureServerError:
+        raise  # the picture may be had later: it isn't remembered as none
     except YouTubeError as exc:
         log.info("No cover for the album %s: %s", browse_id, exc)
     _MEMORY.put(f"album {browse_id}", art)
@@ -98,11 +100,15 @@ def art_from_url(url: str) -> Art | None:
     try:
         try:
             art = prepare(youtube.fetch_image(url))
+        except PictureServerError:
+            raise
         except YouTubeError as not_a_picture:
             picture = youtube.page_thumbnail(url)
             if picture is None:
                 raise YouTubeError(f"{url} has no picture.") from not_a_picture
             art = prepare(youtube.fetch_image(picture))
+    except PictureServerError:
+        raise
     except YouTubeError as exc:
         log.warning("No cover from %s: %s", url, exc)
     _MEMORY.put(f"url {url}", art)

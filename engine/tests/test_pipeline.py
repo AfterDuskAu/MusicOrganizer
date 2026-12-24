@@ -48,10 +48,13 @@ from musicorg.errors import (
     DownloadError,
     FileOperationError,
     NotFoundError,
+    OfflineError,
     OutsideLibraryError,
     PlanOutOfDateError,
     UndoError,
     UserError,
+    YouTubeError,
+    YouTubeRefusedError,
 )
 from musicorg.index import Index, open_index, open_queue
 from musicorg.library import Library
@@ -5480,3 +5483,108 @@ def test_a_download_tried_again_keeps_the_playlist_it_was_for(
     assert queue.retry_downloads(lib) == []  # nothing failed: nothing to do
     with pytest.raises(NotFoundError):  # done: not on the list
         queue.retry_downloads(lib, job_id=new)
+
+
+# ---- a finished download is kept without its extras (2026-12-24) ------------------------
+
+
+@pytest.mark.parametrize(
+    "trouble",
+    [OfflineError(), YouTubeRefusedError("They're refusing us."), YouTubeError("An odd answer.")],
+)
+def test_a_finished_download_is_kept_when_its_lyrics_cant_be_asked_for(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch,
+    trouble: Exception,
+) -> None:  # fmt: skip
+    """The song was thrown away and downloaded again, each time one of the day's."""
+
+    def no_lyrics(query: pipeline.ExtrasQuery) -> pipeline.Extras:
+        raise trouble
+
+    found = candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found)
+    art = pipeline.Extras(cover=cover())
+    monkeypatch.setattr(pipeline, "EXTRAS", [no_lyrics, lambda query: art])
+    plan = pipeline.plan_download(lib, index, [VIDEO_A])
+    pipeline.apply(lib, index, plan.plan_id)
+    result = run_queue(lib)
+    (job,) = jobs(lib)
+    assert (job["state"], job["attempts"]) == ("done", 1)
+    assert downloads.calls == [VIDEO_A]
+    (row,) = index.library_tracks()
+    written = tags.read_tags(lib.root.joinpath(*row["rel_path"].split("/")))
+    assert (written.lyrics, written.cover) == (None, cover())
+    # A real refusal still pauses the queue; the internet being off, or an odd answer, doesn't.
+    refused = isinstance(trouble, YouTubeRefusedError)
+    assert result.stopped == ("paused_by_youtube" if refused else "empty")
+
+
+def test_a_saved_video_is_kept_when_its_cover_cant_be_asked_for(
+    lib: Library, index: Index, videos: FakeVideoDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(url: str) -> artwork.Art:
+        raise OfflineError()
+
+    monkeypatch.setattr(artwork, "art_from_url", refuse)
+    found = replace(candidate(VIDEO_V, "Melody", ("Band",), SECONDS, album=None),
+                    thumbnail="https://example.invalid/frame.jpg")  # fmt: skip
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found)
+    save_video(lib, index)
+    assert music_files(lib) == ["Videos/Band/Melody.mp4"] and len(videos.calls) == 1
+
+
+def test_a_songs_album_is_asked_for_before_it_is_downloaded(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What can stop the queue at the album does it before a download is spent."""
+
+    def refuse(browse_id: str, **_: Any) -> Album:
+        raise YouTubeRefusedError("They're refusing us.")
+
+    found = candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found)
+    plan = pipeline.plan_download(lib, index, [VIDEO_A])
+    pipeline.apply(lib, index, plan.plan_id)
+    monkeypatch.setattr(youtube, "get_album", refuse)
+    run_queue(lib)
+    assert downloads.calls == [] and jobs(lib)[0]["state"] == "queued"
+
+
+def test_a_song_deleted_in_the_finder_can_be_downloaded_again(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its row stays in the index, and it was "already in the library" for good."""
+    found = candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found)
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A]))
+    song_file = lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.m4a"
+    assert song_file.is_file()
+
+    # Its whole folder away (a disk that's slow to come back): still the library's.
+    away = song_file.parent.rename(lib.paths.music / "Band" / "elsewhere")
+    assert pipeline.plan_download(lib, index, [VIDEO_A]).operations == []
+    away.rename(song_file.parent)
+
+    song_file.unlink()
+    (mix,) = listening.create_playlist(lib, "Mix")
+    plan = pipeline.plan_download(lib, index, [VIDEO_A], playlist_id=mix["id"])
+    apply_and_run(lib, index, plan)
+    assert song_file.is_file() and downloads.calls == [VIDEO_A, VIDEO_A]
+    (row,) = index.library_tracks()  # one row: the new song's, and it's the playlist's
+    assert row["musicorg_id"] == tags.read_tags(song_file).musicorg_id
+    assert listening.get(lib)["playlists"][0]["track_ids"] == [row["musicorg_id"]]
+
+
+def test_a_rip_of_a_song_deleted_in_the_finder_is_copied_in(
+    lib: Library, index: Index, rips: Path, audio: AudioFixtures, downloads: FakeDownloads,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    found = candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found)
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A]))
+    rip(index, rips, audio.melody_a_mp3)
+    plan = pipeline.plan_adopt(lib, index, matched=True)
+    assert [op.action for op in plan.operations] == ["adopt_duplicate"]
+    (lib.paths.music / "Band" / "Tunes (2020)" / "03 Melody.m4a").unlink()
+    plan = pipeline.plan_adopt(lib, index, matched=True)
+    assert [op.action for op in plan.operations] == ["adopt_details"]

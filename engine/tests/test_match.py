@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from musicorg import match, state, youtube
-from musicorg.errors import YouTubePausedError
+from musicorg.errors import YouTubeError, YouTubePausedError
 from musicorg.index import Index, item_id, open_index
 from musicorg.library import Library
 from musicorg.match import Rip
@@ -527,3 +527,53 @@ def test_the_real_artist_outranks_a_tribute_act() -> None:
     assert outcome.state == "matched_auto"
     assert [s.candidate.video_id for s in outcome.top] == ["real", "tribute"]
     assert outcome.top[0].score > outcome.top[1].score
+
+
+def test_one_answer_that_cant_be_read_doesnt_end_the_matching(
+    lib: Library, index: Index, fake_search: FakeSearch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-24: one odd answer in a folder of songs, and none of them was copied in."""
+
+    def search(query: str, *, cache: Any = None, refresh: bool = False) -> list[Candidate]:
+        if "Odd" in query:
+            raise YouTubeError("The answer couldn't be read.")
+        return fake_search(query, cache=cache, refresh=refresh)
+
+    monkeypatch.setattr(youtube, "search_songs", search)
+    ids = add_items(index, {"A - Odd": "new", "B - Odd": "new", "C - Song": "new"}, tmp_path)
+    assert match.run(lib, index).items == 3
+    assert [index.item(i)["state"] for i in ids] == [  # type: ignore[index]
+        "not_found", "not_found", "matched_auto",
+    ]  # fmt: skip
+
+
+def test_every_answer_unreadable_stops_the_matching(
+    lib: Library, index: Index, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three rips in a row: it's the service's answers that changed, not the songs."""
+
+    def search(query: str, **_: Any) -> list[Candidate]:
+        raise YouTubeError("The answer couldn't be read.")
+
+    monkeypatch.setattr(youtube, "search_songs", search)
+    ids = add_items(index, {f"{n} - Odd": "new" for n in "ABCD"}, tmp_path)
+    with pytest.raises(YouTubeError):
+        match.run(lib, index)
+    assert [index.item(i)["state"] for i in ids[2:]] == ["new", "new"]  # type: ignore[index]
+
+
+def test_a_search_that_cant_be_read_is_left_out_of_a_rips_three(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[str] = []
+
+    def search(query: str, **_: Any) -> list[Candidate]:
+        asked.append(query)
+        if len(asked) == 1:
+            raise YouTubeError("The answer couldn't be read.")
+        return [cand("vid", "Song", ("Artist",), 200)]
+
+    monkeypatch.setattr(youtube, "search_songs", search)
+    outcome = match.match_item(rip("Artist - Song (Live)"), cache=None)
+    assert outcome.top[0].candidate.video_id == "vid"

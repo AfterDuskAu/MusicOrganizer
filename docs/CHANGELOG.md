@@ -5487,3 +5487,27 @@ the series' page open, with the reason. Three more of the same kind:
 For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
+
+2026-12-24, night. **The queue goes on with what it can, and a finished download is kept.**
+  - **A folder copied in doesn't wait for downloads that can't go.** While the music service has paused us, or
+    downloads are held, songs are still copied in, edited and tidied; at the daily limit lyrics and covers are
+    looked up too. Songs are also copied in during the pause between two downloads. Nothing that asks the
+    service anything goes ahead of a pause, and its pace is the same.
+  - **A download that has arrived is kept when its lyrics or cover can't be asked for** (the internet gone, a
+    refusal, an answer that can't be read). It was thrown away and downloaded again, each time one of the
+    day's. Find Missing Lyrics finds them later. A refusal still pauses the queue. The album is asked for
+    before the download, so what stops the queue there costs none.
+  - An answer from the service that can't be read is a plain error now. Raw, it ended a whole folder's
+    matching; now that song comes in under its own name, and three in a row stop the matching, saying so. A
+    cover's server in trouble of its own (HTTP 5xx) is asked three times and pauses nothing.
+  - **Timed lyrics are asked for by a client of their own** (`_timed_lyrics`). For that request ytmusicapi
+    1.12.3 turns its client into the phone app's, and two at once could leave every later search asked as the
+    phone app until the engine stopped. A search that found nothing isn't kept for 30 days any more.
+  - **An MP3 with two genres or two artists in one field can be copied in and edited** (`tags._save`): written
+    to ID3v2.3 they came back joined another way, and the write was refused.
+  - **A song deleted in the Finder can be downloaded again**, and its rip copied in. It was "already in the
+    library" until the index was rebuilt. One on a drive that's away still counts as the library's.
+  - One song whose lyrics need a download, met at the daily limit, waits for room and lets the hundreds behind
+    it go on. With the internet gone, Find Missing Lyrics waits for it instead of failing its songs. A job that
+    met no internet once isn't failed for it days later. A full drive holds what's copied in too, not only
+    downloads. A download the journal knows nothing of stays in the list, saying so.

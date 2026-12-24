@@ -93,7 +93,8 @@ def owners(
 def not_gone(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The songs that are there after all, or whose whole folder isn't there now and that
     aren't known to have gone more than a day ago: they may be back in a moment (2026-12-24).
-    For a rebuild, which would forget them, and nothing would look for them again."""
+    For a rebuild, which would forget them, and nothing would look for them again; and for a
+    song asked for (`songs_of`)."""
     found = []
     for row in rows:
         since = (kept_details(row) or {}).get(GONE)
@@ -103,6 +104,14 @@ def not_gone(lib: Library, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ):
             found.append(row)
     return found
+
+
+def songs_of(lib: Library, index: Index, video_id: str) -> list[dict[str, Any]]:
+    """The library's songs and saved videos from this video, without those deleted in the
+    Finder: their rows stay (`GONE`), and a song asked for again was "already in the
+    library" for good (2026-12-24). On a drive or in a folder that's away, they're still
+    the library's (`not_gone`)."""
+    return not_gone(lib, index.library_tracks_with_source_id(video_id))
 
 
 def is_there(lib: Library, row: dict[str, Any]) -> bool:

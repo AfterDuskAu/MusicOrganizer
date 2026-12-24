@@ -1011,6 +1011,15 @@ FIRST_KINDS = ("download", "edit", "remove", "share")
 # even at the daily limit or while YouTube has paused us, so an Edit Details or a Delete
 # never waits hours behind a long Download Automatically.
 LOCAL_FIRST_KINDS = ("edit", "remove", "share")
+# The kinds that ask nothing of anyone (2026-12-24): a pause by YouTube, its rest or a hold
+# doesn't stop them, and they go in the pause between two downloads, so a folder copied in
+# doesn't wait days behind a long list of songs. One adopt does ask the music service (a
+# rip copied in with its match's official details): it waits as the downloads do.
+HERE_KINDS = (*LOCAL_FIRST_KINDS, "adopt", "tidy")
+_ONLY_HERE = (
+    f"AND kind IN ({', '.join(repr(kind) for kind in HERE_KINDS)}) "
+    "AND json_extract(payload_json, '$.ops[0].action') IS NOT 'adopt_details' "
+)
 
 _QUEUE_TABLES = """
 CREATE TABLE jobs (
@@ -1190,33 +1199,40 @@ class QueueStore:
         return [_job(row) for row in self._rows(sql + " ORDER BY id", params)]
 
     def next_ready(
-        self, now: str, last: Sequence[int] = (), held: Sequence[str] = ()
+        self,
+        now: str,
+        last: Sequence[int] = (),
+        held: Sequence[str] = (),
+        *,
+        here: bool = False,
     ) -> dict[str, Any] | None:
         """The next queued job whose retry time (if any) has come: the oldest of the
         kinds the owner asks for one at a time and waits on (`FIRST_KINDS`), then the
         oldest of the rest. So saving one song isn't stuck behind an hour-long run
         through the whole library. The jobs in `last` (downloads YouTube has just
         refused) come after every other: the queue tries a different one first. Jobs of
-        the kinds in `held` wait (the 256 swap's, while its sign-in is a problem)."""
+        the kinds in `held` wait (the 256 swap's, while its sign-in is a problem). With
+        `here`, only the jobs that ask nothing of anyone (`HERE_KINDS`)."""
         local = ", ".join("?" for _ in LOCAL_FIRST_KINDS)
         first = ", ".join("?" for _ in FIRST_KINDS)
         later = ", ".join("?" for _ in last) or "NULL"
         rows = self._rows(
             "SELECT * FROM jobs WHERE state = 'queued' "
             "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
-            f"{_not_of(held)}"
+            f"{_not_of(held)}{_ONLY_HERE if here else ''}"
             f"ORDER BY CASE WHEN kind IN ({local}) THEN 0 WHEN id IN ({later}) THEN 3 "
             f"WHEN kind IN ({first}) THEN 1 ELSE 2 END, id LIMIT 1",
             (now, *held, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS),
         )
         return _job(rows[0]) if rows else None
 
-    def next_retry_at(self, held: Sequence[str] = ()) -> str | None:
+    def next_retry_at(self, held: Sequence[str] = (), *, here: bool = False) -> str | None:
         """When the earliest queued job that's waiting to retry can run (of the kinds
-        not `held`)."""
+        not `held`; with `here`, of the jobs that ask nothing of anyone)."""
         rows = self._rows(
             "SELECT MIN(next_attempt_at) AS t FROM jobs "
-            f"WHERE state = 'queued' AND next_attempt_at IS NOT NULL {_not_of(held)}",
+            f"WHERE state = 'queued' AND next_attempt_at IS NOT NULL {_not_of(held)}"
+            f"{_ONLY_HERE if here else ''}",
             tuple(held),
         )
         return rows[0]["t"] if rows else None

@@ -1102,7 +1102,7 @@ class Server:
     def _songs_here(self, video_ids: Iterable[str]) -> dict[str, str]:
         """The track ids of the songs among these video ids that are in the library."""
         with self._index() as index:
-            rows = index.library_tracks_of_videos(video_ids)
+            rows = browse.not_gone(self._library(), index.library_tracks_of_videos(video_ids))
         here: dict[str, str] = {}
         for row in rows:
             if isinstance(row.get("musicorg_id"), str) and not naming.is_video_path(

@@ -25,6 +25,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import logging
 import random
 import re
 import time
@@ -38,6 +39,7 @@ from rapidfuzz.distance import Levenshtein
 
 from musicorg import fileops, scan, state, youtube
 from musicorg.config import Config
+from musicorg.errors import YouTubeError
 from musicorg.index import PASTED, Index
 from musicorg.library import Library
 from musicorg.normalize import (
@@ -50,12 +52,15 @@ from musicorg.normalize import (
 )
 from musicorg.youtube import Candidate
 
+log = logging.getLogger(__name__)
+
 REVIEW_SCORE = 0.60
 MAX_QUERIES = 3
 TOP_CANDIDATES = 3
 ARTIST_WEIGHT, TITLE_WEIGHT, VERSION_WEIGHT, DURATION_WEIGHT = 0.35, 0.35, 0.20, 0.10
 DURATION_EXACT_S = 2  # full marks, and the AUTO limit
 DURATION_ZERO_S = 15  # no marks
+ODD_ANSWERS_TO_STOP = 3  # rips in a row whose searches can't be read: matching stops
 SAMPLE_SIZE = 20
 SAMPLE_NAME = "auto-sample.csv"
 
@@ -462,14 +467,25 @@ def match_item(
     prefer_explicit: bool = True,
     refresh: bool = False,
 ) -> Outcome:
-    """Search for one rip and classify it, stopping early on an AUTO match."""
+    """Search for one rip and classify it, stopping early on an AUTO match. A search whose
+    answer can't be read is left out; a YouTubeError when none of them could be."""
     found: list[Candidate] = []
     outcome = Outcome("not_found")
+    odd: YouTubeError | None = None
+    read = False
     for query in queries(rip.parsed, rip.aliases[0] if rip.aliases else None):
-        found += youtube.search_songs(query, cache=cache, refresh=refresh)
+        try:
+            found += youtube.search_songs(query, cache=cache, refresh=refresh)
+        except YouTubeError as exc:
+            log.warning("match: the search for %r: %s", query, exc)
+            odd = exc
+            continue
+        read = True
         outcome = classify(rip, found, rejected=rejected, prefer_explicit=prefer_explicit)
         if outcome.state == "matched_auto":
             break
+    if odd is not None and not read:
+        raise odd
     return outcome
 
 
@@ -539,14 +555,24 @@ def run(
     limiter = youtube.limiter()
     requests_before = limiter.requests
 
+    odd = 0  # rips in a row none of whose searches could be read
     for done, item in enumerate(todo, start=1):
-        outcome = match_item(
-            rip_of(item, aliases),
-            cache=index,
-            rejected=rejected.get(item["id"], ()),
-            prefer_explicit=prefer,
-            refresh=rescan,
-        )
+        try:
+            outcome = match_item(
+                rip_of(item, aliases),
+                cache=index,
+                rejected=rejected.get(item["id"], ()),
+                prefer_explicit=prefer,
+                refresh=rescan,
+            )
+            odd = 0
+        except YouTubeError:
+            # One odd answer mustn't end a whole folder's matching (2026-12-24): the rip is
+            # `not_found`, which `--rescan` looks for again. Several are the service's own.
+            odd += 1
+            if odd >= ODD_ANSWERS_TO_STOP:
+                raise
+            outcome = Outcome("not_found")
         outcome = respect_gate(outcome, gate.get(item["id"], {}))
         index.set_match(
             item["id"], outcome.state, outcome.reasons, candidate_rows(item["id"], outcome.top)

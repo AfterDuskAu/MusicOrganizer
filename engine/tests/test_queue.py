@@ -25,7 +25,7 @@ import yt_dlp
 
 from musicorg import config, fileops, library, queue, tools, youtube
 from musicorg.config import Config
-from musicorg.errors import DailyLimitError, MusicOrgError
+from musicorg.errors import DailyLimitError, MusicOrgError, OfflineError, YouTubeRefusedError
 from musicorg.index import open_queue
 from musicorg.library import Library
 from musicorg.queue import Kind, Outcome
@@ -1055,6 +1055,242 @@ def test_resume_lifts_the_queues_own_hold(lib: Library, clock: FakeClock) -> Non
         store.set_meta(queue.HELD_REASON, "3 songs in a row couldn't be downloaded.")
     assert queue.status(lib.paths, config=settings())["state"] == "held"
     assert queue.resume(lib.paths)["state"] == "idle"
+
+
+# ---- what can go goes on while downloads can't (2026-12-24) --------------------------------
+
+
+def noting(done: list[tuple[str, datetime]], clock: FakeClock) -> dict[str, Kind]:
+    """Kinds of work that only note when each was done, beside the downloads."""
+
+    def note(ctx: Any) -> Outcome:
+        done.append((ctx.job["kind"], clock.t))
+        return Outcome.done()
+
+    here = {kind: Kind(note, network=False) for kind in ("adopt", "tidy", "lyrics", "artwork")}
+    return {**KINDS, **here}
+
+
+def with_details(lib: Library) -> int:
+    """A rip to copy in with its match's official details, which asks the music service."""
+    b = fileops.open_batch(lib, "adopt")
+    payload = {"ops": [{"action": "adopt_details"}]}
+    (job,) = queue.add_jobs(lib, [{"batch_id": b.batch_id, "kind": "adopt", "payload": payload}])
+    return job
+
+
+def test_a_folder_copied_in_and_lyrics_dont_wait_for_the_days_limit(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """A folder copied in after a playlist longer than the day's limit waited days for the
+    last download, and so did Find Missing Lyrics."""
+    cfg = settings(daily_cap=1)
+    enqueue(lib, 3)
+    enqueue(lib, 2, kind="adopt")
+    enqueue(lib, 1, kind="lyrics")
+    details = with_details(lib)
+    done: list[tuple[str, datetime]] = []
+    result = run(lib, clock, cfg, kinds=noting(done, clock))
+    assert result.stopped == "daily_cap" and result.resume_at == START + timedelta(hours=24)
+    assert len(yt.downloads) == 1
+    assert sorted(kind for kind, _ in done) == ["adopt", "adopt", "adopt", "lyrics"]
+    assert jobs(lib)[details]["state"] == "done"  # the limit is on downloads, not look-ups
+
+
+def test_in_a_pause_a_rest_or_a_hold_only_what_asks_nothing_goes_on(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 1)
+    enqueue(lib, 1, kind="lyrics")
+    enqueue(lib, 1, kind="artwork")
+    details = with_details(lib)
+    done: list[tuple[str, datetime]] = []
+    kinds = noting(done, clock)
+    for until, stopped in (
+        (queue.YOUTUBE_PAUSED_UNTIL, "paused_by_youtube"),
+        (queue.HELD_UNTIL, "held"),
+    ):
+        with open_queue(lib.paths, write=True) as store:
+            store.set_meta(until, queue._iso(clock.t + timedelta(minutes=50)))
+        enqueue(lib, 1, kind="adopt")
+        enqueue(lib, 1, kind="tidy")
+        done.clear()
+        result = run(lib, clock, kinds=kinds)
+        assert result.stopped == stopped
+        assert result.resume_at == clock.t + timedelta(minutes=50)
+        assert [kind for kind, _ in done] == ["adopt", "tidy"]
+        assert yt.downloads == [] and jobs(lib)[details]["state"] == "queued"
+        with open_queue(lib.paths, write=True) as store:
+            store.set_meta(until, None)
+    assert run(lib, clock, kinds=kinds).stopped == "empty"
+    assert jobs(lib)[details]["state"] == "done" and len(yt.downloads) == 1
+
+
+def test_a_refusal_lets_nothing_that_asks_the_service_ahead_of_it(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """The job that's refused pauses the queue as it did; a song from a folder is still
+    copied in, and the lyrics wait with the downloads."""
+    enqueue(lib, 2)
+    enqueue(lib, 2, kind="adopt")
+    enqueue(lib, 1, kind="lyrics")
+    yt.errors[vid(1)] = ["ERROR: [youtube] x: Sign in to confirm you’re not a bot."]
+    done: list[tuple[str, datetime]] = []
+    result = run(lib, clock, kinds=noting(done, clock))
+    assert result.stopped == "paused_by_youtube"
+    assert result.resume_at == START + timedelta(hours=6)
+    assert [kind for kind, _ in done] == ["adopt", "adopt"] and yt.downloads == []
+
+
+def test_songs_are_copied_in_between_two_downloads(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """The pause between downloads is used for the folder; neither waits for the other, and
+    the pace is as it was. What asks the service something waits for the downloads."""
+    enqueue(lib, 3)
+    enqueue(lib, 2, kind="adopt")
+    enqueue(lib, 1, kind="lyrics")
+    details = with_details(lib)
+    done: list[tuple[str, datetime]] = []
+    cfg = settings(quiet_start_downloads=0, pause_min_s=100, pause_max_s=100)
+    assert run(lib, clock, cfg, kinds=noting(done, clock)).stopped == "empty"
+    assert [t - START for _, t in yt.downloads] == [timedelta(seconds=s) for s in (0, 100, 200)]
+    copies = [t for kind, t in done if kind == "adopt"][:2]
+    assert copies == [START, START]  # right after the first download, not after the last
+    assert [t for kind, t in done if kind == "lyrics"] == [START + timedelta(seconds=200)]
+    assert jobs(lib)[details]["state"] == "done"
+    assert done[-1][1] == START + timedelta(seconds=200)
+
+
+def test_a_retry_that_can_go_sooner_is_when_the_queue_starts_again(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """At the day's limit the queue is asked for again when the first of what waits can go."""
+    cfg = settings(daily_cap=1)
+    enqueue(lib, 2)
+    enqueue(lib, 1, kind="adopt")
+
+    def busy(ctx: Any) -> Outcome:
+        raise MusicOrgError("The drive is away.")
+
+    kinds = {**KINDS, "adopt": Kind(busy, network=False)}
+    result = run(lib, clock, cfg, kinds=kinds)
+    assert result.stopped == "daily_cap"
+    assert result.resume_at == clock.t + timedelta(minutes=1)  # the copy's next try
+
+
+def test_a_job_that_needs_a_download_at_the_limit_steps_aside(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """One song's lyrics that needed a download to listen to were chosen first again and
+    again, and held up the hundreds behind them that needed none."""
+    cfg = settings(daily_cap=1)
+    enqueue(lib, 1)
+    _, (first, second) = enqueue(lib, 2, kind="lyrics")
+
+    def look_up(ctx: Any) -> Outcome:
+        if ctx.job["id"] == first:
+            ctx.spend_download()
+        return Outcome.done()
+
+    kinds = {**KINDS, "lyrics": Kind(look_up, network=False)}
+    result = run(lib, clock, cfg, kinds=kinds)
+    room = START + timedelta(hours=24)
+    assert (result.stopped, result.resume_at) == ("daily_cap", room)
+    assert jobs(lib)[second]["state"] == "done"
+    waiting = jobs(lib)[first]
+    assert (waiting["state"], waiting["attempts"]) == ("queued", 0)
+    assert waiting["next_attempt_at"] == queue._iso(room)
+    clock.t = room
+    assert run(lib, clock, cfg, kinds=kinds).counts == {"done": 1}
+
+
+def test_a_full_drive_stops_copying_in_too(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder bigger than the free space was copied until the drive was full, and then each
+    song left was tried five times and failed. Now copying waits for room, as downloads do."""
+    free = {"bytes": 900 * 1000**2}
+    monkeypatch.setattr(queue, "_free_bytes", lambda root: free["bytes"])
+    enqueue(lib, 2, kind="adopt")
+    enqueue(lib, 1, kind="tidy")
+    done: list[tuple[str, datetime]] = []
+    kinds = noting(done, clock)
+    result = run(lib, clock, kinds=kinds)
+    assert result.stopped == "held" and result.resume_at == clock.t + queue.NO_ROOM_WAIT
+    assert "0.9 GB free" in result.message
+    assert [kind for kind, _ in done] == ["tidy"]
+    # A pause by YouTube meanwhile: the room is still looked at every ten minutes.
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(clock.t + timedelta(hours=6)))
+    paused = run(lib, clock, kinds=kinds)
+    assert paused.stopped == "paused_by_youtube"
+    assert paused.resume_at == clock.t + queue.NO_ROOM_WAIT
+    free["bytes"] = 50 * 1000**3
+    clock.t += queue.NO_ROOM_WAIT
+    assert run(lib, clock, kinds=kinds).counts == {"done": 2}
+
+
+def test_a_song_kept_without_its_lyrics_still_pauses_the_queue_for_a_refusal(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """A finished download whose lyrics were refused is kept; the refusal is still one."""
+
+    def refused_after(ctx: queue.JobContext) -> Outcome:
+        ctx.download(ctx.payload["video_id"])
+        ctx.went_without(YouTubeRefusedError("The service asked us to slow down."))
+        return Outcome.done("kept")
+
+    enqueue(lib, 2)
+    result = run(lib, clock, kinds={"replace": Kind(refused_after, network=True)})
+    assert result.stopped == "paused_by_youtube" and result.counts == {"done": 1}
+    assert result.resume_at == clock.t + timedelta(hours=6)
+
+    def offline_after(ctx: queue.JobContext) -> Outcome:
+        ctx.went_without(OfflineError())
+        return Outcome.done("kept")
+
+    clock.t = result.resume_at
+    after = run(lib, clock, kinds={"replace": Kind(offline_after, network=True)})
+    assert after.stopped == "empty" and after.counts == {"done": 1}  # nobody refused anything
+
+
+def test_a_cut_of_the_internet_is_forgotten_once_the_job_meets_something_else(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A song that had met no internet once was held to it for good: every later cut counted
+    as its own address not being reached, and five ended it."""
+    monkeypatch.setattr(youtube, "_LIMITER", RateLimiter(0, 0, sleep=lambda s: None, now=clock.now))
+    says: list[Exception | None] = [
+        OfflineError(), MusicOrgError("Something else."), OfflineError(), None
+    ]  # fmt: skip
+
+    def one_after_another(ctx: queue.JobContext) -> Outcome:
+        said = says.pop(0)
+        youtube.limiter().reached += 1  # something else gets through between its tries
+        if said is not None:
+            raise said
+        return Outcome.done()
+
+    enqueue(lib, 1)
+    run(lib, clock, kinds={"replace": Kind(one_after_another, network=True)})
+    assert jobs(lib)[1]["state"] == "done"
+    assert jobs(lib)[1]["attempts"] == 2  # the odd failure and the last: no cut counted
+
+
+def test_a_download_with_no_batch_in_the_journal_says_so(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """It ended `cancelled`, which the app's list of downloads leaves out."""
+    jobs_of = [{"batch_id": "b_20991231-000000-abcdef", "kind": kind, "payload": {}}
+               for kind in ("download", "lyrics")]  # fmt: skip
+    queue.add_jobs(lib, jobs_of)
+    run(lib, clock, kinds={kind: Kind(download_job, network=False) for kind in
+                           ("download", "lyrics")})  # fmt: skip
+    assert [job["state"] for job in jobs(lib).values()] == ["failed", "cancelled"]
+    (row,) = queue.downloads(lib.paths)
+    assert "Try it again" in row["message"]
+    assert len(queue.retry_downloads(lib, job_id=row["job_id"])) == 1
 
 
 # ---- the crash-loop guard and keeping awake (ideas from the Photonizer project) ---------

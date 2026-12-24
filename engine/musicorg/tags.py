@@ -366,6 +366,10 @@ def _save(audio: mutagen.FileType) -> None:
         for frame in kept:
             id3.add(frame)
         options["v2_version"] = 3
+        # ID3v2.4 keeps two genres (or artists) apart in one field; v2.3 can't, and mutagen
+        # would join them with "/", which doesn't read back as they were read: the write was
+        # refused, and a song tagged by Picard or foobar2000 couldn't be copied in (2026-12-24).
+        options["v23_sep"] = MULTI_VALUE_SEPARATOR
     audio.save(**options)
 
 
