@@ -50,6 +50,7 @@ import logging
 import os
 import random
 import re
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -2348,7 +2349,9 @@ def _soundcloud_problem(low: str, detail: str) -> Exception:
         return DownloadError("The download from SoundCloud came back empty.")
     if any(s in low for s in (*_NETWORK, *_REFUSED)):
         return DownloadError(f"SoundCloud couldn't be reached just now: {detail}", network=True)
-    return DownloadError(f"The download from SoundCloud didn't work: {detail}")
+    return DownloadError(
+        _perhaps_the_downloader(f"The download from SoundCloud didn't work: {detail}", low)
+    )
 
 
 # ---- playlists for imports: SoundCloud's, and the owner's own on YouTube (2026-12-23) ------
@@ -3365,7 +3368,44 @@ def download_problem(video_id: str, exc: BaseException) -> Exception:
         return DownloadError(
             f"The download of {video_id} failed on the network: {detail}", network=True
         )
-    return DownloadError(f"The download of {video_id} didn't work: {detail}")
+    return DownloadError(
+        _perhaps_the_downloader(f"The download of {video_id} didn't work: {detail}", low)
+    )
+
+
+# Said when yt-dlp got its answer and couldn't make a song of it: the service has changed, as it
+# does every few months, and a newer yt-dlp is what mends that. The app shows Update the
+# Downloader beside a sentence with these words in it (2026-12-24; the same words are in the
+# app's Kit, `Downloader`). Never for a bot check, an age limit, a song that's gone or the
+# internet, which an update doesn't mend.
+MAY_NEED_UPDATING = "The downloader may need updating."
+# This computer's own trouble, in yt-dlp's words: its disk, its folders, its ffmpeg.
+_OWN_TROUBLE = ("errno", "no space", "permission denied", "ffmpeg", "ffprobe", "postprocess")
+
+
+def _perhaps_the_downloader(problem: str, low: str) -> str:
+    """The sentence, with `MAY_NEED_UPDATING` after it unless yt-dlp's words (`low`) say the
+    trouble is this computer's own, or a song kept from this listener."""
+    if any(s in low for s in (*_OWN_TROUBLE, *_UNAVAILABLE)):
+        return problem
+    return f"{problem}{'' if problem.endswith(('.', '!', '?')) else '.'} {MAY_NEED_UPDATING}"
+
+
+def try_downloader(folder: str) -> str:
+    """Load the yt-dlp in `folder` and make it ready the way the engine does, asking nothing of
+    the internet, and give its version. Run in a Python of its own by Update the Downloader
+    (`doctor`), before the engine is ever given it: whatever's wrong with it is raised."""
+    sys.path.insert(0, folder)
+    import yt_dlp
+    import yt_dlp_ejs
+
+    for part in (yt_dlp, yt_dlp_ejs):
+        if Path(folder).resolve() not in Path(part.__file__).resolve().parents:
+            raise DownloadError(f"{part.__name__} was loaded from {part.__file__}.")
+    with yt_dlp.YoutubeDL(_base_options(deno=False)) as ydl:
+        for site in ("Youtube", "Soundcloud"):
+            ydl.get_info_extractor(site)
+    return str(yt_dlp.version.__version__)
 
 
 # Why YouTube won't give a video out, in plain words: yt-dlp's own message is for

@@ -2453,6 +2453,15 @@ final class AppModel {
         film.onEnded = { [weak self] in self?.filmEnded() }
         film.onGoneBack = { [weak self] in self?.goneBackFromTheEnd() }
         film.onLost = { [weak self] words in self?.giveUp(words) }
+        film.onTracks = { [weak self] in self?.lookForSubtitles() }
+        film.subtitleText = { [weak self] choice in
+            guard let self else { throw CancellationError() }
+            let names = PluginSubtitles.names(of: choice.language)
+            return try await self.ask(
+                "addon.subtitle_text", ["addon_id": choice.addonId, "url": choice.url, "languages": names],
+                as: PluginSubtitles.Words.self
+            ).text
+        }
         let tick = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -2681,9 +2690,7 @@ final class AppModel {
         // one's failing isn't said over it, and its library isn't opened twice.
         var mine: EngineProcess?
         do {
-            // An unseen copy's engine shares on this computer only (`UnseenCopy`, 2026-12-24).
-            let environment = ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
-            let engine = try EngineProcess(executable: executable, environment: environment)
+            let engine = try EngineProcess(executable: executable, environment: engineEnvironment)
             mine = engine
             self.engine = engine
             // This engine is given all that's watched afresh, whatever the last one was given: after
@@ -2763,6 +2770,7 @@ final class AppModel {
                 as: Hello.self)
             guard self.engine === engine else { return }
             engineVersion = hello.engineVersion
+            downloader.heard(version: hello.ytdlpVersion, before: hello.ytdlpBefore)
             Bench.mark("the engine answered")
         } catch {
             guard mine == nil || engine === mine else { return }
@@ -2811,10 +2819,28 @@ final class AppModel {
     }
 
     func retry() {
-        Task {
-            stopEngine()
-            await connect()
-        }
+        Task { await startAfresh() }
+    }
+
+    /// The engine stopped, and started again.
+    func startAfresh() async {
+        stopEngine()
+        await connect()
+    }
+
+    /// What's added to the engine's environment: whose engine it is. (An unseen copy's shares on
+    /// this computer only: `UnseenCopy`, 2026-12-24.)
+    var engineEnvironment: [String: String] {
+        ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
+    }
+
+    /// Update the Downloader (2026-12-24): `DownloaderUpdate`.
+    let downloader = DownloaderUpdate()
+
+    /// The engine is at something that starting it again would cut off: a film that's open, or a
+    /// long piece of work (`rebuildIndex` names them).
+    var engineIsNeeded: Bool {
+        film.isOpen || rebuilding != nil || importing.folderIsWorking || isUndoingLyrics
     }
 
     // MARK: the library's index made again (2026-12-23)
@@ -7452,7 +7478,7 @@ final class AppModel {
         return queueStatus?.holdUp { $0.formatted(date: .omitted, time: .shortened) }
     }
 
-    private func refreshQueueStatus() async {
+    func refreshQueueStatus() async {
         guard let connection = engine?.connection else { return }
         if let found = try? await connection.call("queue.status", as: QueueStatus.self),
             found != queueStatus
@@ -8603,6 +8629,27 @@ final class AppModel {
         if key != .escape { keyPresses += 1 }
     }
 
+    /// A film has opened and its tracks are known: with no subtitles in the standard language, the
+    /// plugins that offer them are asked, once, told the title's kind and id and nothing of the file
+    /// (`PluginSubtitles`, 2026-12-24). Nothing is said when there are none, or a plugin can't answer.
+    private func lookForSubtitles() {
+        let (started, language) = (turn.playing, FilmPlayer.language)
+        let what = started?.episode?.series ?? started?.item ?? started?.entry?.item
+            ?? started?.entry.flatMap { knownItem($0.id) }
+        let id = started?.episode?.episodeId ?? started?.entry.map { $0.episodeId ?? $0.id } ?? started?.item?.id
+        guard let started, let type = what?.type, let id,
+            PluginSubtitles.areAsked(film.tracks, language: language, id: id, apart: started.apart || filmApart)
+        else { return }
+        let mine = filmsOpened
+        Task {
+            let found = try? await ask(
+                "addon.subtitles", ["type": type, "id": id, "languages": PluginSubtitles.names(of: language)],
+                as: PluginSubtitles.Answer.self)
+            guard let found, filmsOpened == mine, film.isOpen else { return }
+            film.offer(PluginSubtitles.choices(found.subtitles, language: language))
+        }
+    }
+
     @ObservationIgnored private var nowPlayingCentre: NowPlayingCentre?
     /// The film that's open is one nothing is remembered of (the Finder kept apart, or Videos →
     /// 18+): Now Playing doesn't name it.
@@ -8689,6 +8736,8 @@ private struct FoundLyrics: Decodable {
 
 private struct Hello: Decodable {
     let engineVersion: String
+    let ytdlpVersion: String?
+    let ytdlpBefore: String?
 }
 
 /// The lyrics of the song that's playing, and the line being sung.

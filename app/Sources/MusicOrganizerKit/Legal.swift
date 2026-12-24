@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "23 December 2026"
+    public static let dated = "24 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -74,6 +74,11 @@ public enum Legal {
                 + "one; nobody connects to this computer for it, and nothing is downloaded. "
                 + "Playing or downloading one tells the same trackers too, to find the people "
                 + "who have it, and while it's open they list this computer among them. "
+                + "When a film or episode you've opened has no subtitles in your standard "
+                + "language, those of your plugins that offer subtitles are told which film "
+                + "or episode it is, as when they're asked for its ways to play, and never "
+                + "the file's name, size or anything else of it; the subtitles shown are "
+                + "fetched from where the plugin says they are, and aren't kept. "
                 + "A web page whose address you paste on the URL page is read to find "
                 + "the videos on it, and a video you download from it is fetched from that "
                 + "site, which sees your internet address, as it would in a web browser. "
@@ -89,6 +94,9 @@ public enum Legal {
                 + "nothing there; your own playlists on the music service are read with "
                 + "the sign-in already in your browser, which is used there and never "
                 + "copied. A file or folder you choose to import from is only read. "
+                + "If you click Update the Downloader, the newest version of the downloader "
+                + "is asked for and fetched from the public site its makers publish it on, "
+                + "which sees your internet address; it's never looked for by itself. "
                 + "If you import from "
                 + "Stremio, the app reads what Stremio on this Mac remembers of what you've "
                 + "watched (on this Mac only; Stremio isn't changed, and its sign-in isn't "

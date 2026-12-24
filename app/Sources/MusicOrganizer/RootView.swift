@@ -45,6 +45,9 @@ struct RootView: View {
                 get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
         ) {
             Button("OK") {}
+            if model.downloader.offered, model.downloader.stage == nil, Downloader.isPerhapsWhy(model.notice) {
+                Button("Update the Downloader…") { model.downloader.asking = .update }
+            }
         } message: {
             Text(model.notice ?? "")
         }
@@ -552,6 +555,7 @@ struct MainView: View {
         .modifier(AddingAgainQuestion())
         .modifier(AnotherCopyQuestion())
         .modifier(DeletingQuestions())
+        .modifier(DownloaderQuestion())
         // Several downloads at once are a batch: the plan is shown before anything is queued.
         .alert(
             model.batch.map { "Download \($0.count) \($0.count == 1 ? "song" : "songs")?" } ?? "",

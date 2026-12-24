@@ -1004,6 +1004,7 @@ def test_three_songs_failing_the_same_way_hold_downloads_an_hour(
     assert said["state"] == "held" and said["resume_at"] == queue._iso(result.resume_at)
     assert "3 songs in a row couldn't be downloaded" in said["reason"]
     assert "Unable to extract player response" in said["reason"]
+    assert said["reason"].count(youtube.MAY_NEED_UPDATING) == 1  # Update the Downloader's cue
 
     clock.t = result.resume_at  # an hour on: one song tries, and fails the same way
     again = run(lib, clock)

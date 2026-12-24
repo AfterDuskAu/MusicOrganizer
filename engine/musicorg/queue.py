@@ -578,7 +578,8 @@ class _Runner:
             if exc.reason != "format_256_unavailable":
                 # A song not offered at 256 kbps has the swap's own rule (five in a row hold
                 # the swap, not every download: 2026-12-23).
-                self._failed_alike(job, kind, exc.message)
+                # None of them offered as before: a newer yt-dlp may be what's needed.
+                self._failed_alike(job, kind, f"{exc.message} {youtube.MAY_NEED_UPDATING}")
         except DownloadError as exc:
             if exc.network:
                 self._refused(job, attempts, exc)

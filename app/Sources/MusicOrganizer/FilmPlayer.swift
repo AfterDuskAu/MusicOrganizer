@@ -93,6 +93,8 @@ final class FilmPlayer {
         remembered = remembering ? key ?? (address.isFileURL ? address.path : address.absoluteString) : nil
         (tracks, looks, ended, noted, carriedOn) = ([], 0, false, nil, nil)
         (peeking, addedSubtitles, addedShowing) = (false, [], nil)
+        (waitingSubtitles, handedSubtitles, comingSubtitles) = ([], [], nil)
+        (toldTracks, subtitlesChosen) = (false, false)
         (paused, time, duration, buffering, problem) = (false, 0, 0, true, nil)
         guard let made = mpv_create() else {
             problem = FilmStart.playerCouldntStart
@@ -209,7 +211,76 @@ final class FilmPlayer {
                 file.deletingPathExtension().lastPathComponent,
             ])
         }
+        for one in handedSubtitles { hand(one, showing: one.address == addedShowing) }
         addedShowing = nil
+    }
+
+    // MARK: subtitles from the owner's plugins (2026-12-24, `PluginSubtitles` in the Kit)
+
+    /// Those found for this film that haven't been chosen: under the film's own in the menu. One
+    /// that's chosen is fetched, handed to the player, and is a track like any other from then on.
+    private(set) var waitingSubtitles: [PluginSubtitles.Choice] = []
+    /// The one being fetched.
+    private(set) var comingSubtitles: PluginSubtitles.Choice?
+    private struct Handed {
+        let choice: PluginSubtitles.Choice
+        let address: String
+    }
+    /// Those the player has been handed, to hand it again when the film is opened again (`reopen`).
+    @ObservationIgnored private var handedSubtitles: [Handed] = []
+    /// The film's tracks are known, said once a film: the app asks the plugins then.
+    @ObservationIgnored var onTracks: (() -> Void)?
+    @ObservationIgnored private var toldTracks = false
+    /// The text of one, from the engine.
+    @ObservationIgnored var subtitleText: ((PluginSubtitles.Choice) async throws -> String)?
+    /// The owner has chosen subtitles, or none, for this film: none show by themselves after that.
+    @ObservationIgnored private var subtitlesChosen = false
+
+    /// What the plugins have for this film.
+    func offer(_ found: [PluginSubtitles.Choice]) {
+        waitingSubtitles = found
+        guard !subtitlesChosen, PluginSubtitles.showsByItself(tracks, language: Self.language) else { return }
+        showFirstWaiting()
+    }
+
+    private func showFirstWaiting() {
+        if let first = waitingSubtitles.first { show(first, byItself: true) }
+    }
+
+    /// One from a plugin chosen in the menu, or shown by itself: then, if it can't be had or isn't
+    /// subtitles after all, the next one is tried before anything is said.
+    func show(_ choice: PluginSubtitles.Choice, byItself: Bool = false) {
+        guard let subtitleText, let film = mpv, comingSubtitles != choice else { return }
+        if !byItself { subtitlesChosen = true }
+        comingSubtitles = choice
+        Task {
+            let text = try? await subtitleText(choice)
+            // Not for a film opened since, nor once another of them was chosen.
+            guard mpv == film, comingSubtitles == choice else { return }
+            comingSubtitles = nil
+            waitingSubtitles.removeAll { $0 == choice }
+            guard let text else {
+                if byItself, !waitingSubtitles.isEmpty { showFirstWaiting() } else { say(PluginSubtitles.failed(choice)) }
+                return
+            }
+            let handed = Handed(choice: choice, address: PluginSubtitles.address(text))
+            handedSubtitles.append(handed)
+            hand(handed, showing: true)
+            readTracks()
+        }
+    }
+
+    private func hand(_ one: Handed, showing: Bool) {
+        command(["sub-add", one.address, showing ? "select" : "auto", one.choice.title, one.choice.language])
+    }
+
+    /// A few words over the picture, for a few seconds.
+    private func say(_ words: String) {
+        carriedOn = words
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if self?.carriedOn == words { self?.carriedOn = nil }
+        }
     }
 
     /// The mix put on for Clearer voices, if any (`ClearerVoices`).
@@ -290,6 +361,7 @@ final class FilmPlayer {
 
     /// Show these subtitles, or none.
     func chooseSubtitles(_ track: FilmTrack?) {
+        (subtitlesChosen, comingSubtitles) = (true, nil)
         if let mpv { mpv_set_property_string(mpv, "sid", track.map { String($0.id) } ?? "no") }
         readTracks()
     }
@@ -321,7 +393,14 @@ final class FilmPlayer {
     /// S (`FilmKey`): the subtitles that are showing taken off, or with none showing, the standard
     /// language's put on, else the film's first.
     func toggleSubtitles() {
-        switch FilmKey.subtitles(tracks, language: Self.language) {
+        let own = FilmKey.subtitles(tracks, language: Self.language)
+        // A plugin's in the standard language comes before the film's own in another.
+        if own != .off, let first = waitingSubtitles.first,
+            !subtitleTracks.contains(where: { PluginSubtitles.isIn($0.language, Self.language) })
+        {
+            return show(first)
+        }
+        switch own {
         case .on(let track): chooseSubtitles(track)
         case .off: chooseSubtitles(nil)
         case .none: break
@@ -385,6 +464,10 @@ final class FilmPlayer {
                     selected: text("\(at)/selected") == "yes"))
         }
         if found != tracks { tracks = found }
+        if !toldTracks, duration > 0, !found.isEmpty {
+            toldTracks = true
+            onTracks?()
+        }
         tuneVoices()
     }
 
@@ -392,19 +475,14 @@ final class FilmPlayer {
     /// or gone back to, on another device since it was paused (`FilmPositions.elsewhere`).
     @ObservationIgnored var onPlayingOn: ((_ time: Double, _ since: Date) -> Double?)?
     @ObservationIgnored private var pausedAt = Date.distantPast
-    /// "Carried on from 1:20:00, where another device left it.", for a few seconds.
+    /// "Carried on from 1:20:00, where another device left it.", for a few seconds (`say`).
     private(set) var carriedOn: String?
 
     func togglePause() {
         if paused, let place = onPlayingOn?(time, pausedAt), place < duration {
             seek(to: place)
             (noted, notedFully) = (place, place)
-            let words = FilmPositions.carriedOn(from: place)
-            carriedOn = words
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(6))
-                if self?.carriedOn == words { self?.carriedOn = nil }
-            }
+            say(FilmPositions.carriedOn(from: place))
         } else if !paused {
             remember()  // where it's left, for the other devices, before anything moves on there
             pausedAt = Date()
@@ -936,7 +1014,7 @@ struct FilmPlayerView: View {
                     .fixedSize()
                     .help("The sound track that's playing. Click to choose another, or for Clearer Voices.")
                 }
-                if FilmTrack.offersChoice(film.subtitleTracks, of: .subtitles) {
+                if FilmTrack.offersChoice(film.subtitleTracks, of: .subtitles) || !film.waitingSubtitles.isEmpty {
                     Menu {
                         Toggle("Off", isOn: Binding(
                             get: { !film.subtitleTracks.contains(where: \.selected) },
@@ -945,6 +1023,11 @@ struct FilmPlayerView: View {
                         ForEach(film.subtitleTracks) { track in
                             Toggle(track.label, isOn: Binding(
                                 get: { track.selected }, set: { _ in film.chooseSubtitles(track) }))
+                        }
+                        // From the owner's plugins, fetched when they're chosen.
+                        ForEach(film.waitingSubtitles) { one in
+                            Toggle(one == film.comingSubtitles ? "\(one.label) (fetching…)" : one.label, isOn: Binding(
+                                get: { false }, set: { _ in film.show(one) }))
                         }
                         Divider()
                         SubtitleItems(film: film)

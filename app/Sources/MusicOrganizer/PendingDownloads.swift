@@ -18,8 +18,9 @@ struct PendingDownloads: View {
             let waiting = pending.filter { $0.isActive && !$0.isRunning }.count
             let failed = pending.filter(\.isFailed).count
             VStack(spacing: 0) {
-                if waiting > 1 || failed > 1 || model.downloadsHoldUp != nil {
-                    summary(waiting: waiting, of: pending.filter(\.isActive).count, failed: failed)
+                let old = Self.oldDownloader(model.downloadsHoldUp, pending)
+                if waiting > 1 || failed > 1 || model.downloadsHoldUp != nil || old != nil {
+                    summary(waiting: waiting, of: pending.filter(\.isActive).count, failed: failed, old: old)
                     Divider()
                 }
                 ForEach(shown.rows) { download in
@@ -52,7 +53,7 @@ struct PendingDownloads: View {
 
     /// How many are on their way, why they aren't moving if they aren't, and a way to
     /// call off the ones that haven't started.
-    private func summary(waiting: Int, of active: Int, failed: Int) -> some View {
+    private func summary(waiting: Int, of active: Int, failed: Int, old: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(
@@ -66,6 +67,7 @@ struct PendingDownloads: View {
                 }
             }
             Spacer()
+            UpdateDownloaderButton(beside: old)
             if model.downloadsHoldUp != nil, model.queueStatus?.canResume == true {
                 Button("Resume") { model.resumeDownloads() }
                     .help("Let the downloads go on now")
@@ -81,6 +83,12 @@ struct PendingDownloads: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+
+    /// The sentence, if there's one here, that says the downloader may be why: one button for all
+    /// the songs that say so (2026-12-24).
+    static func oldDownloader(_ holdUp: String?, _ pending: [PendingDownload]) -> String? {
+        ([holdUp] + pending.map(\.problem)).compactMap { $0 }.first(where: Downloader.isPerhapsWhy)
     }
 
     static func rest(waiting: Int, ended: Int) -> String {

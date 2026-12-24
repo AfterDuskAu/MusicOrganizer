@@ -56,6 +56,7 @@ from musicorg import (
     convert,
     costs,
     discover,
+    doctor,
     fetch,
     fileops,
     heard,
@@ -164,7 +165,7 @@ SLOW_METHODS = frozenset(
      # Answered on the main line they held up every other request the app made
      # meanwhile, a favourite or a list of songs included (found 2026-10-07).
      "addon.list", "addon.add", "addon.restore", "addon.catalog", "addon.details", "addon.streams",
-     "addon.search",
+     "addon.search", "addon.subtitles", "addon.subtitle_text",
      "video.search", "channel.videos", "channel.search",
      "torrent.scrape",  # asks trackers, for up to three seconds (2026-11-12)
      "media.convert",  # reads the film with ffprobe first
@@ -650,6 +651,8 @@ class Server:
             "addon.search": self.addon_search,
             "addon.details": self.addon_details,
             "addon.streams": self.addon_streams,
+            "addon.subtitles": self.addon_subtitles,
+            "addon.subtitle_text": self.addon_subtitle_text,
             "video.search": self.video_search,
             "channel.videos": self.channel_videos,
             "channel.search": self.channel_search,
@@ -1098,6 +1101,8 @@ class Server:
             "engine_version": __version__,
             "schema_version": tags.SCHEMA_VERSION,
             "ytdlp_version": _version("yt-dlp"),
+            # The one Go Back to the One Before goes to, once it's been updated (2026-12-24).
+            "ytdlp_before": doctor.version_before(),
             "ytmusicapi_version": _version("ytmusicapi"),
             "capabilities": sorted(self.methods),
         }
@@ -1761,6 +1766,21 @@ class Server:
             heard if token is not None else None,
         )  # fmt: skip
 
+    def addon_subtitles(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Subtitles for a film that's open and has none in the owner's language (2026-12-24).
+        Never asked of an add-on for adults only, and there's no way to ask for it."""
+        return addons.subtitles_for(
+            addons.kept_to(False), need(params, "type", str), need(params, "id", str),
+            _languages(params),
+        )  # fmt: skip
+
+    def addon_subtitle_text(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The text of one of them, for the film player to be handed: nothing is written."""
+        addon = addons.named(need(params, "addon_id", str))
+        if addons.is_adult(addon):
+            raise RpcError(INVALID_PARAMS, "That add-on isn't asked for subtitles.")
+        return addons.subtitle_text(addon, need(params, "url", str), _languages(params))
+
     # -- methods: videos of any kind, and the channels the owner follows (2026-10-07) --
 
     def video_search(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1840,6 +1860,7 @@ class Server:
         sweeps = [
             ("fetched", fetcher.sweep if fetcher is not None else lambda: fetch.sweep(cache)),
             ("uploads", share.sweep if share is not None else lambda: sharing.sweep_uploads(cache)),
+            ("downloaders", doctor.forget_old_ytdlp),  # those Update the Downloader left behind
         ]
         if films:
             if player is not None:
@@ -3282,6 +3303,14 @@ def review_item(
         "candidates": candidates,
         "fingerprint": verdict,
     }
+
+
+def _languages(params: dict[str, Any]) -> list[str]:
+    """`languages`: every code and name one language goes by."""
+    said = [one for one in need(params, "languages", list) if isinstance(one, str) and one.strip()]
+    if not said:
+        raise RpcError(INVALID_PARAMS, "languages should be a list of a language's codes.")
+    return said[:12]
 
 
 def _version(package: str) -> str | None:

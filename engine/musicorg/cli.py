@@ -75,6 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging_setup.setup_logging(verbose=args.verbose)
     try:
         log.info("musicorg %s: %s", __version__, " ".join(arg_list))
+        doctor.use_ytdlp()  # one from Update the Downloader, before anything loads yt-dlp
         return args.handler(args)
     except MusicOrgError as exc:
         log.info("%s: %s", type(exc).__name__, exc.message)
@@ -451,14 +452,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _update_ytdlp(args: argparse.Namespace) -> int:
-    cfg = Config.load()
-    root = args.library if args.library is not None else cfg.last_library
     if args.update_ytdlp:
         print("Updating yt-dlp (this can take a minute)...", file=sys.stderr, flush=True)
-        result = doctor.update_ytdlp(root)
+        result = doctor.update_ytdlp()
     else:
         print("Going back to the earlier yt-dlp...", file=sys.stderr, flush=True)
-        result = doctor.rollback_ytdlp(cfg, root)
+        result = doctor.rollback_ytdlp()
     if args.json:
         _print_json(result.to_dict())
         return EXIT_OK
@@ -466,6 +465,8 @@ def _update_ytdlp(args: argparse.Namespace) -> int:
         old, new = result.before.get(dist), result.after.get(dist)
         change = f"{old} → {new}" if old != new else f"{new} (unchanged)"
         print(f"  {dist}: {change}")
+    if result.before != result.after:
+        print("An engine that's running (the app's) uses it once it's started again.")
     if args.update_ytdlp:
         print("If downloads stop working, `musicorg doctor --rollback-ytdlp` goes back.")
     return EXIT_OK

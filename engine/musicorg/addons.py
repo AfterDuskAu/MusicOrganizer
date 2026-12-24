@@ -1,12 +1,13 @@
 """Add-ons: where the app's movies and channels are listed (the owner, 2026-10-07).
 
 An add-on is a small web service that follows the Stremio add-on protocol. It starts
-from one address, its manifest, and from there answers three kinds of question:
+from one address, its manifest, and from there answers four kinds of question:
 
 - **catalog**: a list to browse (films, channels), sometimes with a search, a genre
   and more pages;
 - **meta**: one film's or channel's details (and a channel's videos);
-- **stream**: where a film can be played from.
+- **stream**: where a film can be played from;
+- **subtitles** (2026-12-24): subtitles for a film, each a file at an address of its own.
 
 Every address is built the same way:
 
@@ -58,6 +59,7 @@ In replay mode (`MUSICORG_REPLAY_DIR`, every test) the network is never reached:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import math
 import os
@@ -68,9 +70,9 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
-from musicorg import costs
+from musicorg import costs, subtitles
 from musicorg.errors import ReplayMissError, UserError
 
 log = logging.getLogger(__name__)
@@ -924,6 +926,135 @@ def streams(
         "sources": [part["source"] for part in parts if part["source"] is not None],
         "problems": [part["problem"] for part in parts if part["problem"] is not None],
     }
+
+
+# ---- subtitles (2026-12-24) --------------------------------------------------------------
+#
+# The owner, "All ten", to: "All: subtitles from your plugins when a film has none. Your plugins
+# would be told which film it is." The app asks once for a film that's open and has none in the
+# owner's language, never for one from an add-on for adults only (`kept_to`), and hands the text
+# of the one chosen to its player from memory: nothing is written.
+#
+# The protocol: `{base}/subtitles/{type}/{id}.json` → `{subtitles: [{id, url, lang}]}`, `lang` an
+# ISO 639 code (most send "eng") or any words. It also has room for the film's file: its name,
+# its size and a hash of it, after the id. **None of them is ever sent**: an add-on is told which
+# film or episode it is, as when it's asked for ways to play, and nothing more.
+
+SUBTITLES_AT_MOST = 3
+SUBTITLES_LOOKED_AT = 2000  # of one add-on's answer: one of every language is some hundreds
+SUBTITLE_BYTES = 5 * 1024 * 1024
+SUBTITLE_TIMEOUT_S = 8.0  # for the whole file, whatever arrives of it meanwhile
+SUBTITLE_HOPS = 4
+
+
+def subtitles_for(
+    addons: list[dict[str, Any]], kind: str, item_id: str, languages: list[str]
+) -> dict[str, Any]:
+    """Subtitles for one film or episode in one language, given by every code and name it goes
+    by: `{subtitles: [{addon_id, addon, url}], problems}`. At most `SUBTITLES_AT_MOST`: the first
+    of each add-on in the owner's order, then the second of each. Nothing of an add-on's own
+    words about them is passed on."""
+    asked = [addon for addon in addons if supports(addon, "subtitles", kind, item_id)]
+    answers = _at_once(
+        asked, lambda addon: _http(build_url(addon["base"], "subtitles", kind, item_id))
+    )
+    wanted = {one.strip().lower() for one in languages if one.strip()}
+    problems, each = [], []
+    for addon, raw in zip(asked, answers, strict=True):
+        if isinstance(raw, AddonError):
+            problems.append({"addon": addon["name"], "message": raw.message})
+            continue
+        given = raw.get("subtitles") if isinstance(raw, dict) else None
+        found: list[str] = []
+        for one in given[:SUBTITLES_LOOKED_AT] if isinstance(given, list) else []:
+            if not isinstance(one, dict) or not _in_language(one.get("lang"), wanted):
+                continue
+            url = one.get("url")
+            if isinstance(url, str) and url not in found and _may_ask(url, addon):
+                found.append(url)
+        each.append([{"addon_id": addon["id"], "addon": addon["name"], "url": u} for u in found])
+    in_turn = [one[place] for place in range(SUBTITLES_AT_MOST) for one in each if place < len(one)]
+    return {"subtitles": in_turn[:SUBTITLES_AT_MOST], "problems": problems}
+
+
+def subtitle_text(addon: dict[str, Any], url: str, languages: list[str]) -> dict[str, str]:
+    """One of those files, as text the film player reads: `{text, form}` (`subtitles.read`)."""
+    raw = _http_file(url, addon)
+    text, form = subtitles.read(raw, [one.strip().lower() for one in languages])
+    return {"text": text, "form": form}
+
+
+def _in_language(lang: Any, wanted: set[str]) -> bool:
+    """ "eng", "en", "en-US" and "English" are all English."""
+    if not isinstance(lang, str):
+        return False
+    said = lang.strip().lower()
+    return said in wanted or re.split(r"[-_ (]", said, maxsplit=1)[0] in wanted
+
+
+def _may_ask(url: str, addon: dict[str, Any]) -> bool:
+    """Whether a file an add-on names may be fetched: from the web, and from this computer or
+    the home network only when that's where the add-on itself is. (An answer that names the
+    router, or something running on this Mac, would have the engine ask it.)"""
+    try:
+        parts, own = urlsplit(url), urlsplit(addon["base"])
+        parts.port  # noqa: B018 - raises for one that isn't a port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    return parts.hostname == own.hostname or not _is_near(parts.hostname)
+
+
+def _is_near(host: str) -> bool:
+    host = host.rstrip(".")
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    if "." not in host and ":" not in host:
+        return True  # a name (or an address as one number) only this network knows
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:  # a name; or an address in a form only an old program reads ("0x7f.1")
+        return re.fullmatch(r"0x[0-9a-f]*|\d+", host.rsplit(".", 1)[-1]) is not None
+
+
+def _http_file(url: str, addon: dict[str, Any]) -> bytes:
+    """A subtitles file, `SUBTITLE_BYTES` at most and in `SUBTITLE_TIMEOUT_S`. Where it's sent on
+    to is checked as the address itself was."""
+    if os.environ.get(REPLAY_ENV):
+        raise ReplayMissError(
+            "Replay mode: add-ons are never reached. Stand in for addons._http_file."
+        )
+    import requests
+
+    late = time.monotonic() + SUBTITLE_TIMEOUT_S
+    costs.count(costs.QUESTIONS)
+    try:
+        for _ in range(SUBTITLE_HOPS):
+            if not _may_ask(url, addon):
+                break
+            with _session().get(
+                url, timeout=SUBTITLE_TIMEOUT_S / 2, headers={"User-Agent": USER_AGENT},
+                stream=True, allow_redirects=False,
+            ) as response:  # fmt: skip
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if response.status_code != 200:
+                    break
+                got = bytearray()
+                for piece in response.iter_content(64 * 1024):
+                    got += piece
+                    if len(got) > SUBTITLE_BYTES:
+                        raise AddonError("Those subtitles are too big: 5 MB is the most.")
+                    if time.monotonic() > late:
+                        raise AddonError("Those subtitles took too long to arrive.")
+                return bytes(got)
+    except requests.exceptions.Timeout:
+        raise AddonError("Those subtitles took too long to arrive.") from None
+    except (requests.exceptions.RequestException, ValueError):
+        pass
+    raise AddonError("Those subtitles couldn't be fetched.")
 
 
 # ---- the owner's list of add-ons ---------------------------------------------------------

@@ -5646,3 +5646,36 @@ found:
     part way through (`FetchTries`); fan uploads are asked for again after a search that failed.
   - After a switch of profile, an import's failure isn't said on the next profile's page, and Find doesn't
     start from a playlist that isn't there.
+
+2026-12-24, night. **Update the Downloader, with a way back** (the owner's "All ten", to "an Update the
+Downloader button, with a way back. It fetches a new downloader from the internet when songs stop
+working"). Settings → Plugins, at the end of Downloads, says which downloader (yt-dlp) is in use and the
+day it came out, with **Update the Downloader…** and, once it has been updated, **Go Back to the One
+Before…**. The first is also beside a sentence that says the downloader may be why: songs failing one after
+another the same way, in Downloads and the player. Never beside a bot check, an age limit or the internet's
+trouble, which an update doesn't mend.
+  - Only from a click, after a question; the app never looks for a newer one by itself.
+  - **The new one goes beside the one in use, never over it.** `doctor --update-ytdlp` ran pip in the
+    engine's own Python until now: cut off half way (the Mac switched off), that leaves no downloader, or
+    half of one, and going back needed the internet. Now it's fetched into a folder of its own, loaded once
+    to see that it can be, and only then named in the settings, in one write. Cut off anywhere before that,
+    nothing has changed. Going back fetches nothing.
+  - So the engine goes on while it's fetched, and is stopped and started again only at the end, once a film
+    that's open is over. If it doesn't start with the new one, the app goes back by itself and says so.
+  - Only yt-dlp and its own part are fetched; what else it uses stays the engine's.
+  - Not promised: that a downloader that loads gets a song out of the service. That's what going back is for.
+  - Not in the packed app, whose engine is inside it: there's no button.
+
+2026-12-24, night. **Subtitles from your plugins, for a film that has none** (the owner's "All ten", to
+"subtitles from your plugins when a film has none. Your plugins would be told which film it is"). When a
+film or an episode opens with no subtitles in the standard language (Settings → Player → Language), the
+plugins that say they offer subtitles are asked for some. At most three are in the player's subtitles menu,
+under the film's own, each with its plugin's name. The first shows by itself only when the film's sound says
+it's in another language; otherwise they wait in the menu, or for S.
+  - A plugin is told which film or episode it is, as when it's asked for ways to play, and nothing of the
+    file. The privacy policy says so. Never for a film from the Finder kept apart, and never asked of a
+    plugin for adults only.
+  - New: `addon.subtitles` and `addon.subtitle_text`, and the module `subtitles`, which makes a stranger's
+    file into text that's surely subtitles (SRT, WebVTT or ASS), in whatever alphabet it was written, or
+    says plainly that it can't. The text goes to the player from memory; nothing is written.
+  - Tried only with made-up plugins.

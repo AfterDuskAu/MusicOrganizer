@@ -279,11 +279,42 @@ class Config:
             ) from exc
 
 
-def remember_ytdlp_versions(versions: dict[str, str | None]) -> None:
-    """Record the yt-dlp versions from before an update (`doctor --update-ytdlp`), for
-    `doctor --rollback-ytdlp`."""
+# ---- the downloader (yt-dlp) the engine runs on (2026-12-24) --------------------------------
+
+# The one that came with the engine, in its own Python. It's never changed, so there's always
+# one that works to go back to.
+OWN_DOWNLOADER = "own"
+_DOWNLOADER_NAME = re.compile(r"[0-9A-Za-z_-]{1,60}")
+
+
+def downloaders_folder() -> Path:
+    """Where the downloaders fetched by Update the Downloader are, each in a folder of its
+    own: `downloader/` in the app's settings folder. `fileops` makes and clears them."""
+    return app_dirs().config / "downloader"
+
+
+def downloader() -> tuple[str, str | None]:
+    """Which downloader is in use, and the one before it, if there's one to go back to: each
+    the name of its folder in `downloaders_folder`, or `OWN_DOWNLOADER`. Settings that can't
+    be read, or that say something else, mean the engine's own."""
+    try:
+        kept = Config.load().data.get("downloader")
+    except ConfigError:
+        kept = None
+    if not isinstance(kept, dict):
+        return OWN_DOWNLOADER, None
+    in_use, before = (
+        name if isinstance(name, str) and _DOWNLOADER_NAME.fullmatch(name) else None
+        for name in (kept.get("in_use"), kept.get("before"))
+    )
+    return in_use or OWN_DOWNLOADER, before
+
+
+def save_downloader(in_use: str, before: str | None) -> None:
+    """Take this downloader up from the engine's next start on: the one step of an update
+    that changes anything, written whole or not at all."""
     cfg = Config.load()
-    cfg.data["ytdlp_previous"] = dict(versions)
+    cfg.data["downloader"] = {"in_use": in_use, "before": before}
     cfg.save()
 
 

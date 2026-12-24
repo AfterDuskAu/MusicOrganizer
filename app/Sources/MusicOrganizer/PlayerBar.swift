@@ -16,10 +16,13 @@ struct PlayerBar: View {
         VStack(spacing: 0) {
             Divider()
             if let problem = player.problem {
-                Text(problem)
-                    .font(.callout)
-                    .foregroundStyle(.red)
-                    .padding(.top, 6)
+                HStack(spacing: 10) {
+                    Text(problem)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                    UpdateDownloaderButton(beside: problem)
+                }
+                .padding(.top, 6)
             } else if let note = player.stillLooking {
                 // Slow, not failed: in the colour of the bar's own quieter words.
                 Text(note)

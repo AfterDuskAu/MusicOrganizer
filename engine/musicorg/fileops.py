@@ -19,7 +19,8 @@ guarantees of docs/LIBRARY_CONTRACT.md section 6. In order below:
   a torrent's resume data, 2026-10-17), a film arriving from a paired device into
   that cache (`write_upload_part`, `write_upload_note`; 2026-10-16), and a film fetched
   from a plugin's web address into it (`write_fetched_part`, `write_fetched_note`;
-  2026-10-17)
+  2026-10-17); and the folders Update the Downloader fetches a yt-dlp into, in the app's
+  settings folder (`make_downloader_folder` and its neighbours; 2026-12-24)
 
 The journal
 -----------
@@ -46,7 +47,8 @@ regular files and empty folders inside `_Staging/`; an empty name a move reserve
 didn't use (contract 6.4); during undo, folders the undone batch created that are empty
 again; and folders in `Music/` left empty by moves (`remove_empty_folders`, step 09d).
 "Empty" ignores `.DS_Store` and the other junk names, which go with the folder.
-Outside the library, only the app's own cache is ever deleted from; a film or video the
+Outside the library, only the app's own cache is ever deleted from, and the app's own
+downloaders that aren't used any more (`forget_downloader_folder`); a film or video the
 owner chose goes from the Movies or videos folder to the Trash (`trash_media`).
 """
 
@@ -59,6 +61,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import sys
@@ -3278,6 +3281,62 @@ def write_fetched_note(path: Path, text: str, *, cache: Path) -> None:
     much of it has arrived), in `<cache>/fetched/`, under the same guards as
     `write_fetched_part`. Replaced whole, as `write_upload_note` replaces its note."""
     _write_part_note(_fetched_file(path, cache), text, "a film being fetched")
+
+
+# ---- the downloaders fetched by Update the Downloader (2026-12-24) -------------------------
+
+
+def _downloader_folder(folder: Path, root: Path) -> Path:
+    """`folder`, checked: a real folder directly inside `root`, the one the app keeps its
+    fetched downloaders in, and never a link."""
+    folder, root = Path(folder).absolute(), Path(root).absolute()
+    if _key(folder.parent) != _key(root) or _is_link(folder) or not folder.is_dir():
+        raise OutsideLibraryError(f"{folder} isn't one of the app's own downloaders.")
+    return folder
+
+
+def make_downloader_folder(root: Path) -> Path:
+    """A new, empty folder in `root` (`config.downloaders_folder`) for pip to put one
+    downloader in. Its name is one no other has, so nothing there is ever written over."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=stamp, dir=root))
+    except OSError as exc:
+        raise FileOperationError(
+            f"Couldn't make a folder for the new downloader: {exc.strerror or exc}."
+        ) from exc
+
+
+def settle_downloader_folder(folder: Path, *, root: Path) -> None:
+    """Have the disk itself hold everything in a downloader's folder, before the settings
+    say to use it. pip doesn't: with the power cut a moment after an update, the settings
+    could have named a downloader whose files were still empty."""
+    folder = _downloader_folder(folder, root)
+    try:
+        for parent, _, names in os.walk(folder):
+            for name in names:
+                # Windows flushes only a file that's open for writing.
+                with open(os.path.join(parent, name), "r+b" if os.name == "nt" else "rb") as f:
+                    os.fsync(f.fileno())
+            _sync_folder(Path(parent))
+        _sync_folder(folder.parent)
+    except OSError as exc:
+        raise FileOperationError(
+            f"The new downloader couldn't be saved: {exc.strerror or exc}."
+        ) from exc
+
+
+def forget_downloader_folder(folder: Path, *, root: Path) -> None:
+    """Delete one downloader that isn't used any more, or one that didn't arrive whole.
+    Only a real folder directly inside `root`; a link in it is removed, never followed.
+    Deleted outright, as the app's cache is: it's a program's files, there to be fetched
+    again, and nothing of the owner's."""
+    folder = _downloader_folder(folder, root)
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        log.warning("Couldn't clear the downloader %s: %s", folder.name, exc.strerror or exc)
 
 
 def _write_new(target: Path, data: bytes, remove_placeholder: Callable[[Path], object]) -> Path:
