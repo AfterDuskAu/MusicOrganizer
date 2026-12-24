@@ -5858,3 +5858,7 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     of a video, is given its album's own. The engine's plan for it (`artwork`, `missing`) was there and the app
     never ran it. Undo beside what it found puts them all back. A cover the owner chose by hand in Edit Details
     is left (`browse.owner_covers`): one that isn't square was taken for a video's picture.
+  - **Edit → Undo (⌘Z) after Edit Details**, and after Karaoke saved a song's lyrics: the file as it was before,
+    its names, cover, lyrics and place in the library (`journal.undo` of that edit's batch). The Edit Details
+    window says so at the bottom. Several are taken back newest first. One that can't be is said, in plain words,
+    and if trying again may help it's offered again. No Redo.

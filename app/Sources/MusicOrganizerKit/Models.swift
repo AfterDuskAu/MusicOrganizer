@@ -1300,6 +1300,24 @@ public enum UndoEnd: Equatable, Sendable {
         ).count
         self = left == 0 ? .done : .butFor(left)
     }
+
+    /// What's said of one song's edit taken back (Edit → Undo): nothing when it was, since the song
+    /// shows it.
+    public var saidOfAnEdit: String? {
+        switch self {
+        case .done: nil
+        case .butFor:
+            "The song has been changed or deleted since that edit, so some or all of it was left as it is."
+        case .movedSince:
+            "That edit can't be undone: the song has been renamed or moved since. Nothing was changed."
+        case .failed(let why): "That edit couldn't be undone: \(why)"
+        }
+    }
+
+    /// Nothing was taken back, and it may be if it's asked again.
+    public var mayBeTriedAgain: Bool {
+        if case .failed = self { true } else { false }
+    }
 }
 
 /// What Find Missing Lyrics ended with (Settings → Lyrics), and taking the whole run back

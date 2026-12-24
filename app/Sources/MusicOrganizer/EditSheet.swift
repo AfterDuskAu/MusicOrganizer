@@ -90,6 +90,7 @@ struct EditSheet: View {
             }
             HStack {
                 if saving { ProgressView().controlSize(.small) }
+                Text("Edit → Undo (⌘Z) takes it back afterwards.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)

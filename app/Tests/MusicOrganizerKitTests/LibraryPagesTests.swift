@@ -194,6 +194,20 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertNil(moved.batch)
     }
 
+    /// Edit → Undo after Edit Details (2026-12-25): said only when the song isn't as it was, and
+    /// offered again only when trying again can help.
+    func testAnEditTakenBackSaysOnlyWhatWentWrong() {
+        XCTAssertNil(UndoEnd.done.saidOfAnEdit)
+        XCTAssertFalse(UndoEnd.done.mayBeTriedAgain)
+        for end in [UndoEnd.butFor(1), .movedSince] {
+            XCTAssertNotNil(end.saidOfAnEdit)
+            XCTAssertFalse(end.mayBeTriedAgain)
+        }
+        let failed = UndoEnd(["ok": false, "error": "The disk is full."])
+        XCTAssertEqual(failed.saidOfAnEdit, "That edit couldn't be undone: The disk is full.")
+        XCTAssertTrue(failed.mayBeTriedAgain)
+    }
+
     /// Find Missing Covers (2026-12-25): the engine's words for a cover it saved, and for none.
     func testHowARunForCoversWentIsSaid() {
         let got = JobsAnswer.Job(state: "done", message: "cover 1200×1200")

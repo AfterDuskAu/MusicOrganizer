@@ -5385,6 +5385,26 @@ def test_editing_the_explicit_mark(lib: Library, index: Index, adopted: Path) ->
             pipeline.plan_edit(lib, index, rel, changes={"explicit": wrong})
 
 
+def test_two_edits_of_a_song_are_taken_back_newest_first(
+    lib: Library, index: Index, adopted: Path
+) -> None:
+    """Edit → Undo in the app, twice (2026-12-25): each edit moved the file, and the first is
+    still found once the second has been taken back."""
+    before = tags.read_tags(adopted)
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    first = edit(lib, index, rel, changes={"title": "One"}, lyrics_text="Words of mine")
+    (moved,) = lib.paths.music.rglob("*One.mp3")
+    rel = PurePosixPath(*moved.relative_to(lib.root).parts).as_posix()
+    second = edit(lib, index, rel, changes={"title": "Two", "artist": "Somebody Else"})
+    assert not moved.exists()
+    pipeline.undo(lib, second)
+    assert tags.read_tags(moved).title == "One"
+    pipeline.undo(lib, first)
+    assert not moved.exists()
+    after = tags.read_tags(adopted)
+    assert (after.title, after.artist, after.lyrics) == (before.title, before.artist, before.lyrics)
+
+
 def test_edits_that_are_refused(lib: Library, index: Index, adopted: Path) -> None:
     rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
     current = tags.read_tags(adopted)

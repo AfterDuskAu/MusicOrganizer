@@ -8425,14 +8425,47 @@ final class AppModel {
         case couldntBeAsked
     }
 
+    /// Edit → Undo (⌘Z) takes it back, called by what it was (`named`).
     func saveEdit(
-        of track: Track, changes: [String: Any], lyrics: String?, coverFile: URL?
+        of track: Track, changes: [String: Any], lyrics: String?, coverFile: URL?,
+        named: String = "Edit Details"
     ) async throws {
         var options: [String: Any] = ["path": track.path, "changes": changes]
         if let lyrics { options["lyrics"] = lyrics }
         if let coverFile { options["cover_file"] = coverFile.path }
-        try await run(plan: "edit", options)
-        Covers.shared.forgetAll()  // a cover may have changed
+        let library = root
+        var batch: String?
+        try await run(plan: "edit", options, applied: { batch = $0 })
+        edited(track)
+        if let batch { offerUndo(of: batch, track, in: library, named) }
+    }
+
+    private func offerUndo(of batch: String, _ track: Track, in library: URL?, _ named: String) {
+        guard root == library else { return }  // another library is open by now
+        canUndo(named) { $0.undoEdit(batch, of: track, in: library, named) }
+    }
+
+    /// Edit → Undo, after Edit Details (2026-12-25): the song's file as it was before the edit, its
+    /// names, its cover, its lyrics and its place in the library.
+    private func undoEdit(_ batch: String, of track: Track, in library: URL?, _ named: String) {
+        guard root == library else { return }
+        let began = undo(batch: batch) { went in
+            if let said = went?.saidOfAnEdit { self.notice = said }
+            // Not taken back, but it may be yet: it's offered again.
+            if went?.mayBeTriedAgain ?? true { self.offerUndo(of: batch, track, in: library, named) }
+            Task {
+                await self.reload()
+                self.edited(track)
+            }
+        }
+        // The engine was at something else, which is said. (A moment later: offered while undoing,
+        // it would be Redo.)
+        if !began { Task { offerUndo(of: batch, track, in: library, named) } }
+    }
+
+    /// A song's file was changed: its cover and its lyrics are shown as they are now.
+    private func edited(_ track: Track) {
+        Covers.shared.forgetAll()
         if player.current?.trackId == track.trackId, let id = track.trackId,
             let now = everything.tracks(withIDs: [id]).first
         {
@@ -8798,7 +8831,8 @@ final class AppModel {
             let ownSong = track.trackId != nil && track.videoId == nil && !track.isVideo
             if ownSong {
                 do {
-                    try await saveEdit(of: track, changes: [:], lyrics: text, coverFile: nil)
+                    try await saveEdit(
+                        of: track, changes: [:], lyrics: text, coverFile: nil, named: "Save Lyrics")
                     lyricsNote = timed
                         ? "Timed lyrics found and saved with the song."
                         : "Lyrics found and saved with the song (not timed)."
