@@ -2078,14 +2078,25 @@ final class SharingTests: XCTestCase {
         XCTAssertNil(SharingStatus(on: true, port: nil, address: address).whereToFind)
     }
 
-    func testWhoWasJustPaired() {
-        let phone = SharingStatus.Device(id: "d_1", device: "iPhone")
-        let tablet = SharingStatus.Device(id: "d_2", device: "iPad")
-        let before = SharingStatus(on: true, devices: [phone])
-        let after = SharingStatus(on: true, devices: [phone, tablet])
-        XCTAssertEqual(after.newDevices(since: before), [tablet])
-        XCTAssertEqual(after.newDevices(since: nil), [phone, tablet])
-        XCTAssertEqual(before.newDevices(since: after), [])
+    /// One code for every device (2026-12-24): the engine says how the last one was used, and
+    /// Settings → Sync says who was paired, or that the device has every profile.
+    func testHowTheCodeWasUsedIsSaid() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func said(_ used: String) throws -> String? {
+            let json = """
+                {"on": true, "port": 40000, "address": null, "name": "A Library", "service": "s",
+                 "devices": [], "pairing": false, "pairing_seconds_left": 0,
+                 "setting_up": false, "setting_up_seconds_left": 0, "code_used": \(used)}
+                """
+            return try decoder.decode(SharingStatus.self, from: Data(json.utf8)).codeUsed?.said(profile: "D")
+        }
+        XCTAssertEqual(
+            try said(#"{"how": "paired", "device": "iPhone"}"#), "iPhone is paired with “D”, and can sync now.")
+        XCTAssertEqual(
+            try said(#"{"how": "set_up", "device": "iPad"}"#),
+            "The device has every profile, and is pairing an account for each.")
+        XCTAssertNil(try said("null"), "nobody used it: it's still showing, or it ran out")
     }
 
     func testADevicesLine() {

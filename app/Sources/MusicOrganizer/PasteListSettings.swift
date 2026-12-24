@@ -1,7 +1,7 @@
 import MusicOrganizerKit
 import SwiftUI
 
-/// Settings → Profile → Paste a List (the owner, 2026-11-13, of the iPad: "copy/paste titles
+/// Settings → General → Paste a List (the owner, 2026-11-13, of the iPad: "copy/paste titles
 /// directly into a 'card'. On this card it would read the movies/series listed on it, and mark
 /// them as already watched. And another Card under it, for watchlisted shows. paste 50 shows you
 /// have in notes, and it detects and adds them to the correct list"). Two cards, one under the
@@ -17,14 +17,53 @@ import SwiftUI
 ///
 /// A child's profile is shown only what its Australian ratings allow, as its pages are, and
 /// nothing from a plugin for adults only is ever searched (`addon.search` never asks those).
+///
+/// **It's the last thing in Settings, and one closed row until it's wanted** (the owner,
+/// 2026-12-24: "the big boxes of shows already watched, and watchlisted and those that are in
+/// settings should be at the bottom, and not taking up so much space right at the top"). What's
+/// pasted and found is kept while it's closed, and the row says what's under way.
 struct PasteListSettings: View {
+    /// Brings the row to the top of the window as it's opened: it's at the very bottom of the
+    /// page, and the cards would open out of sight.
+    let toTop: () -> Void
+    @Environment(AppModel.self) private var model
+    @State private var open = false
+
     var body: some View {
         Form {
-            PasteListCard(adds: .watched)
-            PasteListCard(adds: .watchlist)
+            Section { row }
+            if open {
+                PasteListCard(adds: .watched, job: model.pasting.watched)
+                PasteListCard(adds: .watchlist, job: model.pasting.watchlist)
+            }
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
+    }
+
+    private var row: some View {
+        Button {
+            open.toggle()
+            if open { toTop() }
+        } label: {
+            HStack(spacing: 8) {
+                Label("Paste a List", systemImage: "list.clipboard")
+                Spacer(minLength: 8)
+                if let underWay = model.pasting.underWay {
+                    ProgressView().controlSize(.small)
+                    Text(underWay).monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text("Mark as watched, or add to the Watchlist").foregroundStyle(.secondary)
+                }
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(open ? "Open" : "Closed")
     }
 }
 
@@ -45,17 +84,16 @@ private struct PasteListCard: View {
     }
 
     let adds: Adds
+    @Bindable var job: PasteJob
     @Environment(AppModel.self) private var model
-    @State private var job = PasteJob()
 
     var body: some View {
         Section(adds.title) {
             box
-            if job.working || job.adding {
+            if let underWay = job.progress.said {
                 HStack(spacing: 12) {
                     ProgressView().controlSize(.small)
-                    Text(job.adding ? "Adding… \(job.done) of \(job.ofLines)" : "Looking… \(job.done) of \(job.ofLines)")
-                        .foregroundStyle(.secondary)
+                    Text(underWay).foregroundStyle(.secondary)
                     Spacer(minLength: 8)
                     if !job.adding { Button("Stop") { job.stop() } }
                 }
@@ -286,6 +324,23 @@ private struct PastedOption: View {
     }
 }
 
+/// The two cards' work, kept by the app (`AppModel.pasting`) so it's all there while they're closed.
+@MainActor
+final class PasteJobs {
+    let watched = PasteJob()
+    let watchlist = PasteJob()
+
+    /// What the closed row says: "Adding… 12 of 40".
+    var underWay: String? { PasteProgress.said([watched.progress, watchlist.progress]) }
+
+    /// Another profile was chosen: what was found went by the last one's ratings, and anything
+    /// still being added was for it (`AppModel.markWatched(pasted:)` stops by itself).
+    func reset() {
+        watched.clear()
+        watchlist.clear()
+    }
+}
+
 /// One card's work: the pasted text, the looking (a few lines at a time, so fifty never hold the
 /// app up), what was found, and the adding.
 @MainActor
@@ -303,6 +358,8 @@ final class PasteJob {
     /// What came after the lines read at most from one paste: it stays in the box too.
     private(set) var past = ""
     @ObservationIgnored private var task: Task<Void, Never>?
+
+    var progress: PasteProgress { PasteProgress(looking: working, adding: adding, done: done, of: ofLines) }
 
     /// How many lines are looked for at once.
     static let together = 4
@@ -352,8 +409,12 @@ final class PasteJob {
                 made += found
                 (readings, done) = (PastedList.keepingTaps(made, over: readings), made.count)
             }
+            // Stopped: Stop has said so already, and another look may have begun since.
             guard !Task.isCancelled else { return }
             working = false
+            if readings.isEmpty, problem == nil {
+                problem = "Nothing was found. Check the names, and that the plugins can be reached."
+            }
         }
     }
 
@@ -364,8 +425,8 @@ final class PasteJob {
 
     func clear() {
         task?.cancel()
-        (typed, readings, problem, working, done, ofLines, asked) = ("", [], nil, false, 0, 0, [])
-        past = ""
+        (typed, readings, problem, working, adding, done, ofLines) = ("", [], nil, false, false, 0, 0)
+        (asked, past) = ([], "")
     }
 
     /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
@@ -392,6 +453,7 @@ final class PasteJob {
                     : "\(added) added; \(items.count - added) were on it already."
             case .watched:
                 missed = await model.markWatched(pasted: items) { [weak self] through in self?.done = through }
+                guard !Task.isCancelled else { return }  // another profile was chosen meanwhile
                 said = "\(items.count - missed.count) marked. Edit → Undo puts them back as they were."
                 if missed.count == items.count { said = "None was marked." }
             }

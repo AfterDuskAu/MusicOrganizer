@@ -43,7 +43,7 @@ import os
 ///   step took written out
 /// - `settings=<part>`: the Settings page gone to this group ("profile", "player", "plugins",
 ///   "sync", "general") or part of one ("play", "downloads", "lyrics", "addons", "sharing",
-///   "deleted", "moving", "look", "legal"), with the Settings page showing
+///   "deleted", "moving", "look", "legal", "paste"), with the Settings page showing
 /// - `flip=<key>`: a yes-or-no setting switched over, by its saved name
 /// - `fullscreen`: the window sent into macOS's full screen, or brought out of it, as the
 ///   green button does it (only a copy that's seen can: it takes the whole screen)
@@ -130,8 +130,8 @@ import os
 ///   `<name>-2.png` and on (with `MUSICORG_SNAPSHOT`)
 /// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an
 ///   unseen copy, which shares on this computer only)
-/// - `codes=<folder>`: Pair a Device's and Add a Device's codes kept fresh in files there, only
-///   while the share is on this computer only (127.0.0.1: an unseen copy's)
+/// - `codes=<folder>`: Add a Device's code kept fresh in files there, only while the share is on
+///   this computer only (127.0.0.1: an unseen copy's)
 /// - `likes`: the open profile's hearts, thumbs downs and Watchlist
 /// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
 /// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
@@ -150,6 +150,7 @@ import os
 ///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
 /// - `paste=<kind>:<id>:<name>+…`, `pastelist=…`: these titles marked watched, or put on the
 ///   Watchlist, as a pasted list's are
+/// - `pastetext=<line>|<line>…`: these lines put in Paste a List's Mark as Watched box
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)

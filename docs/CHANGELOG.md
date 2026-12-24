@@ -5742,3 +5742,37 @@ it's in another language; otherwise they wait in the menu, or for S.
     file into text that's surely subtitles (SRT, WebVTT or ASS), in whatever alphabet it was written, or
     says plainly that it can't. The text goes to the player from memory; nothing is written.
   - Tried only with made-up plugins.
+
+### 2026-12-24, night: one code to sync, and the paste boxes at the bottom of Settings
+
+The owner: "currently theres 2 ways to sync right? i always type the 6 code into the wrong one. Is it
+possible to make it only one 6 code to sync? instead of having so many options? ... also, the big boxes of
+shows already watched, and watchlisted and those that are in settings should be at the bottom, and not
+taking up so much space right at the top".
+
+**One code for every device:**
+- **The engine:** the code of `sharing.setup` is taken by `POST /sync/v1/pair` as well as by
+  `POST /sync/v1/setup`. Sent to `setup`, a video app is told every profile and given the plugins, as
+  before. Sent to `pair` (a phone player, an older video app, or one asked to pair only the account in
+  use), that device is paired with the profile that's open, and the answer names no other profile.
+- It works once, whichever way it's used, and of two devices sending it at the same moment one wins. The
+  five minutes, the wrong tries counted together, the minute's lock and the pass are as they were. A set-up
+  already begun goes on when the code after it pairs a phone.
+- No code is refused for being "the other kind" any more. A code that can't work now says so, and that
+  Add a Device shows one that does.
+- `sharing.status` has `code_used`: how the last code was used (`paired` or `set_up`), and the kind of
+  device. The list of devices couldn't always say: a device paired again takes its old place in it.
+- `sharing.pair` stays for an older app. Its code is taken by `POST /sync/v1/pair` alone.
+- **The app:** Settings → Sync has one button, Add a Device…, one code and one window. Pair a Device and
+  its window are gone, and the two notes are one. Afterwards the page says "iPhone is paired with “D”, and
+  can sync now", or that the device has every profile.
+- Closing the code's window as the code was used can't cut off the set-up it began, once the app knows of it.
+- The unseen copy's `codes=` step writes the one code, under both names the scripts read.
+
+**Paste a List** (Mark as Watched, Add to Watchlist) is the last thing in Settings now, at the end of
+General, and one closed row. Opened, it comes to the top of the window with the two cards as they were.
+- What's pasted and found is kept while it's closed, and the row says what's under way: "Adding… 12 of 40".
+- It's all put away when another profile is chosen: what was found went by the last one's ratings. Titles
+  still being added then are no longer said to have been marked in the next profile.
+- Stop, then Find These again, no longer shows the second look as finished when the first one ends.
+- The page's groups and their order are in the Kit now (`SettingsGroup`), so a test holds them.

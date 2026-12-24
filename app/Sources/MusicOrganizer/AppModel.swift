@@ -364,6 +364,9 @@ final class AppModel {
     @ObservationIgnored private var playlistsNewest = NewestAsked()
     /// Discover → Import Playlists: a playlist from elsewhere, and what was found of it.
     let importing = ImportPage()
+    /// Settings → General → Paste a List: what's pasted, found and being added in its two cards,
+    /// kept here so it's all there while they're closed (2026-12-24).
+    let pasting = PasteJobs()
     /// Library → Artists: the Discover side's artists, and the artist being looked at.
     let artistBrowser = ArtistBrowser()
     /// The page the Artists page's Back went to last: it's to be as it was left.
@@ -2374,16 +2377,12 @@ final class AppModel {
     private(set) var sharing: SharingStatus?
     /// Why sharing couldn't be switched on, or what's amiss with it, in plain words.
     private(set) var sharingNote: String?
-    /// The pairing code that's showing for a device to type, and when it stops working.
-    private(set) var pairingCode: PairingCode?
-    private(set) var pairingUntil: Date?
-    /// The kind of device the last code was used by ("iPhone"), to say so.
-    private(set) var justPaired: String?
-    /// The code showing for setting up a video app with every profile (2026-11-06: Add a
-    /// Device), and when it stops working; and whether one was just used.
-    private(set) var setupCode: PairingCode?
-    private(set) var setupUntil: Date?
-    private(set) var justSetUp = false
+    /// The code that's showing for a device to type (Add a Device: the one code for every
+    /// device since 2026-12-24), and when it stops working.
+    private(set) var deviceCode: PairingCode?
+    private(set) var deviceCodeUntil: Date?
+    /// Who used the last code, and how, to say so: "iPhone is paired with “D”…".
+    private(set) var justAdded: String?
     /// Why Last.fm couldn't be set up, in plain words.
     private(set) var lastfmNote: String?
 
@@ -2926,7 +2925,7 @@ final class AppModel {
         importing.engineStopped()
         if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
         announcer.stop()
-        (sharing, pairingCode) = (nil, nil)
+        (sharing, deviceCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
         let again = startEngineAgain() ? " Starting it again…" : ""
         phase = .failed("The engine stopped unexpectedly.\(again)" + (detail.map { "\n\($0)" } ?? ""))
@@ -6016,8 +6015,8 @@ final class AppModel {
         (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
-        (sharing, sharingNote, pairingCode, justPaired, rebuilt) = (nil, nil, nil, nil, nil)
-        (setupCode, justSetUp) = (nil, false)
+        (sharing, sharingNote, deviceCode, justAdded, rebuilt) = (nil, nil, nil, nil, nil)
+        pasting.reset()  // what was found went by the last profile's ratings
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (removedLog, puttingBack, removedAsked) = ([], [], false)
         searchText = ""
@@ -7549,58 +7548,42 @@ final class AppModel {
             }
         } else {
             announcer.stop()
-            (justPaired, justSetUp) = (nil, false)
+            justAdded = nil
         }
-        // A code that has been used comes off the screen, and Settings says who used it.
-        if pairingCode != nil, !status.pairing {
-            if let device = status.newDevices(since: before).last { justPaired = device.device }
-            pairingCode = nil
-        }
-        // A set-up code that has been used too: the device pairs each of its accounts next.
-        // One that ran out just goes.
-        if setupCode != nil, status.settingUp != true {
-            justSetUp = (setupUntil ?? .distantPast) > Date()
-            setupCode = nil
+        // A code that has been used comes off the screen, and Settings says who was paired, or
+        // that the device has every profile. One that ran out just goes.
+        if deviceCode != nil, status.settingUp != true {
+            justAdded = status.codeUsed?.said(profile: profiles.current.name)
+            deviceCode = nil
         }
     }
 
-    /// Show a six-digit code for setting up a video app with every profile at once
-    /// (2026-11-06): the engine is given each profile's name, child mark and ratings with
-    /// it, which it tells the device that types the code. It works once, for a few minutes.
+    /// Show the six-digit code a device types, the same one for every device (2026-12-24). The
+    /// engine is given each profile's name, child mark and ratings with it (2026-11-06), which
+    /// it tells a video app that asks for every profile; a phone player, or a video app that
+    /// asks for one account only, is paired with the profile that's open. It works once, for a
+    /// few minutes.
     func addDevice() {
         guard let connection = engine?.connection else { return }
-        (justPaired, justSetUp) = (nil, false)
+        justAdded = nil
         let profiles = DeviceSetup.profiles(self.profiles)
         Task {
             do {
                 let code = try await connection.call(
                     "sharing.setup", ["profiles": profiles], as: PairingCode.self)
-                setupUntil = Date().addingTimeInterval(Double(code.seconds))
-                setupCode = code
+                deviceCodeUntil = Date().addingTimeInterval(Double(code.seconds))
+                deviceCode = code
             } catch {
                 sharingNote = error.localizedDescription
             }
         }
     }
 
-    /// Show a six-digit code for a device to type. It works once, for a few minutes.
-    func pairDevice() {
-        guard let connection = engine?.connection else { return }
-        justPaired = nil
-        Task {
-            do {
-                let code = try await connection.call("sharing.pair", as: PairingCode.self)
-                pairingUntil = Date().addingTimeInterval(Double(code.seconds))
-                pairingCode = code
-            } catch {
-                sharingNote = error.localizedDescription
-            }
-        }
-    }
-
-    /// The code's window was closed: the code stops working (a set-up code too).
+    /// The code's window was closed: the code stops working. Not when it went because the code
+    /// was used: a video app may still be pairing its accounts, and stopping would end that.
     func stopPairing() {
-        (pairingCode, setupCode) = (nil, nil)
+        guard deviceCode != nil else { return }
+        deviceCode = nil
         guard let connection = engine?.connection else { return }
         Task {
             if let found = try? await connection.call(
@@ -7614,7 +7597,7 @@ final class AppModel {
     /// Unpair a device: it can't sync again until it's paired again. Its copies stay.
     func forgetDevice(_ id: String) {
         guard let connection = engine?.connection else { return }
-        justPaired = nil
+        justAdded = nil
         Task {
             do {
                 sharingSaid(

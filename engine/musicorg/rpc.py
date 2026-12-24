@@ -2622,15 +2622,16 @@ class Server:
         return self.sharing_status({})
 
     def sharing_pair(self, params: dict[str, Any]) -> dict[str, Any]:
-        """A six-digit code for the app to show, which a phone types to be paired."""
+        """A six-digit code for pairing one device only, for an app from before 2026-12-24.
+        The app now shows the one code of `sharing.setup` for every device."""
         self._library()
         if self._share is None:
             raise RpcError(USER_ERROR, "Switch sharing on first, then pair a device.")
         return self._share.new_code()
 
     def sharing_setup(self, params: dict[str, Any]) -> dict[str, Any]:
-        """A six-digit code for setting up a video app with every profile at once
-        (2026-11-06), and the app's profiles it's for (section 3)."""
+        """The six-digit code for the app to show, the one for every device (2026-12-24), and
+        the app's profiles it tells a video app of (2026-11-06; section 3)."""
         self._library()
         try:
             profiles = sharing.setup_profiles(params.get("profiles"), for_code=True)

@@ -56,6 +56,9 @@ final class LegalTests: XCTestCase {
         XCTAssertTrue(sync.contains("take a heart or a thumbs down off"))
         XCTAssertTrue(sync.contains("whether its own profile here is a child's"))
         XCTAssertTrue(sync.contains("Recently Watched"))
+        // One code for every device (2026-12-24): what each is told by it.
+        XCTAssertTrue(sync.contains("pairs a phone player, or one account of a video app, with the profile that's open"))
+        XCTAssertTrue(sync.contains("set up by it with every profile is told each profile's name"))
         // Which title each film in the Movies folder is (`sharing.film_titles`).
         XCTAssertTrue(sync.contains("which film or series each one is"))
     }
