@@ -5861,3 +5861,16 @@ harmed the library.
     the internet that leads to this computer or the home network isn't asked for them.
   - A film's Download pressed as the player let go of the episode before could be dropped; two films converted
     at once could have had two converters; and a fault in the songs waiting for a playlist left the queue off.
+
+2026-12-25. **Update the Downloader waits for what it would cut off, and six smaller things put right.**
+  - It waited for an open film, but not for a profile's export or import, a film being converted, a video being
+    saved from the browser window, Find Missing Lyrics, or a playlist, a season or a pasted list being looked
+    up. It waits for each now, and says which (`EngineWork` in the Kit).
+  - Another profile chosen while the engine was starting again was taken for a downloader that didn't work, and
+    a good new one was gone back from.
+  - Films on their way are asked for again once the engine is back. One still being followed said "That didn't
+    work" of a download that was carrying on.
+  - A film being converted when the engine stopped no longer says "Converting… 42%" for good.
+  - Update the Downloader, in the alert that a song couldn't be downloaded, asks once that alert has gone.
+  - Import Playlists: Carry On is off while a download is being queued. With Stop after it, the page stayed busy.
+  - What an Add a Device that failed had said goes when it's pressed again.

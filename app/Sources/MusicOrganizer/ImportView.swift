@@ -694,6 +694,7 @@ struct ImportView: View {
             }
             if page.phase == .ready, counts.waiting > 0 {
                 Button("Carry On") { page.carryOn() }
+                    .disabled(!page.canCarryOn)
                     .help("Look for the \(counts.waiting) songs that haven't been looked for yet")
             }
             if page.downloading {

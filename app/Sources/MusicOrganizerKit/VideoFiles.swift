@@ -114,6 +114,12 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
         return note == waitingNote || note.hasPrefix("Converting…")
     }
 
+    /// The engine has stopped, and what it was converting with it: nothing more will be said of those
+    /// (2026-12-25: a row said "Converting… 42%" for good). They can be converted again.
+    public static func cutOff(_ notes: [String: String]) -> [String: String] {
+        notes.filter { !isUnderWay($0.value) }
+    }
+
     /// Whether anything is still being converted or waiting to be.
     public var isGoing: Bool { converting != nil || !(waiting ?? []).isEmpty }
 

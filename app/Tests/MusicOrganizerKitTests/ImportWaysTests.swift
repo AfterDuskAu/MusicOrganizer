@@ -31,6 +31,16 @@ final class ImportWaysTests: XCTestCase {
         XCTAssertEqual(PlaylistLister.youtube.rawValue, "youtube")
     }
 
+    /// Carry On, while Download Automatically was still putting songs in the queue, and then Stop, left
+    /// the page busy for good.
+    func testCarryOnWaitsForADownloadBeingQueued() {
+        let rows = [ImportRow(id: 0, track: ImportTrack(title: "A"))]
+        XCTAssertTrue(Imports.canCarryOn(rows, ready: true, downloading: false))
+        XCTAssertFalse(Imports.canCarryOn(rows, ready: true, downloading: true))
+        XCTAssertFalse(Imports.canCarryOn(rows, ready: false, downloading: false))
+        XCTAssertFalse(Imports.canCarryOn([], ready: true, downloading: false))
+    }
+
     func testAFolderReadToCopyIn() throws {
         let summary: [String: Any] = [
             "source_id": "s_1", "songs": 120, "unreadable": 1, "looked_for": 120,
