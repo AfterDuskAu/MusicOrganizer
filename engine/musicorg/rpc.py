@@ -545,7 +545,7 @@ class Server:
         self._share: sharing.Share | None = None  # the library shared at home, while it's on
         # A child's profile: only clean songs are looked up. The app says so each time it
         # opens (`kids.set`); the engine keeps no "on" of its own.
-        self._kids = {"on": False, "allow_explicit": False}
+        self._kids = {"on": False, "allow_explicit": False, "videos": False}
         # Whether the app has said yet (2026-10-17): until it has, a film for adults is
         # never named to a device, in case this is a child's profile.
         self._kids_said = False
@@ -1566,6 +1566,8 @@ class Server:
                 media = want(options, "media", list, [])
                 if not ids and not videos and not media:
                     raise RpcError(INVALID_PARAMS, "Give video_ids, videos or media.")
+                if media:  # videos that aren't music: Video Finder's
+                    self._no_videos_for_a_child()
                 known = want(options, "candidates", list, [])
                 plan = pipeline.plan_download(
                     lib, index, ids, videos, known=known,
@@ -1731,7 +1733,7 @@ class Server:
             raise RpcError(INVALID_PARAMS, "skip can't be less than 0.")
         return addons.catalog(
             addons.named(need(params, "addon_id", str)),
-            need(params, "type", str),
+            self._addon_type(params),
             need(params, "id", str),
             search=want(params, "search", str),
             genre=want(params, "genre", str),
@@ -1743,18 +1745,20 @@ class Server:
     def addon_search(self, params: dict[str, Any]) -> dict[str, Any]:
         """Everything of one kind that the owner's add-ons find for some words: every
         add-on on the side asked (`adult`), not one list of one of them."""
+        kind = self._addon_type(params)
         asked = addons.kept_to(want(params, "adult", bool) is True)
-        return addons.search(asked, need(params, "type", str), need(params, "query", str))
+        return addons.search(asked, kind, need(params, "query", str))
 
     def addon_details(self, params: dict[str, Any]) -> dict[str, Any]:
         return addons.details(
-            need(params, "type", str), need(params, "id", str), want(params, "addon_id", str),
+            self._addon_type(params), need(params, "id", str), want(params, "addon_id", str),
             adult=want(params, "adult", bool) is True,
         )  # fmt: skip
 
     def addon_streams(self, params: dict[str, Any]) -> dict[str, Any]:
         # One side of the fence or the other: an ordinary film's ways to play never
         # come from an add-on for adults only.
+        kind = self._addon_type(params)
         asked = addons.kept_to(want(params, "adult", bool) is True)
         token = want(params, "token", str)
 
@@ -1762,8 +1766,7 @@ class Server:
             self.writer.notify("addon.answered", {"token": token, **part})
 
         return addons.streams(
-            asked, need(params, "type", str), need(params, "id", str),
-            heard if token is not None else None,
+            asked, kind, need(params, "id", str), heard if token is not None else None
         )  # fmt: skip
 
     def addon_subtitles(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1781,9 +1784,17 @@ class Server:
             raise RpcError(INVALID_PARAMS, "That add-on isn't asked for subtitles.")
         return addons.subtitle_text(addon, need(params, "url", str), _languages(params))
 
+    def _addon_type(self, params: dict[str, Any]) -> str:
+        """What kind of title an add-on is asked about; a channel only where one may be."""
+        kind = need(params, "type", str)
+        if kind == "channel":
+            self._no_videos_for_a_child()
+        return kind
+
     # -- methods: videos of any kind, and the channels the owner follows (2026-10-07) --
 
     def video_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         query = need(params, "query", str).strip()
         limit = want(params, "limit", int, 25) or 25
         if not query:
@@ -1793,6 +1804,7 @@ class Server:
         return {"videos": [v.to_dict() for v in youtube.search_videos(query, limit)]}
 
     def channel_videos(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         channel_id = need(params, "channel_id", str)
         limit = want(params, "limit", int, 50) or 50
         if not 1 <= limit <= youtube.VIDEOS_MOST:
@@ -1810,6 +1822,7 @@ class Server:
         }
 
     def channel_search(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         query = need(params, "query", str).strip()
         limit = want(params, "limit", int, 24) or 24
         if not query:
@@ -1819,6 +1832,7 @@ class Server:
         return {"channels": youtube.search_channels(query, limit)}
 
     def channel_follow(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         channels = listening.follow(
             self._library(),
             need(params, "channel_id", str),
@@ -1829,6 +1843,7 @@ class Server:
         return {"channels": channels}
 
     def channel_followed(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._no_videos_for_a_child()
         return {"channels": listening.followed(self._library())}
 
     # -- methods: a film played from a torrent while it arrives (2026-10-07) --
@@ -2474,9 +2489,13 @@ class Server:
     def tmdb_facts(self, params: dict[str, Any]) -> dict[str, Any]:
         titles = need(params, "titles", list)
         wanted = [w for w in want(params, "want", list, ["language"]) or [] if isinstance(w, str)]
-        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted)
+        unreached: list[str] = []
+        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted, unreached)
         # A list, not a dictionary by id: an id is never a JSON key the app might rewrite.
-        return {"facts": [{"id": title_id, **said} for title_id, said in found.items()]}
+        answer: dict[str, Any] = {
+            "facts": [{"id": title_id, **said} for title_id, said in found.items()]
+        }
+        return {**answer, "unreached": unreached} if unreached else answer
 
     def tmdb_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         """A page of one of TMDB's lists; by up to two of TMDB's genres at once, and in an
@@ -2531,13 +2550,21 @@ class Server:
 
     def kids_set(self, params: dict[str, Any]) -> dict[str, Any]:
         """Whether this engine is running for a child's profile, where only clean songs
-        are looked up, and whether a song with no clean version may be shown as it is."""
+        are looked up, whether a song with no clean version may be shown as it is, and
+        whether Video Finder and channels are let in (2026-12-24)."""
         on = need(params, "on", bool)
         allow = on and bool(want(params, "allow_explicit", bool, False))
-        self._kids = {"on": on, "allow_explicit": allow}
+        videos = on and bool(want(params, "videos", bool, False))
+        self._kids = {"on": on, "allow_explicit": allow, "videos": videos}
         self._kids_said = True
         addons.set_for_child(on)  # and no add-on for adults only is in this profile's list
         return dict(self._kids)
+
+    def _no_videos_for_a_child(self) -> None:
+        """Videos of every kind, and channels, carry no rating, so they aren't part of a
+        child's profile unless it lets them in (the owner, 2026-12-24)."""
+        if self._kids["on"] and not self._kids["videos"]:
+            raise RpcError(USER_ERROR, "That isn't part of this profile.")
 
     def _maybe_child(self) -> bool:
         """Whether this may be a child's profile: it is one, or the app hasn't said yet.

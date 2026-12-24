@@ -236,15 +236,19 @@ final class AppModel {
     var channelSearches: [String: [ChannelRef]] = [:]
     /// The channels the owner follows (Videos → Channel), by name.
     private(set) var followedChannels: [ChannelRef] = []
-    /// Films being kept, or kept since the app opened, by what each goes by
-    /// (`PendingKeeps.Keep.id`): its torrent's id, or (2026-10-17) the web address it's
-    /// downloaded from. A download from an address is shown as a torrent's keep is.
+    /// Films being kept, or kept since the app opened, by what tells each from the rest
+    /// (`PendingKeeps.Keep.slot`): its torrent and which film of it (2026-12-24: only its
+    /// torrent until then), or (2026-10-17) the web address it's downloaded from. A download
+    /// from an address is shown as a torrent's keep is.
     private(set) var filmKeeps: [String: TorrentStatus] = [:]
     private var filmKeepTasks: [String: Task<Void, Never>] = [:]
     /// Which following of each download is the newest (`follow`): one that was stopped, or left with
     /// its profile, and begun again must not be written over or let go of by the old one as it ends
     /// (2026-12-23).
     @ObservationIgnored private var keepTickets: [String: Int] = [:]
+    /// The torrents downloaded from since the engine started: the engine may still have one from
+    /// its last film, so it's left before the next is asked of it (`KeepTurns.turn`).
+    @ObservationIgnored private var keptFrom: Set<String> = []
     /// The films being kept, or just kept, that Downloads lists: what each was asked
     /// for as, in the order asked. Not the ones kept from the Finder for adults.
     private(set) var listedKeeps: [PendingKeeps.Keep] = []
@@ -622,6 +626,12 @@ final class AppModel {
         mediaFavourites.toggle(item)
         keepFavourites()
         if !mediaFavourites.contains(item) { keepNameIfWatched(item) }
+        if item.type == "series" {
+            // The calendar goes by it (2026-12-24: a series just hearted wasn't on it, and one whose
+            // heart was taken off stayed, until some other series was read).
+            seriesRead += 1
+            if mediaFavourites.contains(item) { readNow(item) { [self] in mediaFavourites.contains(item) } }
+        }
         if mediaFavourites.contains(item), thumbsDown.contains(item) {
             thumbsDown.remove(item.id)
             keepThumbsDown()
@@ -708,16 +718,23 @@ final class AppModel {
             // Put (back) on with its episodes not read since the app opened: read now, as Mark as
             // Watched does, so a series being watched through has its "+N" at once rather than at
             // its next reading, up to six hours on.
-            let profile = profiles.currentId
-            Task {
-                guard let found = try? await ask(
-                    "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
-                    profiles.currentId == profile, watchlist.contains(item)
-                else { return }
-                learn(item, episodes: found.videos)
-            }
+            readNow(item) { [self] in watchlist.contains(item) }
         }
         followWatchlist()
+    }
+
+    /// A series' episodes read now, unless they have been since the app opened: taken in only if
+    /// they're `wanted` still when they come, in the same profile.
+    private func readNow(_ item: MediaItem, wanted: @escaping () -> Bool) {
+        guard seriesEpisodes[item.id] == nil else { return }
+        let profile = profiles.currentId
+        Task {
+            guard let found = try? await ask(
+                "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
+                profiles.currentId == profile, wanted()
+            else { return }
+            learn(item, episodes: found.videos)
+        }
     }
 
     /// As a profile's records are read (2026-12-20): what's on the Watchlist with no time it was
@@ -793,6 +810,12 @@ final class AppModel {
     var showsWatched = WatchedShown.saved() {
         didSet { WatchedShown.save(showsWatched) }
     }
+
+    /// The quality and plugin last chosen by hand on this Mac (`UsualWay`, a profile's).
+    private(set) var usualWay = UsualWay.saved()
+    /// The titles whose ways to play are being asked for, by the token the engine tells of them with.
+    @ObservationIgnored
+    private var waysAsked: [String: (coming: WaysComing, tell: @MainActor (WaysComing.Told) -> Void)] = [:]
 
     /// How far each film and episode begun got, on this Mac (`PartWatched`, a profile's).
     private(set) var begun = PartWatched.saved()
@@ -1247,11 +1270,11 @@ final class AppModel {
     /// series every episode of it that's out (`SeriesProgress.everyOut`), its episodes read from
     /// its plugin when they haven't been — a few at a time, so the app stays its own while fifty
     /// are done, with `told` saying how many are through. It only adds. A paired device is given
-    /// it with the rest of the profile's watching, like any other mark. Returns the names of any
-    /// whose episodes couldn't be read. With another profile chosen part way, it stops there: the
+    /// it with the rest of the profile's watching, like any other mark. Returns any whose
+    /// episodes couldn't be read. With another profile chosen part way, it stops there: the
     /// list was the first one's (2026-12-23).
-    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [String] {
-        var missed: [String] = []
+    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [MediaItem] {
+        var missed: [MediaItem] = []
         var done = 0
         // The whole list is one thing to undo, not a mark at a time.
         var made: [MarkMade] = []
@@ -1291,7 +1314,7 @@ final class AppModel {
                         read = []
                     }
                 } else {
-                    missed.append(one.name)
+                    missed.append(one)
                 }
                 done += 1
                 told(done)
@@ -2055,12 +2078,15 @@ final class AppModel {
                 // episode of a series that has been played on this Mac: by the next-episode rule, from
                 // where it was left (2026-12-23). Else its page, at that episode (the page alone
                 // until then).
+                // One never played on this Mac, a film too: in the usual quality (2026-12-24, `UsualWay`).
                 if entry.kind == .series, let id = entry.episodeId {
-                    if let played = entry.played {
+                    if let played = entry.played ?? (usualWay == nil ? nil : Self.playedFromFile) {
                         carryOn(id, of: item, like: played)
                     } else {
                         openEpisode(id, of: item)
                     }
+                } else if entry.kind == .movie, usualWay != nil {
+                    startAsUsual(item, entry: entry)
                 } else {
                     open(item)
                 }
@@ -2096,6 +2122,90 @@ final class AppModel {
                 one, of: series, like: played, apart: false, episodes: episodes, afresh: false,
                 while: { self.isStillWanted(series.id, opened: opened) })
         }
+    }
+
+    /// A film with no way of its own here, played in the usual quality from where it was left
+    /// (`UsualWay`, 2026-12-24): the click on its card is the click to play it, and only then is a
+    /// torrent joined. Nothing that fits: its page opens, to choose.
+    private func startAsUsual(_ item: MediaItem, entry: WatchHistory.Entry) {
+        guard startingEpisode != item.id else { return }
+        startingEpisode = item.id
+        let (opened, profile) = (filmsOpened, profiles.currentId)
+        Task {
+            defer { if startingEpisode == item.id { startingEpisode = nil } }
+            guard await ratingsAllow(item) else { return }
+            let found = try? await ask(
+                "addon.streams", ["type": item.type, "id": item.id, "adult": false], as: StreamsAnswer.self)
+            let way = await wayAsUsual(in: found)
+            guard profiles.currentId == profile, isStillWanted(item.id, opened: opened) else { return }
+            guard let way else {
+                open(item)
+                return
+            }
+            play(way.stream, title: entry.playName ?? item.name, watching: entry, item: item)
+        }
+    }
+
+    /// Which of these ways to play is the usual one (`UsualWay.choose`), its torrents' trackers asked who
+    /// has them first, for a few seconds at most: nothing is joined to ask. Nil when nothing fits.
+    private func wayAsUsual(in found: StreamsAnswer?) async -> StreamsAnswer.Way? {
+        guard let found, let usual = usualWay else { return nil }
+        askWhoHas(UsualWay.alike(in: found, usual))
+        for look in 0...40 {
+            let choice = UsualWay.choose(in: found, like: usual) { stream in
+                let who = whoHas(stream)
+                return who == .asking && look == 40 ? .somebody : who  // not known by now: taken as it is
+            }
+            switch choice {
+            case .play(let way): return way
+            case .none: return nil
+            case .waiting: try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+        return nil
+    }
+
+    /// A title's ways to play, for a page that fills as its plugins answer (2026-12-24, `WaysComing`):
+    /// `tell` is given what to show each time there's more, and last of all the whole answer. Throws
+    /// when they couldn't be asked, or not to the end.
+    func waysAsTheyCome(
+        type: String, id: String, adult: Bool, tell: @escaping @MainActor (WaysComing.Told) -> Void
+    ) async throws {
+        let token = UUID().uuidString
+        waysAsked[token] = (WaysComing(), tell)
+        defer { waysAsked[token] = nil }
+        let first = Task {
+            try? await Task.sleep(for: WaysComing.first)
+            waysSaid(token) { $0.show() }
+        }
+        defer { first.cancel() }
+        let whole = try await ask(
+            "addon.streams", ["type": type, "id": id, "adult": adult, "token": token], as: StreamsAnswer.self)
+        if let coming = waysAsked[token]?.coming { tell(coming.ended(whole)) }
+    }
+
+    /// Something of a title's ways has come, or their first second has passed. One nobody waits for any
+    /// more changes nothing.
+    private func waysSaid(_ token: String, _ change: (inout WaysComing) -> WaysComing.Told?) {
+        guard var asked = waysAsked[token] else { return }
+        let told = change(&asked.coming)
+        waysAsked[token] = asked
+        if let told { asked.tell(told) }
+    }
+
+    /// Who has a way to play, for the usual one's choice.
+    func whoHas(_ stream: MediaStream) -> UsualWay.Who {
+        guard stream.kind == "torrent", let hash = stream.infoHash else { return .somebody }
+        if swarmBook.isAsking(hash) { return .asking }
+        return swarmBook.seeds(of: hash) == 0 ? .nobody : .somebody
+    }
+
+    /// A way to play chosen by hand, by Play or Download beside it: the usual from now on. Never from
+    /// the Finder kept apart (its page doesn't say).
+    func chose(_ way: StreamsAnswer.Way) {
+        guard let chosen = UsualWay.chosen(way), chosen != usualWay else { return }
+        usualWay = chosen
+        UsualWay.save(chosen)
     }
 
     /// Another card clicked: what an earlier click asked for, a next episode being found or a film whose
@@ -2198,9 +2308,9 @@ final class AppModel {
                 return
             }
             // Its file is here (2026-12-23): played from it, though how the last one was played
-            // isn't known (it was watched on another device).
+            // isn't known (it was watched on another device). Else in the usual quality (2026-12-24).
             let isHere = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode) != nil
-            guard let played = entry?.played ?? (isHere ? Self.playedFromFile : nil) else {
+            guard let played = entry?.played ?? (isHere || usualWay != nil ? Self.playedFromFile : nil) else {
                 openEpisode(next.id, of: series)
                 return
             }
@@ -2721,6 +2831,11 @@ final class AppModel {
                             return
                         }
                         Task { @MainActor in self?.importing.progress(token, done: done) }
+                        return
+                    }
+                    if method == "addon.answered" {
+                        guard let part = AddonAnswered(params) else { return }
+                        Task { @MainActor in self?.waysSaid(part.token) { $0.heard(part) } }
                         return
                     }
                     if method == "discover.progress" {
@@ -3311,9 +3426,13 @@ final class AppModel {
 
     /// Open File… (Videos → Movies/Series): a video file from anywhere on this Mac, as a plain file.
     func playFile(_ file: URL) {
-        if film.isOpen { closeFilm() }  // whose torrent, or Play All, is left as its ✕ leaves it
         // One in the 18+ folder leaves nothing behind however it's opened, as on its own page.
         let apart = KeptPlace.of(file, movies: moviesFolder, videos: videosFolder) == .adult
+        if let why = OpenWith.whyNot(in: profiles.current, adult: apart) {
+            info = Info(title: "Not in This Profile", text: why)
+            return
+        }
+        if film.isOpen { closeFilm() }  // whose torrent, or Play All, is left as its ✕ leaves it
         playFilm(file, title: file.deletingPathExtension().lastPathComponent, remembering: !apart)
     }
 
@@ -3446,6 +3565,8 @@ final class AppModel {
             guard let episodes, episodeNow?.episodeId == now.episodeId else { return }
             turn.playing?.episode?.episodes = episodes
             if !now.apart { learn(now.series, episodes: episodes) }
+            // In a child's profile, only of a series its ratings allow (2026-12-24).
+            guard await ratingsAllow(now.series), episodeNow?.episodeId == now.episodeId else { return }
             nextEpisode = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
             previousEpisode = NextEpisode.before(now.episodeId, in: episodes)
         }
@@ -3726,6 +3847,8 @@ final class AppModel {
         episodes: [MediaDetails.Video], afresh: Bool = true, start: StillWatching.Start = .byHand,
         while wanted: () -> Bool
     ) async -> Bool {
+        // In a child's profile, a next episode is by its ratings as everything else is (2026-12-24).
+        guard await ratingsAllow(series), wanted() else { return false }
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
         if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode),
@@ -3748,7 +3871,15 @@ final class AppModel {
         // Only if it's still wanted: the owner may have shut the film, or started
         // something else, while the next one was looked for.
         guard wanted() else { return false }
-        guard let found, let way = NextEpisode.way(in: found, like: played) else {
+        // No way of its own to go by (the last one was a file here, or was played on another device): in
+        // the usual quality, at a click (2026-12-24, `UsualWay`). One that follows by itself never is:
+        // Settings → Player's switch is for a way like the last one's.
+        var (way, like) = (found.flatMap { NextEpisode.way(in: $0, like: played) }, played)
+        if played == Self.playedFromFile, !apart, start == .byHand, let usual = usualWay {
+            (way, like) = (await wayAsUsual(in: found), usual)
+            guard wanted() else { return false }
+        }
+        guard let way else {
             // Not to be had the way the last one was played: the owner is asked, on
             // the episode's own page.
             if film.isOpen { closeFilm() }
@@ -3765,7 +3896,7 @@ final class AppModel {
         play(
             way.stream, title: next.name(in: series.name),
             watching: apart ? nil : .watching(series, episode: next),
-            episode: EpisodeNow(series: series, episodeId: next.id, played: played, apart: apart, episodes: episodes),
+            episode: EpisodeNow(series: series, episodeId: next.id, played: like, apart: apart, episodes: episodes),
             afresh: afresh, start: start)
         return true
     }
@@ -4212,7 +4343,9 @@ final class AppModel {
 
     /// The engine's own word on a torrent while its film plays or is being downloaded.
     private func liveStatus(of hash: String) -> TorrentStatus? {
-        if let keeping = filmKeeps[hash], keeping.isKeeping, keeping.swarm != nil { return keeping }
+        for keep in listedKeeps + adultKeeps where keep.infoHash == hash {
+            if let keeping = filmKeeps[keep.slot], keeping.isKeeping, keeping.swarm != nil { return keeping }
+        }
         if filmTorrent == hash, film.isOpen, let status = filmStatus, status.swarm != nil { return status }
         return nil
     }
@@ -4523,6 +4656,7 @@ final class AppModel {
         moviesFree = free
         keptShelf = KeptShelf(files, titles: keptTitles)
         keptShelfLooked = true
+        await forgetGoneKeeps()
         await giveFilmTitles()
         Task { await lookUpKeptTitles() }
     }
@@ -4608,7 +4742,8 @@ final class AppModel {
     }
 
     /// The next episode after one played from its file, when it isn't here too: there's no
-    /// plugin or quality to match, so its page opens for the owner to choose.
+    /// plugin or quality to match, so it's played in the usual quality (`UsualWay`, 2026-12-24), or
+    /// with none yet its page opens for the owner to choose.
     static let playedFromFile = NextEpisode.Played(addonId: "", quality: "file")
 
     /// Play a film or an episode that's on this Mac, from its file: as its title when
@@ -4649,16 +4784,19 @@ final class AppModel {
     func trashKept(_ card: KeptShelf.Card, only files: [KeptFile]? = nil) {
         let paths = (files ?? card.files).map(\.file.url.path)
         Task {
+            // One that won't go (being converted, say) doesn't keep the rest (2026-12-24).
+            var stayed: [KeptTrash.Stayed] = []
             for path in paths {
                 do {
                     _ = try await ask("media.trash", ["path": path], as: Empty.self)
                     conversionNotes[path] = nil
                 } catch {
-                    notice = error.localizedDescription
-                    break
+                    stayed.append(KeptTrash.Stayed(path: path, why: error.localizedDescription))
                 }
             }
+            if let said = KeptTrash.said(stayed, of: paths.count) { notice = said }
             keptArrived += 1
+            await forgetGoneKeeps()
         }
     }
 
@@ -4711,6 +4849,7 @@ final class AppModel {
                 notice = error.localizedDescription
             }
             keptArrived += 1  // gone, or (it was gone already) not there to list
+            await forgetGoneKeeps()
         }
     }
 
@@ -4848,7 +4987,6 @@ final class AppModel {
         _ stream: MediaStream, of film: MediaItem, episode: MediaDetails.Video?, year: String?,
         apart: Bool = false, addon: String? = nil
     ) {
-        guard let id = stream.keepId, filmKeeps[id]?.isKeeping != true else { return }
         // Settings → Downloads: made into a file phones and tablets play, unless switched off.
         let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
         guard
@@ -4860,7 +4998,65 @@ final class AppModel {
             anotherCopy = AnotherCopy(keep: keep, file: kept)
             return
         }
-        startKeep(keep)
+        take(keep)
+    }
+
+    /// What a way to play on a page says of its own download, never another episode's of the same
+    /// torrent (2026-12-24: `KeepTurns.shown`).
+    func keepShown(_ way: PendingKeeps.Keep) -> KeepTurns.Shown {
+        KeepTurns.shown(way, listed: listedKeeps + adultKeeps, waiting: seasonWaiting, statuses: filmKeeps)
+    }
+
+    /// A download asked for: fetched now, or put in line behind another film of its torrent
+    /// (`KeepTurns.turn`), which is true.
+    @discardableResult
+    private func take(_ keep: PendingKeeps.Keep) -> Bool {
+        guard !keepShown(keep).isComing else { return false }  // it's on its way already
+        // Asked for before, and ended: asked afresh.
+        for old in listedKeeps + adultKeeps where old.isSame(as: keep) { filmKeeps[old.slot] = nil }
+        var pending = PendingKeeps.load()
+        let remembered = pending.keeps.contains { $0.isSame(as: keep) }  // one that couldn't be asked about
+        let turn = KeepTurns.turn(
+            of: keep, underWay: torrentUnderWay(keep.infoHash) && !remembered, waiting: seasonWaiting,
+            askedBefore: keptFrom.contains(keep.infoHash))
+        guard turn != .now else {
+            startKeep(keep)
+            return false
+        }
+        listedKeeps.removeAll { $0.isSame(as: keep) }
+        adultKeeps.removeAll { $0.isSame(as: keep) }
+        var queue = SeasonQueue.load()
+        queue.add(keep)
+        queue.save()
+        if remembered {
+            pending.remove(keep.id)
+            pending.save()
+        }
+        seasonWaiting = queue.waiting
+        keepNextWaiting(of: keep.infoHash)
+        return turn == .waits
+    }
+
+    /// Stop Downloading on a page: that way's own download, or its place in the line.
+    func stopDownloading(_ way: PendingKeeps.Keep) {
+        switch keepShown(way) {
+        case .coming(let keep, _): stopKeepingFilm(keep)
+        case .waiting(let keep): dropWaiting(keep)
+        case .free, .ended: break
+        }
+    }
+
+    /// A download whose file has gone (to the Trash, or moved) is off the list, and can be asked
+    /// for again (2026-12-24: its page said where it had been put until the app was opened again).
+    func forgetGoneKeeps() async {
+        let kept = filmKeeps.filter { $0.value.keptPath != nil }
+        guard !kept.isEmpty else { return }
+        let gone = await Task.detached { KeepTurns.gone(kept) }.value
+        for slot in gone where filmKeeps[slot] == kept[slot] {
+            filmKeeps[slot] = nil
+            listedKeeps.removeAll { $0.slot == slot }
+            adultKeeps.removeAll { $0.slot == slot }
+        }
     }
 
     /// The film's file on this Mac, or the episode's, if it has one.
@@ -4887,7 +5083,7 @@ final class AppModel {
     func downloadAnotherCopy() {
         guard let asked = anotherCopy else { return }
         anotherCopy = nil
-        startKeep(asked.keep)
+        take(asked.keep)
     }
 
     /// A keep asked for: remembered until it's in the Movies folder, so it carries on if
@@ -4911,7 +5107,7 @@ final class AppModel {
         var of: Int
     }
 
-    /// The episodes waiting for another episode of the same torrent to be kept first
+    /// The episodes (and films) waiting for another one of the same torrent to be kept first
     /// (`SeasonQueue`, kept on this Mac), for Downloads to list.
     private(set) var seasonWaiting: [PendingKeeps.Keep] = SeasonQueue.load().waiting {
         didSet { keepingChanged() }
@@ -4922,7 +5118,7 @@ final class AppModel {
     /// What's on its way, for which episodes a season still wants: the keeps being fetched
     /// (or not heard from yet), and the episodes waiting their turn.
     var keepsComing: [PendingKeeps.Keep] {
-        listedKeeps.filter { filmKeeps[$0.id]?.isKeeping ?? true } + seasonWaiting
+        listedKeeps.filter { filmKeeps[$0.slot]?.isKeeping ?? true } + seasonWaiting
     }
 
     /// Download Season (2026-11-06): each of these episodes by the next-episode rule
@@ -4955,16 +5151,7 @@ final class AppModel {
                 if let ways, let way = SeasonDownload.way(in: ways, like: chosen),
                     let keep = PendingKeeps.Keep(way.stream, convert: convert, of: series, part: one, year: year)
                 {
-                    let hash = keep.infoHash
-                    if !keep.isAddress, torrentUnderWay(hash) || seasonWaiting.contains(where: { $0.infoHash == hash }) {
-                        var queue = SeasonQueue.load()
-                        queue.add(keep)
-                        queue.save()
-                        seasonWaiting = queue.waiting
-                        waiting += 1
-                    } else {
-                        startKeep(keep)
-                    }
+                    if take(keep) { waiting += 1 }
                     started += 1
                 } else {
                     missing.append(one)
@@ -4982,7 +5169,7 @@ final class AppModel {
     /// Whether a film of this torrent is being kept, or is remembered as being kept.
     private func torrentUnderWay(_ hash: String) -> Bool {
         let hash = hash.lowercased()
-        return filmKeepTasks[hash] != nil || filmKeeps[hash]?.isKeeping == true
+        return filmKeepTasks[hash] != nil
             || PendingKeeps.load().keeps.contains { !$0.isAddress && $0.infoHash == hash }
     }
 
@@ -4992,7 +5179,8 @@ final class AppModel {
     /// a time.
     private func keepNextWaiting(of hash: String) {
         let hash = hash.lowercased()
-        guard seasonWaiting.contains(where: { $0.infoHash == hash }), !torrentUnderWay(hash),
+        let child = profiles.current.isChild  // one from the Finder for adults waits (`carryOnKeeps`)
+        guard seasonWaiting.contains(where: { $0.infoHash == hash && !(child && $0.isApart) }), !torrentUnderWay(hash),
             filmTorrent?.lowercased() != hash
         else { return }
         let profile = profiles.currentId
@@ -5003,7 +5191,7 @@ final class AppModel {
             guard profiles.currentId == profile, !torrentUnderWay(hash), filmTorrent?.lowercased() != hash
             else { return }
             var queue = SeasonQueue.load()
-            guard let next = queue.next(of: hash) else { return }
+            guard let next = queue.next(of: hash, child: child) else { return }
             queue.save()
             seasonWaiting = queue.waiting
             startKeep(next)
@@ -5022,13 +5210,16 @@ final class AppModel {
     /// stopped. `quietly`: one carried on when the app opened, where a failure (no
     /// network yet, say) isn't put in front of the owner; it's tried again next time.
     private func follow(_ keep: PendingKeeps.Keep, quietly: Bool) {
-        let id = keep.id
+        let (id, slot) = (keep.id, keep.slot)
         guard filmKeepTasks[id] == nil else { return }
+        // Its own row, as each episode of one torrent follows another (2026-12-24: they were all
+        // shown as the first of them).
         if keep.isApart {
-            if !adultKeeps.contains(where: { $0.id == id }) { adultKeeps.append(keep) }
-        } else if !listedKeeps.contains(where: { $0.id == id }) {
-            listedKeeps.append(keep)
+            adultKeeps = KeepTurns.listing(keep, in: adultKeeps)
+        } else {
+            listedKeeps = KeepTurns.listing(keep, in: listedKeeps)
         }
+        if !keep.isAddress { keptFrom.insert(keep.infoHash) }
         let ticket = keepTickets[id, default: 0] + 1
         keepTickets[id] = ticket
         filmKeepTasks[id] = Task {
@@ -5036,13 +5227,13 @@ final class AppModel {
             do {
                 var status = try await keepStatus(keep.keepMethod, keep.asked, of: keep)
                 guard keepTickets[id] == ticket else { return }
-                filmKeeps[id] = status
+                filmKeeps[slot] = status
                 while status.isKeeping {
                     try? await Task.sleep(for: .seconds(2))
                     guard !Task.isCancelled, keepTickets[id] == ticket else { return }
                     status = try await keepStatus(keep.statusMethod, keep.which, of: keep)
                     guard keepTickets[id] == ticket else { return }
-                    filmKeeps[id] = status
+                    filmKeeps[slot] = status
                 }
                 // One from a web address given up on with the internet away: it's asked for again
                 // when that's back (`carryOnKeeps`), as one that couldn't be asked about is.
@@ -5053,11 +5244,11 @@ final class AppModel {
                 pending.save()
                 keepingChanged()
                 // Known from now on as the title it was downloaded from the page of.
-                if let path = filmKeeps[id]?.keptPath, let film = keep.film { noteKept(film, at: path) }
+                if let path = status.keptPath, let film = keep.film { noteKept(film, at: path) }
                 keptArrived += 1
                 // Known to be here at once, wherever it's carried on with from (2026-12-23: only
                 // Movies/Series looked, so the next episode was fetched though it had arrived).
-                if filmKeeps[id]?.keptPath != nil { Task { await lookAtKeptFilms() } }
+                if status.keptPath != nil { Task { await lookAtKeptFilms() } }
                 // Another episode of the same torrent waiting its turn (Download Season),
                 // asked for once this follow-up has ended and the torrent is free.
                 if !keep.isAddress { Task { keepNextWaiting(of: keep.infoHash) } }
@@ -5069,7 +5260,7 @@ final class AppModel {
                 else { return }
                 // Said in its row, with Try Again. Still remembered: it's asked for again when the
                 // internet is back, and as the app opens.
-                filmKeeps[id] = TorrentStatus(
+                filmKeeps[slot] = TorrentStatus(
                     state: "failed", peers: 0, bytesPerSecond: 0, progress: 0,
                     keepError: error.localizedDescription)
                 if !quietly { notice = error.localizedDescription }
@@ -5079,11 +5270,12 @@ final class AppModel {
 
     /// Try Again beside a film's download that failed (2026-12-23, as a song's has had).
     func tryKeepAgain(_ keep: PendingKeeps.Keep) {
-        guard filmKeepTasks[keep.id] == nil, filmKeeps[keep.id]?.isKeeping != true else { return }
+        guard !keep.isAddress || filmKeepTasks[keep.id] == nil, filmKeeps[keep.slot]?.isKeeping != true
+        else { return }
         // A plugin's address that has run out is turned away for good: the plugin is asked once more
         // for its ways, and the one of the same quality taken (2026-12-23, the second audit). With
         // none, or the internet away, the same address is asked again, as before.
-        if PendingKeeps.Keep.hasRunOut(filmKeeps[keep.id]?.keepError), keep.canAskAgain, let film = keep.film,
+        if PendingKeeps.Keep.hasRunOut(filmKeeps[keep.slot]?.keepError), keep.canAskAgain, let film = keep.film,
             let connection = engine?.connection
         {
             Task {
@@ -5091,17 +5283,15 @@ final class AppModel {
                     "addon.streams", ["type": film.type, "id": keep.partId ?? film.id, "adult": false],
                     as: StreamsAnswer.self)
                 if let renewed = answer.flatMap(keep.renewed(by:)) {
-                    stopKeepingFilm(keep.id)  // the old address: let go, and forgotten
+                    stopKeepingFilm(keep)  // the old address: let go, and forgotten
                     startKeep(renewed)
                 } else {
-                    filmKeeps[keep.id] = nil
-                    startKeep(keep)
+                    take(keep)
                 }
             }
             return
         }
-        filmKeeps[keep.id] = nil
-        startKeep(keep)
+        take(keep)
     }
 
     /// The last profile's film downloads are let go of here as another is chosen (2026-12-23): they
@@ -5116,6 +5306,7 @@ final class AppModel {
         }
         filmKeepTasks = [:]
         (filmKeeps, listedKeeps, adultKeeps, seasonFinding) = ([:], [], [], [:])
+        keptFrom = []
         for window in browserWindows { window.shutNow() }
         (browserWindows, browserSaves, browserStops) = ([], [], [:])
         // The next profile's own, read from its settings.
@@ -5133,12 +5324,10 @@ final class AppModel {
         return try await ask(method, asked, as: TorrentStatus.self)
     }
 
-    /// The owner has changed their mind about a film being kept (`id`: what its keep goes
-    /// by, a torrent's id or a web address).
-    func stopKeepingFilm(_ id: String) {
-        let address = id.contains("://")
-        let key = address ? id : id.lowercased()
-        let page = keep(key).flatMap { $0.isPage ? $0 : nil }
+    /// The owner has changed their mind about a film being kept: it's the one of its torrent
+    /// that's under way (`KeepTurns.shown`).
+    func stopKeepingFilm(_ keep: PendingKeeps.Keep) {
+        let (address, key) = (keep.isAddress, keep.id)
         var pending = PendingKeeps.load()
         pending.remove(key)
         pending.save()
@@ -5146,12 +5335,12 @@ final class AppModel {
         filmKeepTasks[key]?.cancel()
         filmKeepTasks[key] = nil
         keepTickets[key, default: 0] += 1
-        filmKeeps[key] = nil
-        listedKeeps.removeAll { $0.id == key }
-        adultKeeps.removeAll { $0.id == key }
-        if let page {
+        filmKeeps[keep.slot] = nil
+        listedKeeps.removeAll { $0.slot == keep.slot }
+        adultKeeps.removeAll { $0.slot == keep.slot }
+        if keep.isPage {
             // A page's video, said by its page, its place there and its quality.
-            Task { _ = try? await ask(page.stopMethod, page.which, as: Empty.self) }
+            Task { _ = try? await ask(keep.stopMethod, keep.which, as: Empty.self) }
             return
         }
         if address {
@@ -5171,21 +5360,20 @@ final class AppModel {
     /// The number on Downloads' row in the sidebar: what's arrived, and what's on its
     /// way (songs, videos, and movies being kept).
     var downloadsBadge: Int {
-        let keeping = listedKeeps.filter { filmKeeps[$0.id]?.isKeeping ?? true }.count
-        return downloaded.count + pending.filter(\.isActive).count + keeping + seasonWaiting.count
+        let keeping = listedKeeps.filter { filmKeeps[$0.slot]?.isKeeping ?? true }.count
+        return downloaded.count + pending.filter(\.isActive).count + keeping + seasonWaiting.filter { !$0.isApart }.count
     }
 
     /// Downloads' ✕ on a film that's been kept, or couldn't be: off the list. (One still
     /// on its way is stopped with `stopKeepingFilm`.) The same on Videos → 18+.
-    func dismissKeep(_ id: String) {
-        let key = id.contains("://") ? id : id.lowercased()
+    func dismissKeep(_ keep: PendingKeeps.Keep) {
         // One that failed is still remembered, to be asked for again by itself when the internet is
         // back or the app opens: off the list, it's forgotten (2026-12-23), so no torrent is
         // joined again that the owner has let go of.
-        if PendingKeeps.load().keeps.contains(where: { $0.id == key }) { return stopKeepingFilm(key) }
-        if filmKeeps[key]?.keepError != nil { filmKeeps[key] = nil }
-        listedKeeps.removeAll { $0.id == key }
-        adultKeeps.removeAll { $0.id == key }
+        if PendingKeeps.load().keeps.contains(where: { $0.isSame(as: keep) }) { return stopKeepingFilm(keep) }
+        filmKeeps[keep.slot] = nil
+        listedKeeps.removeAll { $0.slot == keep.slot }
+        adultKeeps.removeAll { $0.slot == keep.slot }
     }
 
     /// When the app opens: the films that were still being kept when it closed carry on.
@@ -5288,6 +5476,11 @@ final class AppModel {
     }
 
     private func loadFollowedChannels() async {
+        // Not in a child's profile that doesn't let them in: the engine refuses it too (2026-12-24).
+        guard profiles.current.showsVideos else {
+            followedChannels = []
+            return
+        }
         followedChannels =
             (try? await ask("channel.followed", [:], as: ChannelsAnswer.self).channels) ?? []
     }
@@ -5533,8 +5726,8 @@ final class AppModel {
 
     /// Make a profile with a library folder of its own, and switch to it. The engine
     /// makes the library when it's first opened; nothing of anyone else's is touched.
-    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false) throws {
-        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild)
+    func addProfile(named name: String, libraryRoot: String, isChild: Bool = false, ratings: Set<String> = []) throws {
+        let made = try profiles.add(name: name, libraryRoot: libraryRoot, isChild: isChild, ratings: ratings)
         saveProfiles()
         switchProfile(to: made.id)
     }
@@ -5544,7 +5737,10 @@ final class AppModel {
     func setChild(_ id: String, _ isChild: Bool) {
         profiles.setChild(id, isChild)
         saveProfiles()
-        Task { await applyKids() }
+        Task {
+            await applyKids()
+            await loadFollowedChannels()  // they aren't in a child's (`showsVideos`)
+        }
     }
 
     /// In a child's profile: let a song with no clean version be shown as it is, or not.
@@ -5554,6 +5750,16 @@ final class AppModel {
         Task { await applyKids() }
     }
 
+    /// In a child's profile: let Video Finder, Explore and channels in, or not.
+    func setAllowsVideos(_ id: String, _ allows: Bool) {
+        profiles.setAllowsVideos(id, allows)
+        saveProfiles()
+        Task {
+            await applyKids()
+            await loadFollowedChannels()
+        }
+    }
+
     /// Tell the engine whether the profile in use is a child's. The engine keeps no
     /// mark of its own: it's told each time it opens, and whenever the mark changes.
     private func applyKids() async {
@@ -5561,7 +5767,8 @@ final class AppModel {
         let profile = profiles.current
         do {
             _ = try await connection.call(
-                "kids.set", ["on": profile.isChild, "allow_explicit": profile.allowsExplicit])
+                "kids.set",
+                ["on": profile.isChild, "allow_explicit": profile.allowsExplicit, "videos": profile.allowsVideos])
         } catch {
             notice = error.localizedDescription
         }
@@ -5570,8 +5777,11 @@ final class AppModel {
     // MARK: TMDB (2026-11-05)
 
     /// Whether the computer has a TMDB key (Settings → Plugins → TMDB). Without one,
-    /// everything is as it was before TMDB: no TMDB list, no filter, no cast's photos.
-    private(set) var tmdbHasKey = false {
+    /// everything is as it was before TMDB: no TMDB list, no language filter, no cast's photos; but
+    /// a child's profile kept to some ratings shows nothing, since none is known (`TitleRules`).
+    var tmdbHasKey: Bool { tmdbKey == true }
+    /// The same, nil until the engine has said.
+    private var tmdbKey: Bool? {
         didSet { media.tmdb = tmdbHasKey }
     }
     /// What TMDB said of the titles the pages list.
@@ -5581,15 +5791,64 @@ final class AppModel {
     @ObservationIgnored var pageRecommendedKept: [String: PageRecommended] = [:]
 
     /// What a page shows of its titles: by the original language chosen (Movie Finder and
-    /// Series Finder), and in a child's profile by the ratings allowed. Nothing, without a key.
+    /// Series Finder), and in a child's profile by the ratings allowed.
     func titleRules(language: String) -> TitleRules {
-        guard tmdbHasKey else { return TitleRules() }
-        return TitleRules(language: language, ratings: profiles.current.ratingsKept)
+        TitleRules.of(language: language, ratings: profiles.current.ratingsKept, key: tmdbKey)
     }
 
-    /// Whether the computer has a TMDB key: asked each time the engine opens.
+    // MARK: a child's ratings on what's here already (2026-12-24)
+
+    /// What this profile shows of some films and series, by its ratings alone (`Sifted`): everything,
+    /// unless it's a child's kept to some.
+    func sifted<One>(_ all: [One], title: (One) -> MediaItem?) -> Sifted<One> {
+        guard let decide = ratingDecision else { return Sifted(shown: all) }
+        return Sifted(all, title: title, decide: decide)
+    }
+
+    /// How a title is decided by this profile's ratings; nil when it isn't kept to any.
+    var ratingDecision: ((MediaItem) -> TitleRules.Decision)? {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return nil }
+        return { [titles] in titles.decide($0, rules, languageToo: false) }
+    }
+
+    /// What a page of these is looked at again for: nothing, in a profile not kept to any rating.
+    func askingRatings(_ items: [MediaItem?]) -> [String] {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return [] }
+        return [titles.asking(rules, languageToo: false)] + items.map { $0?.id ?? "" }
+    }
+
+    /// Have their ratings asked for, where this profile goes by them.
+    func lookAtRatings(of items: [MediaItem?]) {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return }
+        titles.look(items.compactMap { $0 }.filter { !$0.id.isEmpty }, rules, languageToo: false, model: self)
+    }
+
+    /// Whether this profile's ratings allow a title, asked of TMDB if it isn't known yet and waited
+    /// for as long as answers come. Not known is no.
+    private func ratingsAllow(_ item: MediaItem) async -> Bool {
+        guard ratingDecision != nil else { return true }
+        lookAtRatings(of: [item])
+        var patience = StillComing(most: 40)
+        while ratingDecision?(item) == .waiting, patience.goesOn(titles.answers) {
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return ratingDecision.map { $0(item) == .show } ?? true
+    }
+
+    /// Whether the computer has a TMDB key: asked each time the engine opens. A question that fails
+    /// leaves the answer from before; with none yet, it's asked again in a while.
     func readTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.status", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.status", [:], as: TMDBStatus.self) {
+            tmdbKey = said.hasKey
+        } else if tmdbKey == nil {
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                if tmdbKey == nil, engine?.connection != nil { await readTMDB() }
+            }
+        }
         // TMDB's genres, for its lists' menus (2026-11-11, TMDB the standard plugin).
         await media.readTMDBGenres(self)
     }
@@ -5597,7 +5856,7 @@ final class AppModel {
     /// Save the owner's TMDB key, once TMDB has taken it. Nil when it's saved; else why not.
     func connectTMDB(_ key: String) async -> String? {
         do {
-            tmdbHasKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
+            tmdbKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
             await media.readTMDBGenres(self)
             return nil
         } catch {
@@ -5606,7 +5865,7 @@ final class AppModel {
     }
 
     func forgetTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.forget", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.forget", [:], as: TMDBStatus.self) { tmdbKey = said.hasKey }
     }
 
     /// A rating ticked, or unticked, for a child's profile.
@@ -5814,6 +6073,7 @@ final class AppModel {
         seriesProgress = SeriesProgress.saved()
         markedTitles = MarkedTitles.saved()
         showsWatched = WatchedShown.saved()
+        usualWay = UsualWay.saved()
         begun = PartWatched.saved()
         namedAt = nil  // another profile's, or another day's: its unknown titles are looked for
         channelPictures = ChannelPictures.saved()

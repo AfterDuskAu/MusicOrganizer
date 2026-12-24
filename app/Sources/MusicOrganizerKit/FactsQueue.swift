@@ -10,7 +10,10 @@ import Foundation
 ///
 /// Now a question that isn't answered puts its title back in line. Only a question the engine
 /// answered without it (TMDB couldn't be asked just now) counts as a try, and a title is given
-/// up after `mostTries`; the engine stopping or starting (a profile being changed) never counts.
+/// up after `mostTries`; the engine stopping or starting (a profile being changed) never counts,
+/// nor does being offline (2026-12-24, which the engine's answer tells: `unreached`). One given up
+/// may be asked about again after `againAfter`, when a page shows it: it was given up until the app
+/// was next opened, so a minute without the internet hid a child's titles for the day.
 public struct FactsQueue: Sendable {
     public struct Ask: Equatable, Sendable {
         public let id: String
@@ -20,12 +23,16 @@ public struct FactsQueue: Sendable {
     }
 
     public static let mostTries = 5
+    /// How long a title given up is left alone.
+    public static let againAfter: TimeInterval = 600
 
     /// In line, in the order they were put there.
     private var waiting: [Ask] = []
     /// Asked, not answered yet: what was asked of each.
     private var out: [String: Set<String>] = [:]
     private var tries: [String: Int] = [:]
+    /// Given up, and when.
+    private var givenUp: [String: Date] = [:]
 
     public init() {}
 
@@ -35,6 +42,7 @@ public struct FactsQueue: Sendable {
     /// Put in line with these fields, unless it's in line or out with them already.
     public mutating func add(_ id: String, type: String, fields: Set<String>) {
         guard !fields.isEmpty else { return }
+        givenUp[id] = nil
         if let asked = out[id], asked.isSuperset(of: fields) { return }
         if let place = waiting.firstIndex(where: { $0.id == id }) {
             waiting[place].fields.formUnion(fields)
@@ -57,14 +65,20 @@ public struct FactsQueue: Sendable {
         tries[ask.id] = nil
     }
 
+    /// Whether a title was given up long enough ago to be asked about again.
+    public func mayAskAgain(_ id: String, now: Date = Date()) -> Bool {
+        givenUp[id].map { now.timeIntervalSince($0) >= Self.againAfter } ?? false
+    }
+
     /// Not answered: back in line, at the front when nothing was its fault (the engine wasn't
     /// there), else at the end. False when it has been tried `mostTries` times: given up.
-    public mutating func failed(_ ask: Ask, counts: Bool) -> Bool {
+    public mutating func failed(_ ask: Ask, counts: Bool, now: Date = Date()) -> Bool {
         out[ask.id] = nil
         if counts {
             let tried = (tries[ask.id] ?? 0) + 1
             guard tried < Self.mostTries else {
                 tries[ask.id] = nil
+                givenUp[ask.id] = now
                 return false
             }
             tries[ask.id] = tried

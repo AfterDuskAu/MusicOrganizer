@@ -55,6 +55,25 @@ public struct FoundMedia: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Why the browser window couldn't open a page, in words (2026-12-24: it said nothing, and stayed
+/// blank or on the page before).
+public enum PageTrouble {
+    /// Nil when nothing went wrong: it was stopped, another page was asked for, or it was turned
+    /// down by the window itself (`notAPage` says that one).
+    public static func said(_ error: Error, address: String?) -> String? {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return nil }
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return nil }
+        let address = (error.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? address
+        let site = address.flatMap { URL(string: $0)?.host() }
+        return "\(site.map { "“\($0)”" } ?? "That page") couldn't be opened: \(error.localizedDescription)"
+    }
+
+    /// An address that's a file and not a page.
+    public static let notAPage = "That address is a file, not a page, so it isn't opened here. "
+        + "A video is saved from this list, once its page plays it."
+}
+
 public enum MediaLinks {
     /// The endings of whole video files.
     public static let fileEndings: Set<String> = ["mp4", "m4v", "mov", "webm", "mkv", "flv", "ogv"]

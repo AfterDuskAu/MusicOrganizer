@@ -218,6 +218,8 @@ struct MediaGrid: View {
     var mayAskMore = true
     /// Said when nothing of the list is kept.
     var noneKept = ""
+    /// Why TMDB's answers aren't coming, said while they're waited for.
+    var trouble: String?
     /// A film's or a series' card has its right-click menu (`TitleMenuItems`): not in the
     /// Finder kept apart.
     var menu = false
@@ -274,10 +276,10 @@ struct MediaGrid: View {
         } else if list.items.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if items.isEmpty {
-            if waiting || list.working || (list.more && list.problem == nil) {
+            if waiting || list.working || (mayAskMore && list.more && list.problem == nil) {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("Looking through the list…").foregroundStyle(.secondary)
+                    Text((waiting ? trouble : nil) ?? "Looking through the list…").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Nothing kept of what's come: the next page, once TMDB has answered, and
@@ -409,6 +411,24 @@ struct PluginsNote: View {
     }
 }
 
+/// Why a page couldn't be read, with Try Again under it, and asked again by itself when the
+/// internet is back (2026-12-24: a series opened as the Mac woke said only why, and there was
+/// nothing to press but Back). It's there only while there's something to say.
+struct TryAgainNote: View {
+    let problem: String
+    var alignment = HorizontalAlignment.center
+    let again: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 8) {
+            Text(problem).foregroundStyle(.secondary)
+            Button("Try Again", action: again)
+        }
+        .onChange(of: model.internetBack) { again() }
+    }
+}
+
 /// Channels found by a search, in a grid: Explore's Learning and Podcasts. Asked once
 /// for each set of words while the app is open.
 struct ChannelSearchGrid: View {
@@ -416,6 +436,8 @@ struct ChannelSearchGrid: View {
     let open: (ChannelRef) -> Void
     @Environment(AppModel.self) private var model
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
 
     var body: some View {
         let channels = model.channelSearches[words]
@@ -431,16 +453,19 @@ struct ChannelSearchGrid: View {
                     .padding(20)
                 }
                 .keepsItsPlace()
-            } else if let problem = problem ?? (channels == nil ? nil : "Nothing was found.") {
-                Text(problem).foregroundStyle(.secondary)
+            } else if let problem {
+                TryAgainNote(problem: problem) { tries += 1 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if channels != nil {
+                Text("Nothing was found.").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: words) {
-            guard model.channelSearches[words] == nil else { return }
+        .task(id: "\(words)|\(tries)") {
             problem = nil
+            guard model.channelSearches[words] == nil else { return }
             do {
                 model.channelSearches[words] = try await model.ask(
                     "channel.search", ["query": words, "limit": 40], as: ChannelsAnswer.self
@@ -539,6 +564,8 @@ struct ChannelView: View {
     @Environment(AppModel.self) private var model
     @State private var page: ChannelPage?
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
 
     var body: some View {
         let followed = model.followedChannels.contains { $0.channelId == channel.channelId }
@@ -593,7 +620,7 @@ struct ChannelView: View {
             } else {
                 Group {
                     if let problem {
-                        Text(problem).foregroundStyle(.secondary)
+                        TryAgainNote(problem: problem) { tries += 1 }
                     } else {
                         ProgressView()
                     }
@@ -601,7 +628,7 @@ struct ChannelView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: channel.channelId) {
+        .task(id: "\(channel.channelId)|\(tries)") {
             (page, problem) = (nil, nil)
             do {
                 page = try await model.ask(
@@ -626,7 +653,10 @@ struct ChannelView: View {
 struct VideoFinderView: View {
     @Environment(AppModel.self) private var model
     @State private var typed = ""
+    /// The words the search under way is for, and which search is the newest: only its answer is
+    /// shown (2026-12-24: a second search during a slow one was dropped without a word).
     @State private var asked = ""
+    @State private var newest = NewestAsked()
     @State private var videos: [VideoHit] = []
     @State private var working = false
     @State private var problem: String?
@@ -663,7 +693,7 @@ struct VideoFinderView: View {
             .padding(.vertical, 12)
             // The search box emptied: the search is put away, and Explore is back.
             .onChange(of: typed) { _, now in
-                if now.isEmpty { (videos, problem, asked) = ([], nil, "") }
+                if now.isEmpty { putAway() }
             }
             Divider()
             if let problem {
@@ -697,13 +727,20 @@ struct VideoFinderView: View {
         // too (`AppModel.clickedInSidebar`).
         .onChange(of: model.clicks(on: .videoFinder).count) {
             typed = ""
-            (videos, problem, asked) = ([], nil, "")
+            putAway()
         }
+    }
+
+    /// The search put away: Explore is back, and an answer still on its way isn't wanted.
+    private func putAway() {
+        newest.putAway()
+        (videos, problem, asked, working) = ([], nil, "", false)
     }
 
     private func search() {
         let words = typed.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty, !working else { return }
+        guard !words.isEmpty, !(working && asked == words) else { return }
+        let asking = newest.next()
         (working, problem, asked) = (true, nil, words)
         Task {
             var found: [VideoHit] = []
@@ -715,10 +752,11 @@ struct VideoFinderView: View {
             } catch {
                 trouble = error.localizedDescription
             }
-            working = false
             // Put away while it was asked for (the box emptied, the row clicked in the
-            // sidebar): its answer isn't wanted, and Explore stays (2026-10-17).
-            guard asked == words else { return }
+            // sidebar): its answer isn't wanted, and Explore stays (2026-10-17). Nor is it once
+            // something else has been searched for.
+            guard newest.isNewest(asking) else { return }
+            working = false
             videos = found
             problem = trouble ?? (found.isEmpty ? "Nothing found for “\(words)”." : nil)
         }
@@ -1198,7 +1236,7 @@ struct MovieFinderView: View {
     ) -> some View {
         let rules = model.titleRules(language: originalLanguage)
         let languageToo = !apart
-        let filtering = !isAdult && !rules.wanted(languageToo: languageToo).isEmpty
+        let filtering = !isAdult && rules.leavesOut(languageToo: languageToo)
         let titles = model.titles
         // The Watched switch off: what's been watched is left out of this list, its genre lists
         // and its searches (2026-11-13). Never in the Finder kept apart, which remembers none.
@@ -1210,18 +1248,17 @@ struct MovieFinderView: View {
                     && (!filtering || titles.shows(item, rules, languageToo: languageToo))
             } : nil
         let waiting = filtering && titles.isWaiting(list.items, rules, languageToo: languageToo)
-        let ahead = !filtering || titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead
+        // With no key to find a child's ratings by, more of the list would be left out too.
+        let ahead =
+            !filtering
+            || (rules.needsKey == nil
+                && titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead)
         let none =
-            !showingWatched
-            ? WatchedShown.allWatched
-            : titles.trouble.map { "\($0) What TMDB hasn't said is left out." }
-            ?? (rules.ratings != nil
-                ? "Nothing here is rated for this profile."
-                : "Nothing here was first made in \(OriginalLanguage.name(rules.language)), as TMDB has it. "
-                    + "The choice is in Settings → Plugins → TMDB.")
+            !showingWatched && rules.needsKey == nil
+            ? WatchedShown.allWatched : rules.noneKept(trouble: titles.trouble)
         return MediaGrid(
-            list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none, menu: !isAdult,
-            anime: isAnime,
+            list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none,
+            trouble: titles.trouble, menu: !isAdult, anime: isAnime,
             open: { open(isAnime ? $0.asAnime : $0) }
         ) {
             Task {
@@ -1230,7 +1267,7 @@ struct MovieFinderView: View {
                     language: listLanguage, adding: true)
             }
         }
-        .task(id: "\(list.items.count)|\(rules.wanted(languageToo: languageToo))") {
+        .task(id: "\(list.items.count)|\(titles.asking(rules, languageToo: languageToo))") {
             if filtering { titles.look(list.items, rules, languageToo: languageToo, model: model) }
         }
     }
@@ -1368,9 +1405,22 @@ struct MovieView: View {
     /// and a question that failed read as "None of your plugins has it").
     @State private var askingWays = false
     @State private var waysFailed = false
+    /// The whole answer, in the owner's order of plugins; nil while some are still being asked
+    /// (2026-12-24, `WaysComing`: `streams` fills as they answer, a late one at the end).
+    @State private var allWays: StreamsAnswer?
+    /// The ways shown of each quality's three, by their places in the list: only ever added to.
+    @State private var shortlisted: [Int] = []
+    /// The list was shown before every plugin had answered: nothing over it comes or goes.
+    @State private var waysGrew = false
+    /// The asking the page is waiting for: what an earlier one still says isn't shown.
+    @State private var waysAsked = UUID()
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
+    /// The torrents whose trackers have been asked who has them, for the page's one Play (`UsualWay`).
+    @State private var askedWho: [String] = []
     @State private var problem: String?
+    /// Goes up with each Try Again: the page is read again.
+    @State private var tries = 0
     /// A series: the season showing, and the episode whose ways to play are showing.
     @State private var season: Int?
     @State private var episode: MediaDetails.Video?
@@ -1507,7 +1557,7 @@ struct MovieView: View {
                         }
                         .help("Play the trailer. Switch the player page to Video to see it.")
                     }
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                    if let problem { TryAgainNote(problem: problem, alignment: .leading) { tries += 1 } }
                     if isSeries { episodes }
                     onThisMac
                     sources
@@ -1541,12 +1591,13 @@ struct MovieView: View {
         .environment(\.colorScheme, .dark)
         .onChange(of: model.episodeToChoose) { showAskedEpisode() }
         .onChange(of: active) { showAskedEpisode() }
-        .task(id: "\(film.id)|\(model.tmdbHasKey)") {
+        .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
             (problem, offline, pageCame) = (nil, false, false)
             // What's of it on this Mac, for its Downloaded marks.
             if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() }
+            await model.forgetGoneKeeps()  // a file deleted since: it can be downloaded again
             // `adult`: which side of the fence answers. A title from the Finder for
             // adults is asked of those add-ons only, and any other title never of them.
             let asked: [String: Any] = ["type": film.type, "id": film.id, "adult": apart]
@@ -1768,8 +1819,11 @@ struct MovieView: View {
                                     }
                                 }
                             }
-                            // On this Mac: its file, to the Trash after a yes (2026-12-23).
-                            if let file = here?.file(season: one.season, episode: one.episode) {
+                            // On this Mac: its file, to the Trash after a yes (2026-12-23). Not in a
+                            // child's profile kept to some ratings, as on Movies/Series (2026-12-24).
+                            if let file = here?.file(season: one.season, episode: one.episode),
+                                model.profiles.current.ratingsKept == nil
+                            {
                                 Divider()
                                 Button("Move to Trash…", role: .destructive) { model.trashingFile = file.file }
                             }
@@ -1864,7 +1918,7 @@ struct MovieView: View {
         if play { askingPlayAll = true } else { askingSeason = true }
         Task {
             defer { if play { askingPlayAll = false } else { askingSeason = false } }
-            var answer = episode == first ? streams : nil
+            var answer = episode == first ? allWays : nil
             if answer == nil {
                 answer = try? await model.ask(
                     "addon.streams", ["type": film.type, "id": first.id, "adult": false], as: StreamsAnswer.self)
@@ -1913,18 +1967,37 @@ struct MovieView: View {
     /// The ways to play what's chosen, asked for by a click: an episode's, or Try Again.
     private func askForWays() {
         let one = episode
-        (streams, waysFailed, askingWays) = (nil, false, true)
+        forgetWays()
         Task { await askWays(one) }
     }
 
-    /// Ask the plugins where the film, or this episode, can be played from. An answer that comes
-    /// once another episode has been chosen is left unshown.
+    private func forgetWays() {
+        (streams, allWays, shortlisted) = (nil, nil, [])
+        (waysFailed, askingWays, waysGrew) = (false, true, false)
+    }
+
+    /// Ask the plugins where the film, or this episode, can be played from, and show what they have
+    /// as they answer (2026-12-24: nothing until the slowest had). What comes once another episode
+    /// has been chosen, or they're asked again, is left unshown.
     private func askWays(_ one: MediaDetails.Video?) async {
-        (streams, waysFailed, askingWays) = (nil, false, true)
-        let found = try? await model.ask(
-            "addon.streams", ["type": film.type, "id": one?.id ?? film.id, "adult": apart], as: StreamsAnswer.self)
-        guard !Task.isCancelled, episode == one else { return }
-        (streams, waysFailed, askingWays) = (found, found == nil, false)
+        let asking = UUID()
+        waysAsked = asking
+        forgetWays()
+        do {
+            try await model.waysAsTheyCome(type: film.type, id: one?.id ?? film.id, adult: apart) { told in
+                guard waysAsked == asking, episode == one else { return }
+                // "Nobody has it" is only said once everybody has answered.
+                guard told.whole != nil || !told.shown.ways.isEmpty else { return }
+                shortlisted = told.shown.shortlist(after: shortlisted).map(\.id)
+                (streams, allWays, askingWays) = (told.shown, told.whole, false)
+                if told.whole == nil { waysGrew = true }
+            }
+        } catch {
+            guard !Task.isCancelled, waysAsked == asking, episode == one else { return }
+            askingWays = false
+            // What some had said already stays.
+            if let streams { allWays = streams } else { waysFailed = true }
+        }
     }
 
     /// Under the Watchlist button: that it's on this Mac, and for a series how much of it.
@@ -2008,6 +2081,7 @@ struct MovieView: View {
                             : "None of your plugins has this film to play.")
                         .foregroundStyle(.secondary)
                 }
+                playAsUsual(streams)
                 // One bar a way to play, as the owner drew it (2026-10-11): where it's from,
                 // its quality, its size, who has it, then Play and Keep. Only a torrent has
                 // seeders, so the heading is there only when one is listed.
@@ -2015,10 +2089,13 @@ struct MovieView: View {
                 // All is pressed (the owner, 2026-10-11: the same film in 1080p from
                 // twenty-five add-ons shouldn't be twenty-five lines).
                 let all = streams.ways
-                let few = streams.shortlist()
+                let few = all.filter { shortlisted.contains($0.id) }
                 let ways = showsAllWays ? all : few
-                if ways.contains(where: { $0.stream.kind == "torrent" }) {
+                let anyTorrent = ways.contains { $0.stream.kind == "torrent" }
+                // In a list still filling its place is kept, so a late torrent moves nothing.
+                if anyTorrent || waysGrew {
                     Text("Seeders")
+                        .opacity(anyTorrent ? 1 : 0)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, WayToPlayColumns.swarmStart)
@@ -2026,6 +2103,10 @@ struct MovieView: View {
                 }
                 ForEach(ways) { way in
                     let stream = way.stream
+                    // Its own download: this film or episode of the torrent, never another's
+                    // (2026-12-24, `KeepTurns`).
+                    let own = PendingKeeps.Keep(stream, apart: apart, of: film, part: episode)
+                    let shown = own.map(model.keepShown)
                     Group {
                         HStack(spacing: WayToPlayColumns.gap) {
                             Text(way.addon)
@@ -2040,28 +2121,18 @@ struct MovieView: View {
                                 .frame(width: WayToPlayColumns.swarm, alignment: .leading)
                             Spacer(minLength: 0)
                             Button("Play", systemImage: "play.fill") {
-                                // An episode says which it is and how it was chosen, so
-                                // the next one can follow it (Settings → Player).
-                                let now = episode.map {
-                                    AppModel.EpisodeNow(
-                                        series: film, episodeId: $0.id,
-                                        played: NextEpisode.Played(addonId: way.addonId, quality: stream.quality),
-                                        apart: apart, episodes: details?.videos)
-                                }
-                                model.play(
-                                    stream, title: playName, watching: apart ? nil : watched, episode: now,
-                                    apart: apart, item: film)
+                                if !apart { model.chose(way) }  // the usual from now on (`UsualWay`)
+                                play(way)
                             }
                             .disabled(!stream.canPlay)
                             .help(stream.canPlay ? "Play it now" : "This one can't be played in the app yet")
                             // A torrent, or (2026-10-17, the owner: "add a way to download
                             // from the porn finder. it only offers play") a plain web
                             // address: the same button, followed the same way.
-                            if stream.canDownload, let id = stream.keepId {
-                                let keeping = model.filmKeeps[id]
-                                if keeping?.isKeeping == true {
+                            if let own {
+                                if shown?.isComing == true {
                                     Button("Stop Downloading", systemImage: "xmark.circle") {
-                                        model.stopKeepingFilm(id)
+                                        model.stopDownloading(own)
                                     }
                                     .takesFirstClick(false)
                                     .help(
@@ -2070,12 +2141,13 @@ struct MovieView: View {
                                                 ? "; what has arrived is kept for two days, so Download carries on" : ""))
                                 } else {
                                     Button("Download", systemImage: "arrow.down.circle") {
+                                        if !apart { model.chose(way) }
                                         model.keepFilm(
                                             stream, of: film, episode: episode,
                                             year: details?.year ?? film.year, apart: apart, addon: way.addonId)
                                     }
                                     // One that failed can be asked for again.
-                                    .disabled(keeping != nil && keeping?.keepError == nil)
+                                    .disabled(shown?.isKept == true)
                                     .help(
                                         "Fetch the whole film and save it in your Movies folder"
                                             + (apart ? "'s 18+ folder" : "")
@@ -2088,7 +2160,7 @@ struct MovieView: View {
                         .help(
                             ([stream.name, stream.title].compactMap { $0 } + [stream.kindLabel])
                                 .joined(separator: " · "))
-                        if let line = stream.keepId.flatMap({ model.filmKeeps[$0]?.keepLine }) {
+                        if let line = shown?.line {
                             Text(line).font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -2103,6 +2175,12 @@ struct MovieView: View {
                             ? "Back to three of each quality, from the plugins highest in your list"
                             : "Three of each quality are shown, from the plugins highest in your "
                                 + "list (Settings → Plugins). This shows every one")
+                }
+                if allWays == nil {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Asking the rest of your plugins…").foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(streams.problems, id: \.self) { problem in
                     Text("\(problem.addon): \(problem.message)").foregroundStyle(.secondary)
@@ -2120,9 +2198,67 @@ struct MovieView: View {
             .frame(maxWidth: 760, alignment: .leading)
             // Who has each torrent, asked of its trackers as soon as the ways are shown (the
             // owner, 2026-11-12: "automatic when opening anything"): nothing is joined.
-            .task(id: streams.ways.compactMap { $0.stream.kind == "torrent" ? $0.stream.infoHash : nil }) {
+            .task(id: Self.torrents(streams)) {
                 model.askWhoHas(streams.ways.map(\.stream))
+                askedWho = Self.torrents(streams)
             }
+        }
+    }
+
+    private static func torrents(_ streams: StreamsAnswer) -> [String] {
+        streams.ways.compactMap { $0.stream.kind == "torrent" ? $0.stream.infoHash : nil }
+    }
+
+    private func play(_ way: StreamsAnswer.Way) {
+        // An episode says which it is and how it was chosen, so the next one can follow it
+        // (Settings → Player).
+        let now = episode.map {
+            AppModel.EpisodeNow(
+                series: film, episodeId: $0.id,
+                played: NextEpisode.Played(addonId: way.addonId, quality: way.stream.quality),
+                apart: apart, episodes: details?.videos)
+        }
+        model.play(
+            way.stream, title: playName, watching: apart ? nil : watched, episode: now, apart: apart, item: film)
+    }
+
+    /// One Play at the head of the ways to play, in the quality last chosen by hand (2026-12-24,
+    /// `UsualWay`): there once a way that fits is found and its trackers haven't said that nobody has
+    /// it. Not with its file here (On This Mac is above), nor in the Finder kept apart. Its place is
+    /// kept while it isn't there, so its coming moves no row under the pointer. The button is Play
+    /// All's, until the owner draws it.
+    @ViewBuilder
+    private func playAsUsual(_ streams: StreamsAnswer) -> some View {
+        if !apart, hereNow == nil, let usual = model.usualWay, !streams.ways.isEmpty {
+            ZStack(alignment: .leading) {
+                Color.clear.frame(width: 1, height: 32)
+                playButton(
+                    UsualWay.choose(
+                        in: allWays ?? streams, like: usual, allAnswered: allWays != nil,
+                        who: { stream in
+                            let known = stream.kind != "torrent" || askedWho.contains(stream.infoHash ?? "")
+                            return known ? model.whoHas(stream) : .asking
+                        }))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playButton(_ choice: UsualWay.Choice) -> some View {
+        if case .play(let way) = choice {
+            Button { play(way) } label: {
+                Label(UsualWay.label(way), systemImage: "play.fill")
+                    .font(.body.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(.white.opacity(0.14), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.4)) }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(
+                "Play it now from \(way.addon), in the quality you last chose"
+                    + (way.stream.sizeLabel.map { " (\($0))" } ?? ""))
         }
     }
 
@@ -2310,10 +2446,18 @@ struct MoviesSeriesView: View {
     @State private var backInFront = 0
 
     var body: some View {
-        let shelf = model.keptShelf
+        // In a child's profile kept to some ratings, only what they allow (2026-12-24); nothing here is
+        // moved or deleted by it, and the next profile sees everything.
+        let every = model.keptShelf
+        let decide = model.ratingDecision
+        let (shelf, shelfLeft, shelfWaiting) = decide.map(every.sifted) ?? (every, 0, false)
+        let (devices, devicesLeft, devicesWaiting) =
+            decide.map { DeviceFilms.sifted(model.deviceFilms.waiting, $0) } ?? (model.deviceFilms.waiting, 0, false)
+        let titles = decide == nil ? [] : every.all.map(\.item) + model.deviceFilms.waiting.flatMap { $0.films.map(\.film.card) }
         // A series' page opens over the shelf (`OverPages`), which stays scrolled where it
         // was; an episode's ✕ comes back to the series' page there.
-        shelfPage(shelf)
+        shelfPage(shelf, devices: devices, left: shelfLeft + devicesLeft, waiting: shelfWaiting || devicesWaiting)
+        .task(id: model.askingRatings(titles)) { model.lookAtRatings(of: titles) }
         // Looked at again whenever a film has just been kept, moved or binned, each time
         // the page is shown, and when the app comes back to the front (a film deleted in
         // the Finder mustn't stay listed: the owner, 2026-10-17).
@@ -2350,7 +2494,9 @@ struct MoviesSeriesView: View {
     }
 
     @ViewBuilder
-    private func shelfPage(_ shelf: KeptShelf) -> some View {
+    private func shelfPage(
+        _ shelf: KeptShelf, devices: [(kind: String, films: [DeviceFilms.Waiting])], left: Int, waiting: Bool
+    ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -2365,20 +2511,27 @@ struct MoviesSeriesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Open File…", systemImage: "folder") { openFile() }
-                    .help("Play a video file from anywhere on this Mac")
+                // Any file at all, so not in a profile kept to some ratings (2026-12-24).
+                if model.profiles.current.ratingsKept == nil {
+                    Button("Open File…", systemImage: "folder") { openFile() }
+                        .help("Play a video file from anywhere on this Mac")
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             Divider()
-            if shelf.isEmpty && model.deviceFilms.waitingCount == 0 {
+            if shelf.isEmpty && devices.isEmpty {
+                // Why there's nothing though there is some: a child's ratings (2026-12-24).
+                let why = Sifted<KeptShelf.Card>(shown: [], left: left, waiting: waiting)
+                    .emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
                 Text(
                     !model.keptShelfLooked ? "Looking…"
-                        : model.moviesOnDiskAway
-                            ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
-                                + "Connect it, and what's in it shows up here."
-                        : "There are no movies or series in your Movies folder yet. Download one from "
-                            + "its page in Movie Finder or Series Finder, and it shows up here."
+                        : why
+                            ?? (model.moviesOnDiskAway
+                                ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
+                                    + "Connect it, and what's in it shows up here."
+                                : "There are no movies or series in your Movies folder yet. Download one from "
+                                    + "its page in Movie Finder or Series Finder, and it shows up here.")
                 )
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -2391,7 +2544,12 @@ struct MoviesSeriesView: View {
                         cards("Movies", shelf.movies)
                         cards("Series", shelf.series)
                         cards("Anime", shelf.anime)
-                        onDevices(model.deviceFilms.waiting)
+                        onDevices(devices)
+                        if waiting {
+                            ProgressView().controlSize(.small).padding(.horizontal, 20)
+                        } else if let more = ChildsProfile.leftOut(left) {
+                            Text(more).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 20)
+                        }
                     }
                     .padding(.vertical, 14)
                 }
@@ -2484,6 +2642,8 @@ struct MoviesSeriesView: View {
 
     @ViewBuilder
     private func menu(_ card: KeptShelf.Card) -> some View {
+        // A child's profile kept to some ratings neither moves nor deletes what's here (2026-12-24).
+        let rated = model.profiles.current.ratingsKept != nil
         if card.isShow {
             Button("Open") { openPage(card) }
         } else if let file = card.files.first {
@@ -2502,20 +2662,24 @@ struct MoviesSeriesView: View {
             }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
-            Menu("Move To") {
-                let now = KeptPlace.of(file.file.url, movies: model.moviesFolder, videos: model.videosFolder)
-                ForEach(KeptPlace.offered(isChild: model.profiles.current.isChild)) { place in
-                    Button(place.name) { model.moveMedia(file.file, to: place) }
-                        .disabled(place == now)
+            if !rated {
+                Menu("Move To") {
+                    let now = KeptPlace.of(file.file.url, movies: model.moviesFolder, videos: model.videosFolder)
+                    ForEach(KeptPlace.offered(isChild: model.profiles.current.isChild)) { place in
+                        Button(place.name) { model.moveMedia(file.file, to: place) }
+                            .disabled(place == now)
+                    }
                 }
             }
         }
-        Divider()
-        // Its files themselves, to the Trash, once the owner says yes.
-        Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
-        if card.isShow {
-            // Only the ones watched (2026-12-23): worked out on the click.
-            Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }
+        if !rated {
+            Divider()
+            // Its files themselves, to the Trash, once the owner says yes.
+            Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
+            if card.isShow {
+                // Only the ones watched (2026-12-23): worked out on the click.
+                Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }
+            }
         }
     }
 

@@ -394,6 +394,70 @@ def test_a_title_tmdb_couldnt_answer_just_now_is_left_out_and_asked_again(
     assert tmdb.facts(asked, ["rating"])["tt0000004"] == {"language": None, "rating": "G"}
 
 
+def test_a_title_left_out_because_tmdb_wasnt_reached_says_so(
+    fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: no internet looked the same as TMDB failing, so a minute without it used up
+    a title's tries, and it was hidden until the app was next opened."""
+    set_up()
+    asked = [
+        {"id": "tt0000004", "type": "movie"},
+        {"id": "tt0000005", "type": "movie"},
+        {"id": "tt404", "type": "movie"},
+    ]
+
+    def away(path: str, params: dict[str, Any], key: str) -> tuple[int, Any]:
+        if path == "/movie/tt0000004":
+            raise tmdb.Unreached("TMDB couldn't be reached.")
+        if path == "/movie/tt0000005":
+            return 429, {"status_message": "Your request count is over the allowed limit."}
+        return fake(path, params, key)
+
+    monkeypatch.setattr(tmdb, "_http", away)
+    unreached: list[str] = []
+    assert list(tmdb.facts(asked, ["rating"], unreached)) == ["tt404"]
+    assert unreached == ["tt0000004"]
+
+
+def test_only_no_connection_is_not_being_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+
+    class Session:
+        problem: Exception = requests.exceptions.ConnectionError("https://…?api_key=…")
+
+        def get(self, *_: Any, **__: Any) -> None:
+            raise self.problem
+
+    session = Session()
+    monkeypatch.delenv(tmdb.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(tmdb, "_session", lambda: session)
+    with pytest.raises(tmdb.Unreached) as away:
+        tmdb._http("/movie/tt1", {}, API_KEY)
+    assert "api_key" not in str(away.value)
+    # It was reached, and gave no answer: that says something is wrong there.
+    session.problem = requests.exceptions.ReadTimeout("https://…?api_key=…")
+    with pytest.raises(tmdb.TmdbError) as slow:
+        tmdb._http("/movie/tt1", {}, API_KEY)
+    assert not isinstance(slow.value, tmdb.Unreached) and "api_key" not in str(slow.value)
+
+
+def test_the_facts_answer_names_whats_unreached_only_when_something_is(
+    server: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def facts(titles: Any, want: Any, unreached: list[str]) -> dict[str, Any]:
+        unreached.extend(t["id"] for t in titles if t["id"] == "tt1")
+        return {"tt2": {"language": None, "rating": "G"}}
+
+    monkeypatch.setattr(tmdb, "facts", facts)
+    known = {"id": "tt2", "language": None, "rating": "G"}
+    assert server.tmdb_facts({"titles": [{"id": "tt1"}, {"id": "tt2"}]}) == {
+        "facts": [known],
+        "unreached": ["tt1"],
+    }
+    assert server.tmdb_facts({"titles": [{"id": "tt2"}]}) == {"facts": [known]}
+
+
 def test_whats_learned_is_written_at_most_every_two_seconds_and_never_put_off(
     fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
 ) -> None:

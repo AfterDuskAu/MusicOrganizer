@@ -37,7 +37,9 @@ struct HomeView: View {
     @State private var keys = CardKeys()
 
     var body: some View {
+        // Channels' rows aren't in a child's profile that doesn't let them in; its layout keeps their places.
         let all = HomeSection.all(movieGenres: genres("movie"), seriesGenres: genres("series"))
+            .filter { $0.group != .channels || model.profiles.current.showsVideos }
         let sections = model.homeLayout.sections(from: all)
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -338,6 +340,11 @@ private struct HomeRow: View {
         model.taste(of: section.group == .movies ? "movie" : "series", anime: isAnime)
     }
 
+    /// Why a row with something in it shows nothing in a child's profile kept to some ratings.
+    private func leftOut<One>(_ sifted: Sifted<One>) -> String? {
+        sifted.emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
+    }
+
     private func openKept(_ card: KeptShelf.Card) {
         if !card.isShow, let file = card.files.first {
             model.playKept(file, of: card)
@@ -382,6 +389,22 @@ private struct HomeRow: View {
             ?? lists.first { !$0.catalog.genres.isEmpty } ?? lists.first
     }
 
+    /// The list the row is made from (for Recommended From Your Favourites, one of them); nil when
+    /// no plugin gives it.
+    private var source: (addon: Addon, catalog: Addon.Catalog)? {
+        switch (section.group, section.kind) {
+        case (.channels, _): model.media.catalogs(of: "channel").first
+        case (.moviesAndSeries, _):
+            ["movie", "series"].compactMap { type in
+                model.media.catalogs(of: type).first { $0.catalog.id == "top" && !TMDB.isTMDB($0.addon) }
+            }.first
+        case (.anime, _): listSource(for: "popular")
+        case (_, "new"): listSource(for: "year")
+        case (_, "best"): listSource(for: "imdbRating")
+        default: listSource(for: "top")
+        }
+    }
+
     @ViewBuilder
     private var films: some View {
         switch section.kind {
@@ -391,13 +414,21 @@ private struct HomeRow: View {
             // since (2026-11-11).
             // Never one taken out of the row and not played since (2026-12-12).
             let continuing = historyKind == .series ? model.continuingSeries : model.continuingFilms
-            let entries = (section.kind == "continue" ? continuing : model.recentlyWatched(historyKind))
+            let every = (section.kind == "continue" ? continuing : model.recentlyWatched(historyKind))
                 .filter { $0.item != nil }
+            // Continue Watching plays what's clicked: in a child's profile, only what its ratings allow
+            // (2026-12-24).
+            let sifted =
+                section.kind == "continue" ? model.sifted(every, title: \.item) : Sifted(shown: every)
+            let entries = sifted.shown
+            let ratings = section.kind == "continue" ? every.map(\.item) : []
             if entries.isEmpty {
                 note(
-                    section.kind == "continue"
-                        ? "One you stop part way through shows up here, to carry on with."
-                        : "What you watch shows up here.")
+                    leftOut(sifted)
+                        ?? (section.kind == "continue"
+                            ? "One you stop part way through shows up here, to carry on with."
+                            : "What you watch shows up here."))
+                    .task(id: model.askingRatings(ratings)) { model.lookAtRatings(of: ratings) }
             } else {
                 // What the cards show over their pictures, worked out once for the row
                 // (2026-11-14).
@@ -452,15 +483,20 @@ private struct HomeRow: View {
                         }
                     }
                 }
+                .task(id: model.askingRatings(ratings)) { model.lookAtRatings(of: ratings) }
             }
         case "downloaded":
             // What's in the Movies folder (2026-12-23): a click plays a film and opens a series'
             // page, as in Videos → Movies/Series.
             let shelf = model.keptShelf
-            let cards = isAnime ? shelf.anime : section.group == .series ? shelf.series : shelf.movies
+            let every = isAnime ? shelf.anime : section.group == .series ? shelf.series : shelf.movies
+            let sifted = model.sifted(every, title: \.item)  // a child's ratings (2026-12-24)
+            let cards = sifted.shown
             Group {
                 if cards.isEmpty {
-                    note(model.keptShelfLooked ? "What you download shows up here." : "Looking…")
+                    note(
+                        leftOut(sifted)
+                            ?? (model.keptShelfLooked ? "What you download shows up here." : "Looking…"))
                 } else {
                     PagedCards(items: cards, width: 122, height: 250, open: { openKept($0) }) { card in
                         Button { openKept(card) } label: { KeptCard(card: card) }
@@ -470,14 +506,20 @@ private struct HomeRow: View {
                 }
             }
             .task(id: "\(model.keptArrived) \(model.moviesFolder?.path ?? "")") { await model.lookAtKeptFilms() }
+            .task(id: model.askingRatings(every.map(\.item))) { model.lookAtRatings(of: every.map(\.item)) }
         case "newEpisodes":
             // Series with episodes out that haven't been watched, "+1, +2", the newest first
             // (the owner, 2026-10-18). A click plays the one to carry on with.
-            let items = model.newEpisodeSeries
+            let every = model.newEpisodeSeries
+            // A click plays one, as Continue Watching's does: by a child's ratings too (2026-12-24).
+            let sifted = model.sifted(every, title: { $0 })
+            let items = sifted.shown
             if items.isEmpty {
                 note(
-                    "A series on your Watchlist shows up here when an episode of it comes out that you "
+                    leftOut(sifted)
+                        ?? "A series on your Watchlist shows up here when an episode of it comes out that you "
                         + "haven't watched.")
+                    .task(id: model.askingRatings(every)) { model.lookAtRatings(of: every) }
             } else {
                 let marks = Dictionary(
                     items.map { ($0.id, model.marks(of: $0)) }, uniquingKeysWith: { was, _ in was })
@@ -503,6 +545,7 @@ private struct HomeRow: View {
                         Button("Remove From New Episodes") { model.removeFromRow(item.id, .newEpisodes) }
                     }
                 }
+                .task(id: model.askingRatings(every)) { model.lookAtRatings(of: every) }
             }
         case "favourites":
             let items = model.mediaFavourites.of(type: type)
@@ -542,24 +585,34 @@ private struct HomeRow: View {
                 !(suggesting && model.isLeftOutOfRecommended($0.id))
                     && (!rated || $0.type == "channel" || model.titles.shows($0, rules, languageToo: false))
             }
-            if isRecommended, recommending == nil {
+            let hasList = source != nil
+            if isRecommended, hasList, recommending == nil {
                 note(
                     model.media.loaded
                         ? "Put a few on your Watchlist, watch something, or give one a heart, and "
                             + "suggestions like them show up here."
                         : "Loading…")
-            } else if isLiked, likedAsks.isEmpty {
+            } else if isLiked, hasList || !model.media.loaded, likedAsks.isEmpty {
                 note(
                     model.media.loaded
                         ? "Give a movie or a series a heart on its page, and ones like it show up here."
                         : "Loading…")
             } else if items.isEmpty {
+                let waiting = rated && model.titles.isWaiting(list.items, rules, languageToo: false)
+                let problem = rules.needsKey ?? list.problem
+                let readsOn = rated && EmptyRow.readsOn(
+                    found: list.items.count, waiting: waiting, more: list.more, problem: problem)
                 note(
-                    list.problem
-                        ?? (rated && !list.items.isEmpty && !model.titles.isWaiting(list.items, rules, languageToo: false)
-                            ? "Nothing here is rated for this profile." : "Loading…"))
-                    .task(id: rated ? list.items.map(\.id) : []) {
+                    EmptyRow.said(
+                        loaded: model.media.loaded, trouble: model.media.problem, hasList: hasList,
+                        problem: problem, turnedAway: rated && !list.items.isEmpty,
+                        goesOn: waiting || readsOn || list.working))
+                    .task(id: [model.titles.asking(rules, languageToo: false)] + (rated ? list.items.map(\.id) : [])) {
                         if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
+                    }
+                    // Everything so far turned away: the next of the list, as a Finder reads on.
+                    .task(id: "\(readsOn)|\(list.items.count)") {
+                        if readsOn { await load(adding: true) }
                     }
             } else {
                 // A row by two genres stops where nothing more with both turned up for a while,
@@ -571,7 +624,7 @@ private struct HomeRow: View {
                     loadingMore: list.working, loadMore: { Task { await load(adding: true) } },
                     open: { model.open(isAnime ? $0.asAnime : $0) }
                 ) { filmCard($0, marks: marks[$0.id] ?? CardMarks()) }
-                .task(id: rated ? list.items.map(\.id) : []) {
+                .task(id: [model.titles.asking(rules, languageToo: false)] + (rated ? list.items.map(\.id) : [])) {
                     if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                 }
             }
@@ -619,7 +672,6 @@ private struct HomeRow: View {
 
     /// Fetch what the row shows, or with `adding` the next stretch of its list.
     private func load(adding: Bool) async {
-        let media = model.media
         switch (section.group, section.kind) {
         case (.songs, "recommended"):
             let page = model.whatsNew
@@ -629,7 +681,7 @@ private struct HomeRow: View {
         case (.channels, "new"), (.channels, "unwatched"):
             await model.readUploads()  // one reader for Home and the calendar, every channel in turn
         case (.channels, "recommended"):
-            if let source = media.catalogs(of: "channel").first {
+            if let source {
                 await lists.list(section.id).load(
                     model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
             }
@@ -650,7 +702,7 @@ private struct HomeRow: View {
                 anime: isAnime)
         case (.anime, "downloaded"): break  // the row looks at the folder itself
         case (.anime, _):
-            guard let source = listSource(for: "popular") else { return }
+            guard let source else { return }
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
         case (.series, "newEpisodes"):
@@ -659,9 +711,7 @@ private struct HomeRow: View {
             await model.readSeries(model.ownSeries)
         case (.movies, let kind), (.series, let kind):
             guard !["continue", "recent", "favourites", "unwatched", "downloaded"].contains(kind) else { return }
-            let wanted = ["new": "year", "best": "imdbRating"][kind] ?? "top"
-            guard let source = media.catalogs(of: type).first(where: { $0.catalog.id == wanted })
-            else { return }
+            guard let source else { return }
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog,
                 genre: source.catalog.genre(chosen: section.genre ?? ""), also: section.also ?? "",

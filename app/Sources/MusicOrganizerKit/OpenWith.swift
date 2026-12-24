@@ -25,6 +25,17 @@ public struct OpenWith: Equatable, Sendable {
         return film
     }
 
+    /// Why a film from the Finder isn't played in this profile, or nil when it is. As Open File…, which isn't in a
+    /// profile kept to some ratings either: nothing says how such a film is rated. One in the 18+ folder (`adult`) is
+    /// never played in a child's.
+    public static func whyNot(in profile: Profile, adult: Bool) -> String? {
+        if profile.ratingsKept != nil {
+            return "\(profile.name) shows only films with the ratings ticked for it, and Bear Media can't tell how this "
+                + "one is rated. Choose another profile to play it."
+        }
+        return profile.isChild && adult ? "That film isn't for a child's profile. Choose another profile to play it." : nil
+    }
+
     /// Something else was opened, or the window was closed: it isn't wanted any more.
     public mutating func letGo() { waiting = nil }
 }

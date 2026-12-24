@@ -90,9 +90,6 @@ extension MediaStream {
 }
 
 extension PendingKeeps.Keep {
-    /// What it goes by while it waits its turn (`SeasonQueue.slot`).
-    public var waitingSlot: String { SeasonQueue.slot(self) }
-
     /// Whether this keep is of that episode of that series: by the title it was downloaded
     /// from the page of, else (a keep from before that was noted) by its show's name.
     public func isEpisode(_ episode: MediaDetails.Video, of series: MediaItem) -> Bool {
@@ -109,7 +106,8 @@ extension PendingKeeps.Keep {
 /// with a file for each episode: so the first of them is kept, and the others wait here,
 /// remembered by the app on this Mac (not in the library), and each is asked for once the
 /// one before it of the same torrent has been kept (or couldn't be). They're listed in
-/// Downloads as waiting, and carry on when the app is opened again.
+/// Downloads as waiting, and carry on when the app is opened again. Since 2026-12-24 an episode
+/// or a film downloaded from its own page waits here too (`KeepTurns.turn`).
 public struct SeasonQueue: Codable, Equatable, Sendable {
     public private(set) var waiting: [PendingKeeps.Keep]
 
@@ -117,9 +115,7 @@ public struct SeasonQueue: Codable, Equatable, Sendable {
 
     /// What a waiting episode goes by in the list: its torrent and its file, which tell
     /// apart episodes that a keep's own id (the torrent's) doesn't.
-    public static func slot(_ keep: PendingKeeps.Keep) -> String {
-        "\(keep.infoHash.lowercased())#\(keep.fileIndex.map(String.init) ?? "")#\(keep.name)"
-    }
+    public static func slot(_ keep: PendingKeeps.Keep) -> String { keep.slot }
 
     /// Put an episode at the end, unless it's waiting already.
     public mutating func add(_ keep: PendingKeeps.Keep) {
@@ -128,10 +124,13 @@ public struct SeasonQueue: Codable, Equatable, Sendable {
     }
 
     /// The next episode waiting for this torrent, taken out of the queue; nil if none is.
-    public mutating func next(of infoHash: String) -> PendingKeeps.Keep? {
-        guard let at = waiting.firstIndex(where: { $0.infoHash.lowercased() == infoHash.lowercased() }) else {
-            return nil
-        }
+    /// `child`: a child's profile is open, and one from the Finder for adults stays waiting.
+    public mutating func next(of infoHash: String, child: Bool = false) -> PendingKeeps.Keep? {
+        guard
+            let at = waiting.firstIndex(where: {
+                $0.infoHash.lowercased() == infoHash.lowercased() && !(child && $0.isApart)
+            })
+        else { return nil }
         return waiting.remove(at: at)
     }
 

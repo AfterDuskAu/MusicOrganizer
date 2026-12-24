@@ -31,6 +31,11 @@ final class TitleFilter {
     /// cards thirty times a second.
     @ObservationIgnored private var heard: [(said: TitleFacts?, ask: FactsQueue.Ask)] = []
     @ObservationIgnored private var showing = false
+    /// How many titles have been answered about, or given up on, since the app opened.
+    @ObservationIgnored private(set) var answers = 0
+    /// Goes up when titles given up on may be asked about again: the pages showing look again.
+    private(set) var again = 0
+    @ObservationIgnored private var waitingAgain = false
     @ObservationIgnored private weak var model: AppModel?
 
     /// Questions out at once: the engine asks TMDB `TOGETHER` (eight) at a time.
@@ -40,6 +45,7 @@ final class TitleFilter {
 
     /// What's known of a title for these rules, or nil while it hasn't been asked.
     private func known(_ id: String, _ wanted: [String]) -> TitleFacts? {
+        guard !wanted.isEmpty else { return facts[id] }  // no key: only what was said before
         guard (asked[id] ?? []).isSuperset(of: wanted) else { return nil }
         return facts[id] ?? TitleFacts(id: id, language: nil, rating: nil)
     }
@@ -67,7 +73,7 @@ final class TitleFilter {
         let wanted = Set(rules.wanted(languageToo: languageToo))
         guard !wanted.isEmpty else { return }
         self.model = model
-        for item in items where !(asked[item.id] ?? []).isSuperset(of: wanted) {
+        for item in items where !(asked[item.id] ?? []).isSuperset(of: wanted) || line.mayAskAgain(item.id) {
             // What was asked of it before too, so an answer is whole.
             line.add(item.id, type: item.type, fields: wanted.union(asked[item.id] ?? []))
         }
@@ -90,14 +96,16 @@ final class TitleFilter {
                     "tmdb.facts",
                     ["titles": [["id": one.id, "type": one.type]], "want": Array(one.fields)],
                     as: FactsAnswer.self)
-                if trouble != nil { trouble = nil }
-                if let said = answer.facts.first(where: { $0.id == one.id }) {
+                let (said, counts) = answer.said(of: one.id)
+                let words = counts ? nil : FactsAnswer.away
+                if trouble != words { trouble = words }
+                if let said {
                     line.answered(one)
                     hear(said, one)
                 } else {
                     // TMDB couldn't be asked about it just now: again in a while.
-                    if !line.failed(one, counts: true) { hear(nil, one) }
-                    try? await Task.sleep(for: .seconds(3))
+                    if !line.failed(one, counts: counts) { giveUp(one) }
+                    try? await Task.sleep(for: .seconds(counts ? 3 : 5))
                 }
             } catch {
                 let words = error.localizedDescription
@@ -106,10 +114,28 @@ final class TitleFilter {
                 // again once it's back, counted against nothing. An error the engine gave
                 // (the key turned away) counts.
                 let away = (error as? RPCError)?.code == RPCError.closed
-                if !line.failed(one, counts: !away) { hear(nil, one) }
+                if !line.failed(one, counts: !away) { giveUp(one) }
                 try? await Task.sleep(for: .seconds(away ? 2 : 5))
             }
         }
+    }
+
+    /// Not known for now, so not shown; asked about again after ten minutes, by a page showing it.
+    private func giveUp(_ one: FactsQueue.Ask) {
+        hear(nil, one)
+        guard !waitingAgain else { return }
+        waitingAgain = true
+        Task {
+            try? await Task.sleep(for: .seconds(FactsQueue.againAfter + 1))
+            waitingAgain = false
+            again += 1
+        }
+    }
+
+    /// What a page's list is looked at again for: its rules, a key just added, titles given up on
+    /// that may be asked about again.
+    func asking(_ rules: TitleRules, languageToo: Bool) -> String {
+        "\(rules.wanted(languageToo: languageToo))|\(again)"
     }
 
     /// An answer, or a title given up on (nil: not known, so not shown), shown with the others
@@ -129,6 +155,7 @@ final class TitleFilter {
             if let said { facts[ask.id] = FactsQueue.merged(facts[ask.id], said, fields: ask.fields) }
             asked[ask.id, default: []].formUnion(ask.fields)
         }
+        answers += heard.count
         heard.removeAll()
         showing = false
     }
@@ -181,6 +208,8 @@ struct PersonView: View {
     @Environment(AppModel.self) private var model
     @State private var person: TMDBPerson?
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
     @State private var opening: String?
 
     var body: some View {
@@ -203,7 +232,7 @@ struct PersonView: View {
                         }
                     }
                 }
-                if let problem { Text(problem).foregroundStyle(.secondary) }
+                if let problem { TryAgainNote(problem: problem, alignment: .leading) { tries += 1 } }
                 if let person {
                     let items = person.credits.map(\.item)
                     let shown = person.credits.filter { titles.shows($0.item, rules, languageToo: false) }
@@ -214,7 +243,7 @@ struct PersonView: View {
                         Text(
                             person.credits.isEmpty
                                 ? "TMDB lists nothing they're in."
-                                : "Nothing they're in is rated for this profile.")
+                                : rules.needsKey ?? "Nothing they're in is rated for this profile.")
                             .foregroundStyle(.secondary)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 20)], spacing: 20) {
@@ -240,7 +269,11 @@ struct PersonView: View {
         .keepsItsPlace()
         // Over the film's own page, which is drawn on black.
         .background { Color.black }
-        .task(id: cast.personId) {
+        .onChange(of: titles.again) {
+            titles.look((person?.credits ?? []).map(\.item), rules, languageToo: false, model: model)
+        }
+        .task(id: "\(cast.personId)|\(tries)") {
+            problem = nil
             do {
                 let found = try await model.ask("tmdb.person", ["person_id": cast.personId], as: TMDBPerson.self)
                 person = found

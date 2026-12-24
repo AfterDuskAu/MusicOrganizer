@@ -17,6 +17,15 @@ final class AskingTests: XCTestCase {
         XCTAssertTrue(asked.isNewest(third))
     }
 
+    /// Answers are waited for as long as they keep coming (2026-12-24).
+    func testAnswersAreWaitedForAsLongAsTheyKeepComing() {
+        var patience = StillComing(most: 3)
+        // One comes every second look, for far longer than three looks.
+        for look in 0..<40 { XCTAssertTrue(patience.goesOn(look / 2)) }
+        XCTAssertTrue(patience.goesOn(19))
+        XCTAssertFalse(patience.goesOn(19))  // the third look in a row with nothing new
+    }
+
     func testTheDayIsThisMacsOwn() {
         // Half past eight in the evening in Greenwich is the next morning in Sydney.
         let evening = Date(timeIntervalSince1970: 1_798_057_800)

@@ -806,7 +806,8 @@ struct MainView: View {
     /// Whether a row may be in this profile's sidebar at all: the rows for adults (the
     /// Finder kept apart, and Videos → 18+) never are in a child's.
     private func offered(_ entry: SidebarItem) -> Bool {
-        SidebarRows.offered(entry.key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(
+            entry.key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     /// Take a row out of the sidebar. It comes back from Customise Sidebar.
@@ -1273,8 +1274,11 @@ struct MainView: View {
                     let ways = answer?.ways ?? []
                     if ways.indices.contains(at - 1) {
                         model.film.volume = 0
+                        model.chose(ways[at - 1])
                         model.play(ways[at - 1].stream, title: item.name, watching: .watching(item), item: item)
-                        Bench.say("BENCH playway: \(item.name), way \(at) of \(ways.count)")
+                        Bench.say(
+                            "BENCH playway: \(item.name), way \(at) of \(ways.count); the usual is "
+                                + "\(model.usualWay.map { "\($0.quality ?? "?") from \($0.addonId)" } ?? "none")")
                     } else {
                         Bench.say("BENCH playway: \(item.name) has \(ways.count) ways")
                     }
@@ -1307,6 +1311,16 @@ struct MainView: View {
                 // The player's Try Another Way, and which way it offers.
                 Bench.say("BENCH tryanother: \(model.stuck?.another.map { $0.stream.key } ?? "nothing offered")")
                 model.tryAnotherWay()
+            } else if step.name.hasPrefix("carryon=") {
+                // Home's New Episodes, this series' card clicked.
+                let id = String(step.name.dropFirst("carryon=".count))
+                if let item = model.newEpisodeSeries.first(where: { $0.id == id }) { model.carryOn(item) }
+                Bench.say("BENCH carryon: \(id)")
+            } else if step.name.hasPrefix("kidvideos=") {
+                // Video Finder let into a child's profile, or taken out, as its ⋯ menu does.
+                let id = String(step.name.dropFirst("kidvideos=".count))
+                model.setAllowsVideos(id, !(model.profiles.profile(id)?.allowsVideos ?? false))
+                Bench.say("BENCH kidvideos: \(id) \(model.profiles.profile(id)?.showsVideos ?? false)")
             } else if step.name == "nextepisode" {
                 // Next Episode, as the Controls menu and the keyboard's media keys have it, which reach
                 // it whatever the player is showing.
@@ -1422,7 +1436,7 @@ struct MainView: View {
                     Bench.say("BENCH pastelist: \(model.addToWatchlist(pasted: items)) put on the Watchlist")
                 } else {
                     let missed = await model.markWatched(pasted: items, told: { _ in })
-                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
+                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed.map(\.name))")
                 }
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
@@ -1916,9 +1930,18 @@ struct PageView: View {
             // The arrows aren't Home's while a page is open over it.
             HomeView(isActive: looked)
         case .videoFinder:
-            VideoFinderView()
+            // Not in a child's profile that doesn't let it in (2026-12-24).
+            if model.profiles.current.showsVideos {
+                VideoFinderView()
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .channels:
-            ChannelsView(isActive: active)
+            if model.profiles.current.showsVideos {
+                ChannelsView(isActive: active)
+            } else {
+                Text("This page isn't part of this profile.").foregroundStyle(.secondary)
+            }
         case .movies:
             MoviesSeriesView(isActive: active)
         case .watchlist:
@@ -2336,7 +2359,7 @@ private struct CustomiseSidebar: View {
 
     /// The rows this profile may have at all (none for adults in a child's).
     private func offered(_ key: String) -> Bool {
-        SidebarRows.offered(key, isChild: model.profiles.current.isChild)
+        SidebarRows.offered(key, isChild: model.profiles.current.isChild, videos: model.profiles.current.showsVideos)
     }
 
     private func change(_ edit: (inout SidebarLayout) -> Void) {

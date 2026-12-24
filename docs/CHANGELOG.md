@@ -5509,6 +5509,63 @@ Four more of what's asked for and what's playing:
 
 For developers: a new step for the unseen copy, `tryanother`, and its `film` step says when Play All is on.
 
+2026-12-24, late. **Eighteen faults a reading of the film pages found, put right**:
+
+- **Several episodes in one torrent** (`KeepTurns` in the Kit). With one episode of a season's torrent
+  downloaded, or on its way, every other episode's page took that one's state for its own, and there was no way
+  to download them. Each page now shows its own episode's. The engine fetches one film of a torrent at a time,
+  so another one asked for waits its turn ("Waiting for another episode, which comes in the same torrent"),
+  and each has its own line in Downloads, which could name the wrong one. A downloaded file that's gone since
+  (moved to the Trash, or in the Finder) can be downloaded again.
+- **Try Again** on a film's or series' page, a channel's, a person's and Explore's search when they
+  couldn't be read. They ask again by themselves when the internet is back. A second search in Video Finder
+  while a slow one was going on was dropped without a word.
+- **Paste a List** adds nothing until it has finished looking. What wasn't added stays in the box, with why; a
+  line nobody answered for says that, and not that nothing was found; Stop and Find These again no longer
+  trip over each other; and in a child's profile a slow answer about a rating isn't taken for no.
+- **Home.** A row none of the plugins gives a list for says so, where it said "Loading…" for good. In a
+  child's profile a row reads on past a first page with nothing for it. A row by two genres at its end isn't
+  read again each time it's scrolled to.
+- **The calendar** takes up a heart put on or taken off at once, waits for Home's reading of the series instead
+  of going without, and no longer puts one month's trouble on another.
+- **The browser window says why a page couldn't be opened**, and that an address is a file and not a page.
+  The URL page no longer puts a slow answer on the page looked at since. A series moved to the Trash goes on
+  past a file that won't go, and says which.
+- **A child's profile kept to some ratings stays kept to them with no TMDB key** (`TitleRules.of` in the Kit).
+  Without a key, or when the question about it failed as the app opened, such a profile was shown everything.
+  A title whose rating isn't known isn't shown, so with no key it's shown nothing, and the page says why. Only
+  the language filter goes with the key. A question that fails leaves the answer from before.
+- **A film finished on another device starts at its beginning here.** Half of it watched here and the rest on
+  a device, it opened at the old half months later: the history gave no place for a finished film, so this
+  Mac's own won. Its place is its beginning now, when it was finished later than it was left here.
+- **A short loss of the internet no longer hides a child's titles until the app is next opened**
+  (`FactsQueue`). Being offline isn't counted as a try any more: `tmdb.facts` names the titles TMDB wasn't
+  reached for (`unreached`), and they're asked about until it is, the page saying why it waits. A title given
+  up because TMDB answered with errors is asked about again after ten minutes, when a page shows it.
+- **Paste a List reads every alphabet**, where a name in Russian, Greek or Japanese found nothing, and keeps
+  the lines past the first 300 in the box, saying so, where they were dropped without a word.
+- **A child's ratings also go by what's here already** (the owner's yes, 2026-12-24, to "a child's age ratings
+  also hide films in your Movies folder, on Home and in Video Finder"; `ChildsProfile` in the Kit). In a child's
+  profile kept to some ratings, Videos → Movies/Series, On Your Devices, and Home's downloaded rows, Continue
+  Watching and New Episodes show only what those ratings allow, by the Finders' own rule: a file no plugin
+  knows, or one with no rating known, isn't shown, and nothing shows while the answer is on its way. Under the
+  shelf: "4 more aren't shown in this profile." There's no Move To, Move to Trash… or Open File… there, and a
+  next episode is by the same rule. Nothing is moved or deleted: the next profile sees everything as before.
+  - **Video Finder, Explore and channels aren't in a child's profile** unless its ⋯ menu lets them in ("Video
+    Finder in This Profile", off as standard, for one made before too): no video there carries a rating. The
+    engine refuses them too (`kids.set`'s `videos`). Songs and the library's music videos are as they were.
+  - **A new child's profile starts at G and PG**, ticked in the sheet that makes it, with a line on what they do.
+- **A title never played starts straight away in the usual quality** (the owner's yes, 2026-12-24, to "a film
+  you've never played starts straight away in your usual quality. It may join a torrent you didn't pick
+  yourself"; `UsualWay` in the Kit). The usual is the quality and plugin last chosen by a click on Play or
+  Download beside a way to play, kept on this Mac for each profile. A card whose click means "play" (Continue
+  Watching, New Episodes, the player's Next Episode) with no way of its own yet plays by it, where it opened
+  the title's page; and a title's page has one Play at the head of its ways, saying what it plays ("Play ·
+  1080p"). It's chosen by the next episode's rule, a way its trackers say nobody has passed over; with nothing
+  that fits, the page opens to choose, as before. What's on this Mac still comes first, an episode that follows
+  by itself is as it was, and there's none of it in the Finder kept apart. The privacy policy says that a
+  torrent's trackers are asked at such a click too.
+
 2026-12-25. **Downloads of films, looked through and put right** (the engine).
 - A film watched again while it was downloading no longer stops for good when the download finishes: its
   torrent is left when the player is shut. And the next episode from the same torrent is really
@@ -5551,6 +5608,10 @@ file of their own.
 tells what each plugin gave the moment it answers or fails (`addon.answered`), with its place in the
 owner's order, so a page can fill as they come. The request's own answer is as it was, and an app that
 gives no token hears nothing new.
+- **On a title's page** (the app's half): the ways to play are there about a second after it opens, with a
+  line saying the rest are still being asked, and one that answers late is put at the end, so nothing moves
+  under the pointer (`WaysComing`, a video app's rule). What's chosen by itself, or for a whole season, still
+  goes by your order of plugins.
 - A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
   down added eight seconds to every title's page.
 
@@ -5613,6 +5674,8 @@ the film player, as Open File… plays one (`OpenWith` in the Kit, `AppDelegate.
   - Several opened together play the first that's a video. A film that's playing is shut first, as its ✕ does.
   - A film from the 18+ folder opened this way, or with Open File…, leaves nothing remembered, as on its own
     page. Open File… remembered where it had got to.
+  - Not in a child's profile kept to some ratings, as Open File… isn't there: it says so. Nor a film from the
+    18+ folder in any child's profile.
 
 2026-12-24, night. **The music side, read through and put right.** Fourteen things a read of the code
 found:

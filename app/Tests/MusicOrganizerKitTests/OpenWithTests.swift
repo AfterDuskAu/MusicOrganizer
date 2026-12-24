@@ -17,6 +17,19 @@ final class OpenWithTests: XCTestCase {
         XCTAssertNil(asked.take(ready: true, seen: true))
     }
 
+    /// The Finder is no way round what a child's profile is kept to (2026-12-25).
+    func testAChildsProfileIsKeptToWhatItMaySee() {
+        var kid = Profile(id: "k", name: "Kid", libraryRoot: nil, isChild: true)
+        XCTAssertNil(OpenWith.whyNot(in: kid, adult: false))
+        XCTAssertNotNil(OpenWith.whyNot(in: kid, adult: true))
+        kid.allowedRatings = ["G", "PG"]
+        XCTAssertNotNil(OpenWith.whyNot(in: kid, adult: false))
+        XCTAssertNotNil(OpenWith.whyNot(in: kid, adult: true))
+        let owner = Profile(id: "o", name: "Owner", libraryRoot: nil)
+        XCTAssertNil(OpenWith.whyNot(in: owner, adult: false))
+        XCTAssertNil(OpenWith.whyNot(in: owner, adult: true))
+    }
+
     func testTheNewestIsPlayedAndOneLetGoOfIsnt() {
         var asked = OpenWith()
         asked.given([file("A Film.mkv")])

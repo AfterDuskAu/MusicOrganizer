@@ -41,6 +41,34 @@ final class PastedListTests: XCTestCase {
         }
     }
 
+    func testANameInAnotherAlphabetIsAName() {
+        // 2026-12-24: only a to z counted, so these were no name at all and found nothing.
+        XCTAssertEqual(PastedList.normal("Сталкер"), "сталкер")
+        XCTAssertEqual(PastedList.normal("千と千尋の神隠し"), PastedList.normal(" 千と千尋の神隠し! "))
+        XCTAssertFalse(PastedList.normal("千と千尋の神隠し").isEmpty)
+        XCTAssertNotEqual(PastedList.normal("Σπίτι"), PastedList.normal("Κήπος"))
+        XCTAssertEqual(PastedList.normal("The Office!"), "office")
+        XCTAssertEqual(PastedList.normal("Shōgun"), "shogun")
+        // Two in one paste are two titles, not the same nothing twice.
+        XCTAssertEqual(PastedList.lines("Сталкер\nСолярис", thisYear: 2026).count, 2)
+        let film = MediaItem(
+            id: "tt1", type: "movie", name: "Сталкер", poster: nil, posterShape: "poster", year: "1979", rating: nil,
+            genres: [])
+        let line = PastedList.lines("Сталкер (1979)", thisYear: 2026)[0]
+        XCTAssertEqual(PastedList.match(line, among: [PastedList.Found(film, place: 0)]).sureness, .sure)
+    }
+
+    func testLinesPastTheMostReadAreKeptForTheBox() {
+        // 2026-12-24: dropped without a word.
+        let titles = (1...(PastedList.most + 2)).map { "Film number\($0)x" }
+        XCTAssertEqual(PastedList.past(titles.prefix(PastedList.most).joined(separator: "\n") + "\n\n"), "")
+        let pasted = (["TV Shows:"] + titles).joined(separator: "\n")
+        XCTAssertEqual(PastedList.lines(pasted).count, PastedList.most)
+        // Under the heading they were under, so they're still series.
+        XCTAssertEqual(PastedList.past(pasted), (["TV Shows:"] + titles.suffix(2)).joined(separator: "\n"))
+        XCTAssertEqual(PastedList.lines(PastedList.past(pasted)).map(\.kind), ["series", "series"])
+    }
+
     func testNumbersThatArePartOfTheNameStay() {
         let cases = [
             "10 Things I Hate About You", "12 Angry Men", "1917", "24", "300", "(500) Days of Summer",
@@ -342,6 +370,61 @@ final class PastedListTests: XCTestCase {
 /// several or just 1, 1 tap and it deselects or selects").
 final class PastedReadingTests: XCTestCase {
     private func line(_ text: String) -> PastedList.Line { PastedList.lines(text, thisYear: 2026)[0] }
+
+    // MARK: what stays in the box (2026-12-24)
+
+    private func reading(_ id: Int, _ text: String, options: [String] = [], chosen: Set<String> = []) -> PastedList.Reading {
+        PastedList.Reading(
+            line: PastedList.Line(id: id, text: text, name: text), sureness: options.isEmpty ? .none : .sure,
+            options: options.map {
+                MediaItem(
+                    id: $0, type: "series", name: $0, poster: nil, posterShape: "poster", year: nil, rating: nil,
+                    genres: [])
+            },
+            chosen: chosen)
+    }
+
+    func testOnlyTheLinesNotAddedStayInTheBox() {
+        let lines = PastedList.lines("One\nTwo\nThree\nFour\nFive\nSix", thisYear: 2026)
+        let readings = [
+            reading(0, "One", options: ["a"], chosen: ["a"]), reading(1, "Two"),
+            reading(2, "Three", options: ["c"]), reading(3, "Four", options: ["d", "e"], chosen: ["d", "e"]),
+        ]
+        let left = PastedList.notAdded(readings, missed: ["e"])
+        XCTAssertEqual(left.map(\.line.text), ["Two", "Three", "Four"])
+        XCTAssertEqual(left.last?.chosen, ["e"])  // only the one that couldn't be read is still ticked
+        // Five and Six were never looked for (Stop was clicked): they stay too, in their places.
+        let rest = PastedList.notLookedFor(lines, readings: readings)
+        XCTAssertEqual(rest.map(\.text), ["Five", "Six"])
+        XCTAssertEqual(PastedList.leftOverText(left, notLookedFor: rest), "Two\nThree\nFour\nFive\nSix")
+        XCTAssertEqual(
+            PastedList.leftSaid(left, notLookedFor: 2),
+            "5 weren't added, and are left in the box: 1 found nothing · 1 had nothing ticked · 2 not looked for · "
+                + "1 couldn't be read just now.")
+        XCTAssertEqual(
+            PastedList.leftSaid([reading(1, "Two")]), "1 wasn't added, and is left in the box: 1 found nothing.")
+        // Every line added: nothing stays, and nothing is said.
+        let all = PastedList.notAdded([readings[0]], missed: [])
+        XCTAssertEqual(PastedList.leftOverText(all), "")
+        XCTAssertNil(PastedList.leftSaid(all))
+    }
+
+    func testASearchNobodyAnsweredIsntOneThatFoundNothing() {
+        let unanswered = PastedList.unanswered(line("Dune"))
+        XCTAssertFalse(unanswered.foundNothing)
+        XCTAssertEqual(unanswered.why, "Your plugins didn't answer, so it couldn't be looked for.")
+        XCTAssertEqual(
+            PastedList.said([unanswered, reading(1, "Two")], choosing: "click"),
+            "0 of 2 found exactly · 1 found nothing · 1 couldn't be looked for")
+        XCTAssertEqual(PastedList.notAdded([unanswered], missed: []), [unanswered])
+    }
+
+    func testAClickWhileTheRestAreLookedForIsKept() {
+        let found = reading(0, "One", options: ["a"], chosen: ["a"])
+        let unticked = PastedList.tapped("a", in: found)
+        let next = PastedList.keepingTaps([found, reading(1, "Two", options: ["b"], chosen: ["b"])], over: [unticked])
+        XCTAssertEqual(next.map(\.chosen), [[], ["b"]])
+    }
 
     private func found(_ items: [(String, String, String?, String)], popularity: [Double?]? = nil) -> [PastedList.Found] {
         items.enumerated().map { place, one in

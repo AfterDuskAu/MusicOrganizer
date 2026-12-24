@@ -23,9 +23,14 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var isChild: Bool
     /// In a child's profile: a song with no clean version may be shown as it is.
     public var allowsExplicit: Bool
+    /// In a child's profile: Video Finder, Explore and channels are there, though no video in them
+    /// carries a rating (2026-12-24, the owner's yes to "a child's age ratings also hide films in
+    /// your Movies folder, on Home and in Video Finder"). Off as standard, for one made before it too.
+    public var allowsVideos = false
     /// In a child's profile (2026-11-05): the Australian ratings its films and series may
     /// have (`AustralianRating`), or nil for any. Kept to these, a title with no rating known
-    /// (Australia's, else the UK's, else the US's: the engine's) isn't shown. Needs the computer's TMDB key; without it nothing is kept out.
+    /// (Australia's, else the UK's, else the US's: the engine's) isn't shown. Finding ratings needs the computer's TMDB key; without it
+    /// none is known, so nothing is shown (2026-12-24; until then nothing was kept out).
     public var allowedRatings: [String]?
     /// When its child mark or its ratings were last changed on this Mac (the owner's yes, 2026-12-23:
     /// "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs"): given to the
@@ -52,8 +57,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         return Set(allowedRatings)
     }
 
+    /// Whether Video Finder, Explore and channels are in this profile.
+    public var showsVideos: Bool { !isChild || allowsVideos }
+
     private enum Keys: String, CodingKey {
-        case id, name, libraryRoot, openedRoot, isNew, isChild, allowsExplicit, allowedRatings, ratingsChanged
+        case id, name, libraryRoot, openedRoot, isNew, isChild, allowsExplicit, allowsVideos, allowedRatings, ratingsChanged
     }
 
     /// A list saved before there was a child's mark reads as nobody's being a child's.
@@ -66,6 +74,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         isNew = try saved.decodeIfPresent(Bool.self, forKey: .isNew) ?? false
         isChild = try saved.decodeIfPresent(Bool.self, forKey: .isChild) ?? false
         allowsExplicit = try saved.decodeIfPresent(Bool.self, forKey: .allowsExplicit) ?? false
+        allowsVideos = try saved.decodeIfPresent(Bool.self, forKey: .allowsVideos) ?? false
         allowedRatings = try saved.decodeIfPresent([String].self, forKey: .allowedRatings)
         ratingsChanged = try? saved.decodeIfPresent(Date.self, forKey: .ratingsChanged)
     }
@@ -79,6 +88,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try saved.encode(isNew, forKey: .isNew)
         try saved.encode(isChild, forKey: .isChild)
         try saved.encode(allowsExplicit, forKey: .allowsExplicit)
+        try saved.encode(allowsVideos, forKey: .allowsVideos)
         try saved.encodeIfPresent(allowedRatings, forKey: .allowedRatings)
         try saved.encodeIfPresent(ratingsChanged, forKey: .ratingsChanged)
     }
@@ -141,7 +151,7 @@ public struct ProfileList: Codable, Equatable, Sendable {
     /// first opened). `newId` makes the id; it's given in tests.
     @discardableResult
     public mutating func add(
-        name: String, libraryRoot: String, isChild: Bool = false,
+        name: String, libraryRoot: String, isChild: Bool = false, ratings: Set<String> = [],
         newId: () -> String = ProfileList.newId, now: Date = Date()
     ) throws -> Profile {
         let shown = try checked(name: name)
@@ -150,7 +160,11 @@ public struct ProfileList: Codable, Equatable, Sendable {
         while profiles.contains(where: { $0.id == id }) { id = Self.newId() }
         var made = Profile(
             id: id, name: shown, libraryRoot: libraryRoot, isNew: true, isChild: isChild)
-        if isChild { made.ratingsChanged = now }  // made a child's: that's a change for the devices
+        if isChild {
+            made.ratingsChanged = now  // made a child's: that's a change for the devices
+            let ticked = AustralianRating.offered.filter(ratings.contains)
+            made.allowedRatings = ticked.isEmpty ? nil : ticked
+        }
         profiles.append(made)
         return made
     }
@@ -180,6 +194,12 @@ public struct ProfileList: Codable, Equatable, Sendable {
     public mutating func setAllowsExplicit(_ id: String, _ allows: Bool) {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
         profiles[index].allowsExplicit = allows
+    }
+
+    /// In a child's profile, let Video Finder, Explore and channels in, or not.
+    public mutating func setAllowsVideos(_ id: String, _ allows: Bool) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[index].allowsVideos = allows
     }
 
     /// A rating ticked for a child's profile, or unticked (2026-11-05). The first one ticked
