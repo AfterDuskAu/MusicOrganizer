@@ -149,4 +149,28 @@ public enum DraggedSongs {
     public static func ids(in dropped: [String]) -> [String] {
         dropped.flatMap { $0.split(separator: "\n").map(String.init) }
     }
+
+    /// One thing dropped on a playlist in the sidebar (2026-12-25): a song's own file, which a row
+    /// of every list of songs carries, or the ids that a line of the Downloads page does.
+    public enum Dropped: Equatable, Sendable {
+        case file(URL)
+        case text(String)
+    }
+
+    /// The library's songs among what was dropped, in the order they came. Anything else (a file
+    /// from somewhere else on the Mac, words from another app) is none of them.
+    public static func songs(in dropped: [Dropped], of tracks: [Track], root: URL?) -> [Track] {
+        guard let folder = root?.standardizedFileURL.path else { return [] }
+        let byPath = Dictionary(tracks.map { ($0.path, $0) }) { first, _ in first }
+        let byId = Dictionary(tracks.compactMap { track in track.trackId.map { ($0, track) } }) { first, _ in first }
+        return dropped.flatMap { one -> [Track] in
+            switch one {
+            case .text(let text): return ids(in: [text]).compactMap { byId[$0] }
+            case .file(let file):
+                let path = file.standardizedFileURL.path
+                guard path.hasPrefix(folder + "/") else { return [] }
+                return byPath[String(path.dropFirst(folder.count + 1))].map { [$0] } ?? []
+            }
+        }
+    }
 }

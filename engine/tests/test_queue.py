@@ -1179,6 +1179,53 @@ def test_in_a_pause_a_rest_or_a_hold_only_what_asks_nothing_goes_on(
     assert jobs(lib)[details]["state"] == "done" and len(yt.downloads) == 1
 
 
+def test_downloads_paused_by_the_owner_hold_up_nothing_else(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """2026-12-25: the app has a button for it now, and until Resume an Edit Details, a Delete
+    or a folder being copied in would have waited with the downloads."""
+    enqueue(lib, 2)
+    enqueue(lib, 1, kind="lyrics")
+    enqueue(lib, 1, kind="adopt")
+    details = with_details(lib)
+    done: list[tuple[str, datetime]] = []
+    kinds = noting(done, clock)
+    queue.pause(lib.paths)
+    result = run(lib, clock, kinds=kinds)
+    assert (result.stopped, result.resume_at) == ("paused", None)
+    assert sorted(kind for kind, _ in done) == ["adopt", "adopt", "lyrics"]
+    assert yt.downloads == [] and jobs(lib)[details]["state"] == "done"
+
+    # Something else that's to be tried again: the queue is started again for it.
+    def not_yet(ctx: Any) -> Outcome:
+        raise MusicOrgError("Not just now.")
+
+    enqueue(lib, 1, kind="lyrics")
+    result = run(lib, clock, kinds={**kinds, "lyrics": Kind(not_yet, network=False)})
+    assert (result.stopped, result.resume_at) == ("paused", clock.t + timedelta(minutes=1))
+
+    clock.t += timedelta(minutes=1)
+    queue.resume(lib.paths)
+    assert run(lib, clock, kinds=kinds).stopped == "empty" and len(yt.downloads) == 2
+
+
+def test_the_owners_pause_is_said_before_any_other(lib: Library, clock: FakeClock) -> None:
+    """2026-12-25: the others end by themselves and say so, and with this on nothing would."""
+    enqueue(lib, 1)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(clock.t + timedelta(hours=6)))
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+    queue.pause(lib.paths)
+    found = queue.status(lib.paths, now=clock.t)
+    assert (found["state"], found["reason"], found["resume_at"]) == (
+        "paused",
+        "paused by you",
+        None,
+    )
+    queue.resume(lib.paths)
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+
+
 def test_a_refusal_lets_nothing_that_asks_the_service_ahead_of_it(
     lib: Library, clock: FakeClock, yt: FakeYouTube
 ) -> None:

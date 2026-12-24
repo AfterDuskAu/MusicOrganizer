@@ -13,7 +13,7 @@ struct PendingDownloads: View {
 
     var body: some View {
         let pending = model.pending
-        if !pending.isEmpty {
+        if !pending.isEmpty || model.queueStatus?.isPaused == true {
             let shown = DownloadsShown(pending)
             let waiting = pending.filter { $0.isActive && !$0.isRunning }.count
             let failed = pending.filter(\.isFailed).count
@@ -56,12 +56,14 @@ struct PendingDownloads: View {
     private func summary(waiting: Int, of active: Int, failed: Int, old: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    active > 0
-                        ? "\(active) \(active == 1 ? "download" : "downloads") on the way"
-                        : "\(failed) \(failed == 1 ? "download" : "downloads") didn't arrive"
-                )
-                .fontWeight(.medium)
+                if active > 0 || failed > 0 {
+                    Text(
+                        active > 0
+                            ? "\(active) \(active == 1 ? "download" : "downloads") on the way"
+                            : "\(failed) \(failed == 1 ? "download" : "downloads") didn't arrive"
+                    )
+                    .fontWeight(.medium)
+                }
                 if let holdUp = model.downloadsHoldUp {
                     Text(holdUp).font(.callout).foregroundStyle(.secondary)
                 }
@@ -75,6 +77,12 @@ struct PendingDownloads: View {
             if failed > 1 {
                 Button("Try All Again") { model.retryAllDownloads() }
                     .help("Ask for all \(failed) that didn't arrive again")
+            }
+            if waiting > 1, model.queueStatus?.canPause == true {
+                Button("Pause Downloads") { model.pauseDownloads() }
+                    .help(
+                        "Songs and videos: the one downloading now finishes, and the rest wait until "
+                            + "you click Resume. What's coming from a torrent carries on.")
             }
             if waiting > 1 {
                 Button("Cancel Waiting…") { cancelling = true }

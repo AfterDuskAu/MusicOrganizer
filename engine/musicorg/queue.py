@@ -43,7 +43,8 @@ one queue, it survives quitting, and it goes slowly:
   YouTube, its rest or a hold, nothing that asks a service anything goes. Songs are also
   copied in during the pause between two downloads.
 - `queue pause` / `resume` flip a flag in queue.sqlite without the library lock; `queue
-  run` checks it between jobs. A YouTube pause isn't lifted by `resume`.
+  run` checks it between jobs. The owner's pause is on downloads: what else is queued goes
+  on, as at the daily limit (2026-12-25). A YouTube pause isn't lifted by `resume`.
 - On start, jobs left `running` by a crash go back to `queued`, and their staging
   folders are discarded.
 
@@ -136,7 +137,7 @@ def longest_wait(config: Config | None = None) -> timedelta:
 
 
 # queue_meta keys
-PAUSED = "paused"  # "1" while the owner has paused the queue
+PAUSED = "paused"  # "1" while the owner has paused the downloads
 # Why the 256 swap's jobs are waiting (2026-12-07): the YouTube Music Premium sign-in
 # couldn't be used, or songs in a row weren't offered at 256 kbps. Only the jobs that
 # need the sign-in wait (`SIGN_IN_KINDS`); everything else in the queue goes on. A
@@ -480,15 +481,14 @@ class _Runner:
         while True:
             if should_stop():
                 return self._result("stopped", "Stopped after the current job, as asked.")
-            if self.store.meta(PAUSED) == "1":
-                return self._result(
-                    "paused", "The queue is paused. `musicorg queue resume` starts it again."
-                )
             if self.wake is not None:
                 self.wake.clear()  # what's come so far is chosen from now
             now = self.clock.now()
             no_sign_in = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
-            held = no_sign_in
+            # The owner's pause holds the downloads and nothing else (2026-12-25: with a button for
+            # it in the app, an Edit Details or a Delete would have waited for Resume too).
+            paused = self.store.meta(PAUSED) == "1"
+            held = (*no_sign_in, *downloads) if paused else no_sign_in
             # Why downloads can't go now, if they can't. What can go goes on all the same
             # (2026-12-24: a folder copied in, or lyrics looked up, waited days behind a
             # long list of songs): in a pause, a rest or a hold only the work that asks
@@ -513,12 +513,18 @@ class _Runner:
                 if retry is not None and retry - now > LONGEST_RETRY + CLOCK_SLACK:
                     self._clock_was_ahead(now, retry)
                     continue
+                if paused and stopped is None:
+                    stopped = self._result(
+                        "paused", "Downloads are paused. `musicorg queue resume` starts them again."
+                    )
                 if stopped is not None:
                     # Sooner than the downloads can go, if something else can by then.
                     times = [stopped.resume_at, retry]
                     if full is not None and self.store.count_queued(COPY_KINDS):
                         times.append(now + NO_ROOM_WAIT)
-                    return replace(stopped, resume_at=min(t for t in times if t is not None))
+                    return replace(
+                        stopped, resume_at=min((t for t in times if t is not None), default=None)
+                    )
                 if retry is None and no_sign_in and self.store.count_queued(no_sign_in):
                     problem = self.store.meta(SIGN_IN_PROBLEM)
                     return self._result("held", f"The swap is waiting. {problem}")
@@ -1242,13 +1248,13 @@ def status(
         not youtube_paused and held_until is not None
         and now < held_until <= now + LONGEST_HOLD + CLOCK_SLACK
     )  # fmt: skip
-    if youtube_paused:
+    if paused:  # first (2026-12-25): with it on, nothing carries on by itself after the others
+        state, youtube_paused, held = "paused", False, False
+    elif youtube_paused:
         state = "paused_by_youtube"
     elif held:
         state = "held"
         reason, until = held_reason, held_until
-    elif paused:
-        state = "paused"
     elif counts.get("running"):
         state = "running"
     else:
@@ -1268,7 +1274,8 @@ def status(
 
 
 def pause(paths: LibraryPaths) -> dict[str, Any]:
-    """Pause the queue after the current job. Needs no lock."""
+    """Pause the downloads after the one under way, until `resume`; what else is queued goes
+    on (2026-12-25: until then everything waited). Needs no lock."""
     with open_queue(paths, write=True) as store:
         store.set_meta(PAUSED, "1")
     return status(paths)

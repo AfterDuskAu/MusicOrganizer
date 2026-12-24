@@ -3443,9 +3443,11 @@ def plan_lyrics(
 def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileops.Plan:
     """`musicorg artwork [--missing]`: a plan giving library files their cover: the
     album's official cover, or the owner's `art_url`. With `missing`, only files with no
-    cover or a cover that isn't square (a converter's video frame). A file with neither an
-    official match nor an `art_url` gets no automatic cover."""
+    cover or a cover that isn't square (a converter's video frame), and never one whose cover
+    the owner chose by hand (`browse.owner_covers`). A file with neither an official match nor
+    an `art_url` gets no automatic cover."""
     officials = _officials(lib, index)
+    chosen = browse.owner_covers(lib) if missing else set()
     ops, skipped = [], {}
     albums: set[str] = set()
     for track, path in _library_files(lib, index):
@@ -3456,6 +3458,9 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
         browse_id = (candidate or {}).get("album_browse_id")
         if not browse_id and not official.art_url:
             skipped["no_official_cover"] = skipped.get("no_official_cover", 0) + 1
+            continue
+        if missing and track["musicorg_id"] in chosen:
+            skipped["owner_cover"] = skipped.get("owner_cover", 0) + 1
             continue
         if missing and artwork.is_square(tags.read_tags(path).cover):
             skipped["has_cover"] = skipped.get("has_cover", 0) + 1
@@ -3469,6 +3474,7 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
                     "musicorg_id": track["musicorg_id"],
                     "browse_id": browse_id,
                     "art_url": None if browse_id else official.art_url,
+                    "missing": missing,
                 },
             )  # fmt: skip
         )
@@ -3593,6 +3599,9 @@ def artwork_job(ctx: JobContext) -> Outcome:
     path = _same_file(ctx.lib, op)
     if path is None:
         return Outcome.needs_review(FILE_CHANGED, "The file has moved or changed since the plan.")
+    # The plan left these out, but it may have waited hours for its turn.
+    if op.params.get("missing") and op.params["musicorg_id"] in browse.owner_covers(ctx.lib):
+        return Outcome.done("left as it is: its cover was chosen by hand since")
     with open_index(ctx.lib.paths, write=True) as index:
         if op.params.get("browse_id"):
             art = artwork.album_art(str(op.params["browse_id"]), cache=index)

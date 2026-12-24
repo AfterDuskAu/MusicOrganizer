@@ -544,6 +544,35 @@ def _owner_lyrics(lib: Library) -> set[str]:
     return owned
 
 
+def owner_covers(lib: Library) -> set[str]:
+    """The songs whose cover the owner chose by hand in Edit Details, by MUSICORG_ID: an `edit`
+    batch that changed the picture in the file and wasn't undone. Find Missing Covers leaves
+    them alone (2026-12-25): one that isn't square isn't a converter's video frame."""
+    return set(_from_journal("covers", lib, lambda: _owner_covers(lib)))
+
+
+def _owner_covers(lib: Library) -> set[str]:
+    chosen: set[str] = set()
+    journal = fileops.read_edits(lib)
+    for record in journal.values():
+        if record.kind != "edit":
+            continue
+        undone = {
+            op.intent.get("undoes")
+            for other in record.undone_by
+            for op in journal[other].ops
+            if op.status == "done"
+        }
+        for op in record.ops:
+            if op.op != "write_tags" or op.status != "done" or op.op_id in undone:
+                continue
+            before, after = op.intent.get("before") or {}, op.intent.get("after") or {}
+            track_id = after.get("musicorg_id")
+            if isinstance(track_id, str) and after.get("cover") != before.get("cover"):
+                chosen.add(track_id)
+    return chosen
+
+
 def typed_by_owner(typed: dict[str, set[str]], track_id: object, title: object) -> bool:
     """Whether this song's title is one the owner typed in Edit Details (`typed` is
     `typed_titles`' answer)."""
