@@ -94,18 +94,52 @@ final class AppModel {
     /// on What's New, Find and YouTube Music). Kept for good, per profile.
     private(set) var heard = Set<String>()
     /// Something to tell the owner (a change the engine refused), shown as an alert.
-    var notice: String?
+    var notice: String? {
+        didSet { if notice == nil { tellNews() } }
+    }
     /// A name being asked for: a new playlist, or a new name for one.
     var namePrompt: NamePrompt?
     /// The song whose details are being edited by hand.
     var editing: Track?
     /// Something to explain to the owner that isn't a failure (a feature that's coming).
-    var info: Info?
+    var info: Info? {
+        didSet { if info == nil { tellNews() } }
+    }
 
     struct Info {
         let title: String
         let text: String
     }
+
+    /// What the engine has to say that nobody asked for, till it's been told (`OwnerNews`).
+    @ObservationIgnored private var news = OwnerNews()
+    @ObservationIgnored private var tellingNews: Task<Void, Never>?
+    /// The loading screen is up, or there's no window yet: said by `RootView`.
+    @ObservationIgnored var underLoadingScreen = true {
+        didSet { if !underLoadingScreen { tellNews() } }
+    }
+
+    /// The engine found one of the app's own files damaged, and put it aside (`settings.put_aside`).
+    func filePutAside(_ message: String) {
+        news.came(message)
+        tellNews()
+    }
+
+    /// The next of it, in the app's own alert, if it can be seen now. Asked again whenever that may have
+    /// changed: an alert shut, the loading screen gone, the window back from the menu bar.
+    private func tellNews() {
+        guard !news.waiting.isEmpty, tellingNews == nil else { return }
+        tellingNews = Task {
+            // A moment on: an alert that was just shut has to be gone, or the next doesn't show.
+            try? await Task.sleep(for: .milliseconds(400))
+            tellingNews = nil
+            let alertUp = notice != nil || info != nil
+            guard let text = news.next(alertUp: alertUp, seen: !underLoadingScreen && !inMenuBar) else { return }
+            if Bench.isOn { Bench.say("BENCH news: \(text)") }
+            info = Info(title: "One of Bear Media's Files Was Damaged", text: text)
+        }
+    }
+
     /// A song's video has the whole screen (`setPictureFullScreen`).
     private(set) var pictureFullScreen = false {
         didSet { videoOnlyInBigPlayer() }
@@ -2661,6 +2695,11 @@ final class AppModel {
                         }
                         return
                     }
+                    if method == "settings.put_aside" {
+                        let said = params["message"] as? String ?? ""
+                        Task { @MainActor in self?.filePutAside(said) }
+                        return
+                    }
                     if method == "import.progress" {
                         let done = params["done"] as? Int ?? 0
                         if params["token"] as? String == ImportRequest.readingToken {
@@ -3934,6 +3973,7 @@ final class AppModel {
         // The owner is here to press Try Again; and what's due is read for them to see.
         awayRetry?.cancel()
         awayRetry = nil
+        tellNews()  // what waited for the window
         // Its page said it was being started again, and the window went away before it was.
         if syncingStopped, engine == nil { retry() }
         readAgain()

@@ -5597,3 +5597,9 @@ between:
   - A Watchlist series whose episodes aren't in memory, or in a profile that's put away, is read again
     after a sync marked one of them (`SyncedRecords.Change.goneOn`), or once an episode it listed as coming is
     out (`SeriesProgress.hasOneOutSince`).
+
+2026-12-25. **A damaged file of the app's own is told of in the app** (`OwnerNews` in the Kit). The engine
+puts it aside and says so (`settings.put_aside`), and the app only had it in its log: the sign-ins, plugins
+or paired devices were gone with no word why. It's now an alert, once for each file, over whichever page is
+showing, a library open or not. Two at once are told one after the other. It waits while another alert is up,
+under the loading screen, and while the app is only in the menu bar.

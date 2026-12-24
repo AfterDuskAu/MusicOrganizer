@@ -33,6 +33,7 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.6), value: loading)
+        .onChange(of: loading, initial: true) { model.underLoadingScreen = loading }
         // Nothing of the window's own over the loading film's sky but its three buttons, and
         // none over a film either (`AppModel.topBarAway`). Here, at the window's outermost
         // view: this rule overrules any further in.
@@ -1728,6 +1729,11 @@ struct MainView: View {
                     }
                 }
                 return  // (this view goes with the window: the steps end here, and it quits itself)
+            } else if step.name == "putaside" {
+                // Two of the app's own files damaged, as the engine says it of each.
+                for file in ["one.json", "two.json"] {
+                    model.filePutAside("Bear Media's file \(file) was damaged, so it was put aside. (A check.)")
+                }
             } else if step.name == "menubar" {
                 await model.sayMenuBar()
             } else if step.name == "picture" {
