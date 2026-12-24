@@ -16,6 +16,8 @@ public struct RPCError: Error, LocalizedError, Equatable {
     public static let busy = -32007
     /// Not from the engine: the connection closed before an answer came.
     public static let closed = -1
+    /// Not from the engine: it answered, and the app couldn't read what it said (`UnreadAnswer`).
+    public static let unread = -2
 
     public init(code: Int, message: String, resumeAt: Date? = nil) {
         self.code = code
@@ -95,14 +97,19 @@ public final class RPCConnection: @unchecked Sendable {
         }
     }
 
-    /// Send a request and decode its result. Keys like `duration_s` become `durationS`.
+    /// Send a request and decode its result. Keys like `duration_s` become `durationS`. An answer
+    /// that can't be read is logged, and thrown in words a person can use (`UnreadAnswer`).
     public func call<T: Decodable>(
         _ method: String, _ params: [String: Any] = [:], as type: T.Type
     ) async throws -> T {
         let data = try await call(method, params)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try decoder.decode(type, from: data)
+        do {
+            return try decoder.decode(type, from: data)
+        } catch {
+            throw UnreadAnswer.error(method, error)
+        }
     }
 
     /// Send a request without waiting for its answer: for the last thing said as the app

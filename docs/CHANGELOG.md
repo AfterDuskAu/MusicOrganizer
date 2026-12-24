@@ -5613,3 +5613,36 @@ the film player, as Open File… plays one (`OpenWith` in the Kit, `AppDelegate.
   - Several opened together play the first that's a video. A film that's playing is shut first, as its ✕ does.
   - A film from the 18+ folder opened this way, or with Open File…, leaves nothing remembered, as on its own
     page. Open File… remembered where it had got to.
+
+2026-12-24, night. **The music side, read through and put right.** Fourteen things a read of the code
+found:
+  - **Download Video works whatever the video's shape.** A size is now the picture's real number of lines:
+    800 for a wide film's 1080p, 1920 for an upright one's. Only 144, 240, 360, 480, 720 and 1080 were
+    taken, so a wide-screen video failed every time. The size chosen is still the only one fetched.
+  - **A video that couldn't be looked for just now can be tried again.** One failed look-up greyed the
+    button out for that song until the app was quit.
+  - **Download and Find Missing Lyrics hold up nothing else.** Plans for downloads, lyrics and covers are
+    made on a thread of their own, and applied on another, one after another; hearts, plays and the playing
+    song's lyrics waited behind them. A song found by a search is handed back as it was found, so it isn't
+    looked up a second time.
+  - **Songs picked in a list stay picked when the list changes** (`PickedSongs` in the Kit). The highlight
+    stayed at the same places, over other songs, and Delete Downloads would have taken those.
+  - **Closing "What music would you like today?" stops it.** Its picks started to play later, over whatever
+    was on by then.
+  - **Why a download didn't start is on the screen**, under the song or on its card, not only in a tooltip;
+    from a page with no Try Again it's said in a box.
+  - **An answer of the engine's that can't be read says which and where** (`UnreadAnswer` in the Kit), in
+    the log and on the screen, by the request's and the field's names. Never what the answer said.
+  - Deleting a download while another is under way waits for it. It said it hadn't worked after a minute,
+    and then the song went.
+  - A song that joins a playlist while the owner changes it stays in it (`playlist.set_tracks`'s `was`).
+  - A download tried again keeps the playlist it was for, and isn't lost if it can't be queued.
+  - **Import Playlists has Stop**, while a playlist is read and while its songs are looked for. What's been
+    found is kept, and Carry On looks for the rest.
+  - **Lyrics that couldn't be looked up say so**, not that there are none, and are looked for again when
+    the internet or the engine is back. Such a try no longer counts as the song's one in six hours.
+  - In the player: a place chosen on the bar while a song is still being found is where it starts; the last
+    song of the queue is counted once; a connection lost for half a minute isn't the end of a song that's
+    part way through (`FetchTries`); fan uploads are asked for again after a search that failed.
+  - After a switch of profile, an import's failure isn't said on the next profile's page, and Find doesn't
+    start from a playlist that isn't there.

@@ -210,6 +210,10 @@ struct ResultRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                // Why the download didn't work: beside Try Again it was only a tooltip.
+                if !isOwned, case .failed(let why) = model.downloadState(of: result.videoId) {
+                    Text(why).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
             Spacer(minLength: 8)
             if let plays = result.plays {
@@ -260,13 +264,15 @@ struct ResultRow: View {
         .contextMenu { ArtistInfoItems(artists: result.artists) }
     }
 
+    private var isOwned: Bool { owned || model.everything.videoIDs.contains(result.videoId) }
+
     private func startDownload() {
         if let download { download() } else { model.download(result) }
     }
 
     @ViewBuilder
     private var status: some View {
-        if owned || model.everything.videoIDs.contains(result.videoId) {
+        if isOwned {
             Label("In your library", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
                 .font(.callout)

@@ -127,19 +127,23 @@ struct EditSheet: View {
         looking = true
         lyricsNote = nil
         Task {
-            let found = await model.findLyrics(
+            let asked = await model.findLyrics(
                 title: title.trimmingCharacters(in: .whitespaces),
                 artist: artist.trimmingCharacters(in: .whitespaces),
                 album: album.trimmingCharacters(in: .whitespaces), for: track)
             looking = false
-            guard let found else {
-                lyricsNote = "No lyrics were found for this title and artist. Check the names "
-                    + "above, or type the words and use Sync by Tapping."
+            guard case .found(let text, let timed, let source) = asked else {
+                if case .none = asked {
+                    lyricsNote = "No lyrics were found for this title and artist. Check the names "
+                        + "above, or type the words and use Sync by Tapping."
+                } else {
+                    lyricsNote = AppModel.lyricsNotAsked
+                }
                 return
             }
-            lyrics = found.text
-            let from = found.source.map { " from \($0)" } ?? ""
-            lyricsNote = found.timed
+            lyrics = text
+            let from = source.map { " from \($0)" } ?? ""
+            lyricsNote = timed
                 ? "Found timed lyrics\(from). Save to keep them."
                 : "Found the words\(from), but not timed. Use Sync by Tapping to time them, or save as they are."
         }

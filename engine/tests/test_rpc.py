@@ -193,6 +193,50 @@ def test_the_queues_requests_have_a_lane_of_their_own(
     assert order == ["queue.downloads", "queue.dismiss", "queue.status"]
 
 
+def test_making_and_applying_a_plan_holds_up_nothing_else(
+    server: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: Download looked its song up on the main line, and Find Missing Lyrics
+    read every song on it: hearts, plays and the playing song's lyrics waited behind them.
+    The rest of the plans are made at once, and stay on it. Plans are applied one after
+    another, so one asked for twice at once is still taken once."""
+    result(server, "engine.hello", client="pytest")
+    let_go, order = threading.Event(), []
+
+    def slow(params: dict[str, Any]) -> dict[str, Any]:
+        order.append(params.get("kind") or params["plan_id"])
+        let_go.wait(10)
+        order.append("done")
+        return {}
+
+    monkeypatch.setitem(server.methods, "plan.create", slow)
+    monkeypatch.setitem(server.methods, "plan.apply", slow)
+    monkeypatch.setitem(server.methods, "engine.ping", lambda _: {"pong": True})
+    asked: list[tuple[str, dict[str, Any]]] = [
+        ("plan.create", {"kind": "download"}), ("plan.create", {"kind": "lyrics"}),
+        ("plan.create", {"kind": "artwork"}), ("plan.apply", {"plan_id": "first"}),
+        ("plan.apply", {"plan_id": "second"}), ("engine.ping", {}),
+    ]  # fmt: skip
+    for number, (method, params) in enumerate(asked, start=1):
+        line = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+        server.handle_line(json.dumps(line).encode() + b"\n")
+    until = time.monotonic() + 5
+    while not [m for m in out.lines() if m.get("id") == 6] or len(order) < 4:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert set(order) == {"download", "lyrics", "artwork", "first"}  # "second" waits its turn
+    assert [m["id"] for m in out.lines() if m.get("id") in range(1, 7)] == [6]
+    let_go.set()
+    until = time.monotonic() + 10
+    while len([m for m in out.lines() if m.get("id") in range(1, 6)]) < 5:
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert order.index("second") > order.index("done")
+    for kind in ("edit", "remove", "share", "adopt", None, ["download"]):
+        message = {"method": "plan.create", "params": {"kind": kind}}
+        assert not rpc._answered_aside(message), kind
+
+
 def test_the_index_is_tidied_only_while_the_engine_is_quiet(
     opened: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -892,6 +936,11 @@ def test_a_search_typed_goes_ahead_of_a_batch_of_look_ups(
     monkeypatch.setattr(youtube, "search_songs", search)
     result(opened, "search.ytmusic", query="band")
     assert marked == [True] and not youtube.is_waited_on()
+    # So is a Download somebody pressed (2026-12-24).
+    monkeypatch.setattr(youtube, "get_track", lambda _: marked.append(youtube.is_waited_on()))
+    result(opened, "plan.create", kind="download", options={"video_ids": ["abcdefghijk"]})
+    assert marked == [True, True] and not youtube.is_waited_on()
+    assert not rpc._is_waited_on("plan.create", {"kind": "lyrics"})
     assert rpc.WAITED_ON <= set(opened.methods)
     assert not {m for m in rpc.WAITED_ON if m.startswith(("discover.", "import.", "plan."))}
 
@@ -1168,8 +1217,23 @@ def test_stream_jobs_and_the_new_plan_kinds(
     planned = result(opened, "plan.create", kind="download",
                      options={"videos": [{"video_id": "abcdefghijk", "height": 720}]})  # fmt: skip
     assert (planned["summary"]["downloads"], planned["summary"]["videos"]) == (1, 1)
-    odd_size = {"videos": [{"video_id": "abcdefghijk", "height": 700}]}
-    assert code(opened, "plan.create", kind="download", options=odd_size) == rpc.USER_ERROR
+    # A size is the picture's own number of lines (2026-12-24): a wide film's 1080p is 800
+    # or 804, and an upright one's 1920. Its room is reckoned as the nearest size measured.
+    for height, mb in ((800, 35.5), (804, 35.5), (1080, 101.9), (1920, 101.9), (106, 7.0)):
+        sized = {"videos": [{"video_id": "abcdefghijk", "height": height}]}
+        planned = result(opened, "plan.create", kind="download", options=sized)
+        assert planned["summary"]["videos"] == 1, height
+        assert planned["summary"]["disk_mb"] == mb, height
+        made = result(opened, "plan.get", plan_id=planned["plan_id"])["plan"]["operations"]
+        assert made[0]["params"]["height"] == height
+        wanted = {"video_id": "abcdefghijk", "title": "A match", "height": height}
+        kept = result(opened, "plan.create", kind="download", options={"media": [wanted]})
+        assert kept["summary"]["kept"] == 1, height
+    for height in (0, 49, 1921, 720.0, "720", True, None):
+        sized = {"videos": [{"video_id": "abcdefghijk", "height": height}]}
+        assert code(opened, "plan.create", kind="download", options=sized) == rpc.USER_ERROR
+        wanted = {"media": [{"video_id": "abcdefghijk", "title": "A match", "height": height}]}
+        assert code(opened, "plan.create", kind="download", options=wanted) == rpc.USER_ERROR
     assert code(opened, "plan.create", kind="download", options={"video_ids": ["bad id"]}) == (
         rpc.USER_ERROR
     )
@@ -1243,11 +1307,19 @@ def test_lyrics_for_a_song_played_from_youtube(
     monkeypatch.setattr(lyrics, "find", find)
     found = result(opened, "lyrics.find", title="Song", artist="Band", duration_s=187,
                    video_id="abcdefghijk")  # fmt: skip
-    assert found == {"synced": "[00:01.00]Made-up", "plain": "Made-up", "source": "LRCLIB"}
+    assert found == {"synced": "[00:01.00]Made-up", "plain": "Made-up", "source": "LRCLIB",
+                     "complete": True}  # fmt: skip
     assert (asked[0].title, asked[0].artist, asked[0].duration_s, asked[0].video_id) == (
         "Song", "Band", 187.0, "abcdefghijk",
     )  # fmt: skip
     assert code(opened, "lyrics.find") == rpc.INVALID_PARAMS
+    # Nothing found because somewhere couldn't be asked is told from there being none.
+    monkeypatch.setattr(
+        lyrics, "find", lambda query, *, cache=None: lyrics.Found("not_found", complete=False)
+    )
+    assert result(opened, "lyrics.find", title="Song") == {
+        "synced": None, "plain": None, "source": None, "complete": False,
+    }  # fmt: skip
 
 
 # ---- the queue starts again by itself ----------------------------------------------------

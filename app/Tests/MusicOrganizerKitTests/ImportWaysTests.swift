@@ -20,6 +20,13 @@ final class ImportWaysTests: XCTestCase {
             ImportRequest.soundcloud(link: "soundcloud.com/a/sets/b").params,
             ["source": "soundcloud", "link": "soundcloud.com/a/sets/b",
              "token": ImportRequest.readingToken])
+        // Each reading has a token of its own, where the engine says how far it's got.
+        XCTAssertEqual(
+            ImportRequest.soundcloud(link: "soundcloud.com/a/sets/b").params(token: "second"),
+            ["source": "soundcloud", "link": "soundcloud.com/a/sets/b", "token": "second"])
+        XCTAssertEqual(
+            ImportRequest.youtubeAccount(playlistId: "LM").params(token: "second"),
+            ["source": "youtube", "playlist_id": "LM"])
         XCTAssertEqual(PlaylistLister.musicApp.rawValue, "music_app")
         XCTAssertEqual(PlaylistLister.youtube.rawValue, "youtube")
     }

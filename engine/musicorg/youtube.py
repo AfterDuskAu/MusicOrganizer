@@ -1267,6 +1267,19 @@ def download_audio(
         return _download(video_id, Path(dest_dir), opts)
 
 
+LINES = (50, 1920)  # the least and the most a picture may be asked for with
+
+
+def is_picture_height(height: object) -> bool:
+    """Whether a picture can be asked for by this height. A size is told by the picture's
+    own number of lines, not by the name it goes by: a wide film's 1080p is 1920 across
+    and 800 lines down, and an upright video's is 1080 across and 1920 down. (Until
+    2026-12-24 only 144, 240, 360, 480, 720 and 1080 were taken, so the video of any song
+    that wasn't exactly 16:9 could never be saved.)"""
+    whole = isinstance(height, int) and not isinstance(height, bool)
+    return whole and LINES[0] <= height <= LINES[1]
+
+
 def download_video(
     video_id: str,
     dest_dir: Path,
@@ -1281,6 +1294,7 @@ def download_video(
     joined to its format-140 sound. yt-dlp has ffmpeg join the two without converting
     either: a repackage, which rule 6 allows. There's no fallback: a size YouTube
     doesn't offer is FormatUnavailableError, and nothing else is fetched in its place.
+    Above 1080 lines only an upright picture is taken, 1080 across at most.
     Returns the file and yt-dlp's info (`format_id` is like "137+140").
 
     `at_most` is for a video kept outside the library (gaming, news and the like, in
@@ -1288,10 +1302,12 @@ def download_video(
     in whatever sizes they were made. Still H.264 with format-140 sound, or nothing.
 
     The same errors, rate limiter and staging rule as `download_audio`."""
-    if isinstance(height, bool) or not isinstance(height, int) or not 100 <= height <= 4320:
+    if not is_picture_height(height):
         raise YouTubeError(f"{height!r} isn't a picture height.")
     pace = "[fps>30]" if fps is not None and fps > 30 else "[fps<=?30]"
     size = f"[height<={height}]" if at_most else f"[height={height}]"
+    if height > 1080:
+        size += "[width<=?1080]"
     picture = f"bestvideo[vcodec^=avc1][ext=mp4][protocol=https]{size}{pace}"
     opts = {
         **download_options(Path(dest_dir), progress),
@@ -1455,9 +1471,11 @@ def video(video_id: str, *, fresh: bool = False) -> Video:
 
     Only pictures Apple's player can show are listed: H.264 in MP4, served whole over
     https, which YouTube offers from 144p up to 1080p. Its 1440p and 4K pictures are
-    VP9 or AV1 only, and aren't listed. Checked against yt-dlp 2026.08.19: each entry of
-    `formats` carries `vcodec` ("avc1.640028"), `acodec` ("none" for picture only),
-    `ext`, `protocol` ("https" or "m3u8_native"), `height`, `fps`, `tbr` and `url`."""
+    VP9 or AV1 only (H.264 for some old videos), and aren't listed. The first is the
+    sharpest, and the most a saved video may be, whatever the picture's shape. Checked
+    against yt-dlp 2026.08.19: each entry of `formats` carries `vcodec` ("avc1.640028"),
+    `acodec` ("none" for picture only), `ext`, `protocol` ("https" or "m3u8_native"),
+    `width`, `height`, `fps`, `tbr` and `url`."""
     info = _looked_up(video_id, fresh=fresh, first=True)
     long = _segmented(video_id, info)
     if long is not None and long.qualities:
@@ -1809,7 +1827,7 @@ def _segmented(video_id: str, info: dict[str, Any]) -> Video | None:
     best: dict[tuple[int, int], dict[str, Any]] = {}
     for found in formats:
         codec = str(found.get("vcodec") or "")
-        if not codec.startswith("avc1") or not isinstance(found.get("height"), int):
+        if not codec.startswith("avc1") or not _is_1080p_at_most(found):
             continue
         key = (int(found["height"]), round(float(found.get("fps") or 0)))
         if key not in best or float(found.get("tbr") or 0) > float(best[key].get("tbr") or 0):
@@ -1841,6 +1859,17 @@ def _segmented(video_id: str, info: dict[str, Any]) -> Video | None:
     return Video(video_id, audio, qualities, segmented=True, sound_codec=_SEGMENTED_SOUND[number])
 
 
+def _is_1080p_at_most(found: dict[str, Any]) -> bool:
+    """No bigger than 1080p, by its own two sides: 1920 across and 1080 down, or 1080
+    across and 1920 down for an upright one. yt-dlp gives `width` beside `height`."""
+    height, width = found.get("height"), found.get("width")
+    if not isinstance(height, int):
+        return False
+    if not isinstance(width, int):
+        return height <= 1080
+    return max(width, height) <= 1920 and min(width, height) <= 1080
+
+
 def _is_playable_picture(found: dict[str, Any]) -> bool:
     address = found.get("url")
     return (
@@ -1848,7 +1877,7 @@ def _is_playable_picture(found: dict[str, Any]) -> bool:
         and str(found.get("acodec") or "none") == "none"
         and found.get("ext") == "mp4"
         and found.get("protocol") == "https"
-        and isinstance(found.get("height"), int)
+        and _is_1080p_at_most(found)
         and isinstance(address, str)
         and address.startswith("https://")
     )

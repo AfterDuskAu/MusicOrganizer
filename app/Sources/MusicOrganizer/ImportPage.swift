@@ -30,9 +30,10 @@ final class ImportPage {
         case failed(String)
     }
 
-    typealias Read = (_ what: ImportRequest) async throws -> ImportedPlaylist
+    /// `token`: what this reading (this looking) says how far it's got by.
+    typealias Read = (_ what: ImportRequest, _ token: String) async throws -> ImportedPlaylist
     typealias List = (_ from: PlaylistLister) async throws -> [SpotifyPlaylist]
-    typealias Find = (_ tracks: [ImportTrack]) async throws -> [ImportFound]
+    typealias Find = (_ tracks: [ImportTrack], _ token: String) async throws -> [ImportFound]
     typealias Download = (
         _ name: String, _ owned: [String], _ songs: [ImportCandidate], _ onTheirWay: [String]
     ) async throws -> String
@@ -82,6 +83,9 @@ final class ImportPage {
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var chunkStart = 0
+
+    private var readingToken: String { "\(ImportRequest.readingToken)-\(run)" }
+    private var findingToken: String { "import-\(run)" }
 
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
@@ -152,10 +156,11 @@ final class ImportPage {
         let mine = run
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)
         (readDone, readOf) = (0, 0)
+        let token = readingToken
         if case .file = what {} else { filePlaylists = [] }
         Task {
             do {
-                let playlist = try await read(what)
+                let playlist = try await read(what, token)
                 guard mine == run else { return }
                 name = playlist.name
                 if case .file = what { filePlaylists = playlist.playlists ?? [] }
@@ -171,6 +176,18 @@ final class ImportPage {
                 phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Stop, pressed while a playlist is read or its songs are looked for: a long one held every
+    /// control here for half an hour (2026-12-24). What's been found is kept, and Carry On looks
+    /// for the rest. What the engine is still on comes to nothing.
+    func stop() {
+        switch phase {
+        case .reading: phase = .idle
+        case .finding: phase = .ready
+        default: return
+        }
+        run += 1
     }
 
     /// Look for the songs that haven't been looked for yet (after the looking stopped
@@ -190,7 +207,7 @@ final class ImportPage {
             let end = min(start + Imports.atOnce, rows.count)
             chunkStart = start
             do {
-                let found = try await find(rows[start..<end].map(\.track))
+                let found = try await find(rows[start..<end].map(\.track), findingToken)
                 guard mine == run else { return }
                 for (offset, answer) in found.enumerated() where start + offset < rows.count {
                     rows[start + offset].found = answer
@@ -207,14 +224,14 @@ final class ImportPage {
     }
 
     /// The engine says how far one lot of songs has got.
-    func progress(done: Int) {
-        if phase == .finding { self.done = min(chunkStart + done, rows.count) }
+    func progress(_ token: String, done: Int) {
+        if phase == .finding, token == findingToken { self.done = min(chunkStart + done, rows.count) }
     }
 
     /// The engine says how far the reading of a playlist has got (one read a track at a
     /// time: SoundCloud's).
-    func reading(done: Int, of total: Int) {
-        if phase == .reading { (readDone, readOf) = (done, total) }
+    func reading(_ token: String, done: Int, of total: Int) {
+        if phase == .reading, token == readingToken { (readDone, readOf) = (done, total) }
     }
 
     /// Make the owner's playlist of the same name, put the songs they already have in
@@ -228,7 +245,7 @@ final class ImportPage {
         downloading = true
         let mine = run
         Task {
-            defer { downloading = false }
+            defer { if mine == run { downloading = false } }
             do {
                 let words = try await download(name, owned, songs, coming)
                 guard mine == run else { return }
@@ -244,6 +261,7 @@ final class ImportPage {
                 ticked = []
                 note = .started(words)
             } catch {
+                guard mine == run else { return }  // another profile's page by now
                 note = .failed(error.localizedDescription)
             }
         }

@@ -275,11 +275,27 @@ private struct DownloadButtons: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { buttons }
-            VStack(alignment: .leading, spacing: 6) { buttons }
+        VStack(spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { buttons }
+                VStack(alignment: .leading, spacing: 6) { buttons }
+            }
+            .controlSize(.small)
+            // Why Try Again is there, or why a video can't be had: it was only a tooltip.
+            if let why {
+                Text(why)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
         }
-        .controlSize(.small)
+    }
+
+    private var why: String? {
+        if case .failed(let why) = model.songState(of: track) { return why }
+        if case .failed(let why) = model.videoState(of: track) { return why }
+        return model.noVideoFor[track.id]
     }
 
     @ViewBuilder

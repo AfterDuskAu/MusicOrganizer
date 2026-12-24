@@ -2228,7 +2228,8 @@ def plan_download(
 ) -> fileops.Plan:
     """A plan downloading these from YouTube Music into the library (v0.2): songs (the
     app's "download" button), and `videos`, each `{"video_id", "height", "fps"?}`: a video
-    saved whole, its picture at that height (the app's "save video" button).
+    saved whole, its picture at exactly that height (the app's "save video" button), which
+    is the picture's own number of lines: 800 for a wide film's 1080p.
 
     `media` are videos that aren't music (gaming, news, sports, learning, a podcast),
     each `{"video_id", "title", "height", "channel"?, "duration_s"?, "thumbnail"?}` as a
@@ -2304,9 +2305,7 @@ def plan_download(
     for wanted in videos or []:
         video_id = wanted.get("video_id") if isinstance(wanted, dict) else None
         height, fps = (wanted.get("height"), wanted.get("fps")) if video_id else (None, None)
-        if isinstance(height, bool) or not isinstance(height, int) or height not in VIDEO_KBPS:
-            sizes = ", ".join(str(h) for h in VIDEO_KBPS)
-            raise UserError(f"A video's height should be one of {sizes}.")
+        _check_height(height)
         if fps is not None and (isinstance(fps, bool) or not isinstance(fps, int)):
             raise UserError("A video's fps should be a whole number.")
         if video_id in seen:
@@ -2326,7 +2325,7 @@ def plan_download(
                 },
             )  # fmt: skip
         )
-        size += (found.duration_s or 0) * (VIDEO_KBPS[height] * 125 + BYTES_PER_SECOND)
+        size += (found.duration_s or 0) * (_picture_kbps(height) * 125 + BYTES_PER_SECOND)
     for wanted in media or []:
         op = _keep_video_op(wanted)
         if op.params["video_id"] in seen:
@@ -2334,7 +2333,7 @@ def plan_download(
         seen.add(op.params["video_id"])
         ops.append(op)
         length = op.params["candidate"]["duration_s"] or 0
-        size += length * (VIDEO_KBPS[op.params["height"]] * 125 + BYTES_PER_SECOND)
+        size += length * (_picture_kbps(op.params["height"]) * 125 + BYTES_PER_SECOND)
     summary = {
         "operations": len(ops),
         "downloads": len(ops),
@@ -2351,6 +2350,18 @@ def plan_download(
     return plan
 
 
+def _check_height(height: object) -> None:
+    """A size is the picture's own number of lines, whatever its shape."""
+    if not youtube.is_picture_height(height):
+        least, most = youtube.LINES
+        raise UserError(f"A video's height should be a whole number from {least} to {most}.")
+
+
+def _picture_kbps(height: int) -> int:
+    """Roughly what a picture this tall takes: as the nearest of the sizes measured."""
+    return VIDEO_KBPS[min(VIDEO_KBPS, key=lambda known: abs(known - height))]
+
+
 def _keep_video_op(wanted: object) -> fileops.PlanOp:
     """The plan's line for one video to keep in Downloads, from what the app sent."""
     if not isinstance(wanted, dict):
@@ -2360,9 +2371,7 @@ def _keep_video_op(wanted: object) -> fileops.PlanOp:
         raise UserError(f"{video_id!r} isn't a YouTube video id.")
     if not isinstance(title, str) or not title.strip() or len(title) > MAX_KEPT_TITLE_CHARS:
         raise UserError("A video to keep needs its title.")
-    if isinstance(height, bool) or not isinstance(height, int) or height not in VIDEO_KBPS:
-        sizes = ", ".join(str(h) for h in VIDEO_KBPS)
-        raise UserError(f"A video's height should be one of {sizes}.")
+    _check_height(height)
     channel, length, picture = (wanted.get(k) for k in ("channel", "duration_s", "thumbnail"))
     known_length = isinstance(length, int | float) and not isinstance(length, bool)
     return fileops.PlanOp(

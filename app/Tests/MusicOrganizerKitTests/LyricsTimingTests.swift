@@ -31,6 +31,34 @@ final class LyricsTimingTests: XCTestCase {
         XCTAssertTrue(timing.isDue("a.mp3", now: start + 6 * 3600))
     }
 
+    /// 2026-12-24: with the internet away, a song's one try was spent on nothing for six hours.
+    func testOneThatCouldntBeAskedAboutIsntSpent() {
+        var timing = LyricsTiming()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        timing.noteTried("a.mp3", now: start)
+        timing.noteFailed("a.mp3", now: start + 5)
+        XCTAssertFalse(timing.isDue("a.mp3", now: start + 60))  // not over and over
+        XCTAssertTrue(timing.isDue("a.mp3", now: start + 5 + 600))
+        timing.internetIsBack()
+        XCTAssertTrue(timing.isDue("a.mp3", now: start + 60))
+        // Tried again and answered: that one waits as ever, whatever the internet does.
+        timing.noteTried("a.mp3", now: start + 60)
+        timing.internetIsBack()
+        XCTAssertFalse(timing.isDue("a.mp3", now: start + 3600))
+    }
+
+    func testNoLyricsIsToldFromNotKnowing() throws {
+        func asked(_ answer: String) throws -> Bool {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(TrackLyrics.self, from: Data(answer.utf8)).couldntBeAsked
+        }
+        XCTAssertTrue(try asked(#"{"synced": null, "plain": null, "complete": false}"#))
+        XCTAssertFalse(try asked(#"{"synced": null, "plain": null, "complete": true}"#))
+        XCTAssertFalse(try asked(#"{"synced": null, "plain": "Words", "complete": false}"#))
+        XCTAssertFalse(try asked(#"{"synced": null, "plain": null}"#))  // `library.lyrics`
+    }
+
     func testWhenUploadsAreLookedFor() {
         let song = SearchResult(videoId: "one", title: "Tune", artists: ["The Band"], album: "Record")
         // Every word typed is in a release: that's what was wanted.

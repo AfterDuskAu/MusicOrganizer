@@ -175,7 +175,9 @@ private struct HomeRow: View {
                         model.player.play(picks.map(\.result.track), startAt: index)
                     } extra: {
                         if model.canDownload(pick) {
-                            Button("Download", systemImage: "arrow.down.circle") { model.download(pick) }
+                            Button("Download", systemImage: "arrow.down.circle") {
+                                model.download(pick, saysWhy: true)
+                            }
                                 .controlSize(.small)
                         }
                     }

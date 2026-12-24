@@ -37,7 +37,8 @@ public struct ImportCandidate: Decodable, Hashable, Sendable {
     public var result: SearchResult {
         SearchResult(
             videoId: videoId, title: title, artists: artists, album: album, durationS: durationS,
-            isExplicit: isExplicit, thumbnail: thumbnail)
+            isExplicit: isExplicit, thumbnail: thumbnail, albumBrowseId: albumBrowseId,
+            videoType: videoType, year: year)
     }
 
     /// The track as the engine gave it, to hand back.
@@ -142,6 +143,14 @@ public enum ImportRequest: Equatable, Sendable {
         case .soundcloud(let link):
             return ["source": "soundcloud", "link": link, "token": Self.readingToken]
         }
+    }
+
+    /// The same, told apart by a token of its own: a reading that was stopped goes on a while in
+    /// the engine, and how far that one has got isn't how far the next has.
+    public func params(token: String) -> [String: String] {
+        var asked = params
+        if asked["token"] != nil { asked["token"] = token }
+        return asked
     }
 }
 

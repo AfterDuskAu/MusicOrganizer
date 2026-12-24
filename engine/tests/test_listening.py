@@ -183,6 +183,25 @@ def test_a_playlist_is_changed_on_a_device(lib: Library) -> None:
     assert listening.get(lib)["playlists"][0]["name"] == "y" * listening.MAX_NAME
 
 
+def test_a_song_that_joined_meanwhile_stays_in_a_changed_playlist(lib: Library) -> None:
+    """2026-12-24: the app sends the whole list from its own copy, and a song an import had
+    just added, which the app hadn't read yet, dropped out of the playlist."""
+    mix = listening.create_playlist(lib, "Mix")[0]["id"]
+    listening.set_playlist_tracks(lib, mix, ["t_1", "t_2", "t_3"])
+    assert listening.add_to_playlist(lib, mix, "t_4")
+    was = ["t_1", "t_2", "t_3"]
+    # t_2 taken out and the rest turned round, by someone who hasn't seen t_4.
+    listening.set_playlist_tracks(lib, mix, ["t_3", "t_1"], was=was)
+    assert songs_of(lib) == [("Mix", ["t_3", "t_1", "t_4"])]
+    # Added by both: once. Seen, and taken out: gone. A second copy asked for stays.
+    listening.set_playlist_tracks(lib, mix, ["t_3", "t_1", "t_4"], was=["t_3", "t_1"])
+    listening.set_playlist_tracks(lib, mix, ["t_3", "t_1", "t_3"], was=["t_3", "t_1", "t_4"])
+    assert songs_of(lib) == [("Mix", ["t_3", "t_1", "t_3"])]
+    # Without `was` the list is what's given, as before.
+    listening.set_playlist_tracks(lib, mix, ["t_1"])
+    assert songs_of(lib) == [("Mix", ["t_1"])]
+
+
 def test_a_new_order_never_puts_a_song_in_or_takes_one_out(lib: Library) -> None:
     mix = listening.create_playlist(lib, "Mix")[0]["id"]
     # t_5 was put in on the computer since the device last synced, and so was the
@@ -639,6 +658,10 @@ def test_rpc_methods(server: rpc.Server, lib: Library) -> None:  # noqa: F811
     result(server, "playlist.delete", playlist_id=made["id"])
     assert code(server, "playlist.create", name=" ") == rpc.USER_ERROR
     assert code(server, "playlist.set_tracks", playlist_id="x", track_ids=[1]) == rpc.INVALID_PARAMS
+    assert (
+        code(server, "playlist.set_tracks", playlist_id="x", track_ids=[], was=[1])
+        == rpc.INVALID_PARAMS
+    )
     assert code(server, "listening.favourite", track_id="t_1") == rpc.INVALID_PARAMS
     assert result(server, "listening.move", track_ids=["t_1"], to="library") == {"library": ["t_1"]}
     assert result(server, "listening.get")["library"] == ["t_1"]
