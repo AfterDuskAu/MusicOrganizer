@@ -5514,3 +5514,6 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
   Without a key, or when the question about it failed as the app opened, such a profile was shown everything.
   A title whose rating isn't known isn't shown, so with no key it's shown nothing, and the page says why. Only
   the language filter goes with the key. A question that fails leaves the answer from before.
+- **A film finished on another device starts at its beginning here.** Half of it watched here and the rest on
+  a device, it opened at the old half months later: the history gave no place for a finished film, so this
+  Mac's own won. Its place is its beginning now, when it was finished later than it was left here.

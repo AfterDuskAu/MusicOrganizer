@@ -3062,15 +3062,40 @@ final class FilmExtrasTests: XCTestCase {
         XCTAssertEqual(FilmPositions.start(own: own, history: FilmPositions.Place(seconds: 1700, at: early)), 1800)
     }
 
-    func testOnlyAnEntryLeftPartWayIsAPlace() {
+    func testAFilmFinishedElsewhereSinceStartsAtItsBeginning() {
+        // 2026-12-24: half of it here, the rest on a device. Months later it opened here at the half.
+        let early = Date(timeIntervalSince1970: 1_000_000)
+        let later = early.addingTimeInterval(3600)
+        func entry(_ seconds: Double, _ length: Double, _ at: Date) -> WatchHistory.Entry {
+            WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: seconds, length: length, at: at)
+        }
+        let own = FilmPositions.Place(seconds: 3000, at: early)
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(5900, 6000, later).place))
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(5500, 6000, later).place))  // past nine tenths
+        XCTAssertNil(FilmPositions.start(own: own, history: entry(520, 600, later).place))  // its last 90 seconds
+        XCTAssertNil(FilmPositions.start(own: nil, history: entry(5900, 6000, later).place))
+        // Watched again here since, part way: there.
+        let again = FilmPositions.Place(seconds: 1200, at: later.addingTimeInterval(60))
+        XCTAssertEqual(FilmPositions.start(own: again, history: entry(5900, 6000, later).place), 1200)
+        // Only started there, or hardly begun: this Mac's own place stays.
+        XCTAssertEqual(FilmPositions.start(own: own, history: entry(0, 0, later).place), 3000)
+        XCTAssertEqual(FilmPositions.start(own: own, history: entry(10, 6000, later).place), 3000)
+        // Paused here while it was finished there: played on, it isn't sent back to its beginning.
+        XCTAssertNil(FilmPositions.elsewhere(entry(5900, 6000, later), playedTo: 3000, pausedAt: early))
+    }
+
+    func testAnEntrysPlaceIsWhereItWasLeftOrItsBeginning() {
         let at = Date(timeIntervalSince1970: 1_000_000)
         var entry = WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: 1800, length: 6000, at: at)
         XCTAssertEqual(entry.place, FilmPositions.Place(seconds: 1800, at: at))
-        // Only started (no place and no length yet), hardly begun, or watched: not a place.
-        for (seconds, length) in [(0.0, 0.0), (10, 6000), (5500, 6000)] {
+        // Only started (no place and no length yet), or hardly begun: not a place.
+        for (seconds, length) in [(0.0, 0.0), (10, 6000)] {
             (entry.seconds, entry.length) = (seconds, length)
             XCTAssertNil(entry.place, "\(seconds) of \(length)")
         }
+        // Watched: its beginning.
+        (entry.seconds, entry.length) = (5500, 6000)
+        XCTAssertEqual(entry.place, FilmPositions.Place(seconds: 0, at: at))
     }
 
     func testAnEntryOnlyStartedElsewhereKeepsThePlaceHere() {

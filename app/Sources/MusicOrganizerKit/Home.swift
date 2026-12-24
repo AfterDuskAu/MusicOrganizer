@@ -300,10 +300,15 @@ public struct WatchHistory: Equatable, Sendable {
         /// How far through it is, 0 to 1.
         public var progress: Double { length > 0 ? min(max(seconds / length, 0), 1) : 0 }
 
-        /// Where it was left, and when, for opening it there (`FilmPositions.start`): only part
-        /// way through. One only started, with no place and no length yet, is never a place.
+        /// Where it was left, and when, for opening it there (`FilmPositions.start`): part way
+        /// through, or its beginning (0) when it was watched to its end, here or on a paired device
+        /// (2026-12-24: with no place then, this Mac's own old one won, and a film finished
+        /// elsewhere opened part way through). One only started, with no place and no length yet,
+        /// or hardly begun, is never a place.
         public var place: FilmPositions.Place? {
-            isUnfinished ? FilmPositions.Place(seconds: seconds, at: at) : nil
+            guard length > 0, seconds >= FilmPositions.startS else { return nil }
+            let over = FilmPositions.isOver(seconds, of: length)
+            return FilmPositions.Place(seconds: over ? 0 : seconds, at: at)
         }
 
         /// Left part way, for Continue Watching: part way through (`isUnfinished`), and not
