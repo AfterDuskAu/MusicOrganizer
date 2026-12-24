@@ -99,8 +99,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
+            if let film = Bench.openedWith { Self.open([film]) }
             Self.begin()
             Self.lookForMainWindow(in: MenuBarSync.mainWindowCheckDelay)
+            Self.started = true
             if let model = Self.model { Bench.openLater(model) }
         }
     }
@@ -136,6 +138,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the net's other ways are tried (the reopen message brought it back on 8 December).
         guard how == "openWindow", !again else { return }
         lookForMainWindow(in: 1, openWindowTried: true)
+    }
+
+    @MainActor private static var started = false
+
+    /// Open With → Bear Media, and a film dropped on its icon (2026-12-25; what it opens is in
+    /// scripts/build_app.sh). The window first, put away in the menu bar, in the Dock or behind
+    /// another; when this is what started the app, macOS says it before the app has begun, and the
+    /// window is on its way. The film waits for it, and for the library (`AppModel.openFiles`).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated { Self.open(urls) }
+    }
+
+    @MainActor static func open(_ urls: [URL]) {
+        guard let model else { return }
+        if started, !model.showWindow() {
+            MainWindowNet.make()
+            lookForMainWindow(in: 1, openWindowTried: true)
+        }
+        model.openFiles(urls)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

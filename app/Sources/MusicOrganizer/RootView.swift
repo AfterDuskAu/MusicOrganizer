@@ -1729,6 +1729,10 @@ struct MainView: View {
                     }
                 }
                 return  // (this view goes with the window: the steps end here, and it quits itself)
+            } else if step.name.hasPrefix("openwith=") {
+                // A film opened with the app from the Finder: macOS hands it to the app's delegate.
+                let files = step.name.dropFirst("openwith=".count).split(separator: "+")
+                AppDelegate.open(files.map { URL(fileURLWithPath: String($0)) })
             } else if step.name == "putaside" {
                 // Two of the app's own files damaged, as the engine says it of each.
                 for file in ["one.json", "two.json"] {

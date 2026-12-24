@@ -5603,3 +5603,13 @@ puts it aside and says so (`settings.put_aside`), and the app only had it in its
 or paired devices were gone with no word why. It's now an alert, once for each file, over whichever page is
 showing, a library open or not. Two at once are told one after the other. It waits while another alert is up,
 under the loading screen, and while the app is only in the menu bar.
+
+2026-12-25. **A film opened with Bear Media from the Finder** (Open With), or dropped on its icon, plays in
+the film player, as Open File… plays one (`OpenWith` in the Kit, `AppDelegate.open`):
+  - It opens the kinds of video the app's pages list, and never as the standard app for them. A kind that no
+    other app on the Mac opens may still open with it on a double click.
+  - The window comes first: from the menu bar, the Dock, or behind another. When the film is what started the
+    app, it waits for the library and for the loading screen to go.
+  - Several opened together play the first that's a video. A film that's playing is shut first, as its ✕ does.
+  - A film from the 18+ folder opened this way, or with Open File…, leaves nothing remembered, as on its own
+    page. Open File… remembered where it had got to.

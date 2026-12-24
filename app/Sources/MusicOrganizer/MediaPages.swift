@@ -2525,9 +2525,7 @@ struct MoviesSeriesView: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.movie, .video, .audiovisualContent]
         panel.allowsOtherFileTypes = true
-        if panel.runModal() == .OK, let url = panel.url {
-            model.playFilm(url, title: url.deletingPathExtension().lastPathComponent)
-        }
+        if panel.runModal() == .OK, let url = panel.url { model.playFile(url) }
     }
 }
 

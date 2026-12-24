@@ -2881,6 +2881,7 @@ final class AppModel {
             awayRetries = 0
             awayRetry?.cancel()
             awayRetry = nil
+            playOpenedWith()  // a film that started the app
         }
         retryWhileAway()
     }
@@ -3272,6 +3273,42 @@ final class AppModel {
         guard let address, channelPictures.address(for: channelId) != address else { return }
         channelPictures.remember(address, for: channelId)
         channelPictures.save()
+    }
+
+    /// Open File… (Videos → Movies/Series): a video file from anywhere on this Mac, as a plain file.
+    func playFile(_ file: URL) {
+        if film.isOpen { closeFilm() }  // whose torrent, or Play All, is left as its ✕ leaves it
+        // One in the 18+ folder leaves nothing behind however it's opened, as on its own page.
+        let apart = KeptPlace.of(file, movies: moviesFolder, videos: videosFolder) == .adult
+        playFilm(file, title: file.deletingPathExtension().lastPathComponent, remembering: !apart)
+    }
+
+    /// A film macOS handed over to play (`AppDelegate`), till it's played (`OpenWith`).
+    @ObservationIgnored private var openWith = OpenWith()
+    @ObservationIgnored private var openingWith: Task<Void, Never>?
+
+    /// Open With → Bear Media, or a film dropped on the app's icon (2026-12-25).
+    func openFiles(_ files: [URL]) {
+        openWith.given(files)
+        playOpenedWith()
+    }
+
+    /// Played once it can be: looked at five times a second while the window is still coming, and again
+    /// when the library opens.
+    private func playOpenedWith() {
+        guard openWith.waiting != nil, openingWith == nil else { return }
+        openingWith = Task {
+            defer { openingWith = nil }
+            // Where the Movies folder is, for `playFile`: read as the library opens, and maybe not yet.
+            if phase == .ready, engineSettings == nil {
+                engineSettings = try? await ask("settings.get", [:], as: EngineSettings.self)
+            }
+            while phase == .ready, openWith.waiting != nil {
+                let seen = !underLoadingScreen && !inMenuBar && window?.isVisible == true
+                if let file = openWith.take(ready: true, seen: seen) { return playFile(file) }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
     }
 
     /// Play a film or a video file in the film player. The music stops for it.
@@ -3951,6 +3988,7 @@ final class AppModel {
             return false
         }
         if !Snapshot.isOn { NSApp.setActivationPolicy(.regular) }
+        if window.isMiniaturized { window.deminiaturize(nil) }  // in the Dock (`openFiles`)
         seenAgain(window)  // asked for before the login start had put it away
         if Snapshot.isOn { window.orderFront(nil) } else { window.makeKeyAndOrderFront(nil) }
         backFromMenuBar()
@@ -5184,6 +5222,7 @@ final class AppModel {
     /// would have led on to the next).
     private func letGoOfAsked() {
         turn.letGo()
+        openWith.letGo()
         (startingEpisode, findingNextEpisode) = (nil, false)
         playingAll.goesOn(with: episodeNow?.series.id)
     }

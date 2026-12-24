@@ -71,6 +71,9 @@ import os
 /// - `redbutton`, `quitkey`, `reopen`: the window's red button clicked, ⌘Q, and the app opened
 ///   again from the Finder (macOS's question to the app's delegate); with the bear in the menu
 ///   bar (2026-11-30) the first two put the window away and the third brings it back
+/// - `openwith=<path>[+<path>…]`: these files opened with the app, as Open With in the Finder or a
+///   drop on its icon does. (`MUSICORG_BENCH_OPEN_WITH=<path>`, in the unseen copy: that one handed
+///   over before the app has begun, as when it's what starts it.)
 /// - `putaside`: two of the app's own files said to be damaged, as the engine says it: each is
 ///   told in an alert of its own, written out as it is ("BENCH news")
 /// - `menubar`: where the window is, whether the engine answers and shares, whether App Nap is
@@ -224,6 +227,10 @@ enum Bench {
             }
         }
     }
+
+    /// `MUSICORG_BENCH_OPEN_WITH=<path>` (`openwith=`, above): a film that's what started the app.
+    static let openedWith: URL? = Snapshot.isOn
+        ? ProcessInfo.processInfo.environment["MUSICORG_BENCH_OPEN_WITH"].map { URL(fileURLWithPath: $0) } : nil
 
     /// The app isn't to quit when its last window closes (`windownet`).
     static var holdsOpen = false
