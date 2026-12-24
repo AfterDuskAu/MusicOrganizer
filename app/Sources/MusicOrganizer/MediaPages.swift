@@ -1405,6 +1405,15 @@ struct MovieView: View {
     /// and a question that failed read as "None of your plugins has it").
     @State private var askingWays = false
     @State private var waysFailed = false
+    /// The whole answer, in the owner's order of plugins; nil while some are still being asked
+    /// (2026-12-24, `WaysComing`: `streams` fills as they answer, a late one at the end).
+    @State private var allWays: StreamsAnswer?
+    /// The ways shown of each quality's three, by their places in the list: only ever added to.
+    @State private var shortlisted: [Int] = []
+    /// The list was shown before every plugin had answered: nothing over it comes or goes.
+    @State private var waysGrew = false
+    /// The asking the page is waiting for: what an earlier one still says isn't shown.
+    @State private var waysAsked = UUID()
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
     /// The torrents whose trackers have been asked who has them, for the page's one Play (`UsualWay`).
@@ -1909,7 +1918,7 @@ struct MovieView: View {
         if play { askingPlayAll = true } else { askingSeason = true }
         Task {
             defer { if play { askingPlayAll = false } else { askingSeason = false } }
-            var answer = episode == first ? streams : nil
+            var answer = episode == first ? allWays : nil
             if answer == nil {
                 answer = try? await model.ask(
                     "addon.streams", ["type": film.type, "id": first.id, "adult": false], as: StreamsAnswer.self)
@@ -1958,18 +1967,37 @@ struct MovieView: View {
     /// The ways to play what's chosen, asked for by a click: an episode's, or Try Again.
     private func askForWays() {
         let one = episode
-        (streams, waysFailed, askingWays) = (nil, false, true)
+        forgetWays()
         Task { await askWays(one) }
     }
 
-    /// Ask the plugins where the film, or this episode, can be played from. An answer that comes
-    /// once another episode has been chosen is left unshown.
+    private func forgetWays() {
+        (streams, allWays, shortlisted) = (nil, nil, [])
+        (waysFailed, askingWays, waysGrew) = (false, true, false)
+    }
+
+    /// Ask the plugins where the film, or this episode, can be played from, and show what they have
+    /// as they answer (2026-12-24: nothing until the slowest had). What comes once another episode
+    /// has been chosen, or they're asked again, is left unshown.
     private func askWays(_ one: MediaDetails.Video?) async {
-        (streams, waysFailed, askingWays) = (nil, false, true)
-        let found = try? await model.ask(
-            "addon.streams", ["type": film.type, "id": one?.id ?? film.id, "adult": apart], as: StreamsAnswer.self)
-        guard !Task.isCancelled, episode == one else { return }
-        (streams, waysFailed, askingWays) = (found, found == nil, false)
+        let asking = UUID()
+        waysAsked = asking
+        forgetWays()
+        do {
+            try await model.waysAsTheyCome(type: film.type, id: one?.id ?? film.id, adult: apart) { told in
+                guard waysAsked == asking, episode == one else { return }
+                // "Nobody has it" is only said once everybody has answered.
+                guard told.whole != nil || !told.shown.ways.isEmpty else { return }
+                shortlisted = told.shown.shortlist(after: shortlisted).map(\.id)
+                (streams, allWays, askingWays) = (told.shown, told.whole, false)
+                if told.whole == nil { waysGrew = true }
+            }
+        } catch {
+            guard !Task.isCancelled, waysAsked == asking, episode == one else { return }
+            askingWays = false
+            // What some had said already stays.
+            if let streams { allWays = streams } else { waysFailed = true }
+        }
     }
 
     /// Under the Watchlist button: that it's on this Mac, and for a series how much of it.
@@ -2061,10 +2089,13 @@ struct MovieView: View {
                 // All is pressed (the owner, 2026-10-11: the same film in 1080p from
                 // twenty-five add-ons shouldn't be twenty-five lines).
                 let all = streams.ways
-                let few = streams.shortlist()
+                let few = all.filter { shortlisted.contains($0.id) }
                 let ways = showsAllWays ? all : few
-                if ways.contains(where: { $0.stream.kind == "torrent" }) {
+                let anyTorrent = ways.contains { $0.stream.kind == "torrent" }
+                // In a list still filling its place is kept, so a late torrent moves nothing.
+                if anyTorrent || waysGrew {
                     Text("Seeders")
+                        .opacity(anyTorrent ? 1 : 0)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, WayToPlayColumns.swarmStart)
@@ -2145,6 +2176,12 @@ struct MovieView: View {
                             : "Three of each quality are shown, from the plugins highest in your "
                                 + "list (Settings → Plugins). This shows every one")
                 }
+                if allWays == nil {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Asking the rest of your plugins…").foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(streams.problems, id: \.self) { problem in
                     Text("\(problem.addon): \(problem.message)").foregroundStyle(.secondary)
                 }
@@ -2187,18 +2224,28 @@ struct MovieView: View {
 
     /// One Play at the head of the ways to play, in the quality last chosen by hand (2026-12-24,
     /// `UsualWay`): there once a way that fits is found and its trackers haven't said that nobody has
-    /// it. Not with its file here (On This Mac is above), nor in the Finder kept apart. The button is
-    /// Play All's, until the owner draws it.
+    /// it. Not with its file here (On This Mac is above), nor in the Finder kept apart. Its place is
+    /// kept while it isn't there, so its coming moves no row under the pointer. The button is Play
+    /// All's, until the owner draws it.
     @ViewBuilder
     private func playAsUsual(_ streams: StreamsAnswer) -> some View {
-        if !apart, hereNow == nil, let usual = model.usualWay,
-            case .play(let way) = UsualWay.choose(
-                in: streams, like: usual,
-                who: { stream in
-                    let known = stream.kind != "torrent" || askedWho == Self.torrents(streams)
-                    return known ? model.whoHas(stream) : .asking
-                })
-        {
+        if !apart, hereNow == nil, let usual = model.usualWay, !streams.ways.isEmpty {
+            ZStack(alignment: .leading) {
+                Color.clear.frame(width: 1, height: 32)
+                playButton(
+                    UsualWay.choose(
+                        in: allWays ?? streams, like: usual, allAnswered: allWays != nil,
+                        who: { stream in
+                            let known = stream.kind != "torrent" || askedWho.contains(stream.infoHash ?? "")
+                            return known ? model.whoHas(stream) : .asking
+                        }))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func playButton(_ choice: UsualWay.Choice) -> some View {
+        if case .play(let way) = choice {
             Button { play(way) } label: {
                 Label(UsualWay.label(way), systemImage: "play.fill")
                     .font(.body.weight(.semibold))

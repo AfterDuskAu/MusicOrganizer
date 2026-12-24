@@ -51,19 +51,23 @@ public enum UsualWay {
 
     /// The way to play a title in the usual quality: by the next episode's rule (`NextEpisode.way`: the
     /// same quality from the same plugin, else that quality from the next plugin in the list, never
-    /// another quality), a way its trackers say nobody has passed over.
+    /// another quality), a way its trackers say nobody has passed over. While some plugins are still
+    /// being asked (`allAnswered` false), only the usual plugin's own is taken: one higher in the list
+    /// than another's may answer yet.
     public static func choose(
-        in answer: StreamsAnswer, like usual: NextEpisode.Played, who: (MediaStream) -> Who
+        in answer: StreamsAnswer, like usual: NextEpisode.Played, allAnswered: Bool = true,
+        who: (MediaStream) -> Who
     ) -> Choice {
         var left = answer
         while let way = NextEpisode.way(in: left, like: usual) {
+            guard allAnswered || way.addonId == usual.addonId else { return .waiting }
             switch who(way.stream) {
             case .somebody: return .play(way)
             case .asking: return .waiting
             case .nobody: left = left.without(way.stream)
             }
         }
-        return .none
+        return allAnswered ? .none : .waiting
     }
 
     /// The torrents worth asking about: those of the usual quality.

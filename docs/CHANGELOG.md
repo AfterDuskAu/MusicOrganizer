@@ -5587,5 +5587,9 @@ file of their own.
 tells what each plugin gave the moment it answers or fails (`addon.answered`), with its place in the
 owner's order, so a page can fill as they come. The request's own answer is as it was, and an app that
 gives no token hears nothing new.
+- **On a title's page** (the app's half): the ways to play are there about a second after it opens, with a
+  line saying the rest are still being asked, and one that answers late is put at the end, so nothing moves
+  under the pointer (`WaysComing`, a video app's rule). What's chosen by itself, or for a whole season, still
+  goes by your order of plugins.
 - A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
   down added eight seconds to every title's page.

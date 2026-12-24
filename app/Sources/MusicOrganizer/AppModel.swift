@@ -778,6 +778,9 @@ final class AppModel {
 
     /// The quality and plugin last chosen by hand on this Mac (`UsualWay`, a profile's).
     private(set) var usualWay = UsualWay.saved()
+    /// The titles whose ways to play are being asked for, by the token the engine tells of them with.
+    @ObservationIgnored
+    private var waysAsked: [String: (coming: WaysComing, tell: @MainActor (WaysComing.Told) -> Void)] = [:]
 
     /// How far each film and episode begun got, on this Mac (`PartWatched`, a profile's).
     private(set) var begun = PartWatched.saved()
@@ -2087,6 +2090,34 @@ final class AppModel {
         return nil
     }
 
+    /// A title's ways to play, for a page that fills as its plugins answer (2026-12-24, `WaysComing`):
+    /// `tell` is given what to show each time there's more, and last of all the whole answer. Throws
+    /// when they couldn't be asked, or not to the end.
+    func waysAsTheyCome(
+        type: String, id: String, adult: Bool, tell: @escaping @MainActor (WaysComing.Told) -> Void
+    ) async throws {
+        let token = UUID().uuidString
+        waysAsked[token] = (WaysComing(), tell)
+        defer { waysAsked[token] = nil }
+        let first = Task {
+            try? await Task.sleep(for: WaysComing.first)
+            waysSaid(token) { $0.show() }
+        }
+        defer { first.cancel() }
+        let whole = try await ask(
+            "addon.streams", ["type": type, "id": id, "adult": adult, "token": token], as: StreamsAnswer.self)
+        if let coming = waysAsked[token]?.coming { tell(coming.ended(whole)) }
+    }
+
+    /// Something of a title's ways has come, or their first second has passed. One nobody waits for any
+    /// more changes nothing.
+    private func waysSaid(_ token: String, _ change: (inout WaysComing) -> WaysComing.Told?) {
+        guard var asked = waysAsked[token] else { return }
+        let told = change(&asked.coming)
+        waysAsked[token] = asked
+        if let told { asked.tell(told) }
+    }
+
     /// Who has a way to play, for the usual one's choice.
     func whoHas(_ stream: MediaStream) -> UsualWay.Who {
         guard stream.kind == "torrent", let hash = stream.infoHash else { return .somebody }
@@ -2706,6 +2737,11 @@ final class AppModel {
                             return
                         }
                         Task { @MainActor in self?.importing.progress(done: done) }
+                        return
+                    }
+                    if method == "addon.answered" {
+                        guard let part = AddonAnswered(params) else { return }
+                        Task { @MainActor in self?.waysSaid(part.token) { $0.heard(part) } }
                         return
                     }
                     if method == "discover.progress" {
