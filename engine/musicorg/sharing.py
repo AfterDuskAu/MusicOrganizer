@@ -1430,6 +1430,10 @@ class _WatchingWriter:
                 raise
             self.written[path] = made
 
+    def has(self, path: Path, made: int) -> bool:
+        """Whether that snapshot, or a newer one, is on the disk."""
+        return self.written.get(path, 0) >= made
+
 
 _watching_writer = _WatchingWriter()
 
@@ -1465,17 +1469,27 @@ def _save_watching_later() -> None:
 
 def flush() -> None:
     """Write what's kept in memory for the sync (2026-12-23): watching.json if it has
-    changed, and when each device last synced. Called as the engine stops."""
+    changed, and when each device last synced. Called as the engine stops: what the timer's
+    thread has taken to write is waited for (2026-12-25), since that thread ends with the
+    engine, wherever it had got to."""
     with _watching_lock:
         timer, _watching_timer[0] = _watching_timer[0], None
         if timer is not None:
             timer.cancel()
         snapshot = _watching_snapshot() if _watching_file["dirty"] else None
+        path, made = _watching_file["path"], _watching_file["made"]
     if snapshot is not None:
         try:
             _watching_writer.submit(snapshot)
         except ConfigError as exc:
             log.warning("sharing: %s", exc.message)
+    elif path is not None and made:
+        until = time.monotonic() + WATCHING_SAVE_S
+        while not (_watching_writer.has(path, made) or _watching_file["dirty"]):  # (one failed)
+            if time.monotonic() > until:
+                log.warning("sharing: what was watched was still being written at the stop")
+                break
+            time.sleep(0.02)
     _save_synced()
 
 

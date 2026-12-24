@@ -2100,3 +2100,28 @@ def test_a_note_is_replaced_whole(
         fileops.write_upload_note(note, '{"have": 3}', cache=cache)
     assert json.loads(note.read_text(encoding="utf-8")) == {"have": 2}  # the old one, whole
     assert [p.name for p in folder.iterdir()] == ["u-1.json"]  # and no temp file left
+
+
+def test_a_stop_writes_what_another_thread_was_still_to_write(
+    share: sharing.Share,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The timer's thread was still writing what was watched as the engine stopped: the
+    thread ended with the engine, and it was lost (2026-12-25). The stop waits for it."""
+    real, taken, go_on = config.save_watching_text, threading.Event(), threading.Event()
+    held: list[threading.Thread] = []
+
+    def slow(text: str, *, path: Path) -> None:
+        if not held:
+            held.append(threading.current_thread())
+            taken.set()
+            go_on.wait(10)
+        real(text, path=path)
+
+    monkeypatch.setattr(config, "save_watching_text", slow)
+    sharing.set_watching(config.current_profile(), WATCHING)
+    assert taken.wait(10)
+    assert held != [threading.main_thread()]
+    threading.Timer(0.3, go_on.set).start()
+    sharing.flush()
+    assert config.current_profile() in config.load_watching()["given"]
