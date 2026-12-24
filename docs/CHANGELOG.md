@@ -5487,3 +5487,17 @@ the series' page open, with the reason. Three more of the same kind:
 For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
+
+2026-12-25. **Downloads of films, looked through and put right** (the engine).
+- A film watched again while it was downloading no longer stops for good when the download finishes: its
+  torrent is left when the player is shut. And the next episode from the same torrent is really
+  downloaded, where it was said to be here already, as the first one's file.
+- A film that comes in parts (from a plugin's address, or a web page) is never kept with a part missing.
+  Each part is asked for five times over, and then the download says that not all of it came. One whose
+  site stops sending ends after three minutes, where it could stay at its percentage for ever and keep
+  the Mac awake.
+- Stop works while a film is being converted. Pressing Download again straight after Stop waits for the
+  one just stopped.
+- A film with many faults in it can no longer hold the converter up for good.
+- Quitting while a film is being copied into Movies leaves no hidden half of it there.
+- A way to play that names a file its torrent hasn't got plays the film that's chosen in its place.

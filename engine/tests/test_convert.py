@@ -100,6 +100,42 @@ def test_a_file_with_no_picture_isnt_converted() -> None:
         convert.plan("Sound.mka", found(stream("audio", "aac", 0)))
 
 
+def test_what_ffmpeg_says_is_read_as_it_says_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: it was read once ffmpeg had finished. A film with many faults filled the
+    pipe between the two, and each waited for the other, for good."""
+    talks = (
+        "import sys\n"
+        "for n in range(20000): print('a fault in the film', n, file=sys.stderr)\n"
+        "print('out_time_us=1000000', flush=True)\n"
+        "sys.exit(int(sys.argv[1]))\n"
+    )
+    real, code = subprocess.Popen, "0"
+
+    def popen(command: list[str], **more: Any) -> Any:
+        return real([sys.executable, "-c", talks, code], **more)
+
+    monkeypatch.setattr(convert.tools, "require", lambda name: Path(name))
+    monkeypatch.setattr(convert.subprocess, "Popen", popen)
+    wanted = convert.Plan((), True, 2.0)
+
+    def run(heard: list[float]) -> None:
+        # (Stopped after a while, so that a fault here fails and doesn't hang.)
+        until = time.monotonic() + 30
+        convert.run(tmp_path / "Film.mkv", tmp_path / "out.mp4", wanted, progress=heard.append,
+                    should_stop=lambda: time.monotonic() > until)  # fmt: skip
+
+    heard: list[float] = []
+    thread = threading.Thread(target=run, args=(heard,), daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive() and heard == [0.5, 1.0]
+    code = "1"
+    with pytest.raises(convert.ConvertError, match="a fault in the film 19999"):
+        run([])
+
+
 # ---- for real: small films made here by ffmpeg -------------------------------------------
 
 

@@ -3040,6 +3040,9 @@ def download_page_video(
         "updatetime": False,
         "retries": 10,
         "fragment_retries": 10,
+        # A part that never came is a failure (2026-12-24): yt-dlp leaves it out otherwise, and
+        # a video with a hole in it was kept as done. What came stays, to be carried on from.
+        "skip_unavailable_fragments": False,
     }
     if item is not None:
         if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 10_000:
@@ -3112,6 +3115,12 @@ def _page_problem(exc: BaseException, address: str) -> Exception:
     nothing of its address but its name (an address may carry a key of its own)."""
     host = _host(address).removeprefix("www.") or "That site"
     said = re.sub(r"\b[a-z][a-z0-9+.-]*://\S+", "the address", str(exc), flags=re.I)
+    if "giving up after" in said.lower() or "fragment" in said.lower():
+        # It was coming, and a part of it (`skip_unavailable_fragments`) or the rest never did.
+        return DownloadError(
+            f"Not all of the video came from {host}, so it wasn't kept. Press Download to "
+            "carry on from there."
+        )
     detail = _short_detail(said)
     low = detail.lower()
     if "unsupported url" in low or "no video" in low or "unable to extract" in low:

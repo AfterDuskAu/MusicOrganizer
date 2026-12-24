@@ -227,6 +227,7 @@ LEAVE_FLUSH_S = 120.0
 RESUME_WAIT_S = 2.0  # how long libtorrent is given to say what's here of a film
 LEAVE_WAIT_S = 8.0  # how long a film played again waits for its leaving to be over
 STOP_TRACKER_S = 1  # how long a tracker is given to hear that this computer has gone
+SAVING_STOP_S = 4.0  # how long a film being copied is given to stop, and clear up after itself
 # How much of what has arrived may wait in memory to be written (2026-10-17). libtorrent
 # writes all of it before anything more of a film is read, the moment the film has all
 # arrived: the player waited that long right then (the owner: "it pauses the show when
@@ -934,6 +935,7 @@ class _Joined:
     convert: bool = False
     converting: float | None = None
     saving: bool = False  # it has all arrived and is being converted or copied now
+    copying: bool = False  # it's going into the Movies folder now: Stop lets it finish
     keep_note: str | None = None  # something the owner should know about how it was kept
     # Why the torrent was refused, once its details showed its film isn't one (`choose_file`):
     # nothing of it is fetched, and the player leaves it (`Player._refuse`).
@@ -1698,7 +1700,9 @@ class _Joined:
         number. None if the torrent has no such file. Its details must have arrived."""
         if self.path is None:
             return None
-        if index is None or index == self.index:
+        # (The number it was asked for by is its own too: a way may name a file the torrent
+        # hasn't got, and the biggest video was chosen instead: `choose_file`, 2026-12-24.)
+        if index is None or index in (self.index, self.file_index):
             return _View(
                 self, self.path, self.name, self.size, self.file_offset, self._next_reader()
             )
@@ -1743,13 +1747,36 @@ class _Joined:
         A torrent that's only being played becomes that file's: it alone is fetched
         from now. One that's being kept keeps fetching its own film, and the other is
         fetched beside it (`film`)."""
-        if index is None or index == (self.index if self.path is not None else self.file_index):
+        now = self.index if self.path is not None else self.file_index
+        if index is None or index in (now, self.file_index):
             return
         if self.keep_name is not None or self.saving:
             return  # kept: `film(index)` gives the other file, beside it
         self.file_index = index
         self.beside = None
         self.path = None  # `ready` chooses again, and asks for this file only
+
+    def keep_anew(self, index: int | None) -> None:
+        """The owner wants file `index` of this torrent kept (`Player.keep`), and one of it may
+        have been kept, or not been able to be, before: that one is over, so the torrent can
+        turn to this one (`turn_to`). Until 2026-12-24 it was still the first one's: the next
+        episode of a season in one torrent was answered as kept, with the first one's file, and
+        never fetched. Whoever is watching the first goes on: it's served beside this one.
+
+        One at a time: asked for another while one is still on its way, it's refused (it was
+        saved under the other's name). Called holding the player's `_lock`."""
+        now = self.index if self.path is not None else self.file_index
+        other = index is not None and index not in (now, self.file_index)
+        if self.wanted or self.saving:
+            if other:
+                raise TorrentError(
+                    "Another film from the same torrent is still being downloaded. Try again "
+                    "when that one has arrived."
+                )
+            return
+        # The same film again: only if the file it was kept as has gone (moved, or binned).
+        if other or (self.kept_path is not None and not Path(self.kept_path).is_file()):
+            self.keep_name = self.kept_path = self.keep_error = self.keep_note = None
 
     @property
     def wanted(self) -> bool:
@@ -1840,6 +1867,21 @@ def refused_status(info_hash: str, why: str, *, kept: bool) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def ended_status(joined: _Joined) -> dict[str, Any]:
+    """`torrent.status` for a film that was being kept, once its torrent has been left: where
+    it was kept, or why it couldn't be (`Player.close`, 2026-12-24)."""
+    here = joined.kept_path is not None
+    return {
+        "info_hash": joined.info_hash, "refused": None, "keeping": False,
+        "kept_path": joined.kept_path, "keep_error": joined.keep_error,
+        "keep_note": joined.keep_note, "converting": None,
+        "state": "complete" if here else "failed", "name": joined.name or None,
+        "bytes": joined.size or None, "peers": 0, "seeds": 0, "swarm_seeds": 0,
+        "swarm_peers": 0, "answered": 0, "trackers_answered": 0, "bytes_per_second": 0,
+        "progress": 1.0 if here else 0.0,
+    }  # fmt: skip
+
+
 @dataclass(frozen=True)
 class _View:
     """One file of a joined torrent, as the address serves it: where it lies in the
@@ -1882,6 +1924,12 @@ class Player:
         # Torrents refused since the engine started, their film not being one (2026-11-18):
         # by id, the file asked for and their status (`refused_status`).
         self._refused: dict[str, tuple[int | None, dict[str, Any]]] = {}
+        # How the keeping of each film ended whose torrent has been left since (`ended_status`),
+        # by the torrent's id, until it's joined again: the app asks every two seconds, and a
+        # film nobody is watching is left the moment it's kept.
+        self._ended: dict[str, dict[str, Any]] = {}
+        self._saving: list[threading.Thread] = []  # films being put in the Movies folder
+        self._look_failed: type[BaseException] | None = None  # said once a kind (`_close_idle`)
         self._sending: dict[str, int] | None = None  # what libtorrent was last told
         # What `_tell_transport` last told libtorrent: in a head start, retrying soon.
         self._transport_told: tuple[bool, bool] | None = None
@@ -1923,6 +1971,7 @@ class Player:
                 raise TorrentError("The app is closing, so the film can't be played.")
             self._quiet_since = None
             self._start()
+            self._ended.pop(info_hash, None)
             joined = self._joined.get(info_hash)
             if joined is None:
                 # Its head start over TCP begins before libtorrent reaches anyone.
@@ -1936,6 +1985,9 @@ class Player:
                 # Joined already: perhaps for another file of it (the episode before).
                 joined.turn_to(file_index)
             if first:
+                # Somebody is watching it (again): when it, or another film of its torrent,
+                # has been kept, it isn't left under them (`_save_kept`, 2026-12-24).
+                joined.playing = True
                 _to_the_top(joined.handle)
                 joined.asked_at, joined.details_at = time.monotonic(), None
                 joined.given = False
@@ -2059,6 +2111,9 @@ class Player:
             refused = self._refused.get(info_hash.lower())
             if refused is not None:
                 return refused[1]
+            ended = self._ended.get(info_hash.lower())
+            if ended is not None:
+                return ended
             raise TorrentError("That film isn't being played any more.")
         return joined.status()
 
@@ -2107,6 +2162,10 @@ class Player:
         if refused is not None and refused[0] == file_index:
             # Known already not to be a film: said as why it couldn't be kept.
             return {**refused[1], "keep_error": refused[1]["refused"]}
+        with self._lock:
+            before = self._joined.get(info_hash.lower())
+            if before is not None:
+                before.keep_anew(file_index)
         self.play(info_hash, file_index, trackers, first=False)
         joined = self._joined[info_hash.lower()]
         joined.keep_name, joined.keep_error, joined.convert = name.strip(), None, convert
@@ -2150,11 +2209,14 @@ class Player:
         """The owner has changed their mind about keeping a film. It's left at once,
         unless the app says it's `playing` (then it plays on, and is left when the
         player is shut). What arrived stays in the cache its day, like any film's. One
-        that's already being written into the Movies folder is finished: that takes a
-        moment."""
+        that's being converted is stopped too (2026-12-24: that can take an hour, and the
+        film turned up at the end of it). One that's already being written into the Movies
+        folder is finished: that takes a moment."""
         with self._lock:
             joined = self._joined.get(info_hash.lower())
-            if joined is None or not joined.wanted or joined.saving:
+            if joined is None or not joined.wanted:
+                return
+            if joined.copying:
                 return
             joined.keep_name = None
             if playing:
@@ -2163,13 +2225,15 @@ class Player:
             del self._joined[info_hash.lower()]
         self._let_go(joined, turn, delete=False)
 
-    def close(self, info_hash: str) -> None:
+    def close(self, info_hash: str, *, unwatched: bool = False) -> None:
         """Leave a torrent. What arrived of it stays in the cache for a day, unless the
         film has been saved to the Movies folder, when the cache's copy goes at once.
         One that's being kept isn't left: the player has only let go of it, and it's
-        left when it has been saved."""
+        left when it has been saved. `unwatched`: only if nobody is watching it."""
         with self._lock:
             joined = self._joined.get(info_hash.lower())
+            if joined is not None and unwatched and joined.playing:
+                return
             if joined is not None:
                 joined.why_not_started()
             if joined is not None and joined.wanted:
@@ -2178,6 +2242,8 @@ class Player:
             if joined is None:
                 return
             delete = joined.kept_path is not None
+            if delete or joined.keep_error is not None:
+                self._ended[joined.info_hash] = ended_status(joined)
             turn = self._parted(joined, delete=delete)
             del self._joined[info_hash.lower()]
         self._let_go(joined, turn, delete=delete)
@@ -2266,6 +2332,11 @@ class Player:
                 "ended in %.1f s)", time.monotonic() - began, saved, len(leaving),
                 asked - began, gone - heard,
             )  # fmt: skip
+        # A film being copied into the Movies folder stops there, and takes what it had copied
+        # away with it (2026-12-24): quit in the middle, a hidden file as big as the film stayed.
+        until = time.monotonic() + SAVING_STOP_S
+        for saving in list(self._saving):
+            saving.join(max(0.0, until - time.monotonic()))
 
     def sweep(self) -> int:
         """Delete what has been in the cache unused for over a day. Films open now stay,
@@ -2679,12 +2750,20 @@ class Player:
 
         assert joined.path is not None and self.movies is not None
         joined.saving = True
+        name, folder = joined.keep_name, joined.keep_folder
+
+        def unwanted() -> bool:  # the engine is stopping, or the owner pressed Stop
+            return self._stopping.is_set() or joined.closed or joined.keep_name is None
+
         # Every piece has arrived; the last of them may not be written yet. The file is
         # copied once libtorrent says it's all on the disk (the same fault as `read_file`
         # mends: a film kept in that moment had holes in it).
         if joined.through_libtorrent:
             joined.ask_flush()
-            if not joined.all_written(time.monotonic() + FLUSH_WAIT_S):
+            written = joined.all_written(
+                time.monotonic() + FLUSH_WAIT_S, still=lambda: not unwanted()
+            )
+            if not written and not unwanted():
                 log.warning("A kept film's last parts weren't confirmed written; kept anyway.")
             if not joined.all_here():
                 # Some of it couldn't be written after all, and is being fetched again
@@ -2704,38 +2783,41 @@ class Player:
                     def heard(done: float) -> None:
                         joined.converting = done
 
-                    convert.run(
-                        joined.path, made, wanted, progress=heard,
-                        should_stop=lambda: self._stopping.is_set() or joined.closed,
-                    )  # fmt: skip
+                    convert.run(joined.path, made, wanted, progress=heard, should_stop=unwanted)
                     source = made
             except MusicOrgError as exc:
-                if self._stopping.is_set() or joined.closed:
-                    joined.saving = False
-                    return  # the engine is stopping: nothing is kept half-made
-                # It's kept as it arrived instead, and the owner is told.
-                joined.keep_note = f"It was left as it arrived: {exc.message}"
-                log.warning("A kept film wasn't converted: %s", exc.message)
+                if not unwanted():
+                    # It's kept as it arrived instead, and the owner is told.
+                    joined.keep_note = f"It was left as it arrived: {exc.message}"
+                    log.warning("A kept film wasn't converted: %s", exc.message)
                 source = joined.path
+        with self._lock:
             joined.converting = None
+            joined.copying = not unwanted()  # (from here on it's finished: `stop_keeping`)
+        if not joined.copying:  # nothing is kept half-made
+            if made is not None:
+                fileops.forget_cached(made, cache=self.folder.parent)
+            joined.saving = False
+            return
         ending = source.suffix or ".mp4"
         try:
             saved = fileops.keep_media(
                 source,
-                self.movies.joinpath(*joined.keep_folder),
-                f"{joined.keep_name}{ending}",
+                self.movies.joinpath(*folder),
+                f"{name}{ending}",
                 cache=self.folder,
                 allowed=[self.movies],
+                should_stop=self._stopping.is_set,  # and what was copied goes (2026-12-24)
             )
             joined.kept_path = str(saved)
         except (MusicOrgError, ValueError) as exc:
-            joined.keep_error = getattr(exc, "message", None) or str(exc)
-            log.warning("A film couldn't be kept: %s", joined.keep_error)
+            if not self._stopping.is_set():
+                joined.keep_error = getattr(exc, "message", None) or str(exc)
+                log.warning("A film couldn't be kept: %s", joined.keep_error)
         if made is not None:
             fileops.forget_cached(made, cache=self.folder.parent)
-        joined.saving = False
-        if not joined.playing:
-            self.close(joined.info_hash)  # nobody is watching it: its cache goes
+        joined.saving = joined.copying = False
+        self.close(joined.info_hash, unwatched=True)  # nobody watching it: its cache goes
 
     def _mend(self, joined: _Joined, now: float) -> None:
         """A film libtorrent has stopped over its files is started again (2026-12-21, as the
@@ -2789,26 +2871,42 @@ class Player:
                 self._quiet_since = now
             elif now - self._quiet_since >= REST_AFTER_S and self._rest():
                 return  # (the next film played starts another of these)
-            self._apply_upload()  # a film that has all arrived comes under the owner's limit
-            self._tell_transport()  # a film's head start over TCP ends, and its quick retries
-            self._let_go_of([])  # sharers turned away long enough are let back
+            looks: list[Callable[[], Any]] = [
+                self._apply_upload,  # a film that has all arrived comes under the owner's limit
+                self._tell_transport,  # a film's head start over TCP ends, and its quick retries
+                functools.partial(self._let_go_of, []),  # those turned away long enough let back
+            ]
             if now - swept > SWEEP_EVERY_S:
                 swept = now
-                self.sweep()
-            for joined in list(self._joined.values()):
-                self._mend(joined, now)
-                # Being kept: its details are waited for here if nothing is playing it,
-                # and it's saved once it has all arrived.
-                save_now = (
-                    joined.wanted and not joined.saving and joined.ready(0) and joined.all_here()
-                )
-                if joined.refused is not None:
-                    self._refuse(joined)  # not a film (2026-11-18): left at once
-                elif save_now:
-                    # (On its own thread: converting a film can take a long while, and the
-                    # other films mustn't wait for it.)
-                    joined.saving = True
-                    threading.Thread(target=self._save_kept, args=(joined,), daemon=True).start()
-                elif not joined.wanted and now - joined.last_asked > IDLE_S:
-                    log.info("A film nobody asked about for ten minutes was closed.")
-                    self.close(joined.info_hash)
+                looks.append(self.sweep)
+            looks += [functools.partial(self._look_at, joined, now)
+                      for joined in list(self._joined.values())]  # fmt: skip
+            for look in looks:
+                # Each on its own (2026-12-24): one that failed (a torrent left at that moment)
+                # would have ended this thread, and no film been kept, nor any limit held to,
+                # until the app was reopened.
+                try:
+                    look()
+                except Exception as exc:  # noqa: BLE001 - looked at again in 2 s
+                    if type(exc) is not self._look_failed:
+                        self._look_failed = type(exc)
+                        log.exception("torrents: a look at the films failed; it goes on")
+
+    def _look_at(self, joined: _Joined, now: float) -> None:
+        """A film joined, looked in on every couple of seconds (`_close_idle`)."""
+        self._mend(joined, now)
+        # Being kept: its details are waited for here if nothing is playing it, and it's
+        # saved once it has all arrived.
+        save_now = joined.wanted and not joined.saving and joined.ready(0) and joined.all_here()
+        if joined.refused is not None:
+            self._refuse(joined)  # not a film (2026-11-18): left at once
+        elif save_now:
+            # (On its own thread: converting a film can take a long while, and the other
+            # films mustn't wait for it.)
+            joined.saving = True
+            saving = threading.Thread(target=self._save_kept, args=(joined,), daemon=True)
+            self._saving = [one for one in self._saving if one.is_alive()] + [saving]
+            saving.start()
+        elif not joined.wanted and not joined.saving and now - joined.last_asked > IDLE_S:
+            log.info("A film nobody asked about for ten minutes was closed.")
+            self.close(joined.info_hash)
