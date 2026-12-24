@@ -1548,7 +1548,12 @@ final class AppModel {
                 taken.append(one.id)
             }
         }
-        if !taken.isEmpty { _ = try? await ask("watching.done", ["ids": taken], as: Empty.self) }
+        if !taken.isEmpty {
+            // Written before the engine lets go of it (2026-12-24): the records wait a quarter of a second
+            // (`Records`), and what a device sent isn't sent again. `giveWatching` below writes it anyway.
+            saver.flush()
+            _ = try? await ask("watching.done", ["ids": taken], as: Empty.self)
+        }
         // The open profile's goes only if it has changed (`recordsLook`); the rest only when one of
         // them has (2026-12-23: until then every one was read and written out at every sync).
         await giveWatching(all: awayChanged)
@@ -2270,6 +2275,7 @@ final class AppModel {
     private(set) var channelPictures = ChannelPictures.saved()
     @ObservationIgnored private var picturesWanted: [String] = []
     @ObservationIgnored private var picturesAsked: Set<String> = []
+    @ObservationIgnored private var picturesMissed: Set<String> = []
     @ObservationIgnored private var findingPictures = false
     /// Looks for the strip macOS makes across the top of a full screen (`tidyFullScreenTopBar`).
     @ObservationIgnored private var fullScreenWatch: Timer?
@@ -2487,11 +2493,13 @@ final class AppModel {
 
     // MARK: starting and stopping
 
+    /// As the app starts, whatever becomes of its window (`AppDelegate.begin`, 2026-12-24).
     func start() async {
         // Once: a window SwiftUI made anew (one closed for good while the bear was in the
         // menu bar) doesn't start the app again.
         guard !appStarted else { return }
         appStarted = true
+        if inMenuBar { holdOffNap() }  // started at login: there may never be a window to put away
         Bench.mark("the app's own start")
         noteRecordsCopy()  // the day's copy, before anything of today's is written
         takeLeftPlace()  // where a film had got to when the app was last stopped hard
@@ -2574,7 +2582,10 @@ final class AppModel {
             forName: NSWindow.willExitFullScreenNotification, object: nil, queue: .main
         ) { [weak self] note in
             let window = note.object as? NSWindow
-            MainActor.assumeIsolated { self?.plainTitleBar(of: window, false) }
+            MainActor.assumeIsolated {
+                self?.plainTitleBar(of: window, false)
+                if let window, window === self?.puttingAway { self?.leavingFullScreen = true }
+            }
         }
         NotificationCenter.default.addObserver(
             forName: NSWindow.didEnterFullScreenNotification, object: nil, queue: .main
@@ -2850,6 +2861,7 @@ final class AppModel {
         internetBack += 1
         for list in media.lists { list.internetIsBack() }
         Task { await media.load(self) }
+        askForMissedPictures()
         carryOnKeeps()
         readAgain()
     }
@@ -2893,6 +2905,8 @@ final class AppModel {
     /// The day each profile's copy was given, while the app runs (the profile's own setting says it
     /// only for the profile that was open then).
     @ObservationIgnored private var recordsGiven: [String: String] = [:]
+    /// Counts the copies the engine has kept, so the page that lists the days reads them again.
+    private(set) var recordsCopied = 0
 
     /// Takes the day's copy of the open profile's records, unless it was taken or given today.
     private func noteRecordsCopy() {
@@ -2923,6 +2937,7 @@ final class AppModel {
                 _ = try await connection.call("records.copy", ["profile": profile, "records": waiting.texts])
                 recordsCopies[profile] = nil
                 recordsGiven[profile] = waiting.day
+                recordsCopied += 1
                 if profile == profiles.currentId { UserDefaults.standard.set(waiting.day, forKey: RecordsCopy.dayKey) }
             } catch let error as RPCError where error.code == -32601 {
                 recordsCopies[profile] = nil
@@ -3063,17 +3078,23 @@ final class AppModel {
         panel.message = "Choose your Bear Media library folder (the one with Music inside)."
         panel.prompt = "Open Library"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let owner = profiles.profiles.first(where: {
-            $0.id != profiles.currentId && $0.libraryRoot == url.path
-        }) {
+        useLibrary(url.path)
+    }
+
+    /// The profile in use has its library at `folder` from now on: one just chosen, or, when that won't
+    /// open, the one before it again (`ProfileList.folderThatOpened`, 2026-12-24: the page for a wrong
+    /// folder didn't say where the right one was, and the app opened the wrong one again the next time).
+    func useLibrary(_ folder: String) {
+        if let owner = profiles.owner(of: folder, besides: profiles.currentId) {
             notice = ProfileList.Problem.sameFolder(owner.name).localizedDescription
             return
         }
-        profiles.setCurrentLibrary(url.path)
+        profiles.setCurrentLibrary(folder)
         saveProfiles()
         player.stop()
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
+        forgetTransfer()
         (libraryWarnings, lyricsSearch) = ([], nil)  // and so were these
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
@@ -3159,10 +3180,21 @@ final class AppModel {
             while let next = picturesWanted.popLast() {
                 let page = try? await ask(
                     "channel.videos", ["channel_id": next, "limit": 1], as: ChannelPage.self)
+                if page == nil { picturesMissed.insert(next) }  // no answer: asked again, once (below)
                 rememberPicture(page?.thumbnail, of: next)
             }
             findingPictures = false
         }
+    }
+
+    /// The channels there was no answer for, asked for again: the internet is back (2026-12-24: an
+    /// evening without it left their cards blank for as long as the app ran). Not each time a card is
+    /// made: a channel that's gone for good never answers.
+    private func askForMissedPictures() {
+        let missed = picturesMissed
+        picturesMissed = []
+        picturesAsked.subtract(missed)
+        for id in missed { wantPicture(of: id) }
     }
 
     /// A channel's picture as it is today, come by while reading the channel.
@@ -3675,8 +3707,11 @@ final class AppModel {
 
     /// The app's own window (`MainWindowHook`), kept while it's put away in the menu bar.
     @ObservationIgnored weak var window: NSWindow?
-    /// The window is put away and the bear is in the menu bar (`closeWindow`).
-    private(set) var inMenuBar = false
+    /// The window is put away and the bear is in the menu bar (`closeWindow`). From the first moment of
+    /// a start at login, before there's a window, and if SwiftUI never makes one (2026-12-24: it was
+    /// noted only as the window was put away, so without one nothing was tried again, and the window
+    /// asked for first was hidden under the click).
+    private(set) var inMenuBar = LoginStart.intoMenuBar
     /// Held while the window is away, so that macOS doesn't slow the app down as it does one
     /// with nothing showing (App Nap): a device's watching is taken and handed on at once. The
     /// Mac may still sleep.
@@ -3716,14 +3751,39 @@ final class AppModel {
         closeFilm()  // open, or only asked for: none opens out of sight either
         if window.styleMask.contains(.fullScreen) {
             // Out of full screen first: put away there, it would leave an empty space.
-            puttingAway = window
+            (puttingAway, leavingFullScreen) = (window, false)
             let pictureGivesItBack = pictureFullScreen && tookTheScreen
             if pictureFullScreen { setPictureFullScreen(false) }
             if !pictureGivesItBack { window.toggleFullScreen(nil) }
+            lookItLeaves(window)
             return
         }
         if pictureFullScreen { setPictureFullScreen(false) }
         putWindowAway(window)
+    }
+
+    /// macOS has begun taking the window that's being put away out of full screen.
+    @ObservationIgnored private var leavingFullScreen = false
+
+    /// Whether macOS did begin (`MenuBarSync.leavingStep`, 2026-12-24): asked while it's still taking the
+    /// window into full screen, it may pass it over, and the window was then never put away, and ⌘Q, ⌘W
+    /// and the red button did nothing from then on.
+    private func lookItLeaves(_ window: NSWindow, askedAgain: Bool = false) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + MenuBarSync.leavingCheckDelay) { [weak self, weak window] in
+            guard let self, let window else { return }
+            let stillFull = window === self.puttingAway && window.styleMask.contains(.fullScreen)
+            switch MenuBarSync.leavingStep(
+                stillFull: stillFull, leaving: self.leavingFullScreen, askedAgain: askedAgain)
+            {
+            case .wait: return
+            case .askAgain:
+                window.toggleFullScreen(nil)
+                self.lookItLeaves(window, askedAgain: true)
+            case .giveUp:
+                self.puttingAway = nil
+                self.backFromMenuBar()  // the window is still here: closing it works again
+            }
+        }
     }
 
     /// ⌘W: the window in front; the app's own goes by `closeWindow`.
@@ -3737,12 +3797,12 @@ final class AppModel {
 
     /// Started by macOS at login (`LoginStart`, 2026-11-30): the window SwiftUI makes is
     /// unseen and lets clicks through from its first moment, and is put away as soon as it's on
-    /// the screen, so there's only the bear; everything else starts as ever. Once only: a window
-    /// SwiftUI makes anew later is the owner's.
+    /// the screen, so there's only the bear; everything else starts as ever. Once only, and not
+    /// one the owner has asked for before it was made (`MenuBarSync.putsNewWindowAway`).
     func startInMenuBar() {
-        guard let window, !startedInMenuBar else { return }
+        guard let window, MenuBarSync.putsNewWindowAway(doneAlready: startedInMenuBar, inMenuBar: inMenuBar)
+        else { return }
         startedInMenuBar = true
-        inMenuBar = true
         // Held as it goes, so that its becoming key meanwhile isn't taken for its coming back.
         puttingAway = window
         if !Snapshot.isOn {
@@ -3786,16 +3846,19 @@ final class AppModel {
     private func putWindowAway(_ window: NSWindow) {
         window.orderOut(nil)
         if !Snapshot.isOn { NSApp.setActivationPolicy(.accessory) }
-        if awayActivity == nil {
-            awayActivity = ProcessInfo.processInfo.beginActivity(
-                options: .userInitiatedAllowingIdleSystemSleep,
-                reason: "Syncing with paired devices from the menu bar")
-        }
+        holdOffNap()
         retryWhileAway()  // put away with syncing stopped
         // Pictures kept ready to show, up to 450 MB of them, with nothing to show them in: read
         // again as they're needed (2026-12-23). What's on the pages stays, as they were left.
         Pictures.forgetAll()
         Covers.shared.forgetAll()
+    }
+
+    private func holdOffNap() {
+        guard awayActivity == nil else { return }
+        awayActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "Syncing with paired devices from the menu bar")
     }
 
     /// The window back from the menu bar (the bear's menu, the app opened again), as it was
@@ -5541,6 +5604,8 @@ final class AppModel {
         (findingPlaylists, playlistsStamp) = (false, nil)
         closePlaylist()
         importing.reset()
+        forgetTransfer()
+        (picturesAsked, picturesMissed) = ([], [])  // each profile keeps the pictures it found
         artistBrowser.reset()
         trail.clearAll()
         artistCameFrom = nil
@@ -5607,20 +5672,23 @@ final class AppModel {
                 saveProfiles()
             }
             // The engine of the app's last time may still be stopping, and has the library
-            // till it's gone (twenty seconds at most): waited for, behind the bear, before
-            // it's called a problem (the owner, 2026-10-17, met that screen on reopening).
+            // till it's gone: waited for, behind the bear, before it's called a problem (the
+            // owner, 2026-10-17, met that screen on reopening). Its twenty seconds begin only once
+            // it has done with what it was asked last, which on a busy disk can take a minute: so a
+            // minute and a half (2026-12-24; half a minute until then).
             var waited = 0
             while true {
                 do {
                     _ = try await connection.call("library.open", ["root": folder.path])
                     break
-                } catch let error as RPCError where error.code == RPCError.locked && waited < 30 {
+                } catch let error as RPCError where error.code == RPCError.locked && waited < 90 {
                     waited += 1
                     try? await Task.sleep(for: .seconds(1))
                 }
             }
             guard stillThisOne() else { return }
             Bench.mark("the library was opened")
+            if profiles.libraryOpened(folder.path, for: profiles.currentId) { saveProfiles() }
             // Before anything is looked up: a child's profile finds only clean songs.
             await applyKids()
             Bench.mark("the profile's kind was told")
@@ -5941,6 +6009,22 @@ final class AppModel {
     private(set) var importPreview: TransferSummary?
     private(set) var transferProblem: String?
     @ObservationIgnored private var transferWatch: Task<Void, Never>?
+    /// Goes up when the library or the profile changes: an answer asked for before is another's.
+    @ObservationIgnored private var transferRound = 0
+    /// Goes up then, and at each look at an export: an answer for other tick-boxes isn't shown either.
+    @ObservationIgnored private var previewRound = 0
+
+    /// Another library, or another profile's: how its last export or import ended isn't this one's, nor
+    /// is what the chosen export would bring (2026-12-24). The export chosen stays chosen, since the page
+    /// itself says to make a new profile, switch to it and import there: what it would bring here is
+    /// worked out when the page is next shown (`MovingSettings`).
+    private func forgetTransfer() {
+        // One still under way is cut off by it: said, since what it was making isn't whole.
+        if let kind = transfer?.working?.kind { notice = TransferStatus.cutOff(kind) }
+        transferWatch?.cancel()
+        (transferRound, previewRound) = (transferRound + 1, previewRound + 1)
+        (transfer, importPreview, transferProblem) = (nil, nil, nil)
+    }
 
     func loadProfileContents() {
         Task { profileContents = try? await ask("profile.contents", [:], as: ProfileContents.self) }
@@ -5960,6 +6044,7 @@ final class AppModel {
         // An export is packed from the settings themselves, not from the records in memory
         // (`SettingsCarrier.pack`): whatever is waiting goes into them first (`Records`).
         saver.flush()
+        let mine = transferRound
         Task {
             do {
                 _ = try await ask(
@@ -5967,8 +6052,10 @@ final class AppModel {
                     ["folder": url.path, "parts": parts, "profile": profiles.current.name,
                      "app": SettingsCarrier.pack()],
                     as: Empty.self)
-                watchTransfer()
+                guard mine == transferRound else { return }
+                watchTransfer("export")
             } catch {
+                guard mine == transferRound else { return }
                 transferProblem = error.localizedDescription
             }
         }
@@ -5991,19 +6078,25 @@ final class AppModel {
     func previewImport(parts: [String]) {
         guard let folder = importFolder else { return }
         (importPreview, transferProblem) = (nil, nil)
+        previewRound += 1
         guard !parts.isEmpty else { return }
+        let mine = previewRound
         Task {
             do {
-                importPreview = try await ask(
+                let found = try await ask(
                     "profile.import", ["folder": folder.path, "parts": parts, "dry_run": true],
                     as: TransferSummary.self)
+                guard mine == previewRound else { return }
+                importPreview = found
             } catch {
+                guard mine == previewRound else { return }
                 (importFolder, transferProblem) = (nil, error.localizedDescription)
             }
         }
     }
 
     func forgetImport() {
+        previewRound += 1
         (importFolder, importPreview, transferProblem) = (nil, nil, nil)
     }
 
@@ -6011,23 +6104,32 @@ final class AppModel {
     func importProfile(parts: [String]) {
         guard let folder = importFolder else { return }
         transferProblem = nil
+        let mine = transferRound
         Task {
             do {
                 _ = try await ask(
                     "profile.import", ["folder": folder.path, "parts": parts], as: Empty.self)
-                watchTransfer()
+                guard mine == transferRound else { return }
+                watchTransfer("import")
             } catch {
+                guard mine == transferRound else { return }
                 transferProblem = error.localizedDescription
             }
         }
     }
 
     /// Asked once a second while an export or an import runs, until it has ended.
-    private func watchTransfer() {
+    private func watchTransfer(_ kind: String) {
         transferWatch?.cancel()
         transferWatch = Task {
             while !Task.isCancelled {
-                guard let said = try? await ask("profile.transfer", [:], as: TransferStatus.self) else { return }
+                let said = try? await ask("profile.transfer", [:], as: TransferStatus.self)
+                guard !Task.isCancelled else { return }
+                guard let said, !TransferStatus.wasCutOff(said) else {
+                    // The engine stopped, and the export or import with it (2026-12-24).
+                    (transfer, transferProblem) = (nil, TransferStatus.cutOff(kind))
+                    return
+                }
                 transfer = said
                 if said.working == nil {
                     if let last = said.last, last.kind == "import", last.ok {

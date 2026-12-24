@@ -12,6 +12,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     /// The profile's library folder; nil until one has been chosen.
     public var libraryRoot: String?
+    /// The last folder that opened as its library (2026-12-24): offered again when one chosen since
+    /// won't open (`ProfileList.folderThatOpened`). Nil until one has opened.
+    public var openedRoot: String?
     /// A library that hasn't been made yet: the engine makes it when it's first opened.
     public var isNew: Bool
     /// A child's profile (owner, 2026-10-03). Since 2026-10-07 it looks up only clean
@@ -50,7 +53,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum Keys: String, CodingKey {
-        case id, name, libraryRoot, isNew, isChild, allowsExplicit, allowedRatings, ratingsChanged
+        case id, name, libraryRoot, openedRoot, isNew, isChild, allowsExplicit, allowedRatings, ratingsChanged
     }
 
     /// A list saved before there was a child's mark reads as nobody's being a child's.
@@ -59,6 +62,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         id = try saved.decode(String.self, forKey: .id)
         name = try saved.decode(String.self, forKey: .name)
         libraryRoot = try saved.decodeIfPresent(String.self, forKey: .libraryRoot)
+        openedRoot = try? saved.decodeIfPresent(String.self, forKey: .openedRoot)
         isNew = try saved.decodeIfPresent(Bool.self, forKey: .isNew) ?? false
         isChild = try saved.decodeIfPresent(Bool.self, forKey: .isChild) ?? false
         allowsExplicit = try saved.decodeIfPresent(Bool.self, forKey: .allowsExplicit) ?? false
@@ -71,6 +75,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         try saved.encode(id, forKey: .id)
         try saved.encode(name, forKey: .name)
         try saved.encodeIfPresent(libraryRoot, forKey: .libraryRoot)
+        try saved.encodeIfPresent(openedRoot, forKey: .openedRoot)
         try saved.encode(isNew, forKey: .isNew)
         try saved.encode(isChild, forKey: .isChild)
         try saved.encode(allowsExplicit, forKey: .allowsExplicit)
@@ -140,10 +145,7 @@ public struct ProfileList: Codable, Equatable, Sendable {
         newId: () -> String = ProfileList.newId, now: Date = Date()
     ) throws -> Profile {
         let shown = try checked(name: name)
-        let folder = Self.folderKey(libraryRoot)
-        if let owner = profiles.first(where: { $0.libraryRoot.map(Self.folderKey) == folder }) {
-            throw Problem.sameFolder(owner.name)
-        }
+        if let owner = owner(of: libraryRoot) { throw Problem.sameFolder(owner.name) }
         var id = newId()
         while profiles.contains(where: { $0.id == id }) { id = Self.newId() }
         var made = Profile(
@@ -217,6 +219,33 @@ public struct ProfileList: Codable, Equatable, Sendable {
     public mutating func libraryMade(for id: String) {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
         profiles[index].isNew = false
+    }
+
+    /// The profile's library at `root` has opened: remembered, for the day another folder is chosen and
+    /// won't (`folderThatOpened`). Only the folder the profile has: not one the app was started with.
+    /// Returns whether that's news.
+    @discardableResult
+    public mutating func libraryOpened(_ root: String, for id: String) -> Bool {
+        guard let index = profiles.firstIndex(where: { $0.id == id }), let its = profiles[index].libraryRoot,
+            Self.folderKey(its) == Self.folderKey(root), profiles[index].openedRoot != its
+        else { return false }
+        profiles[index].openedRoot = its
+        return true
+    }
+
+    /// The folder to go back to when the one chosen for the profile in use won't open: the last that did,
+    /// unless it's that very one, or another profile's by now.
+    public var folderThatOpened: String? {
+        guard let opened = current.openedRoot, let chosen = current.libraryRoot,
+            Self.folderKey(opened) != Self.folderKey(chosen), owner(of: opened, besides: currentId) == nil
+        else { return nil }
+        return opened
+    }
+
+    /// The profile whose library this folder is, however it's written.
+    public func owner(of folder: String, besides id: String? = nil) -> Profile? {
+        let folder = Self.folderKey(folder)
+        return profiles.first { $0.id != id && $0.libraryRoot.map(Self.folderKey) == folder }
     }
 
     public static func newId() -> String {

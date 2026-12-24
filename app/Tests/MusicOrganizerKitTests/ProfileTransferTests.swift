@@ -7,6 +7,22 @@ final class ProfileTransferTests: XCTestCase {
         try XCTUnwrap(UserDefaults(suiteName: "transfer-test-\(UUID().uuidString)"))
     }
 
+    /// The engine stopped part way through an export: said, and not "Exporting…" until the app is quit.
+    func testAnExportCutOffIsToldFromOneUnderWayOrEnded() throws {
+        func read(_ said: String) throws -> TransferStatus {
+            try JSONDecoder().decode(TransferStatus.self, from: Data(said.utf8))
+        }
+        let working = #"{"kind":"export","done":120,"total":1013,"name":"A Song.m4a"}"#
+        XCTAssertFalse(TransferStatus.wasCutOff(try read(#"{"working":\#(working),"last":null}"#)))
+        XCTAssertFalse(TransferStatus.wasCutOff(try read(#"{"working":null,"last":{"kind":"export","ok":true}}"#)))
+        XCTAssertFalse(TransferStatus.wasCutOff(try read(#"{"working":null,"last":{"kind":"export","ok":false}}"#)))
+        // No answer; or one from an engine started since, which knows of none.
+        XCTAssertTrue(TransferStatus.wasCutOff(nil))
+        XCTAssertTrue(TransferStatus.wasCutOff(try read(#"{"working":null,"last":null}"#)))
+        XCTAssertTrue(TransferStatus.cutOff("export").contains("isn't a whole export"))
+        XCTAssertTrue(TransferStatus.cutOff("import").contains("Import it again"))
+    }
+
     func testOnlyTheNamedSettingsTravelAndComeBack() throws {
         let here = try scratch()
         here.set("warm", forKey: "appLook")
