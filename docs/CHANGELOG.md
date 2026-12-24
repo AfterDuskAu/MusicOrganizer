@@ -5493,7 +5493,7 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
   torrent is left when the player is shut. And the next episode from the same torrent is really
   downloaded, where it was said to be here already, as the first one's file.
 - A film that comes in parts (from a plugin's address, or a web page) is never kept with a part missing.
-  Each part is asked for five times over, and then the download says that not all of it came. One whose
+  Each part is asked for ten times over, and then the download says that not all of it came. One whose
   site stops sending ends after three minutes, where it could stay at its percentage for ever and keep
   the Mac awake.
 - Stop works while a film is being converted. Pressing Download again straight after Stop waits for the

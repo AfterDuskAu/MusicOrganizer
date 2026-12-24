@@ -48,7 +48,7 @@ class Site:
     folder: Path | None = None  # files served as they are (a playlist and its parts)
     cut_after: dict[str, int] = field(default_factory=dict)  # the next answer stops there
     hang_after: dict[str, int] = field(default_factory=dict)  # ...or stops there, and hangs on
-    refuse_once: set[str] = field(default_factory=set)  # the next answer is "not just now"
+    refusals: dict[str, int] = field(default_factory=dict)  # as many answers are "not just now"
     over: threading.Event = field(default_factory=threading.Event)  # the test has ended
     no_ranges: bool = False
     asked: list[dict[str, str | None]] = field(default_factory=list)
@@ -66,8 +66,8 @@ def serve(site: Site) -> Iterator[str]:
             site.asked.append({"path": path, "range": self.headers.get("Range"),
                                "if_range": self.headers.get("If-Range")})  # fmt: skip
             page = site.pages.get(path)
-            if path in site.refuse_once:
-                site.refuse_once.discard(path)
+            if site.refusals.get(path, 0) > 0:
+                site.refusals[path] -= 1
                 page = Page(b"", status=503)
             if page is None and site.folder is not None:
                 found = site.folder / path.lstrip("/")
@@ -480,18 +480,28 @@ def test_a_playlist_with_a_part_cut_short_isnt_kept(site: tuple[Site, str], part
     assert ended["kept_path"] is None and "Not all of the film came" in ended["keep_error"]
 
 
-def test_a_part_refused_once_is_asked_for_again(
+def pictures(film: Path) -> int:
+    """How many pictures a film has, each counted."""
+    said = subprocess.run(
+        [str(tools.require("ffprobe")), "-v", "error", "-select_streams", "v:0", "-count_packets",
+         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(film)],
+        capture_output=True, text=True, timeout=60)  # fmt: skip
+    return int(said.stdout.split()[0].strip(","))
+
+
+def test_a_part_refused_for_a_moment_is_asked_for_again(
     site: tuple[Site, str], parts: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(fetch, "_playlist_length", lambda url: 8.0)  # (it isn't what's refused)
     served, address = site
     served.folder = parts
-    served.refuse_once.add("/film6.ts")
+    served.refusals["/film6.ts"] = 6  # (ffmpeg asks five times of itself)
     fetching, url = fetcher(), address + "/film.m3u8"
     fetching.keep(url, "A Film")
     ended = waited(fetching, url)
     assert ended["keep_error"] is None and Path(ended["kept_path"]).is_file()
-    assert [asked["path"] for asked in served.asked].count("/film6.ts") == 2
+    assert [asked["path"] for asked in served.asked].count("/film6.ts") == 7
+    assert pictures(Path(ended["kept_path"])) == 80  # eight seconds of ten: none left out
 
 
 def test_a_part_missing_from_a_size_that_isnt_used_is_no_matter(

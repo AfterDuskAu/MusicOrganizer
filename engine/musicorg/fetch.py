@@ -94,9 +94,9 @@ PART_BYTES = 8 * 1024 * 1024
 TRY_WAITS_S = (2, 5, 15, 30, 60)  # a cut-off fetch is asked again after these, then given up
 PROBE_S = 60  # how long ffprobe is given to read a playlist's length
 # A playlist's film (2026-12-24, `_Parts`): each of its parts is asked for this many times more
-# when it doesn't come; ffmpeg is stopped when nothing at all has come of it for this long; and
-# what was joined must be this much of the playlist's length (not nearer: some playlists give
-# their parts' lengths in whole seconds).
+# than ffmpeg asks of itself (five) when it doesn't come; ffmpeg is stopped when nothing at all
+# has come of it for this long; and what was joined must be this much of the playlist's length
+# (not nearer: some playlists give their parts' lengths in whole seconds).
 PART_TRIES = 5
 PLAYLIST_QUIET_S = 180.0
 LEAST_OF_IT = 0.9
