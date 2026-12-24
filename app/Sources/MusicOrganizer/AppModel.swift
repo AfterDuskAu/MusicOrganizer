@@ -268,8 +268,6 @@ final class AppModel {
     /// this Mac), and for how many seconds: the player's clock under its spinner.
     private(set) var startingSince: Date?
     private(set) var startingWaited = 0.0
-    /// The ways tried for the film or episode in the player: another way is never one of these.
-    @ObservationIgnored private var tried = TriedWays()
     /// A film or an episode as it's asked for, by one of its ways to play: what the history, the next
     /// episode and another way to play it, if it doesn't start, go by once it's in the player.
     private struct FilmPlayed {
@@ -284,8 +282,6 @@ final class AppModel {
         let apart: Bool
         /// The film or series, when its page said.
         let item: MediaItem?
-        /// From its beginning (an episode that follows on, 2026-12-23): another way to play it is too.
-        let afresh: Bool
         /// It started by itself, not by the owner's hand.
         let byItself: Bool
     }
@@ -2025,9 +2021,9 @@ final class AppModel {
 
     /// Another card clicked: what an earlier click asked for, a next episode being found or a film whose
     /// torrent is being joined (2026-12-24: it opened all the same), isn't wanted. The same card clicked
-    /// again changes nothing.
+    /// again changes nothing; Play All's first episode, still being joined, isn't a card's.
     private func letGo(unlessFor id: String) {
-        if startingEpisode != id, turn.asked?.entry?.id != id { letGoOfAsked() }
+        if playingAll.series != nil || (startingEpisode != id && turn.asked?.entry?.id != id) { letGoOfAsked() }
     }
 
     /// A way to play that was a file on this Mac, and isn't there any more: moved to another
@@ -2342,6 +2338,7 @@ final class AppModel {
         }
         film.onPlace = { [weak self] seconds, length, full in
             guard let self, let id = self.watchingFilm else { return false }
+            self.turn.got(to: seconds)
             self.noteFinished(id, at: seconds, of: length)
             // In full (a pause, the end, the film shut): how far it got, by the episode's own id
             // when it's an episode (the orange tick). In passing, once a minute (`foldPlaceNow`).
@@ -3178,7 +3175,7 @@ final class AppModel {
     /// a file opened by itself, which nothing here knows the title of.
     func playFilm(_ address: URL, title: String, key: String? = nil, remembering: Bool = true, asked: Int? = nil) {
         if player.isGoing { player.toggle() }
-        let to = turn.film(asked)
+        let (to, afresh) = (turn.film(asked), turn.startsAfresh(asked))
         // Where the history has it left, the same episode's only: as it is now, before it's watched now.
         let left = to?.entry.flatMap { entry in history.entries.first { $0.id == entry.id } }
             .flatMap { $0.episodeId == to?.episode?.episodeId ? $0.place : nil }
@@ -3188,8 +3185,8 @@ final class AppModel {
         // another way (an import from Stremio brings only where, not how); and one it has
         // been opened by starts there or where the history has it, whichever was later.
         film.open(
-            address, title: title, key: key, fromStart: to?.afresh == true,
-            otherwiseAt: to?.afresh == true || !remembering ? nil : left,
+            address, title: title, key: key, fromStart: afresh,
+            otherwiseAt: afresh || !remembering ? nil : left,
             remembering: remembering,
             sameSeries: episodeNow != nil && episodeNow?.series.id == to?.episode?.series.id)
         // A film opened: one that didn't start before it is over with. Its start is watched
@@ -3381,20 +3378,26 @@ final class AppModel {
     /// there, watching it again. "Are you still watching?" goes, and is answered (2026-12-24).
     private func goneBackFromTheEnd() {
         askingStillWatching = false
+        // Nor does the next one, coming by itself, open over it: it follows again at the end.
+        if FilmEnd.letsGo(byItself: turn.asked?.byItself == true, cutOff: cutOff) { letGoOfAsked() }
         ownerIsHere()
     }
+
+    /// The film in the player was a torrent's, and that was left for the next one's to be joined: nothing
+    /// more of it comes. (Or it won't start: `giveUp` left it, and says so.)
+    private var cutOff: Bool { turn.playing?.stream.kind == "torrent" && filmTorrent == nil }
 
     /// What was asked for can't be had: its torrent couldn't be joined, or there's no episode to go on
     /// to. Try Another Way's button is back; and an episode that has ended meanwhile, waiting on its last
     /// picture for the next, is left now, as at any episode's end (2026-12-24; `FilmEnd.after`).
     private func nothingComes() {
+        let refused = stuck?.trying == true
         stuck?.trying = false
         letGoOfAsked()
-        // The film in the player was a torrent's, and that was left for the next one's to be joined:
-        // nothing more of it comes. (Not while it won't start: `giveUp` left it, and says so.)
-        let cutOff = turn.playing?.stream.kind == "torrent" && filmTorrent == nil
         if FilmEnd.after(open: film.isOpen, ended: film.ended, stuck: stuck != nil, cutOff: cutOff) == .leaves {
             leaveFilm()
+        } else if refused {
+            lookForAnotherWay()  // Try Another Way's couldn't be joined: the button offered it again
         }
     }
 
@@ -3489,15 +3492,15 @@ final class AppModel {
 
     /// The next episode follows this one by itself: Settings → Player's switch, or Play All.
     private func goesOn(_ now: EpisodeNow) -> Bool {
-        UserDefaults.standard.bool(forKey: NextEpisode.key) || playingAll == now.series.id
+        UserDefaults.standard.bool(forKey: NextEpisode.key) || playingAll.series == now.series.id
     }
 
     /// Play All (2026-11-09, as the tablet has it since 2026-11-07; the owner there: "next to
     /// download all, add a play all, which would play the whole series starting from 1+. And you
     /// can select the quality you want, just like download all"): the series whose episodes are
     /// played one after another, each by the next-episode rule in the quality chosen, whatever
-    /// Settings' switch says, until the player is shut or something else is played.
-    private(set) var playingAll: String?
+    /// Settings' switch says, until the player is shut or something else is played (`PlayAll`).
+    private(set) var playingAll = PlayAll()
 
     /// Play All's start: `first` from its beginning, by `way`; the rest follow by themselves.
     func playAll(_ series: MediaItem, from first: MediaDetails.Video, by way: StreamsAnswer.Way, episodes: [MediaDetails.Video]?) {
@@ -3505,13 +3508,12 @@ final class AppModel {
             (filmTorrent, filmStatus) = (nil, nil)
             Task { _ = try? await ask("torrent.stop", ["info_hash": old], as: Empty.self) }
         }
-        playingAll = series.id  // before it's played: it's off again if that can't be (`letGoOfAsked`)
         play(
             way.stream, title: first.name(in: series.name), watching: .watching(series, episode: first),
             episode: EpisodeNow(
                 series: series, episodeId: first.id,
                 played: NextEpisode.Played(addonId: way.addonId, quality: way.stream.quality), episodes: episodes),
-            afresh: true)
+            afresh: true, all: true)
     }
 
     /// Play the episode after `now`. False when there's none to play (after the last one
@@ -3885,36 +3887,39 @@ final class AppModel {
     /// video by its id in the app's own player. `apart`: from the Finder for adults, where
     /// nothing of it is remembered, not even where it was got to. `item`: the film or series
     /// it's of, when its page says: its other ways to play are looked for if it doesn't start.
-    /// `start`: who had it played, the owner unless it says so (`StillWatching`).
+    /// `start`: who had it played, the owner unless it says so (`StillWatching`). `all`: Play All's first.
     func play(
         _ stream: MediaStream, title: String, watching entry: WatchHistory.Entry? = nil,
         episode: EpisodeNow? = nil, apart: Bool = false, item: MediaItem? = nil, afresh: Bool = false,
-        start: StillWatching.Start = .byHand
+        start: StillWatching.Start = .byHand, all: Bool = false
     ) {
         let remembering = !(apart || episode?.apart == true)
+        // The film player's (`FilmStart`): the way it's tried, in case it doesn't start.
+        let filmed = stream.kind == "url" || stream.kind == "torrent"
+        let what = episode?.episodeId ?? entry.map { $0.episodeId ?? $0.id } ?? item?.id ?? stream.key
         // All of what it is, in one, taken up when the film opens (a torrent's opens a moment later) and
         // by no other film (`FilmTurn`).
         let mine = turn.ask(
             FilmPlayed(
                 stream: stream, title: title, entry: entry, episode: episode, apart: !remembering, item: item,
-                afresh: afresh, byItself: start != .byHand),
-            torrent: stream.kind == "torrent" ? stream.infoHash?.lowercased() : nil)
+                byItself: start != .byHand),
+            torrent: stream.kind == "torrent" ? stream.infoHash?.lowercased() : nil,
+            way: filmed ? stream.key : nil, of: what, instead: filmed && stuck?.trying == true, afresh: afresh)
         // One being joined with a film still open is on its way (`FilmEnd`); any other opens at once.
         findingNextEpisode = stream.kind == "torrent" && film.isOpen
         if Bench.isOn { Bench.say("BENCH play: \(title)") }
-        // Another series, or a film: Play All is over.
-        if episode?.series.id != playingAll { playingAll = nil }
+        // Another series, a film, or an episode played by hand with none in the player: Play All is over.
+        if all, let episode {
+            playingAll.begins(episode.series.id)
+        } else {
+            playingAll.plays(episode?.series.id, over: episodeNow?.series.id)
+        }
         // Played by the owner's hand, the count starts again.
         byThemselves.plays(start)
         askingStillWatching = false
         (movedOn, trying) = (0, nil)  // one started by itself says its own after (`moveOn`)
         // Something else played: a next episode being found from Home isn't wanted now.
         startingEpisode = nil
-        if stream.kind == "url" || stream.kind == "torrent" {
-            // The ways tried for it, in case it doesn't start (`FilmStart`).
-            let what = episode?.episodeId ?? entry.map { $0.episodeId ?? $0.id } ?? item?.id ?? stream.key
-            tried.play(stream.key, of: what, instead: stuck?.trying == true)
-        }
         switch stream.kind {
         case "url":
             guard let url = stream.url.flatMap(URL.init(string:)) else {
@@ -4109,7 +4114,6 @@ final class AppModel {
     /// another way to play it is looked for among its ways (`FilmStart.another`: the owner's
     /// rule for the next episode first, then any other), never one tried already.
     private func giveUp(_ words: String) {
-        let mine = filmsOpened
         // Still starting (not one that had started and was then lost): only then does the next
         // way start by itself. One lost part way is the owner's to carry on with.
         let wasStarting = startingSince != nil
@@ -4117,6 +4121,15 @@ final class AppModel {
         film.giveUp(words)
         (startingSince, trying) = (nil, nil)
         stuck = Stuck(words: words)
+        lookForAnotherWay(wasStarting ? words : nil)
+    }
+
+    /// Another way to play the film that won't start. `starts`: it starts by itself, the film having gone
+    /// wrong with these words, if `FilmStart.startsAnother` has it so; nil: it's only offered.
+    private func lookForAnotherWay(_ starts: String? = nil) {
+        let mine = filmsOpened
+        stuck?.looking = true
+        stuck?.another = nil
         // The episode, or the film, whose ways to play are asked for: the one in the player, whatever
         // has been asked for since (Next Episode's took its place here until 2026-12-24, and this film's
         // other way was then played, and marked watched, as that episode).
@@ -4129,7 +4142,7 @@ final class AppModel {
             return
         }
         let like = NextEpisode.Played(addonId: started.episode?.played.addonId ?? "", quality: started.stream.quality)
-        let tried = tried.keys
+        let tried = turn.tried.keys
         Task {
             // Asked as its page asks: of the plugins for adults only for one from the Finder
             // kept apart, and of the others for anything else.
@@ -4147,9 +4160,9 @@ final class AppModel {
             // apart, it had started, the trouble is this Mac's own (its internet included), five
             // have already, the app is out of sight, the moon has gone off, or another episode is on
             // its way (Next Episode pressed since).
-            if let another, let ways, wasStarting, !started.apart, Self.triesAnotherWayByItself, !isAway,
+            if let another, let ways, let starts, !started.apart, Self.triesAnotherWayByItself, !isAway,
                 !asleep, !findingNextEpisode,
-                FilmStart.startsAnother(words, already: movedOn, online: online.reachable)
+                FilmStart.startsAnother(starts, already: movedOn, online: online.reachable)
             {
                 moveOn(another, left: FilmStart.ways(in: ways, tried: tried).count - 1)
             }
@@ -4172,7 +4185,7 @@ final class AppModel {
 
     /// The next way to play starts by itself, after one that couldn't (the owner's yes, 2026-12-23).
     /// It isn't the owner pressing anything, so "Are you still watching?" counts on, and an episode
-    /// that was to start at its beginning still does (`FilmPlayed.afresh`).
+    /// that was to start at its beginning still does (`FilmTurn.afresh`).
     private func moveOn(_ way: StreamsAnswer.Way, left: Int) {
         let row = movedOn + 1
         Self.filmLog.notice(
@@ -4196,7 +4209,7 @@ final class AppModel {
         }
         play(
             way.stream, title: started.title, watching: started.entry, episode: episode, apart: started.apart,
-            item: started.item, afresh: started.afresh, start: start)
+            item: started.item, afresh: turn.afresh, start: start)
     }
 
     /// Keep a film in the Movies folder: the engine fetches all of it, then saves it.
@@ -5008,13 +5021,12 @@ final class AppModel {
     func closeFilm() {
         film.close()  // which notes where it got to, as itself
         turn.shut()
-        playingAll = nil
+        playingAll.ends()
         byThemselves.ownerIsHere()
         askingStillWatching = false
         (nextEpisode, previousEpisode) = (nil, nil)
         (stuck, startingSince) = (nil, nil)
         (movedOn, trying) = (0, nil)
-        tried.forget()
         letGoOfAsked()
         setSleepTimer(nil)
         tidyFullScreenTopBar()
@@ -5031,7 +5043,7 @@ final class AppModel {
     private func letGoOfAsked() {
         turn.letGo()
         (startingEpisode, findingNextEpisode) = (nil, false)
-        if playingAll != nil, episodeNow?.series.id != playingAll { playingAll = nil }
+        playingAll.goesOn(with: episodeNow?.series.id)
     }
 
     /// The film player's torrent is left (what arrived of it stays its day in the app's

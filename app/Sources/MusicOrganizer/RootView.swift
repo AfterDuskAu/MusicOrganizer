@@ -1061,6 +1061,7 @@ struct MainView: View {
                             + (model.stuck.map { "; won't start: \($0.words)" } ?? "")
                             + (model.startedByThemselves > 0 ? "; \(model.startedByThemselves) started by themselves" : "")
                             + (model.askingStillWatching ? "; asks: are you still watching?" : "")
+                            + (model.playingAll.series.map { "; playing all of \($0)" } ?? "")
                         : "BENCH film: none open" + (model.trying.map { "; trying: \($0)" } ?? "")
                             + (model.stuck.map { "; won't start: \($0.words)" } ?? ""))
             } else if step.name == "picks" {
@@ -1280,13 +1281,17 @@ struct MainView: View {
                         model.film.volume = 0
                         model.playAll(series, from: first, by: way, episodes: episodes)
                     }
-                    Bench.say("BENCH playall: \(series.name), playing all of \(model.playingAll ?? "nothing")")
+                    Bench.say("BENCH playall: \(series.name), playing all of \(model.playingAll.series ?? "nothing")")
                 }
             } else if step.name.hasPrefix("resume=") {
                 // Home's Continue Watching, this title's card clicked.
                 let id = String(step.name.dropFirst("resume=".count))
                 if let entry = model.history.entries.first(where: { $0.id == id }) { model.resume(entry) }
-                Bench.say("BENCH resume: \(id), playing all of \(model.playingAll ?? "nothing")")
+                Bench.say("BENCH resume: \(id), playing all of \(model.playingAll.series ?? "nothing")")
+            } else if step.name == "tryanother" {
+                // The player's Try Another Way, and which way it offers.
+                Bench.say("BENCH tryanother: \(model.stuck?.another.map { $0.stream.key } ?? "nothing offered")")
+                model.tryAnotherWay()
             } else if step.name == "nextepisode" {
                 // Next Episode, as the Controls menu and the keyboard's media keys have it, which reach
                 // it whatever the player is showing.

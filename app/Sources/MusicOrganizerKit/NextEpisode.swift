@@ -215,3 +215,34 @@ public enum StillWatching {
         public mutating func ownerIsHere() { self = Row() }
     }
 }
+
+/// Play All (the owner, 2026-11-09): a series' episodes follow one another by themselves, whatever Settings →
+/// Player's switch says, so at each one's end the next one's torrent is joined with no click. **Only Play All
+/// puts it on**, and it goes on only from one episode of the series in the player to another (2026-12-24:
+/// with its first one still being joined, another episode of that series played by hand was taken for one of
+/// Play All's, and all those after it followed).
+public struct PlayAll: Equatable, Sendable {
+    /// The series that's being played through. Nil when none is.
+    public private(set) var series: String?
+
+    public init() {}
+
+    /// Play All was pressed, and the first of its episodes is to be played.
+    public mutating func begins(_ series: String) { self.series = series }
+
+    /// Something else is to be played, an episode of the series `asked` (nil: a film, or a file), with an
+    /// episode of `playing` in the player (nil: nothing, or no episode).
+    public mutating func plays(_ asked: String?, over playing: String?) {
+        goesOn(with: playing)
+        goesOn(with: asked)
+    }
+
+    /// What was asked for has opened, or was let go of: it goes on only with an episode of its series in
+    /// the player.
+    public mutating func goesOn(with playing: String?) {
+        if playing != series { series = nil }
+    }
+
+    /// The player was shut.
+    public mutating func ends() { series = nil }
+}

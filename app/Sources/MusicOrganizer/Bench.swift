@@ -120,7 +120,7 @@ import os
 /// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
 /// - `playall=<series id>:<name>`: Play All on that series' page, silently, by its first episode's
 ///   first way; `resume=<id>`: that title's card in Continue Watching clicked; `nextepisode`: Next
-///   Episode, as the Controls menu has it
+///   Episode, as the Controls menu has it; `tryanother`: the player's Try Another Way
 /// - `snap=<name>`: a picture of the window now, `<name>.png`, and of another window or a sheet
 ///   `<name>-2.png` and on (with `MUSICORG_SNAPSHOT`)
 /// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an

@@ -18,6 +18,17 @@ public struct FilmTurn<Film> {
     public private(set) var asked: Film?
     /// The torrent being joined for it.
     public private(set) var torrent: String?
+    /// The ways tried in this go at what's playing: another way to play it is never one of these. Those of
+    /// what's asked for are taken up with it (2026-12-24: they took the place of these as it was asked
+    /// for, so a film that wouldn't start, with a next episode that couldn't be had either, was tried again
+    /// by the way that hadn't started).
+    public private(set) var tried = TriedWays()
+    /// What's playing began at its beginning, and not where it was left another time (an episode that
+    /// follows on): so does another way to play it, if it doesn't start. **Not once it has got anywhere**
+    /// (`got`): an episode lost half an hour in is carried on with there.
+    public private(set) var afresh = false
+    private var askedTried = TriedWays()
+    private var askedAfresh = false
     /// Goes up with each thing asked for, and when what was asked for opens or isn't wanted any more: an
     /// answer that comes after that is to an earlier asking (`wants`).
     public private(set) var number = 0
@@ -26,9 +37,19 @@ public struct FilmTurn<Film> {
 
     /// Something is to be played: whatever was asked for before it isn't wanted now. Its number, for
     /// what's done meanwhile to say which asking it's for.
-    public mutating func ask(_ film: Film, torrent: String? = nil) -> Int {
+    /// - `way`: how, as `MediaStream.key` has it, and `what`: the film or episode by its id (`TriedWays`).
+    /// - `instead`: another way to play what's in the player, which couldn't be played. It's been tried
+    ///   whatever comes of it: one whose torrent can't be joined never opens, and isn't offered again.
+    /// - `afresh`: from its beginning.
+    public mutating func ask(
+        _ film: Film, torrent: String? = nil, way: String? = nil, of what: String = "", instead: Bool = false,
+        afresh: Bool = false
+    ) -> Int {
         number += 1
-        (asked, self.torrent) = (film, torrent)
+        (asked, self.torrent, askedAfresh) = (film, torrent, afresh)
+        askedTried = tried
+        if let way { askedTried.play(way, of: what, instead: instead) } else { askedTried.forget() }
+        if instead, askedTried.what == tried.what { tried = askedTried }
         return number
     }
 
@@ -38,22 +59,34 @@ public struct FilmTurn<Film> {
     /// What was asked for by this number, if it's still wanted. Nil with no number (a file opened by itself).
     public func film(_ asking: Int?) -> Film? { asking == number ? asked : nil }
 
+    /// Whether what was asked for by this number starts at its beginning.
+    public func startsAfresh(_ asking: Int?) -> Bool { film(asking) != nil && askedAfresh }
+
     /// A film opens: what was asked for by this number or, with none, a file opened by itself. Anything
     /// else that was asked for isn't wanted now.
     public mutating func opens(_ asking: Int? = nil) {
         playing = film(asking)
+        (tried, afresh) = playing == nil ? (TriedWays(), false) : (askedTried, askedAfresh)
         letGo()
+    }
+
+    /// What's playing has got to here. Nearer its beginning than a place is kept for, another way to
+    /// play it still starts there.
+    public mutating func got(to seconds: Double) {
+        if seconds >= FilmPositions.startS { afresh = false }
     }
 
     /// What was asked for isn't wanted any more. The film in the player, if there's one, plays on as it is.
     public mutating func letGo() {
         number += 1
         (asked, torrent) = (nil, nil)
+        (askedTried, askedAfresh) = (TriedWays(), false)
     }
 
     /// The player is shut: nothing is playing, and nothing that was asked for is wanted.
     public mutating func shut() {
         playing = nil
+        (tried, afresh) = (TriedWays(), false)
         letGo()
     }
 }
@@ -97,4 +130,11 @@ public enum FilmEnd: Equatable, Sendable {
     public static func after(open: Bool, ended: Bool, stuck: Bool, cutOff: Bool) -> FilmEnd {
         !open || (!stuck && (ended || cutOff)) ? .leaves : .stays
     }
+
+    /// The film is gone back into from its last picture, with another on its way: whether that one is let
+    /// go of. One that was coming by itself is (2026-12-24: its torrent joined a moment later, it opened
+    /// over what the owner had gone back to), and is asked for again at the end; one the owner pressed
+    /// Next Episode for still comes, and so does any once the film's own torrent was left for it
+    /// (`cutOff`): there's nothing more of the film to go back to.
+    public static func letsGo(byItself: Bool, cutOff: Bool) -> Bool { byItself && !cutOff }
 }

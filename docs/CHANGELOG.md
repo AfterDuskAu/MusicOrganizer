@@ -5487,3 +5487,21 @@ the series' page open, with the reason. Three more of the same kind:
 For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
+
+2026-12-24, late. **An episode lost part way carries on where it was by Try Another Way** (`FilmTurn.got` in
+the Kit). One that was started by Next Episode, by Play All or by itself starts at its beginning, and so
+does another way to play it if it doesn't start. That held even when the connection was lost half an hour
+in: it began again at 0:00, and that place went over the right one, on the paired devices too.
+Four more of what's asked for and what's playing:
+  - **Play All is put on only by Play All** (`PlayAll` in the Kit). With its first episode's torrent still
+    being joined, another episode of that series played by hand, from its page or its card on Home, was
+    taken for one of Play All's: at its end the next one's torrent was joined, with no click and the
+    switch off.
+  - **An episode gone back into from its last picture isn't covered by the next one**, if that was coming
+    by itself and its torrent was still being joined. It follows again at the end. (Where the episode's
+    own torrent was left for the next one's, there's nothing more of it to watch, and the next one opens.)
+  - **A film that wouldn't start isn't tried again by the same way** after Next Episode was pressed and
+    that couldn't be had: the ways tried go with the film they're of.
+  - **Another way whose torrent can't be joined isn't offered again:** the next one is looked for.
+
+For developers: a new step for the unseen copy, `tryanother`, and its `film` step says when Play All is on.

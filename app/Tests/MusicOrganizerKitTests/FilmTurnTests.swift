@@ -69,6 +69,66 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertFalse(turn.wants(last))
     }
 
+    // MARK: another way to play it
+
+    func testAnEpisodeLostPartWayIsntStartedAgain() {
+        // The next episode, by itself: from its beginning. Its way won't start: so is another.
+        var turn = FilmTurn<String>()
+        let first = turn.ask("an episode", way: "1", of: "e2", afresh: true)
+        XCTAssertTrue(turn.startsAfresh(first))
+        XCTAssertFalse(turn.startsAfresh(nil))  // a file opened by itself opens where it was left
+        turn.opens(first)
+        XCTAssertTrue(turn.afresh)
+        let second = turn.ask("an episode", way: "2", of: "e2", instead: true, afresh: turn.afresh)
+        XCTAssertTrue(turn.startsAfresh(second))
+        turn.opens(second)
+        // Lost a few seconds in, there's no place to carry on from: still from its beginning.
+        turn.got(to: 5)
+        XCTAssertTrue(turn.afresh)
+        // Lost half an hour in: from there.
+        turn.got(to: 1800)
+        XCTAssertFalse(turn.afresh)
+        let third = turn.ask("an episode", way: "3", of: "e2", instead: true, afresh: turn.afresh)
+        XCTAssertFalse(turn.startsAfresh(third))
+        // And from there too if that way doesn't start either.
+        turn.opens(third)
+        XCTAssertFalse(turn.afresh)
+        // The episode after it starts at its own beginning.
+        turn.opens(turn.ask("the next one", way: "1", of: "e3", afresh: true))
+        XCTAssertTrue(turn.afresh)
+        turn.opens()
+        XCTAssertFalse(turn.afresh)
+    }
+
+    func testTheWaysTriedAreTheFilmsInThePlayer() {
+        // A way that won't start, and the next episode asked for, which can't be had: another way to play
+        // the film that's still in the player isn't the one that wouldn't start.
+        var turn = FilmTurn<String>()
+        turn.opens(turn.ask("an episode", way: "1", of: "e1"))
+        let next = turn.ask("the next one", torrent: "abc", way: "a", of: "e2")
+        XCTAssertEqual(turn.tried.keys, ["1"])
+        turn.letGo()
+        XCTAssertEqual(turn.tried.keys, ["1"])
+        XCTAssertFalse(turn.wants(next))
+        turn.opens(turn.ask("an episode", way: "2", of: "e1", instead: true))
+        XCTAssertEqual(turn.tried.keys, ["1", "2"])
+        // Another way that can't even be joined has been tried all the same.
+        _ = turn.ask("an episode", torrent: "def", way: "3", of: "e1", instead: true)
+        turn.letGo()
+        XCTAssertEqual(turn.tried.keys, ["1", "2", "3"])
+        // The next one opens: its own way, and none of these.
+        turn.opens(turn.ask("the next one", torrent: "abc", way: "a", of: "e2"))
+        XCTAssertEqual(turn.tried.keys, ["a"])
+        // Played again by hand, it's a new go; a file opened by itself, or the player shut, none.
+        turn.opens(turn.ask("an episode", way: "1", of: "e1"))
+        XCTAssertEqual(turn.tried.keys, ["1"])
+        turn.shut()
+        XCTAssertEqual(turn.tried, TriedWays())
+        turn.opens(turn.ask("an episode", way: "1", of: "e1"))
+        turn.opens()
+        XCTAssertEqual(turn.tried, TriedWays())
+    }
+
     // MARK: as a film ends
 
     private func end(
@@ -101,6 +161,15 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertEqual(after(open: false), .leaves)
     }
 
+    func testGoneBackIntoFromItsLastPicture() {
+        // The next one was coming by itself: it doesn't open over what's being watched again.
+        XCTAssertTrue(FilmEnd.letsGo(byItself: true, cutOff: false))
+        // Next Episode was pressed: it still comes.
+        XCTAssertFalse(FilmEnd.letsGo(byItself: false, cutOff: false))
+        // The film's own torrent was left for it: there's no more of it to watch.
+        XCTAssertFalse(FilmEnd.letsGo(byItself: true, cutOff: true))
+    }
+
     func testAFilmsEnd() {
         XCTAssertEqual(end(), .leaves)
         XCTAssertEqual(end(moon: true, asks: true), .leaves)  // nothing follows it by itself
@@ -108,5 +177,45 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertEqual(end(next: true, asks: true), .asks)
         XCTAssertEqual(end(next: true, moon: true, asks: true), .sleeps)
         XCTAssertEqual(end(next: true, asleep: true, asks: true), .stays)
+    }
+
+    // MARK: Play All
+
+    func testPlayAllGoesOnFromOneEpisodeToTheNext() {
+        var all = PlayAll()
+        XCTAssertNil(all.series)
+        all.plays("a series", over: nil)  // an episode played by hand never puts it on
+        XCTAssertNil(all.series)
+        all.begins("a series")
+        XCTAssertEqual(all.series, "a series")
+        all.goesOn(with: "a series")  // its first has opened
+        all.plays("a series", over: "a series")  // the next, by itself or by Next Episode
+        all.goesOn(with: "a series")
+        XCTAssertEqual(all.series, "a series")
+        all.ends()
+        XCTAssertNil(all.series)
+    }
+
+    func testAnEpisodePlayedByHandIsntPlayAlls() {
+        // Its first episode's torrent is still being joined, nothing in the player, and another episode of
+        // that series is played: the ones after that one don't follow.
+        var all = PlayAll()
+        all.begins("a series")
+        all.plays("a series", over: nil)
+        XCTAssertNil(all.series)
+        // The same over another film.
+        all.begins("a series")
+        all.plays("a series", over: "another series")
+        XCTAssertNil(all.series)
+        // A film, or another series, over one of its episodes.
+        for played in [nil, "another series"] {
+            all.begins("a series")
+            all.plays(played, over: "a series")
+            XCTAssertNil(all.series)
+        }
+        // Let go of before anything of it opened.
+        all.begins("a series")
+        all.goesOn(with: nil)
+        XCTAssertNil(all.series)
     }
 }
