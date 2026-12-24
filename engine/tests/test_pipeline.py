@@ -4532,7 +4532,7 @@ def test_a_saved_video_says_which_version_it_is(
 def test_a_video_plan_refuses_what_it_cant_do(
     lib: Library, index: Index, videos: FakeVideoDownloads
 ) -> None:
-    for wrong in ({"video_id": VIDEO_V}, {"video_id": VIDEO_V, "height": 700},
+    for wrong in ({"video_id": VIDEO_V}, {"video_id": VIDEO_V, "height": 2160},
                   {"video_id": VIDEO_V, "height": "720"}, {"video_id": VIDEO_V, "height": True},
                   {"video_id": VIDEO_V, "height": 720, "fps": "60"}, "videoVVVVVV"):  # fmt: skip
         with pytest.raises(UserError, match="height|fps"):
@@ -5433,7 +5433,7 @@ def test_a_kept_video_with_no_usable_title_is_named_by_its_id(
         {**KEPT, "video_id": "nope"},
         {**KEPT, "title": "  "},
         {**KEPT, "title": "x" * 301},
-        {**KEPT, "height": 1000},
+        {**KEPT, "height": 2160},
         {**KEPT, "height": True},
     ],
 )

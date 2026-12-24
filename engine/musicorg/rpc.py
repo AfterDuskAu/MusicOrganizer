@@ -207,11 +207,19 @@ QUEUE_LANE = frozenset(
 # The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
 # as the app opens, when everything else is being asked for, what devices sent included.
 RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
+# A plan put in the queue (2026-12-24): Find Missing Lyrics' checks every song it names again,
+# and hearts, plays and the next song's lyrics waited behind it. One after another, so a plan
+# asked for twice is still taken once.
+PLANS_LANE = frozenset({"plan.apply"})
+# The plans answered on a thread of their own (`_answered_aside`): they look songs up, or read
+# the library's own files, for seconds or minutes.
+PLANS_ASIDE = ("download", "lyrics", "artwork", "swap")
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
     **dict.fromkeys(RECORDS_LANE, "records"),
+    **dict.fromkeys(PLANS_LANE, "plans"),
 }
 # The library's songs looked at on the disk, behind the list the app was given (2026-12-23,
 # `_look_again`): once the app has had a few seconds of the disk for itself; never within a
@@ -293,18 +301,26 @@ def _youtube_account() -> dict[str, Any]:
 
 def _answered_aside(message: dict[str, Any]) -> bool:
     """A request answered on a thread of its own, so the app's others don't wait behind
-    it: a lookup (`SLOW_METHODS`), the 256 swap's plan, which reads every download's tags
-    (seconds, on a busy disk: 2026-12-07), the app's Refresh, which looks at every song on
-    the disk before it answers, or the library's warnings, for which macOS is asked."""
+    it: a lookup (`SLOW_METHODS`), a plan that takes a while (`PLANS_ASIDE`: the 256 swap's
+    reads every download's tags, 2026-12-07; a download's may look its song up, and Find
+    Missing Lyrics' reads every song, and the playing song's lyrics waited behind them,
+    2026-12-24), the app's Refresh, which looks at every song on the disk before it answers,
+    or the library's warnings, for which macOS is asked."""
     method, params = message.get("method"), message.get("params")
     if method in SLOW_METHODS:
         return True
     if not isinstance(params, dict):
         return False
-    return (method == "plan.create" and params.get("kind") == "swap") or (
+    return (method == "plan.create" and params.get("kind") in PLANS_ASIDE) or (
         (method == "library.tracks" and params.get("look") is True)
         or (method == "library.status" and params.get("warnings") is True)
     )
+
+
+def _is_waited_on(method: str, params: dict[str, Any]) -> bool:
+    """Whether someone is looking at the screen waiting for this one (`WAITED_ON`, and a
+    Download they pressed)."""
+    return method in WAITED_ON or (method == "plan.create" and params.get("kind") == "download")
 
 
 def _note_if_slow(method: str, seconds: float) -> None:
@@ -793,7 +809,7 @@ class Server:
             with self._answering_lock:
                 self._answering += 1
             try:
-                if method in WAITED_ON:
+                if _is_waited_on(method, params):
                     with youtube.waited_on():
                         result = handler(params)
                 else:
@@ -832,6 +848,7 @@ class Server:
         if not self.stopping.is_set():
             # (Once stopping, a request is refused.)
             self._drain("film", FILM_DRAIN_S)
+            self._drain("plans", FILM_DRAIN_S)
             self._drain("records", FILM_DRAIN_S)
             self._drain("watching", SHUTDOWN_GRACE_S)
         self.stopping.set()
@@ -1354,9 +1371,11 @@ class Server:
 
     def playlist_set_tracks(self, params: dict[str, Any]) -> dict[str, Any]:
         playlist_id, ids = need(params, "playlist_id", str), need(params, "track_ids", list)
-        if not all(isinstance(i, str) for i in ids):
-            raise RpcError(INVALID_PARAMS, "track_ids should be a list of track ids.")
-        return {"playlists": listening.set_playlist_tracks(self._library(), playlist_id, ids)}
+        was = want(params, "was", list)
+        if not all(isinstance(i, str) for i in [*ids, *(was or [])]):
+            raise RpcError(INVALID_PARAMS, "track_ids and was should be lists of track ids.")
+        lib = self._library()
+        return {"playlists": listening.set_playlist_tracks(lib, playlist_id, ids, was=was)}
 
     def playlist_add_arriving(self, params: dict[str, Any]) -> dict[str, Any]:
         """Songs on their way (already in the download queue) put in a playlist: one
@@ -2712,7 +2731,9 @@ class Server:
         }  # fmt: skip
 
     def lyrics_find(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Lyrics for a song being played from YouTube Music. Looked up, never saved."""
+        """Lyrics for a song being played from YouTube Music. Looked up, never saved.
+        `complete` is false when somewhere that may have them couldn't be asked: nothing
+        found isn't then that there are none."""
         length = want(params, "duration_s", (int, float))
         query = lyrics.Query(
             title=need(params, "title", str),
@@ -2724,7 +2745,10 @@ class Server:
         )
         with self._index(write=True) as index:  # the index keeps the answer for next time
             found = lyrics.find(query, cache=index)
-        return {"synced": found.synced, "plain": found.plain, "source": found.source}
+        return {
+            "synced": found.synced, "plain": found.plain, "source": found.source,
+            "complete": found.complete,
+        }  # fmt: skip
 
     def queue_jobs(self, params: dict[str, Any]) -> dict[str, Any]:
         batch_id = need(params, "batch_id", str)

@@ -668,16 +668,22 @@ def _lists(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def set_playlist_tracks(
-    lib: Library, playlist_id: str, track_ids: list[str]
+    lib: Library, playlist_id: str, track_ids: list[str], *, was: list[str] | None = None
 ) -> list[dict[str, Any]]:
     """Replace a playlist's songs, in this order: adding, removing and reordering are
-    all this one call. A song may be in a playlist more than once."""
+    all this one call. A song may be in a playlist more than once.
+
+    `was`: the songs as they were when the change was made. One that has joined the
+    playlist since (an imported song that arrived, a device's) is kept, at the end
+    (2026-12-24: it dropped out, because whoever sent the list hadn't seen it yet)."""
     for track_id in track_ids:
         _check_id(track_id)
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
         found = _find(data, playlist_id)
-        found["track_ids"], found["changed_at"] = list(track_ids), _now()
+        known = set(track_ids).union(found["track_ids"] if was is None else was)
+        joined = [track_id for track_id in found["track_ids"] if track_id not in known]
+        found["track_ids"], found["changed_at"] = [*track_ids, *joined], _now()
         st.data[KEY] = data
     return data["playlists"]
 
