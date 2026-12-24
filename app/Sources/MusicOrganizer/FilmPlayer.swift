@@ -59,6 +59,8 @@ final class FilmPlayer {
     /// and when it was last opened again where it stopped, how many times there (`reopen`).
     @ObservationIgnored private var streamed: String?
     @ObservationIgnored private var reopened: (place: Double, when: Date, times: Int)?
+    /// When it last stopped part way: for one whose connection is lost, since when it's been where it is.
+    var stoppedAt: Date? { reopened?.when }
     /// A film being opened again where it stopped (`reopen`) whose connection is still away
     /// (2026-12-23): it's tried again every ten seconds for three minutes, where one try that
     /// failed was the end of it, with "This film couldn't be opened" and Play doing nothing.

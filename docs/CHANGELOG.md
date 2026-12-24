@@ -5488,10 +5488,13 @@ For developers: the unseen copy's steps that change files or switch profiles act
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
 
-2026-12-24, late. **An episode lost part way carries on where it was by Try Another Way** (`FilmTurn.got` in
-the Kit). One that was started by Next Episode, by Play All or by itself starts at its beginning, and so
-does another way to play it if it doesn't start. That held even when the connection was lost half an hour
-in: it began again at 0:00, and that place went over the right one, on the paired devices too.
+2026-12-24, late. **A film or an episode lost part way carries on where it was by Try Another Way**
+(`FilmOpening` in the Kit, one rule with the video apps). One that was started by Next Episode, by Play All
+or by itself starts at its beginning, and so does another way to play it if it doesn't start. That held even
+when the connection was lost half an hour in: it began again at 0:00, and that place went over the right one,
+on the paired devices too. It holds at both ends as well, where no place is kept: one lost past nine tenths,
+or in its first seconds, began again at 0:00 or went to where the other way had been left some other day.
+What's been watched further since on another device still counts.
 Four more of what's asked for and what's playing:
   - **Play All is put on only by Play All** (`PlayAll` in the Kit). With its first episode's torrent still
     being joined, another episode of that series played by hand, from its page or its card on Home, was

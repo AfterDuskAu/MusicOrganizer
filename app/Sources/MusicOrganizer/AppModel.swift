@@ -2338,7 +2338,6 @@ final class AppModel {
         }
         film.onPlace = { [weak self] seconds, length, full in
             guard let self, let id = self.watchingFilm else { return false }
-            self.turn.got(to: seconds)
             self.noteFinished(id, at: seconds, of: length)
             // In full (a pause, the end, the film shut): how far it got, by the episode's own id
             // when it's an episode (the orange tick). In passing, once a minute (`foldPlaceNow`).
@@ -3175,7 +3174,7 @@ final class AppModel {
     /// a file opened by itself, which nothing here knows the title of.
     func playFilm(_ address: URL, title: String, key: String? = nil, remembering: Bool = true, asked: Int? = nil) {
         if player.isGoing { player.toggle() }
-        let (to, afresh) = (turn.film(asked), turn.startsAfresh(asked))
+        let (to, now) = (turn.film(asked), Date())
         // Where the history has it left, the same episode's only: as it is now, before it's watched now.
         let left = to?.entry.flatMap { entry in history.entries.first { $0.id == entry.id } }
             .flatMap { $0.episodeId == to?.episode?.episodeId ? $0.place : nil }
@@ -3184,9 +3183,11 @@ final class AppModel {
         // film this way to play hasn't been opened by before starts where it was left
         // another way (an import from Stremio brings only where, not how); and one it has
         // been opened by starts there or where the history has it, whichever was later.
+        // Another way to play what couldn't be played goes on from where that one was (`FilmOpening`).
+        let opening = turn.opening(asked, left: left, now: now)
         film.open(
-            address, title: title, key: key, fromStart: afresh,
-            otherwiseAt: afresh || !remembering ? nil : left,
+            address, title: title, key: key, fromStart: opening.afresh,
+            otherwiseAt: opening.afresh || !remembering ? nil : opening.reached ?? left,
             remembering: remembering,
             sameSeries: episodeNow != nil && episodeNow?.series.id == to?.episode?.series.id)
         // A film opened: one that didn't start before it is over with. Its start is watched
@@ -3205,7 +3206,7 @@ final class AppModel {
             (entry.episodeId, entry.source) = (to.episode?.episodeId, to.episode?.played.addonId)
             // Watched now: one played again from Continue Watching came with the time it was last
             // watched, and a sync, which goes by that time, put it back behind the others (2026-10-18).
-            entry.at = Date()
+            entry.at = now
             // Where it got to is the history's own to say (`WatchHistory.watched`): it came with where
             // it was when it was clicked, and it may have played on since, another way.
             (entry.seconds, entry.length) = (0, 0)
@@ -4117,6 +4118,7 @@ final class AppModel {
         // Still starting (not one that had started and was then lost): only then does the next
         // way start by itself. One lost part way is the owner's to carry on with.
         let wasStarting = startingSince != nil
+        turn.lost(begun: !wasStarting, at: film.time, when: film.stoppedAt ?? Date())
         leaveTorrent()
         film.giveUp(words)
         (startingSince, trying) = (nil, nil)
@@ -4184,8 +4186,7 @@ final class AppModel {
     }
 
     /// The next way to play starts by itself, after one that couldn't (the owner's yes, 2026-12-23).
-    /// It isn't the owner pressing anything, so "Are you still watching?" counts on, and an episode
-    /// that was to start at its beginning still does (`FilmTurn.afresh`).
+    /// It isn't the owner pressing anything, so "Are you still watching?" counts on.
     private func moveOn(_ way: StreamsAnswer.Way, left: Int) {
         let row = movedOn + 1
         Self.filmLog.notice(
@@ -4197,7 +4198,8 @@ final class AppModel {
     }
 
     /// The player's Try Another Way, after a film that didn't start: that way, as a click on
-    /// Play beside it on the film's page would play it.
+    /// Play beside it on the film's page would play it, but from where this one had got to, or at its
+    /// beginning if this one was to start there (`FilmOpening`).
     func tryAnotherWay(start: StillWatching.Start = .byHand) {
         guard let started = turn.playing, let now = stuck, let way = now.another, !now.trying else { return }
         stuck?.trying = true
@@ -4209,7 +4211,7 @@ final class AppModel {
         }
         play(
             way.stream, title: started.title, watching: started.entry, episode: episode, apart: started.apart,
-            item: started.item, afresh: turn.afresh, start: start)
+            item: started.item, start: start)
     }
 
     /// Keep a film in the Movies folder: the engine fetches all of it, then saves it.

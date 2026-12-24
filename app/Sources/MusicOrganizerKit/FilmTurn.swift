@@ -23,12 +23,10 @@ public struct FilmTurn<Film> {
     /// for, so a film that wouldn't start, with a next episode that couldn't be had either, was tried again
     /// by the way that hadn't started).
     public private(set) var tried = TriedWays()
-    /// What's playing began at its beginning, and not where it was left another time (an episode that
-    /// follows on): so does another way to play it, if it doesn't start. **Not once it has got anywhere**
-    /// (`got`): an episode lost half an hour in is carried on with there.
-    public private(set) var afresh = false
+    /// Where what's playing was opened, or had got to: another way to play it opens by it.
+    public private(set) var opening = FilmOpening()
     private var askedTried = TriedWays()
-    private var askedAfresh = false
+    private var askedOpening = FilmOpening()
     /// Goes up with each thing asked for, and when what was asked for opens or isn't wanted any more: an
     /// answer that comes after that is to an earlier asking (`wants`).
     public private(set) var number = 0
@@ -39,17 +37,18 @@ public struct FilmTurn<Film> {
     /// what's done meanwhile to say which asking it's for.
     /// - `way`: how, as `MediaStream.key` has it, and `what`: the film or episode by its id (`TriedWays`).
     /// - `instead`: another way to play what's in the player, which couldn't be played. It's been tried
-    ///   whatever comes of it: one whose torrent can't be joined never opens, and isn't offered again.
+    ///   whatever comes of it: one whose torrent can't be joined never opens, and isn't offered again. It
+    ///   opens where that one had got to, or was to (`opening`).
     /// - `afresh`: from its beginning.
     public mutating func ask(
         _ film: Film, torrent: String? = nil, way: String? = nil, of what: String = "", instead: Bool = false,
         afresh: Bool = false
     ) -> Int {
         number += 1
-        (asked, self.torrent, askedAfresh) = (film, torrent, afresh)
+        (asked, self.torrent, askedOpening) = (film, torrent, FilmOpening(afresh: afresh))
         askedTried = tried
         if let way { askedTried.play(way, of: what, instead: instead) } else { askedTried.forget() }
-        if instead, askedTried.what == tried.what { tried = askedTried }
+        if instead, askedTried.what == tried.what { (tried, askedOpening) = (askedTried, opening) }
         return number
     }
 
@@ -59,35 +58,67 @@ public struct FilmTurn<Film> {
     /// What was asked for by this number, if it's still wanted. Nil with no number (a file opened by itself).
     public func film(_ asking: Int?) -> Film? { asking == number ? asked : nil }
 
-    /// Whether what was asked for by this number starts at its beginning.
-    public func startsAfresh(_ asking: Int?) -> Bool { film(asking) != nil && askedAfresh }
+    /// Where what was asked for by this number opens, as it does. `left`: where the history has it left.
+    public mutating func opening(_ asking: Int?, left: FilmPositions.Place?, now: Date = Date()) -> FilmOpening {
+        guard film(asking) != nil else { return FilmOpening() }
+        askedOpening = askedOpening.anotherWay(left: left, now: now)
+        return askedOpening
+    }
 
     /// A film opens: what was asked for by this number or, with none, a file opened by itself. Anything
     /// else that was asked for isn't wanted now.
     public mutating func opens(_ asking: Int? = nil) {
         playing = film(asking)
-        (tried, afresh) = playing == nil ? (TriedWays(), false) : (askedTried, askedAfresh)
+        (tried, opening) = playing == nil ? (TriedWays(), FilmOpening()) : (askedTried, askedOpening)
         letGo()
     }
 
-    /// What's playing has got to here. Nearer its beginning than a place is kept for, another way to
-    /// play it still starts there.
-    public mutating func got(to seconds: Double) {
-        if seconds >= FilmPositions.startS { afresh = false }
+    /// The player let go of what's playing (`FilmOpening.lost`).
+    public mutating func lost(begun: Bool, at seconds: Double, when: Date = Date()) {
+        opening = opening.lost(begun: begun, at: seconds, when: when)
     }
 
     /// What was asked for isn't wanted any more. The film in the player, if there's one, plays on as it is.
     public mutating func letGo() {
         number += 1
         (asked, torrent) = (nil, nil)
-        (askedTried, askedAfresh) = (TriedWays(), false)
+        (askedTried, askedOpening) = (TriedWays(), FilmOpening())
     }
 
     /// The player is shut: nothing is playing, and nothing that was asked for is wanted.
     public mutating func shut() {
         playing = nil
-        (tried, afresh) = (TriedWays(), false)
+        (tried, opening) = (TriedWays(), FilmOpening())
         letGo()
+    }
+}
+
+/// Where the film or episode in the player was opened, for another way to play it when this one fails
+/// (2026-12-24, one rule with the video apps). Next Episode and Play All open it at its beginning (`afresh`),
+/// wherever it was once left, and so does another way as long as none has started. **Once one has, another goes
+/// on from where that one had got to** (`reached`), however near the beginning or the end: no place is kept
+/// there (`FilmPositions.watched`, `WatchHistory.Entry.place`), so one lost in its last tenth began again at
+/// 0:00, and one lost in its first seconds went to where the other way had been left some other day.
+public struct FilmOpening: Equatable, Sendable {
+    public let afresh: Bool
+    public let reached: FilmPositions.Place?
+
+    public init(afresh: Bool = false, reached: FilmPositions.Place? = nil) {
+        (self.afresh, self.reached) = (afresh, reached)
+    }
+
+    /// The player let go of it: it had `begun`, and had been at `seconds` since `when`, or it never started.
+    public func lost(begun: Bool, at seconds: Double, when: Date = Date()) -> FilmOpening {
+        begun ? FilmOpening(reached: FilmPositions.Place(seconds: seconds, at: when)) : self
+    }
+
+    /// Another way to play it opens. `left`: where the history has it, which is another device's when it's
+    /// later than this one was lost. The place is as of now, so that a way that never starts doesn't make an
+    /// older one the later.
+    public func anotherWay(left: FilmPositions.Place?, now: Date = Date()) -> FilmOpening {
+        guard let reached else { return self }
+        let place = left.map { $0.at > reached.at ? $0 : reached } ?? reached
+        return FilmOpening(reached: FilmPositions.Place(seconds: place.seconds, at: now))
     }
 }
 

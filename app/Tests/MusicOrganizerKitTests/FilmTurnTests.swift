@@ -71,33 +71,72 @@ final class FilmTurnTests: XCTestCase {
 
     // MARK: another way to play it
 
-    func testAnEpisodeLostPartWayIsntStartedAgain() {
-        // The next episode, by itself: from its beginning. Its way won't start: so is another.
+    private let then = Date(timeIntervalSince1970: 1_798_000_000)
+    private func minutes(_ at: Double, _ after: TimeInterval) -> FilmPositions.Place {
+        FilmPositions.Place(seconds: at * 60, at: then.addingTimeInterval(after))
+    }
+    /// Where the player opens it: the other way to play it was left at 25 minutes two days ago.
+    private func starts(_ opening: FilmOpening, left: FilmPositions.Place? = nil) -> Double? {
+        opening.afresh ? nil : FilmPositions.start(own: minutes(25, -2 * 86_400), history: opening.reached ?? left)
+    }
+
+    func testAnotherWayBeginsAtTheBeginningOnlyWhenNoneHasStarted() {
+        // The next episode, by itself, was once left at 20 minutes. Its way never starts, and by hand or by
+        // itself the next is played: still at its beginning.
         var turn = FilmTurn<String>()
         let first = turn.ask("an episode", way: "1", of: "e2", afresh: true)
-        XCTAssertTrue(turn.startsAfresh(first))
-        XCTAssertFalse(turn.startsAfresh(nil))  // a file opened by itself opens where it was left
+        XCTAssertTrue(turn.opening(first, left: minutes(20, 0), now: then).afresh)
         turn.opens(first)
-        XCTAssertTrue(turn.afresh)
-        let second = turn.ask("an episode", way: "2", of: "e2", instead: true, afresh: turn.afresh)
-        XCTAssertTrue(turn.startsAfresh(second))
+        turn.lost(begun: false, at: 0, when: then)
+        // (The next episode asked for meanwhile, and let go of, changes nothing of it.)
+        _ = turn.ask("the next one", way: "1", of: "e3")
+        turn.letGo()
+        let second = turn.ask("an episode", way: "2", of: "e2", instead: true)
+        XCTAssertTrue(turn.opening(second, left: minutes(20, 0), now: then).afresh)
         turn.opens(second)
-        // Lost a few seconds in, there's no place to carry on from: still from its beginning.
-        turn.got(to: 5)
-        XCTAssertTrue(turn.afresh)
-        // Lost half an hour in: from there.
-        turn.got(to: 1800)
-        XCTAssertFalse(turn.afresh)
-        let third = turn.ask("an episode", way: "3", of: "e2", instead: true, afresh: turn.afresh)
-        XCTAssertFalse(turn.startsAfresh(third))
-        // And from there too if that way doesn't start either.
+        // Half an hour in, and its connection lost: from there.
+        turn.lost(begun: true, at: 1800, when: then.addingTimeInterval(1800))
+        let third = turn.ask("an episode", way: "3", of: "e2", instead: true)
+        XCTAssertEqual(starts(turn.opening(third, left: nil, now: then.addingTimeInterval(1801))), 1800)
         turn.opens(third)
-        XCTAssertFalse(turn.afresh)
-        // The episode after it starts at its own beginning.
-        turn.opens(turn.ask("the next one", way: "1", of: "e3", afresh: true))
-        XCTAssertTrue(turn.afresh)
+        // The episode after it starts at its own beginning, and one played by hand where it was left.
+        let next = turn.ask("the next one", way: "1", of: "e3", afresh: true)
+        XCTAssertTrue(turn.opening(next, left: nil).afresh)
+        let byHand = turn.ask("an episode", way: "1", of: "e2")
+        XCTAssertEqual(turn.opening(byHand, left: minutes(20, 0)), FilmOpening())
+        // One left part way that never starts opens where it was left, as it was to.
+        turn.opens(byHand)
+        turn.lost(begun: false, at: 0)
+        let again = turn.ask("an episode", way: "2", of: "e2", instead: true)
+        XCTAssertEqual(starts(turn.opening(again, left: minutes(20, 0)), left: minutes(20, 0)), 1200)
+        // A file opened by itself is no part of this.
+        XCTAssertEqual(turn.opening(nil, left: nil), FilmOpening())
         turn.opens()
-        XCTAssertFalse(turn.afresh)
+        XCTAssertEqual(turn.opening, FilmOpening())
+    }
+
+    func testOneLostNearItsBeginningOrItsEndGoesOnFromThereToo() {
+        for at in [8.0, 2760, 2950] {
+            // No place is kept for either: the history has none to start at.
+            var places = FilmPositions()
+            places.watched("this", to: at, of: 3000, now: then)
+            XCTAssertNil(places.placed("this"))
+            let lost = FilmOpening(afresh: true).lost(begun: true, at: at, when: then)
+            XCTAssertEqual(starts(lost.anotherWay(left: nil, now: then.addingTimeInterval(1))), at)
+        }
+    }
+
+    func testOneThatNeverStartsInBetweenDoesntLoseThePlaceAndAnotherDevicesLaterOneWins() {
+        let lost = FilmOpening(afresh: true).lost(begun: true, at: 8, when: then)
+        // The second way is opened, which marks the history's old place watched now, and never starts.
+        let second = lost.anotherWay(left: minutes(20, -60), now: then.addingTimeInterval(2)).lost(begun: false, at: 0)
+        XCTAssertEqual(starts(second.anotherWay(left: minutes(20, 2), now: then.addingTimeInterval(48))), 8)
+        // Left there, and carried on with on another device meanwhile: from there, through one that never
+        // starts too.
+        let further = second.anotherWay(left: minutes(40, 3600), now: then.addingTimeInterval(7200))
+        XCTAssertEqual(starts(further), 2400)
+        let last = further.lost(begun: false, at: 0).anotherWay(left: minutes(40, 7199), now: then.addingTimeInterval(7246))
+        XCTAssertEqual(starts(last), 2400)
     }
 
     func testTheWaysTriedAreTheFilmsInThePlayer() {
