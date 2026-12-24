@@ -409,6 +409,24 @@ struct PluginsNote: View {
     }
 }
 
+/// Why a page couldn't be read, with Try Again under it, and asked again by itself when the
+/// internet is back (2026-12-24: a series opened as the Mac woke said only why, and there was
+/// nothing to press but Back). It's there only while there's something to say.
+struct TryAgainNote: View {
+    let problem: String
+    var alignment = HorizontalAlignment.center
+    let again: () -> Void
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 8) {
+            Text(problem).foregroundStyle(.secondary)
+            Button("Try Again", action: again)
+        }
+        .onChange(of: model.internetBack) { again() }
+    }
+}
+
 /// Channels found by a search, in a grid: Explore's Learning and Podcasts. Asked once
 /// for each set of words while the app is open.
 struct ChannelSearchGrid: View {
@@ -416,6 +434,8 @@ struct ChannelSearchGrid: View {
     let open: (ChannelRef) -> Void
     @Environment(AppModel.self) private var model
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
 
     var body: some View {
         let channels = model.channelSearches[words]
@@ -431,16 +451,19 @@ struct ChannelSearchGrid: View {
                     .padding(20)
                 }
                 .keepsItsPlace()
-            } else if let problem = problem ?? (channels == nil ? nil : "Nothing was found.") {
-                Text(problem).foregroundStyle(.secondary)
+            } else if let problem {
+                TryAgainNote(problem: problem) { tries += 1 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if channels != nil {
+                Text("Nothing was found.").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: words) {
-            guard model.channelSearches[words] == nil else { return }
+        .task(id: "\(words)|\(tries)") {
             problem = nil
+            guard model.channelSearches[words] == nil else { return }
             do {
                 model.channelSearches[words] = try await model.ask(
                     "channel.search", ["query": words, "limit": 40], as: ChannelsAnswer.self
@@ -539,6 +562,8 @@ struct ChannelView: View {
     @Environment(AppModel.self) private var model
     @State private var page: ChannelPage?
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
 
     var body: some View {
         let followed = model.followedChannels.contains { $0.channelId == channel.channelId }
@@ -593,7 +618,7 @@ struct ChannelView: View {
             } else {
                 Group {
                     if let problem {
-                        Text(problem).foregroundStyle(.secondary)
+                        TryAgainNote(problem: problem) { tries += 1 }
                     } else {
                         ProgressView()
                     }
@@ -601,7 +626,7 @@ struct ChannelView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: channel.channelId) {
+        .task(id: "\(channel.channelId)|\(tries)") {
             (page, problem) = (nil, nil)
             do {
                 page = try await model.ask(
@@ -626,7 +651,10 @@ struct ChannelView: View {
 struct VideoFinderView: View {
     @Environment(AppModel.self) private var model
     @State private var typed = ""
+    /// The words the search under way is for, and which search is the newest: only its answer is
+    /// shown (2026-12-24: a second search during a slow one was dropped without a word).
     @State private var asked = ""
+    @State private var newest = NewestAsked()
     @State private var videos: [VideoHit] = []
     @State private var working = false
     @State private var problem: String?
@@ -663,7 +691,7 @@ struct VideoFinderView: View {
             .padding(.vertical, 12)
             // The search box emptied: the search is put away, and Explore is back.
             .onChange(of: typed) { _, now in
-                if now.isEmpty { (videos, problem, asked) = ([], nil, "") }
+                if now.isEmpty { putAway() }
             }
             Divider()
             if let problem {
@@ -697,13 +725,20 @@ struct VideoFinderView: View {
         // too (`AppModel.clickedInSidebar`).
         .onChange(of: model.clicks(on: .videoFinder).count) {
             typed = ""
-            (videos, problem, asked) = ([], nil, "")
+            putAway()
         }
+    }
+
+    /// The search put away: Explore is back, and an answer still on its way isn't wanted.
+    private func putAway() {
+        newest.putAway()
+        (videos, problem, asked, working) = ([], nil, "", false)
     }
 
     private func search() {
         let words = typed.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty, !working else { return }
+        guard !words.isEmpty, !(working && asked == words) else { return }
+        let asking = newest.next()
         (working, problem, asked) = (true, nil, words)
         Task {
             var found: [VideoHit] = []
@@ -715,10 +750,11 @@ struct VideoFinderView: View {
             } catch {
                 trouble = error.localizedDescription
             }
-            working = false
             // Put away while it was asked for (the box emptied, the row clicked in the
-            // sidebar): its answer isn't wanted, and Explore stays (2026-10-17).
-            guard asked == words else { return }
+            // sidebar): its answer isn't wanted, and Explore stays (2026-10-17). Nor is it once
+            // something else has been searched for.
+            guard newest.isNewest(asking) else { return }
+            working = false
             videos = found
             problem = trouble ?? (found.isEmpty ? "Nothing found for “\(words)”." : nil)
         }
@@ -1371,6 +1407,8 @@ struct MovieView: View {
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
     @State private var problem: String?
+    /// Goes up with each Try Again: the page is read again.
+    @State private var tries = 0
     /// A series: the season showing, and the episode whose ways to play are showing.
     @State private var season: Int?
     @State private var episode: MediaDetails.Video?
@@ -1507,7 +1545,7 @@ struct MovieView: View {
                         }
                         .help("Play the trailer. Switch the player page to Video to see it.")
                     }
-                    if let problem { Text(problem).foregroundStyle(.secondary) }
+                    if let problem { TryAgainNote(problem: problem, alignment: .leading) { tries += 1 } }
                     if isSeries { episodes }
                     onThisMac
                     sources
@@ -1541,12 +1579,13 @@ struct MovieView: View {
         .environment(\.colorScheme, .dark)
         .onChange(of: model.episodeToChoose) { showAskedEpisode() }
         .onChange(of: active) { showAskedEpisode() }
-        .task(id: "\(film.id)|\(model.tmdbHasKey)") {
+        .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
             (problem, offline, pageCame) = (nil, false, false)
             // What's of it on this Mac, for its Downloaded marks.
             if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() }
+            await model.forgetGoneKeeps()  // a file deleted since: it can be downloaded again
             // `adult`: which side of the fence answers. A title from the Finder for
             // adults is asked of those add-ons only, and any other title never of them.
             let asked: [String: Any] = ["type": film.type, "id": film.id, "adult": apart]
@@ -2026,6 +2065,10 @@ struct MovieView: View {
                 }
                 ForEach(ways) { way in
                     let stream = way.stream
+                    // Its own download: this film or episode of the torrent, never another's
+                    // (2026-12-24, `KeepTurns`).
+                    let own = PendingKeeps.Keep(stream, apart: apart, of: film, part: episode)
+                    let shown = own.map(model.keepShown)
                     Group {
                         HStack(spacing: WayToPlayColumns.gap) {
                             Text(way.addon)
@@ -2057,11 +2100,10 @@ struct MovieView: View {
                             // A torrent, or (2026-10-17, the owner: "add a way to download
                             // from the porn finder. it only offers play") a plain web
                             // address: the same button, followed the same way.
-                            if stream.canDownload, let id = stream.keepId {
-                                let keeping = model.filmKeeps[id]
-                                if keeping?.isKeeping == true {
+                            if let own {
+                                if shown?.isComing == true {
                                     Button("Stop Downloading", systemImage: "xmark.circle") {
-                                        model.stopKeepingFilm(id)
+                                        model.stopDownloading(own)
                                     }
                                     .takesFirstClick(false)
                                     .help(
@@ -2075,7 +2117,7 @@ struct MovieView: View {
                                             year: details?.year ?? film.year, apart: apart, addon: way.addonId)
                                     }
                                     // One that failed can be asked for again.
-                                    .disabled(keeping != nil && keeping?.keepError == nil)
+                                    .disabled(shown?.isKept == true)
                                     .help(
                                         "Fetch the whole film and save it in your Movies folder"
                                             + (apart ? "'s 18+ folder" : "")
@@ -2088,7 +2130,7 @@ struct MovieView: View {
                         .help(
                             ([stream.name, stream.title].compactMap { $0 } + [stream.kindLabel])
                                 .joined(separator: " · "))
-                        if let line = stream.keepId.flatMap({ model.filmKeeps[$0]?.keepLine }) {
+                        if let line = shown?.line {
                             Text(line).font(.callout).foregroundStyle(.secondary)
                         }
                     }

@@ -1402,7 +1402,7 @@ struct MainView: View {
                     Bench.say("BENCH pastelist: \(model.addToWatchlist(pasted: items)) put on the Watchlist")
                 } else {
                     let missed = await model.markWatched(pasted: items, told: { _ in })
-                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
+                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed.map(\.name))")
                 }
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each

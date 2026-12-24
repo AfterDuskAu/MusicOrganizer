@@ -108,6 +108,8 @@ final class PageBrowser {
     var canGoBack = false
     var canGoForward = false
     var loading = false
+    /// Why the last page asked for couldn't be opened (`PageTrouble`).
+    var trouble: String?
     var findings = PageFindings() { didSet { rerank() } }
     /// The ways each stream can be saved, by what it's found by (`FoundMedia.id`).
     var choices: [String: [StreamChoice]] = [:]
@@ -703,19 +705,30 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     // MARK: where the page goes
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        browser?.trouble = nil
         browser?.pageChanged()
         browser?.refresh(newPage: true)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { browser?.refresh() }
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { browser?.refresh() }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        browser?.trouble = nil
+        browser?.refresh()
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { browser?.refresh() }
+    /// A page that couldn't be opened at all: a mistyped address, a site that's down, no internet.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if let said = PageTrouble.said(error, address: browser?.typed) { browser?.trouble = said }
+        browser?.refresh()
+    }
 
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse
     ) async -> WKNavigationResponsePolicy {
         // The page's own downloads aren't made: a video is saved from the list, by Bear Media.
-        navigationResponse.canShowMIMEType || !navigationResponse.isForMainFrame ? .allow : .cancel
+        if navigationResponse.canShowMIMEType || !navigationResponse.isForMainFrame { return .allow }
+        browser?.trouble = PageTrouble.notAPage
+        return .cancel
     }
 
     func webView(
@@ -902,6 +915,9 @@ struct FoundVideosPanel: View {
             )
             .font(.callout)
             .foregroundStyle(.secondary)
+            if let trouble = browser.trouble {
+                Text(trouble).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             if browser.findings.protected {
                 Text("This page plays video protected against copying (DRM): that video can't be saved.")
                     .font(.callout)

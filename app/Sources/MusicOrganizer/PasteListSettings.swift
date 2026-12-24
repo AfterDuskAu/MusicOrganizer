@@ -80,7 +80,8 @@ private struct PasteListCard: View {
                 let picked = PastedList.picked(job.readings).count
                 Button(adds.button(picked)) { job.add(with: model, kind: adds) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(picked == 0 || job.adding)
+                    // Not while it's still looking: the lines not reached yet would be left out.
+                    .disabled(picked == 0 || job.adding || job.working)
                 ForEach(job.shown) { reading in
                     PastedLineRow(reading: reading) { job.tap($0, in: reading) }
                 }
@@ -146,7 +147,7 @@ private struct PastedLineRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
+            } else if !reading.options.isEmpty {
                 // The options, with an arrow at each end for the ones off the edge (the owner,
                 // 2026-11-14: "cant move the option further to the right to see more than the
                 // options available"). A row that only scrolls sideways can't be moved by a
@@ -223,7 +224,7 @@ private struct PastedLineRow: View {
     }
 
     private var mark: (symbol: String, colour: Color) {
-        if reading.foundNothing { return ("questionmark.circle", .secondary) }
+        if reading.options.isEmpty { return ("questionmark.circle", .secondary) }
         if reading.picked.isEmpty { return ("circle", .secondary) }
         return reading.needsALook ? ("checkmark.circle.fill", Color.accentColor) : ("checkmark.circle.fill", .green)
     }
@@ -294,6 +295,8 @@ final class PasteJob {
     private(set) var done = 0
     private(set) var ofLines = 0
     private(set) var problem: String?
+    /// The lines Find These was clicked for: those never looked for stay in the box.
+    @ObservationIgnored private var asked: [PastedList.Line] = []
     @ObservationIgnored private var task: Task<Void, Never>?
 
     /// How many lines are looked for at once.
@@ -311,7 +314,7 @@ final class PasteJob {
             return
         }
         task?.cancel()
-        (problem, readings, done, ofLines, working) = (nil, [], 0, lines.count, true)
+        (problem, readings, done, ofLines, working, asked) = (nil, [], 0, lines.count, true, lines)
         task = Task {
             var made: [PastedList.Reading] = []
             var waiting = lines[...]
@@ -326,14 +329,20 @@ final class PasteJob {
                     for await one in group { some.append(one) }
                     return some.sorted { $0.0 < $1.0 }.map(\.1)
                 }
-                guard !Task.isCancelled else { break }
+                // Stopped: another look may be under way by now, and `working` is that one's
+                // (2026-12-24: its spinner and Stop went when this one's answers came).
+                guard !Task.isCancelled else { return }
+                // The internet away, or no plugin there: said once, and the rest aren't asked.
+                if found.allSatisfy(\.unanswered) {
+                    problem = "Your plugins couldn't be asked just now, so the looking stopped. "
+                        + "The list is still in the box: find these again in a while."
+                    break
+                }
                 made += found
-                (readings, done) = (made, made.count)
+                (readings, done) = (PastedList.keepingTaps(made, over: readings), made.count)
             }
+            guard !Task.isCancelled else { return }
             working = false
-            if readings.isEmpty, problem == nil, !Task.isCancelled {
-                problem = "Nothing was found. Check the names, and that the plugins can be reached."
-            }
         }
     }
 
@@ -344,7 +353,7 @@ final class PasteJob {
 
     func clear() {
         task?.cancel()
-        (typed, readings, problem, working, done, ofLines) = ("", [], nil, false, 0, 0)
+        (typed, readings, problem, working, done, ofLines, asked) = ("", [], nil, false, 0, 0, [])
     }
 
     /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
@@ -360,26 +369,33 @@ final class PasteJob {
         task?.cancel()
         (adding, done, ofLines) = (true, 0, items.count)
         task = Task {
+            var missed: [MediaItem] = []
+            var said: String
             switch kind {
             case .watchlist:
                 let added = model.addToWatchlist(pasted: items)
                 done = items.count
-                model.info = AppModel.Info(
-                    title: "Added to Your Watchlist",
-                    text: added == items.count
-                        ? "\(added) added. Edit → Undo takes them off again."
-                        : "\(added) added; \(items.count - added) were on it already.")
+                said = added == items.count
+                    ? "\(added) added. Edit → Undo takes them off again."
+                    : "\(added) added; \(items.count - added) were on it already."
             case .watched:
-                let missed = await model.markWatched(pasted: items) { [weak self] through in self?.done = through }
-                let marked = items.count - missed.count
-                let text = missed.isEmpty
-                    ? "\(marked) marked. Edit → Undo puts them back as they were."
-                    : "\(marked) marked. These couldn't be, because their episodes couldn't be "
-                        + "read: " + missed.prefix(3).joined(separator: ", ") + (missed.count > 3 ? "…" : "")
-                if marked > 0 { model.info = AppModel.Info(title: "Marked as Watched", text: text) } else { model.notice = text }
+                missed = await model.markWatched(pasted: items) { [weak self] through in self?.done = through }
+                said = "\(items.count - missed.count) marked. Edit → Undo puts them back as they were."
+                if missed.count == items.count { said = "None was marked." }
             }
-            adding = false
+            // Only the lines that weren't added stay in the box, each saying why (2026-12-24).
+            let left = PastedList.notAdded(readings, missed: Set(missed.map(\.id)))
+            let rest = PastedList.notLookedFor(asked, readings: readings)
+            let text = [said, PastedList.leftSaid(left, notLookedFor: rest.count)].compactMap { $0 }.joined(separator: " ")
+            if missed.count == items.count {
+                model.notice = text
+            } else {
+                model.info = AppModel.Info(
+                    title: kind == .watched ? "Marked as Watched" : "Added to Your Watchlist", text: text)
+            }
+            let box = PastedList.leftOverText(left, notLookedFor: rest)
             clear()
+            (typed, readings, asked, adding) = (box, left, rest, false)
         }
     }
 
@@ -389,11 +405,14 @@ final class PasteJob {
     /// Finder's search is, of the kind the line says or of both. In a child's profile only what
     /// its ratings allow is offered, as everywhere else.
     private static func look(_ line: PastedList.Line, with model: AppModel) async -> PastedList.Reading {
-        var found = await search(line.name, line: line, model: model)
+        let (first, answered) = await search(line.name, line: line, model: model)
+        // Nobody answered (no internet): said so, never "nothing was found by this name".
+        guard answered || !first.isEmpty else { return PastedList.unanswered(line) }
+        var found = first
         // Nothing of that name: the line's number may be part of it ("Wonder Woman 1984").
         if let whole = line.whole, PastedList.match(line, among: found).sureness != .sure {
             found = PastedList.together(
-                tmdb: found, plugins: (await search(whole, line: line, model: model)).map(\.item),
+                tmdb: found, plugins: (await search(whole, line: line, model: model)).found.map(\.item),
                 hasId: { $0.hasPrefix("tt") })
         }
         if model.titleRules(language: OriginalLanguage.all).ratings != nil {
@@ -402,21 +421,23 @@ final class PasteJob {
         return PastedList.reading(line, among: found)
     }
 
-    /// Some words asked of TMDB and of every plugin, for the kinds the line may be.
+    /// Some words asked of TMDB and of every plugin, for the kinds the line may be. `answered`:
+    /// TMDB did, or a plugin; a search that failed isn't one that found nothing.
     private static func search(
         _ words: String, line: PastedList.Line, model: AppModel
-    ) async -> [PastedList.Found] {
+    ) async -> (found: [PastedList.Found], answered: Bool) {
         let kinds = line.kind.map { [$0] } ?? ["movie", "series"]
         var all: [PastedList.Found] = []
+        var answered = false
         for kind in kinds {
             let asksTMDB = model.tmdbHasKey
             async let fromTMDB: TMDBFound? = asksTMDB
                 ? try? await model.ask("tmdb.search", ["type": kind, "query": words], as: TMDBFound.self)
                 : nil
-            let theirs =
-                (try? await model.ask(
-                    "addon.search", ["type": kind, "query": words], as: MediaSearchAnswer.self))?.items ?? []
+            let said = try? await model.ask("addon.search", ["type": kind, "query": words], as: MediaSearchAnswer.self)
+            let theirs = said?.items ?? []
             let mine = await fromTMDB
+            if mine != nil || said.map({ $0.problems.isEmpty || !$0.items.isEmpty }) == true { answered = true }
             let talked = mine?.popularity ?? [:]
             let tmdb = (mine?.items ?? []).enumerated().map {
                 PastedList.Found($1, popularity: talked[$1.id], place: $0)
@@ -424,7 +445,7 @@ final class PasteJob {
             all += PastedList.together(tmdb: tmdb, plugins: theirs, hasId: { $0.hasPrefix("tt") })
         }
         var seen = Set<String>()
-        return all.filter { seen.insert($0.item.id).inserted }
+        return (all.filter { seen.insert($0.item.id).inserted }, answered)
     }
 
     /// A child's profile: only what its Australian ratings allow, asked of TMDB through the
@@ -433,7 +454,12 @@ final class PasteJob {
         let rules = model.titleRules(language: OriginalLanguage.all)
         let items = found.map(\.item)
         model.titles.look(items, rules, languageToo: false, model: model)
-        for _ in 0..<40 where model.titles.isWaiting(items, rules, languageToo: false) {
+        // As long as answers keep coming, and six seconds after the last (2026-12-24: six in all,
+        // and titles still in line behind the other lines' were left out).
+        var patience = StillComing(most: 40)
+        while model.titles.isWaiting(items, rules, languageToo: false), !Task.isCancelled,
+            patience.goesOn(model.titles.answers)
+        {
             try? await Task.sleep(for: .milliseconds(150))
         }
         return found.filter { model.titles.shows($0.item, rules, languageToo: false) }

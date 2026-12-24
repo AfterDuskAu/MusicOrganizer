@@ -415,18 +415,23 @@ public enum PastedList {
         public let options: [MediaItem]
         /// Which are ticked, by id.
         public var chosen: Set<String>
+        /// Nobody could be asked about it: it wasn't looked for, which isn't finding nothing.
+        public let unanswered: Bool
 
         public var id: Int { line.id }
 
-        public init(line: Line, sureness: Sureness, why: String? = nil, options: [MediaItem], chosen: Set<String>) {
+        public init(
+            line: Line, sureness: Sureness, why: String? = nil, options: [MediaItem], chosen: Set<String>,
+            unanswered: Bool = false
+        ) {
             (self.line, self.sureness, self.why) = (line, sureness, why)
-            (self.options, self.chosen) = (options, chosen)
+            (self.options, self.chosen, self.unanswered) = (options, chosen, unanswered)
         }
 
         /// Shown with its options open: the ones that aren't sure of themselves.
         public var needsALook: Bool { sureness != .sure }
         /// Nothing was found by this name at all.
-        public var foundNothing: Bool { options.isEmpty }
+        public var foundNothing: Bool { options.isEmpty && !unanswered }
         /// The titles this line will add.
         public var picked: [MediaItem] { options.filter { chosen.contains($0.id) } }
     }
@@ -438,6 +443,70 @@ public enum PastedList {
         let options = (match.item.map { [$0] } ?? []) + match.others.filter { $0.id != match.item?.id }
         let chosen = ticked(match.sureness) ? Set([match.item?.id].compactMap { $0 }) : []
         return Reading(line: line, sureness: match.sureness, why: match.why, options: options, chosen: chosen)
+    }
+
+    /// A line no plugin (nor TMDB) answered for: said so, to be found again (2026-12-24: with the
+    /// internet away every line said nothing was found by its name).
+    public static func unanswered(_ line: Line) -> Reading {
+        Reading(
+            line: line, sureness: .none, why: "Your plugins didn't answer, so it couldn't be looked for.", options: [],
+            chosen: [], unanswered: true)
+    }
+
+    /// The looking's own lines with the owner's clicks kept: each four lines found put the list back
+    /// over the one shown, and a line unticked meanwhile was ticked again.
+    public static func keepingTaps(_ fresh: [Reading], over shown: [Reading]) -> [Reading] {
+        let tapped = Dictionary(shown.map { ($0.id, $0.chosen) }, uniquingKeysWith: { first, _ in first })
+        return fresh.map { one in
+            guard let chosen = tapped[one.id], chosen != one.chosen else { return one }
+            var kept = one
+            kept.chosen = chosen
+            return kept
+        }
+    }
+
+    /// The lines not added, each saying why (2026-12-24: the box was emptied, and these with it):
+    /// nothing ticked, nothing found, not answered, or a series whose episodes couldn't be read
+    /// (`missed`, by id).
+    public static func notAdded(_ readings: [Reading], missed: Set<String>) -> [Reading] {
+        readings.compactMap { one in
+            if one.picked.isEmpty { return one }
+            let failed = one.chosen.intersection(missed)
+            guard !failed.isEmpty else { return nil }
+            return Reading(
+                line: one.line, sureness: one.sureness,
+                why: "Its episodes couldn't be read just now, so it wasn't marked: find it again in a while.",
+                options: one.options, chosen: failed)
+        }
+    }
+
+    /// The lines that were never looked for: Stop was clicked, or nobody answered any more.
+    public static func notLookedFor(_ lines: [Line], readings: [Reading]) -> [Line] {
+        let looked = Set(readings.map(\.id))
+        return lines.filter { !looked.contains($0.id) }
+    }
+
+    /// What's left in the box: those lines as they were pasted, in the order they were.
+    public static func leftOverText(_ left: [Reading], notLookedFor: [Line] = []) -> String {
+        (left.map(\.line) + notLookedFor).sorted { $0.id < $1.id }.map(\.text).joined(separator: "\n")
+    }
+
+    /// What's said of them: "3 weren't added, and are left in the box: 1 found nothing · 1 had
+    /// nothing ticked · 1 couldn't be read just now." Nil when every line was added.
+    public static func leftSaid(_ left: [Reading], notLookedFor: Int = 0) -> String? {
+        let count = left.count + notLookedFor
+        guard count > 0 else { return nil }
+        let unanswered = left.filter(\.unanswered).count + notLookedFor
+        let nothing = left.filter(\.foundNothing).count
+        let unticked = left.filter { !$0.unanswered && !$0.foundNothing && $0.picked.isEmpty }.count
+        let unread = count - unanswered - nothing - unticked
+        var parts: [String] = []
+        if nothing > 0 { parts.append("\(nothing) found nothing") }
+        if unticked > 0 { parts.append("\(unticked) had nothing ticked") }
+        if unanswered > 0 { parts.append("\(unanswered) not looked for") }
+        if unread > 0 { parts.append("\(unread) couldn't be read just now") }
+        let lead = count == 1 ? "1 wasn't added, and is left in the box" : "\(count) weren't added, and are left in the box"
+        return lead + ": " + parts.joined(separator: " · ") + "."
     }
 
     /// A tap on one of a line's options: ticked if it wasn't, unticked if it was (the owner: "1
@@ -460,12 +529,14 @@ public enum PastedList {
         guard !readings.isEmpty else { return "" }
         let sure = readings.filter { $0.sureness == .sure }.count
         let nothing = readings.filter(\.foundNothing).count
-        let look = readings.count - sure - nothing
+        let unanswered = readings.filter(\.unanswered).count
+        let look = readings.count - sure - nothing - unanswered
         var parts = ["\(sure) of \(readings.count) found exactly"]
         if look > 0 {
             parts.append("\(look) may be more than one — \(choosing) the right one\(look == 1 ? "" : "s")")
         }
         if nothing > 0 { parts.append("\(nothing) found nothing") }
+        if unanswered > 0 { parts.append("\(unanswered) couldn't be looked for") }
         return parts.joined(separator: " · ")
     }
 

@@ -5487,3 +5487,26 @@ the series' page open, with the reason. Three more of the same kind:
 For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
 temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
 library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.
+
+2026-12-24, late. **Eighteen faults a reading of the film pages found, put right**:
+
+- **Several episodes in one torrent** (`KeepTurns` in the Kit). With one episode of a season's torrent
+  downloaded, or on its way, every other episode's page took that one's state for its own, and there was no way
+  to download them. Each page now shows its own episode's. The engine fetches one film of a torrent at a time,
+  so another one asked for waits its turn ("Waiting for another episode, which comes in the same torrent"),
+  and each has its own line in Downloads, which could name the wrong one. A downloaded file that's gone since
+  (moved to the Trash, or in the Finder) can be downloaded again.
+- **Try Again** on a film's or series' page, a channel's, a person's and Explore's search when they
+  couldn't be read. They ask again by themselves when the internet is back. A second search in Video Finder
+  while a slow one was going on was dropped without a word.
+- **Paste a List** adds nothing until it has finished looking. What wasn't added stays in the box, with why; a
+  line nobody answered for says that, and not that nothing was found; Stop and Find These again no longer
+  trip over each other; and in a child's profile a slow answer about a rating isn't taken for no.
+- **Home.** A row none of the plugins gives a list for says so, where it said "Loading…" for good. In a
+  child's profile a row reads on past a first page with nothing for it. A row by two genres at its end isn't
+  read again each time it's scrolled to.
+- **The calendar** takes up a heart put on or taken off at once, waits for Home's reading of the series instead
+  of going without, and no longer puts one month's trouble on another.
+- **The browser window says why a page couldn't be opened**, and that an address is a file and not a page.
+  The URL page no longer puts a slow answer on the page looked at since. A series moved to the Trash goes on
+  past a file that won't go, and says which.

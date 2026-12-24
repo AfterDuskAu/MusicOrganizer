@@ -380,6 +380,22 @@ private struct HomeRow: View {
             ?? lists.first { !$0.catalog.genres.isEmpty } ?? lists.first
     }
 
+    /// The list the row is made from (for Recommended From Your Favourites, one of them); nil when
+    /// no plugin gives it.
+    private var source: (addon: Addon, catalog: Addon.Catalog)? {
+        switch (section.group, section.kind) {
+        case (.channels, _): model.media.catalogs(of: "channel").first
+        case (.moviesAndSeries, _):
+            ["movie", "series"].compactMap { type in
+                model.media.catalogs(of: type).first { $0.catalog.id == "top" && !TMDB.isTMDB($0.addon) }
+            }.first
+        case (.anime, _): listSource(for: "popular")
+        case (_, "new"): listSource(for: "year")
+        case (_, "best"): listSource(for: "imdbRating")
+        default: listSource(for: "top")
+        }
+    }
+
     @ViewBuilder
     private var films: some View {
         switch section.kind {
@@ -540,24 +556,33 @@ private struct HomeRow: View {
                 !(suggesting && model.isLeftOutOfRecommended($0.id))
                     && (!rated || $0.type == "channel" || model.titles.shows($0, rules, languageToo: false))
             }
-            if isRecommended, recommending == nil {
+            let hasList = source != nil
+            if isRecommended, hasList, recommending == nil {
                 note(
                     model.media.loaded
                         ? "Put a few on your Watchlist, watch something, or give one a heart, and "
                             + "suggestions like them show up here."
                         : "Loading…")
-            } else if isLiked, likedAsks.isEmpty {
+            } else if isLiked, hasList || !model.media.loaded, likedAsks.isEmpty {
                 note(
                     model.media.loaded
                         ? "Give a movie or a series a heart on its page, and ones like it show up here."
                         : "Loading…")
             } else if items.isEmpty {
+                let waiting = rated && model.titles.isWaiting(list.items, rules, languageToo: false)
+                let readsOn = rated && EmptyRow.readsOn(
+                    found: list.items.count, waiting: waiting, more: list.more, problem: list.problem)
                 note(
-                    list.problem
-                        ?? (rated && !list.items.isEmpty && !model.titles.isWaiting(list.items, rules, languageToo: false)
-                            ? "Nothing here is rated for this profile." : "Loading…"))
+                    EmptyRow.said(
+                        loaded: model.media.loaded, trouble: model.media.problem, hasList: hasList,
+                        problem: list.problem, turnedAway: rated && !list.items.isEmpty,
+                        goesOn: waiting || readsOn || list.working))
                     .task(id: rated ? list.items.map(\.id) : []) {
                         if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
+                    }
+                    // Everything so far turned away: the next of the list, as a Finder reads on.
+                    .task(id: "\(readsOn)|\(list.items.count)") {
+                        if readsOn { await load(adding: true) }
                     }
             } else {
                 // A row by two genres stops where nothing more with both turned up for a while,
@@ -617,7 +642,6 @@ private struct HomeRow: View {
 
     /// Fetch what the row shows, or with `adding` the next stretch of its list.
     private func load(adding: Bool) async {
-        let media = model.media
         switch (section.group, section.kind) {
         case (.songs, "recommended"):
             let page = model.whatsNew
@@ -627,7 +651,7 @@ private struct HomeRow: View {
         case (.channels, "new"), (.channels, "unwatched"):
             await model.readUploads()  // one reader for Home and the calendar, every channel in turn
         case (.channels, "recommended"):
-            if let source = media.catalogs(of: "channel").first {
+            if let source {
                 await lists.list(section.id).load(
                     model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
             }
@@ -648,7 +672,7 @@ private struct HomeRow: View {
                 anime: isAnime)
         case (.anime, "downloaded"): break  // the row looks at the folder itself
         case (.anime, _):
-            guard let source = listSource(for: "popular") else { return }
+            guard let source else { return }
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog, adding: adding, whenOld: true)
         case (.series, "newEpisodes"):
@@ -657,9 +681,7 @@ private struct HomeRow: View {
             await model.readSeries(model.ownSeries)
         case (.movies, let kind), (.series, let kind):
             guard !["continue", "recent", "favourites", "unwatched", "downloaded"].contains(kind) else { return }
-            let wanted = ["new": "year", "best": "imdbRating"][kind] ?? "top"
-            guard let source = media.catalogs(of: type).first(where: { $0.catalog.id == wanted })
-            else { return }
+            guard let source else { return }
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog,
                 genre: source.catalog.genre(chosen: section.genre ?? ""), also: section.also ?? "",

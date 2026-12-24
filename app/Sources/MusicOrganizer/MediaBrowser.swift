@@ -67,7 +67,10 @@ final class MediaList {
         if adding {
             guard !working else { return nil }
         } else if askings.asking == wanted
-            || (!askings.isAsking && wanted == shownFor && problem == nil && !wantsFresh && !(whenOld && isOld))
+            || (!askings.isAsking
+                && ListOnShow.answers(
+                    same: wanted == shownFor, problem: problem != nil, failed: failed, wantsFresh: wantsFresh,
+                    homeRow: whenOld, old: isOld))
         {
             return nil
         }

@@ -48,6 +48,30 @@ extension KeptShelf.Card {
     public var bytes: Int64 { files.reduce(0) { $0 + $1.file.bytes } }
 }
 
+/// Several files moved to the Trash together (a series' card): one that won't go, being converted
+/// just then say, doesn't keep the rest, and what stayed is said once at the end (2026-12-24).
+public enum KeptTrash {
+    public struct Stayed: Equatable, Sendable {
+        public let path: String
+        public let why: String
+
+        public init(path: String, why: String) { (self.path, self.why) = (path, why) }
+    }
+
+    /// What's said when some of `count` files stayed; nil when they all went.
+    public static func said(_ stayed: [Stayed], of count: Int) -> String? {
+        guard let first = stayed.first else { return nil }
+        guard count > 1 else { return first.why }
+        let went = count - stayed.count
+        let start = went == 0
+            ? "None of the \(count) files went to the Trash."
+            : "\(went) of the \(count) files went to the Trash. \(stayed.count == 1 ? "This one" : "These") stayed:"
+        var lines = [start] + stayed.prefix(5).map { "“\(($0.path as NSString).lastPathComponent)”: \($0.why)" }
+        if stayed.count > 5 { lines.append("And \(stayed.count - 5) more.") }
+        return lines.joined(separator: "\n")
+    }
+}
+
 extension KeptShelf {
     /// How much room everything on the shelf takes, in bytes.
     public var bytes: Int64 { all.reduce(0) { $0 + $1.bytes } }

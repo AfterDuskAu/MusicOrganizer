@@ -314,10 +314,12 @@ struct PageVideosView: View {
             readProblems[video.id] == nil
         else { return }
         reading.insert(video.id)
+        let page = lookedAt
         Task {
             defer { reading.remove(video.id) }
             do {
                 let found = try await model.lookUpPage(video.url)
+                guard lookedAt == page else { return }  // another page has been looked at since
                 if found.videos.count == 1, let one = found.videos.first {
                     let read = video.read(one)
                     if let at = videos.firstIndex(where: { $0.id == video.id }) {
@@ -327,10 +329,11 @@ struct PageVideosView: View {
                 } else if found.videos.isEmpty {
                     readProblems[video.id] = found.note ?? "No video was found there."
                 } else {
-                    typed = video.url
+                    (typed, lookedAt) = (video.url, URL(string: video.url))
                     show(found)
                 }
             } catch {
+                guard lookedAt == page else { return }
                 readProblems[video.id] = error.localizedDescription
             }
         }

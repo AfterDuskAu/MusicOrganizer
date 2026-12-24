@@ -31,6 +31,8 @@ final class TitleFilter {
     /// cards thirty times a second.
     @ObservationIgnored private var heard: [(said: TitleFacts?, ask: FactsQueue.Ask)] = []
     @ObservationIgnored private var showing = false
+    /// How many titles have been answered about, or given up on, since the app opened.
+    @ObservationIgnored private(set) var answers = 0
     @ObservationIgnored private weak var model: AppModel?
 
     /// Questions out at once: the engine asks TMDB `TOGETHER` (eight) at a time.
@@ -129,6 +131,7 @@ final class TitleFilter {
             if let said { facts[ask.id] = FactsQueue.merged(facts[ask.id], said, fields: ask.fields) }
             asked[ask.id, default: []].formUnion(ask.fields)
         }
+        answers += heard.count
         heard.removeAll()
         showing = false
     }
@@ -181,6 +184,8 @@ struct PersonView: View {
     @Environment(AppModel.self) private var model
     @State private var person: TMDBPerson?
     @State private var problem: String?
+    /// Goes up with each Try Again.
+    @State private var tries = 0
     @State private var opening: String?
 
     var body: some View {
@@ -203,7 +208,7 @@ struct PersonView: View {
                         }
                     }
                 }
-                if let problem { Text(problem).foregroundStyle(.secondary) }
+                if let problem { TryAgainNote(problem: problem, alignment: .leading) { tries += 1 } }
                 if let person {
                     let items = person.credits.map(\.item)
                     let shown = person.credits.filter { titles.shows($0.item, rules, languageToo: false) }
@@ -240,7 +245,8 @@ struct PersonView: View {
         .keepsItsPlace()
         // Over the film's own page, which is drawn on black.
         .background { Color.black }
-        .task(id: cast.personId) {
+        .task(id: "\(cast.personId)|\(tries)") {
+            problem = nil
             do {
                 let found = try await model.ask("tmdb.person", ["person_id": cast.personId], as: TMDBPerson.self)
                 person = found
