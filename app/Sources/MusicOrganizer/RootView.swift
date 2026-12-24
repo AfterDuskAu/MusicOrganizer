@@ -1059,6 +1059,8 @@ struct MainView: View {
                             + (model.sleepTimer.map { "; moon \($0.label(left: model.sleepLeft))" } ?? "")
                             + (model.trying.map { "; trying: \($0)" } ?? "")
                             + (model.stuck.map { "; won't start: \($0.words)" } ?? "")
+                            + (model.startedByThemselves > 0 ? "; \(model.startedByThemselves) started by themselves" : "")
+                            + (model.askingStillWatching ? "; asks: are you still watching?" : "")
                         : "BENCH film: none open" + (model.trying.map { "; trying: \($0)" } ?? "")
                             + (model.stuck.map { "; won't start: \($0.words)" } ?? ""))
             } else if step.name == "picks" {
@@ -1356,6 +1358,18 @@ struct MainView: View {
                 } else {
                     Bench.say("BENCH markcard: there is no card \(which) in \(named.first ?? ""), of \(list.items.count)")
                 }
+            } else if step.name.hasPrefix("paste=") {
+                // These titles marked watched as a pasted list's ticked ones are (Settings → Profile →
+                // Paste a List): `paste=movie:tt0000001:Name+series:tt0000002:Name`.
+                let items = step.name.dropFirst("paste=".count).split(separator: "+").compactMap { one -> MediaItem? in
+                    let named = one.split(separator: ":").map(String.init)
+                    guard named.count == 3 else { return nil }
+                    return MediaItem(
+                        id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster", year: nil,
+                        rating: nil, genres: [])
+                }
+                let missed = await model.markWatched(pasted: items, told: { _ in })
+                Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
                 // is left out of Recommended and on the calendar.

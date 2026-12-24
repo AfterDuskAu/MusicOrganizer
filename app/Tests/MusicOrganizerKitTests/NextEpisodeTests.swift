@@ -112,6 +112,54 @@ final class NextEpisodeTests: XCTestCase {
         XCTAssertFalse(StillWatching.asks(2))
         XCTAssertTrue(StillWatching.asks(3))
     }
+
+    func testAnEpisodeThatStartedByItselfCountsOnceItHasStarted() {
+        var row = StillWatching.Row()
+        row.plays(.byHand)
+        row.started()
+        XCTAssertEqual(row.count, 0)
+        // A torrent opens a while after it's asked for: it counts when its film starts, and once,
+        // however often it's said.
+        for episode in 1...3 {
+            XCTAssertFalse(row.asks)
+            row.plays(.nextEpisode)
+            XCTAssertEqual(row.count, episode - 1)
+            row.started()
+            row.started()
+            XCTAssertEqual(row.count, episode)
+        }
+        XCTAssertTrue(row.asks)
+    }
+
+    func testOtherWaysToPlayAnEpisodeDontCountAgain() {
+        var row = StillWatching.Row()
+        row.plays(.nextEpisode)
+        row.plays(.anotherWay)  // the first couldn't play
+        row.plays(.anotherWay)
+        XCTAssertEqual(row.count, 0)
+        row.started()
+        XCTAssertEqual(row.count, 1)
+        // One started by hand, its first way dead: another way in its place is still by hand.
+        row.plays(.byHand)
+        row.plays(.anotherWay)
+        row.started()
+        XCTAssertEqual(row.count, 0)
+    }
+
+    func testAPressStartsTheCountAgain() {
+        var row = StillWatching.Row()
+        row.plays(.nextEpisode)
+        row.started()
+        row.plays(.nextEpisode)
+        row.ownerIsHere()  // while the next one is being found
+        row.started()
+        XCTAssertEqual(row.count, 0)
+        row.plays(.nextEpisode)
+        row.started()
+        XCTAssertEqual(row.count, 1)
+        row.plays(.byHand)
+        XCTAssertEqual(row, StillWatching.Row())
+    }
 }
 
 final class SoundCloudTests: XCTestCase {

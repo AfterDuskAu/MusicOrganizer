@@ -5406,3 +5406,21 @@ same kind**:
   - The ✕ pressed while Next Episode was looking left the next film's own Next Episode button waiting for
     that look to end.
   - The bench has `markcard=`, `watchedpage`, `undo` and `redo`.
+
+2026-12-24, later that afternoon. **"Are you still watching?" for episodes from torrents, and names left
+behind by a mark**:
+  - **It never asked when the episodes came from torrents.** An episode that started by itself was counted
+    only if it was open the moment it was asked for, which a file here or a web address is and a torrent,
+    joined first, never is; and asking for one had just put the count back to nothing. Six episodes in a
+    row played on with nothing pressed. An episode counts once it has really started now, whatever it's
+    played from, and once however many ways to play it were tried first (`StillWatching.Row` in the Kit).
+    A click or a key in the player starts the count again as before, now also while the next episode is
+    being looked for or joined.
+  - **A pasted list undone left its titles' names behind**, so a film pasted by mistake was never
+    recommended and a series stayed on the calendar. The names go with the marks now, by the rule a card's
+    mark has (`MarkedTitles.follow`): one with anything of it still watched keeps its name. Redo brings
+    them back.
+  - The same when **a paired device's Not Watched** takes a mark off here, in the open profile or another
+    (`MarkedTitles.unmarked`).
+  - The bench's `film` line says how many started by themselves and whether it asks; `paste=` marks titles
+    as a pasted list does.

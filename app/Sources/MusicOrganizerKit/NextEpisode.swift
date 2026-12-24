@@ -171,4 +171,47 @@ public enum StillWatching {
 
     /// Whether the next episode waits for the question's answer.
     public static func asks(_ startedByThemselves: Int) -> Bool { startedByThemselves >= after }
+
+    /// Who had something played.
+    public enum Start: Sendable {
+        /// The owner: a click on Play, Next Episode, Try Another Way.
+        case byHand
+        /// The next episode, at the end of the one before (the switch, or Play All).
+        case nextEpisode
+        /// Another way to play the same film or episode, in place of one that couldn't.
+        case anotherWay
+    }
+
+    /// The episodes in a row that started by themselves, with nothing pressed since. **An episode
+    /// counts once, when it has really started**, whatever it's played from and however many ways to
+    /// play it were tried first (2026-12-24: it was counted only if it was open the moment it was
+    /// asked for, which a file here or a web address is and a torrent, still to be joined, never is;
+    /// so a night of episodes from torrents was never asked about).
+    public struct Row: Equatable, Sendable {
+        public private(set) var count = 0
+        /// The next episode was asked for by itself and hasn't started yet.
+        private var coming = false
+
+        public init() {}
+
+        /// Whether the next episode waits for the question's answer.
+        public var asks: Bool { StillWatching.asks(count) }
+
+        /// Something is to be played.
+        public mutating func plays(_ start: Start) {
+            switch start {
+            case .byHand: self = Row()
+            case .nextEpisode: coming = true
+            case .anotherWay: break
+            }
+        }
+
+        /// The film in the player has started.
+        public mutating func started() {
+            if coming { (count, coming) = (count + 1, false) }
+        }
+
+        /// A click or a key in the player, or the player shut: from the beginning again.
+        public mutating func ownerIsHere() { self = Row() }
+    }
 }

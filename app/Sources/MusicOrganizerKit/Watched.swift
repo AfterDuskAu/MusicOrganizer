@@ -108,9 +108,25 @@ public struct Finished: Equatable, Sendable {
     /// ("tt0944947:1:2" is of "tt0944947"). It may look through every id, so it's for one title at
     /// a click, never for a page of cards.
     public func hasAny(of title: String) -> Bool {
-        if contains(title) { return true }
-        let episodes = title + ":"
-        return days.keys.contains { $0.hasPrefix(episodes) }
+        contains(title) || !titles(among: [title]).isEmpty
+    }
+
+    /// Which of these titles have anything of them watched, looked for in one go through every id.
+    public func titles(among wanted: Set<String>) -> Set<String> {
+        var found = Set<String>()
+        guard !wanted.isEmpty else { return found }
+        for id in days.keys {
+            // The id itself, then each part of it before a colon ("kitsu:12:3", "kitsu:12", "kitsu").
+            var part = id[...]
+            while true {
+                let title = String(part)
+                if wanted.contains(title) { found.insert(title) }
+                guard let colon = part.lastIndex(of: ":") else { break }
+                part = part[..<colon]
+            }
+            if found.count == wanted.count { break }
+        }
+        return found
     }
 
     /// Which of `ids` marking them `watched` would change: what an undo of it puts back

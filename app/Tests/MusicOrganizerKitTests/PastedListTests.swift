@@ -282,12 +282,12 @@ final class PastedListTests: XCTestCase {
     func testATitleMarkedFromItsCardIsNamedAtOnce() {
         let done = Finished(["tt5": Date()])
         var marked = MarkedTitles([item("tt1", "A", nil)])
-        XCTAssertTrue(marked.follow(item("tt5", "E", nil), watched: true, known: false, finished: done))
+        XCTAssertTrue(marked.follow([item("tt5", "E", nil)], watched: true, known: [], finished: done))
         // After the pasted ones, which it never pushes out.
         XCTAssertEqual(marked.items.map(\.id), ["tt1", "tt5"])
         XCTAssertEqual(marked.items.last?.name, "E")
         // One played, listed, hearted or named already has its name.
-        XCTAssertFalse(marked.follow(item("tt6", "F", nil), watched: true, known: true, finished: done))
+        XCTAssertFalse(marked.follow([item("tt6", "F", nil)], watched: true, known: ["tt6"], finished: done))
         XCTAssertEqual(marked.items.map(\.id), ["tt1", "tt5"])
     }
 
@@ -295,17 +295,46 @@ final class PastedListTests: XCTestCase {
         let (film, show) = (item("tt5", "E", nil), item("tt1", "A", nil))
         var marked = MarkedTitles([film, show])
         // Not watched any more: the name was only for the mark.
-        XCTAssertTrue(marked.follow(film, watched: false, known: true, finished: Finished()))
+        XCTAssertTrue(marked.follow([film], watched: false, known: [], finished: Finished()))
         XCTAssertEqual(marked.items.map(\.id), ["tt1"])
-        XCTAssertFalse(marked.follow(film, watched: false, known: true, finished: Finished()))
+        XCTAssertFalse(marked.follow([film], watched: false, known: [], finished: Finished()))
         // One episode marked not watched, another still watched: the series stays.
         let one = Finished(["tt1:1:1": Date()])
-        XCTAssertFalse(marked.follow(show, watched: false, known: true, finished: one))
+        XCTAssertFalse(marked.follow([show], watched: false, known: [], finished: one))
         XCTAssertEqual(marked.items.map(\.id), ["tt1"])
         // "tt10" is another title.
         let other = Finished(["tt10:1:1": Date(), "tt10": Date()])
-        XCTAssertTrue(marked.follow(show, watched: false, known: true, finished: other))
+        XCTAssertTrue(marked.follow([show], watched: false, known: [], finished: other))
         XCTAssertEqual(marked.items, [])
+    }
+
+    func testAPastedListUndoneTakesItsNamesBack() {
+        let list = [item("tt1", "A", nil), item("tt2", "B", nil), item("tt3", "C", nil)]
+        var marked = MarkedTitles([item("tt9", "Z", nil)])
+        marked.note(list)
+        // Undone: one of them had been watched before the list, and an episode of another.
+        let left = Finished(["tt2": Date(), "tt3:1:4": Date()])
+        XCTAssertTrue(marked.follow(list, watched: false, known: [], finished: left))
+        XCTAssertEqual(marked.items.map(\.id), ["tt2", "tt3", "tt9"])
+        // Redone, they're back, but for one something else here knows by now.
+        XCTAssertTrue(marked.follow(list, watched: true, known: ["tt2", "tt3"], finished: left))
+        XCTAssertEqual(marked.items.map(\.id), ["tt2", "tt3", "tt9", "tt1"])
+    }
+
+    func testANameGoesWhenASyncTakesItsMarkOff() {
+        let day = Date(timeIntervalSince1970: 1_700_000_000)
+        let before = Finished(["tt1": day, "tt2:1:1": day, "tt2:1:2": day, "kitsu:12:1": day])
+        var marked = MarkedTitles([
+            item("tt1", "A", nil), item("tt2", "B", nil), item("kitsu:12", "K", nil), item("tt4", "D", nil),
+        ])
+        var now = before
+        XCTAssertEqual(marked.unmarked(from: before, to: now), [])
+        for id in ["tt1", "tt2:1:1", "kitsu:12:1"] { now.take(unmarked: id, at: day.addingTimeInterval(60)) }
+        // An episode of tt2 is still watched; tt4 had nothing watched to begin with.
+        XCTAssertEqual(marked.unmarked(from: before, to: now), ["tt1", "kitsu:12"])
+        XCTAssertTrue(marked.letGo(["tt1", "kitsu:12"]))
+        XCTAssertEqual(marked.items.map(\.id), ["tt2", "tt4"])
+        XCTAssertFalse(marked.letGo([]))
     }
 }
 

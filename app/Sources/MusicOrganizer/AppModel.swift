@@ -903,18 +903,17 @@ final class AppModel {
         /// The title in Continue Watching that was being watched again, though watched before: a
         /// mark put back now would be newer than its place there, and it would leave.
         var carriedOn: String?
-        /// The film or the series, whose name goes by the mark (`nameMarked`); nil for a pasted
-        /// list's, which keeps its titles' names itself (`noteMarked`).
-        var named: MediaItem?
+        /// The film or the series, or a pasted list's titles, whose names go by the mark (`nameMarked`).
+        var named: [MediaItem] = []
     }
 
-    /// A title marked watched, or not, from its card or its page: its name kept or let go with the
-    /// mark (`MarkedTitles.follow`). Never one from the Finder kept apart, where nothing is marked.
-    private func nameMarked(_ title: MediaItem, _ watched: Bool) {
+    /// Titles marked watched, or not, from a card or a page, or their mark undone: each one's name
+    /// kept or let go with the mark (`MarkedTitles.follow`). Never one from the Finder kept apart,
+    /// where nothing is marked.
+    private func nameMarked(_ titles: [MediaItem], _ watched: Bool) {
         var marked = markedTitles
-        guard
-            marked.follow(title, watched: watched, known: watched && knownItem(title.id) != nil, finished: finished)
-        else { return }
+        let known = watched ? Set(titles.map(\.id).filter { knownItem($0) != nil }) : []
+        guard marked.follow(titles, watched: watched, known: known, finished: finished) else { return }
         keepMarkedTitles(marked)
     }
 
@@ -946,12 +945,13 @@ final class AppModel {
             keepFinished()
             keepProgress()
             recountWatched()
-            if let title { nameMarked(title, watched) }
+            if let title { nameMarked([title], watched) }
         }
         return changed.isEmpty
             ? nil
             : MarkMade(
-                ids: changed, watched: watched, series: series, caughtUp: caughtUp, carriedOn: again, named: title)
+                ids: changed, watched: watched, series: series, caughtUp: caughtUp, carriedOn: again,
+                named: title.map { [$0] } ?? [])
     }
 
     /// This title, when it's watched and being watched again: part way, or a series gone back to.
@@ -997,7 +997,9 @@ final class AppModel {
             keepFinished()
             keepProgress()
             recountWatched()
-            for one in marks { if let title = one.named { nameMarked(title, !one.watched) } }
+            // The names go with the marks, in one go too: watched again, or not any more.
+            nameMarked(marks.filter { !$0.watched }.flatMap(\.named), true)
+            nameMarked(marks.filter(\.watched).flatMap(\.named), false)
         }
         if !again.isEmpty { canUndo("Mark as Watched") { $0.takeBack(again) } }
         // Their latest episodes and their new ones, worked out again with the marks as they are now.
@@ -1184,7 +1186,10 @@ final class AppModel {
         var made: [MarkMade] = []
         let films = items.filter { $0.type != "series" }
         if !films.isEmpty {
-            if let changed = mark(films.map(\.id), true, of: nil) { made.append(changed) }
+            if var changed = mark(films.map(\.id), true, of: nil) {
+                changed.named = films
+                made.append(changed)
+            }
             done = films.count
         }
         told(done)
@@ -1225,7 +1230,12 @@ final class AppModel {
             made += markWatched(read)
         }
         guard profiles.currentId == profile else { return missed }
-        if !made.isEmpty { canUndo("Mark Pasted List as Watched") { [made] in $0.takeBack(made) } }
+        if !made.isEmpty {
+            // Undone, its names go with its marks, those of any series that couldn't be read too.
+            let unread = items.filter { item in item.type == "series" && !made.contains { $0.series?.id == item.id } }
+            made.append(MarkMade(ids: [], watched: true, series: nil, caughtUp: nil, named: unread))
+            canUndo("Mark Pasted List as Watched") { [made] in $0.takeBack(made) }
+        }
         noteMarked(items)
         // Given to the paired devices now, rather than at the ten-second round.
         await giveWatching(all: false)
@@ -1252,7 +1262,7 @@ final class AppModel {
                 ? nil
                 : MarkMade(
                     ids: changed, watched: true, series: one.series,
-                    caughtUp: seriesProgress.series[one.series.id]?.caughtUp)
+                    caughtUp: seriesProgress.series[one.series.id]?.caughtUp, named: [one.series])
         }
         Bench.time("markWatched") {
             var (done, progress) = (finished, seriesProgress)
@@ -1537,12 +1547,13 @@ final class AppModel {
                 // owner's records, and a paired video app's sync brings one whenever another
                 // device changes anything), then put in place here.
                 let (was, wasDone, wasPlaces) = (watchlist, finished, history)
-                var merged = await Task.detached(priority: .utility) {
-                    () -> (Watchlist, Finished, WatchHistory)? in
+                let named = markedTitles
+                var (merged, unnamed) = await Task.detached(priority: .utility) {
+                    () -> ((Watchlist, Finished, WatchHistory)?, Set<String>) in
                     var (list, done, places) = (was, wasDone, wasPlaces)
                     guard WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
-                    else { return nil }
-                    return (list, done, places)
+                    else { return (nil, []) }
+                    return ((list, done, places), named.unmarked(from: wasDone, to: done))
                 }.value
                 // The profile may have been switched while it was being added up.
                 if one.profile == profiles.currentId {
@@ -1550,10 +1561,11 @@ final class AppModel {
                     // marked: the main thread isn't held while it's away): added up again, here,
                     // with what's here now, or that click would be lost under it, and a take-off
                     // never sent (2026-12-21, found by a review).
-                    if watchlist != was || finished != wasDone || history != wasPlaces {
+                    if watchlist != was || finished != wasDone || history != wasPlaces || markedTitles != named {
                         var (list, done, places) = (watchlist, finished, history)
                         merged = WatchSync.merge(one.watching, into: &list, finished: &done, history: &places)
                             ? (list, done, places) : nil
+                        unnamed = merged == nil ? [] : markedTitles.unmarked(from: finished, to: done)
                     }
                     if let (merged, done, places) = merged {
                         var list = merged
@@ -1568,6 +1580,12 @@ final class AppModel {
                         keepWatchlist()
                         keepFinished()
                         keepHistory()
+                        // Marked Not Watched there: a name kept only for the mark goes with it.
+                        if !unnamed.isEmpty {
+                            var names = markedTitles
+                            names.letGo(unnamed)
+                            keepMarkedTitles(names)
+                        }
                         seriesProgress.notice(finished)
                         keepProgress()
                         seriesRead += 1
@@ -1611,12 +1629,14 @@ final class AppModel {
                 }
             } else if profiles.profile(one.profile) != nil {
                 var records = putAwayWatching(of: one.profile)
+                let wasDone = records.finished
                 let watching = WatchSync.merge(
                     one.watching, into: &records.watchlist, finished: &records.finished, history: &records.history)
                 let downs = WatchSync.mergeLikes(
                     one.watching, hearts: &records.favourites, thumbsDown: &records.thumbsDown)
                 let removals = WatchSync.mergeHidden(one.watching, into: &records.removals)
                 if watching || downs || removals {
+                    records.marked.letGo(records.marked.unmarked(from: wasDone, to: records.finished))
                     records.watchlist.seeFirst()
                     records.progress.notice(records.finished)
                     records.progress.onlyFollowing(records.watchlist)
@@ -1703,6 +1723,8 @@ final class AppModel {
         var favourites: MediaFavourites
         /// Its removals from Home's rows (2026-12-12).
         var removals: RowRemovals
+        /// The names kept for its marks (2026-12-24): one goes when a sync takes its mark off.
+        var marked: MarkedTitles
     }
 
     private func putAwayWatching(of id: String) -> PutAwayWatching {
@@ -1746,7 +1768,8 @@ final class AppModel {
             favourites: MediaFavourites(
                 list(MediaFavourites.key, as: MediaItem.self) ?? [], added: times(MediaFavourites.addedKey),
                 takenOffAt: times(MediaFavourites.takenOffAtKey)),
-            removals: RowRemovals(list(RowRemovals.key, as: RowRemovals.Removal.self) ?? []))
+            removals: RowRemovals(list(RowRemovals.key, as: RowRemovals.Removal.self) ?? []),
+            marked: MarkedTitles(list(MarkedTitles.key, as: MediaItem.self) ?? []))
     }
 
     private func putAway(_ records: PutAwayWatching, of id: String) {
@@ -1770,6 +1793,7 @@ final class AppModel {
         stash[MediaFavourites.addedKey] = try? encoder.encode(records.favourites.added)
         stash[MediaFavourites.takenOffAtKey] = try? encoder.encode(records.favourites.takenOffAt)
         stash[RowRemovals.key] = try? encoder.encode(records.removals.all)
+        stash[MarkedTitles.key] = try? encoder.encode(records.marked.items)
         UserDefaults.standard.set(stash, forKey: Self.settingsKey(id))
     }
 
@@ -3400,15 +3424,14 @@ final class AppModel {
         if asleep { return }
         // Three started by themselves in a row with nothing pressed: the next one waits for the
         // owner's answer, over the last picture (`StillWatching`, `keepWatching`, `stopWatching`).
-        if StillWatching.asks(startedByThemselves), nextEpisode != nil {
+        if byThemselves.asks, nextEpisode != nil {
             askingStillWatching = true
             return
         }
         let opened = filmsOpened
-        let count = startedByThemselves
         Task {
-            if await playEpisode(after: now, while: { self.isStillOpen(now) && !self.asleep }) {
-                if episodeNow?.episodeId != now.episodeId, film.isOpen { startedByThemselves = count + 1 }
+            // Counted once it has really started (`StillWatching.Row`).
+            if await playEpisode(after: now, start: .nextEpisode, while: { self.isStillOpen(now) && !self.asleep }) {
                 return
             }
             // The last episode out: back to its series' page, unless the owner has
@@ -3420,7 +3443,8 @@ final class AppModel {
     /// Episodes in a row that started by themselves, with nothing pressed in the player since:
     /// at `StillWatching.after`, the next one asks "Are you still watching?" first (the owner,
     /// 2026-11-09, for every app: "add are you still watching on all apps, after 3 episodes").
-    @ObservationIgnored private var startedByThemselves = 0
+    @ObservationIgnored private var byThemselves = StillWatching.Row()
+    var startedByThemselves: Int { byThemselves.count }
     /// "Are you still watching?" is over the last picture, waiting for the owner's answer.
     private(set) var askingStillWatching = false
 
@@ -3483,12 +3507,14 @@ final class AppModel {
     /// A click or a key in the player: the owner is there, and the count starts again.
     func ownerIsHere() {
         if Bench.isOn { Bench.say("BENCH player: the owner is here") }
-        (startedByThemselves, asleep) = (0, false)
+        byThemselves.ownerIsHere()
+        asleep = false
     }
 
     /// "Are you still watching?" answered yes: the next episode, as Next Episode plays it.
     func keepWatching() {
-        (askingStillWatching, startedByThemselves) = (false, 0)
+        askingStillWatching = false
+        byThemselves.ownerIsHere()
         playNextEpisode()
     }
 
@@ -3530,7 +3556,9 @@ final class AppModel {
     /// have been found, whether it's still to be played); true when it's playing, or its
     /// page is open for the owner to choose how.
     @discardableResult
-    private func playEpisode(after now: EpisodeNow, while wanted: () -> Bool) async -> Bool {
+    private func playEpisode(
+        after now: EpisodeNow, start: StillWatching.Start = .byHand, while wanted: () -> Bool
+    ) async -> Bool {
         var episodes = now.episodes
         if episodes == nil {
             episodes = (try? await ask(
@@ -3541,7 +3569,7 @@ final class AppModel {
         guard let episodes, let next = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
         else { return false }
         return await playEpisode(
-            next, of: now.series, like: now.played, apart: now.apart, episodes: episodes, while: wanted)
+            next, of: now.series, like: now.played, apart: now.apart, episodes: episodes, start: start, while: wanted)
     }
 
     /// Play this episode of a series by the owner's rule for which of its ways to play
@@ -3550,7 +3578,8 @@ final class AppModel {
     /// choose how.
     private func playEpisode(
         _ next: MediaDetails.Video, of series: MediaItem, like played: NextEpisode.Played, apart: Bool,
-        episodes: [MediaDetails.Video], afresh: Bool = true, while wanted: () -> Bool
+        episodes: [MediaDetails.Video], afresh: Bool = true, start: StillWatching.Start = .byHand,
+        while wanted: () -> Bool
     ) async -> Bool {
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
@@ -3566,7 +3595,7 @@ final class AppModel {
             play(
                 .file(here.file.url), title: next.name(in: series.name), watching: .watching(series, episode: next),
                 episode: EpisodeNow(series: series, episodeId: next.id, played: played, episodes: episodes),
-                afresh: afresh)
+                afresh: afresh, start: start)
             return true
         }
         let found = try? await ask(
@@ -3592,7 +3621,7 @@ final class AppModel {
             way.stream, title: next.name(in: series.name),
             watching: apart ? nil : .watching(series, episode: next),
             episode: EpisodeNow(series: series, episodeId: next.id, played: played, apart: apart, episodes: episodes),
-            afresh: afresh)
+            afresh: afresh, start: start)
         return true
     }
 
@@ -3893,9 +3922,11 @@ final class AppModel {
     /// video by its id in the app's own player. `apart`: from the Finder for adults, where
     /// nothing of it is remembered, not even where it was got to. `item`: the film or series
     /// it's of, when its page says: its other ways to play are looked for if it doesn't start.
+    /// `start`: who had it played, the owner unless it says so (`StillWatching`).
     func play(
         _ stream: MediaStream, title: String, watching entry: WatchHistory.Entry? = nil,
-        episode: EpisodeNow? = nil, apart: Bool = false, item: MediaItem? = nil, afresh: Bool = false
+        episode: EpisodeNow? = nil, apart: Bool = false, item: MediaItem? = nil, afresh: Bool = false,
+        start: StillWatching.Start = .byHand
     ) {
         // Said with each one played (2026-12-23): left over from an episode that was to start at its
         // beginning and couldn't be opened, it started the next film at 0 and lost its place.
@@ -3907,9 +3938,10 @@ final class AppModel {
         if Bench.isOn { Bench.say("BENCH play: \(title)") }
         // Another series, or a film: Play All is over.
         if episode?.series.id != playingAll { playingAll = nil }
-        // Started by hand (one started by itself sets its own count after: `filmEnded`, `moveOn`).
-        (startedByThemselves, askingStillWatching) = (0, false)
-        (movedOn, trying) = (0, nil)
+        // Played by the owner's hand, the count starts again.
+        byThemselves.plays(start)
+        askingStillWatching = false
+        (movedOn, trying) = (0, nil)  // one started by itself says its own after (`moveOn`)
         // Something else played: a next episode being found from Home isn't wanted now.
         startingEpisode = nil
         if stream.kind == "url" || stream.kind == "torrent" {
@@ -3946,7 +3978,7 @@ final class AppModel {
             if let url = stream.url.flatMap(URL.init(string:)) {
                 playFilm(url, title: title, remembering: remembering)
                 // From the web: watched until it starts. (A file on this Mac opens at once.)
-                if !stream.isFile { watchStart(torrent: false) }
+                if stream.isFile { byThemselves.started() } else { watchStart(torrent: false) }
             }
         case "youtube":
             if let id = stream.videoId {
@@ -4107,7 +4139,10 @@ final class AppModel {
                     return
                 }
             }
-            if filmsOpened == mine { (startingSince, trying) = (nil, nil) }
+            guard filmsOpened == mine else { return }
+            (startingSince, trying) = (nil, nil)
+            // It has started (not shut, nor let go of): an episode started by itself counts now.
+            if film.isOpen, stuck == nil { byThemselves.started() }
         }
     }
 
@@ -4190,18 +4225,17 @@ final class AppModel {
     /// that was to start at its beginning still does (`Started.afresh`).
     private func moveOn(_ way: StreamsAnswer.Way, left: Int) {
         let row = movedOn + 1
-        let count = startedByThemselves
         Self.filmLog.notice(
             "Film: couldn't play; another way starts by itself, \(row, privacy: .public) in a row")
         if Bench.isOn { Bench.say("BENCH film: another way starts by itself, \(row) in a row") }
-        tryAnotherWay()
-        (startedByThemselves, movedOn) = (count, row)
+        tryAnotherWay(start: .anotherWay)
+        movedOn = row
         trying = FilmStart.trying(way, row: row, of: FilmStart.most(row: row, left: left))
     }
 
     /// The player's Try Another Way, after a film that didn't start: that way, as a click on
     /// Play beside it on the film's page would play it.
-    func tryAnotherWay() {
+    func tryAnotherWay(start: StillWatching.Start = .byHand) {
         guard let started, let now = stuck, let way = now.another, !now.trying else { return }
         stuck?.trying = true
         let episode = started.episode.map {
@@ -4212,7 +4246,7 @@ final class AppModel {
         }
         play(
             way.stream, title: started.title, watching: started.entry, episode: episode, apart: started.apart,
-            item: started.item, afresh: started.afresh)
+            item: started.item, afresh: started.afresh, start: start)
     }
 
     /// Keep a film in the Movies folder: the engine fetches all of it, then saves it.
@@ -5025,7 +5059,8 @@ final class AppModel {
         film.close()
         watchingFilm = nil
         (episodeNow, episodeToBe, playingAll) = (nil, nil, nil)
-        (startedByThemselves, askingStillWatching) = (0, false)
+        byThemselves.ownerIsHere()
+        askingStillWatching = false
         (nextEpisode, previousEpisode) = (nil, nil)
         (stuck, started, startingSince) = (nil, nil, nil)
         (movedOn, trying) = (0, nil)

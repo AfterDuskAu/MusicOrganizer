@@ -140,6 +140,7 @@ import os
 /// - `markcard=<list>:<n>`: the nth card of a Finder's list (`movies`, `series`, `anime`) marked
 ///   watched, or not if it is, as its right-click menu does; `watchedpage`: the Watchlist's Watched
 ///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
+/// - `paste=<kind>:<id>:<name>+…`: these titles marked watched as a pasted list's are
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)

@@ -524,18 +524,39 @@ public struct MarkedTitles: Equatable, Sendable {
         return kept
     }
 
-    /// A film or series marked watched, or not, from its card or its page (2026-12-24). Watched, with
-    /// nothing else here knowing it (`known`: played, listed, hearted or named here before): its name
-    /// is kept at once, in the room left (`noteSpare`), so it's under Watched there and then. Until
-    /// then it waited for the plugins to be asked who it was, an hour or a restart later, though the
-    /// card had just said. Not watched, with nothing of it watched any more: the name goes with the
-    /// mark. Left here, a film marked by a slip of the hand was never recommended again, and a
-    /// series stayed on the calendar. Returns whether anything changed.
-    public mutating func follow(_ title: MediaItem, watched: Bool, known: Bool, finished: Finished) -> Bool {
-        if watched { return !known && noteSpare([title]).contains(title.id) }
-        guard items.contains(where: { $0.id == title.id }), !finished.hasAny(of: title.id) else { return false }
-        items.removeAll { $0.id == title.id }
-        return true
+    /// Films and series marked watched, or not, from their card or page, or a mark (a pasted list's
+    /// too) undone (2026-12-24). Watched, with nothing else here knowing it (`known`: played, listed,
+    /// hearted or named here before): its name is kept at once, in the room left (`noteSpare`), so
+    /// it's under Watched there and then. Until then it waited for the plugins to be asked who it
+    /// was, an hour or a restart later, though the card had just said. Not watched, with nothing of
+    /// it watched any more: the name goes with the mark. Left here, a film marked by a slip of the
+    /// hand was never recommended again, and a series stayed on the calendar. Returns whether
+    /// anything changed.
+    public mutating func follow(
+        _ titles: [MediaItem], watched: Bool, known: Set<String>, finished: Finished
+    ) -> Bool {
+        if watched { return !noteSpare(titles.filter { !known.contains($0.id) }).isEmpty }
+        let named = Set(titles.map(\.id)).intersection(items.map(\.id))
+        guard !named.isEmpty else { return false }
+        return letGo(named.subtracting(finished.titles(among: named)))
+    }
+
+    /// The names whose marks are gone between two states of what's watched: something of the title was
+    /// watched, and nothing is now (a sync brought it as Not Watched, 2026-12-24). One with nothing
+    /// watched before either isn't touched: no mark of its went.
+    public func unmarked(from before: Finished, to now: Finished) -> Set<String> {
+        let named = Set(items.map(\.id))
+        guard !named.isEmpty, before.unmarkedAt != now.unmarkedAt else { return [] }
+        return before.titles(among: named).subtracting(now.titles(among: named))
+    }
+
+    /// These names aren't kept any more. What else knows the title (the Watchlist, a heart, the
+    /// history) has its own. Returns whether anything changed.
+    @discardableResult
+    public mutating func letGo(_ ids: Set<String>) -> Bool {
+        let before = items.count
+        items.removeAll { ids.contains($0.id) }
+        return items.count != before
     }
 
     public static let key = "markedTitles"
