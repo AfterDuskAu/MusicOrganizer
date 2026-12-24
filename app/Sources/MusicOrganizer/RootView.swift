@@ -16,6 +16,11 @@ struct RootView: View {
     var body: some View {
         ZStack {
             page
+            // A film has the whole window while it plays: over whichever page is there, so one from
+            // this Mac keeps its picture and its controls while an engine that stopped by itself is
+            // started again (2026-12-24: only its sound went on, under what the page said of that). An
+            // overlay, so its controls can never change the window's layout.
+            if model.film.isOpen { Color.clear.overlay { FilmPlayerView() } }
             // The loading film, while the app gets ready (the owner, 2026-10-17; the film
             // since 2026-11-05, the name in particles since 2026-11-06); the page is made
             // under it, so it's there the moment it fades.
@@ -32,6 +37,24 @@ struct RootView: View {
         // none over a film either (`AppModel.topBarAway`). Here, at the window's outermost
         // view: this rule overrules any further in.
         .toolbar(model.topBarAway || loading ? .hidden : .automatic, for: .windowToolbar)
+        // Here and not with the pages (2026-12-24): a button that failed before a library was open (Make a
+        // New Library, Choose Library Folder…, Rebuild the Index) did nothing at all.
+        .alert(
+            "That didn't work", isPresented: Binding(
+                get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(model.notice ?? "")
+        }
+        .alert(
+            model.info?.title ?? "", isPresented: Binding(
+                get: { model.info != nil }, set: { if !$0 { model.info = nil } })
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(model.info?.text ?? "")
+        }
     }
 
     @ViewBuilder
@@ -79,6 +102,11 @@ struct RootView: View {
                 Message(symbol: "exclamationmark.triangle", title: "Something's not right", text: message) {
                     Button("Try Again") { model.retry() }
                         .buttonStyle(.borderedProminent)
+                    // Another folder was chosen, and it won't open: back to the one that did.
+                    if let before = model.profiles.folderThatOpened {
+                        Button("Open “\((before as NSString).lastPathComponent)”") { model.useLibrary(before) }
+                            .help(before)
+                    }
                     Button("Choose Library Folder…") { model.chooseLibrary() }
                 }
             }
@@ -511,10 +539,8 @@ struct MainView: View {
         // Over everything, the player bar included: the whole screen's own controls take
         // over.
         .overlay {
-            if model.film.isOpen {
-                // A film has the whole window while it plays.
-                FilmPlayerView().environment(model)
-            } else if model.pictureFullScreen {
+            // (A film is over all of this: `RootView`.)
+            if !model.film.isOpen, model.pictureFullScreen {
                 FullScreenPicture().environment(model)
             }
         }
@@ -522,22 +548,6 @@ struct MainView: View {
         .modifier(PlayerPageOpening(shown: $showNowPlaying))
         .sheet(item: $model.namePrompt) { NameSheet(prompt: $0).dressed() }
         .sheet(item: $model.editing) { EditSheet(track: $0).environment(model).dressed() }
-        .alert(
-            "That didn't work", isPresented: Binding(
-                get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
-        ) {
-            Button("OK") {}
-        } message: {
-            Text(model.notice ?? "")
-        }
-        .alert(
-            model.info?.title ?? "", isPresented: Binding(
-                get: { model.info != nil }, set: { if !$0 { model.info = nil } })
-        ) {
-            Button("OK") {}
-        } message: {
-            Text(model.info?.text ?? "")
-        }
         .modifier(AddingAgainQuestion())
         .modifier(AnotherCopyQuestion())
         .modifier(DeletingQuestions())

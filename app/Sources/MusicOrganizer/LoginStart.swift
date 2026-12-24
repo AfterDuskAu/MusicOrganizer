@@ -36,7 +36,8 @@ enum LoginStart {
 
     /// This start is macOS's, at login, not the owner's.
     nonisolated static let atLogin = CommandLine.arguments.contains(MenuBarSync.loginArgument)
-    /// The window is to be put away as soon as it's made (`MainWindowHook`).
+    /// The app is in the menu bar from its first moment (`AppModel.inMenuBar`), and its window is put
+    /// away as soon as it's made (`MainWindowHook`), unless it's asked for before that.
     private(set) static var intoMenuBar = false
 
     /// First thing as the app starts, before anything of it is made: a start at login with
@@ -104,13 +105,14 @@ enum LoginStart {
     static func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
 
     private static var kept: Bool?
+    private static var toldNotToReopen = false
     private static var watching: NSObjectProtocol?
 
     /// macOS's login items kept in step with the switches: now, as the app starts, and from
     /// then on whenever they change.
     static func startKeeping() {
-        keep()
         guard watching == nil else { return }
+        keep()
         watching = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification, object: nil, queue: nil
         ) { _ in
@@ -125,6 +127,14 @@ enum LoginStart {
         let wanted = wanted
         kept = wanted
         let (unseen, atLogin) = (Snapshot.isOn, atLogin)
+        // macOS isn't to open the app again by itself at login, window and all, beside the bear's own
+        // start (2026-12-24).
+        if let not = MenuBarSync.tellsNotToReopen(
+            wanted: wanted, builtApp: builtApp(unseen: unseen), isTold: toldNotToReopen)
+        {
+            toldNotToReopen = not
+            if not { NSApp.disableRelaunchOnLogin() } else { NSApp.enableRelaunchOnLogin() }
+        }
         queue.async { keep(wanted: wanted, atLogin: atLogin, unseen: unseen) }
     }
 

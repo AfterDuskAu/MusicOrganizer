@@ -276,8 +276,7 @@ private struct SettingsPart: View {
 private struct AnotherDaySettings: View {
     @Environment(AppModel.self) private var model
     @State private var days: [RecordsCopy.Copies.Day]?
-    /// Each day's copy as it was given, and what it held, read when the part is shown.
-    @State private var copies: [String: [String: String]] = [:]
+    /// What each day held, read when the part is shown. (Its copy itself is read again to be added.)
     @State private var held: [String: RecordsCopy.Summary] = [:]
     @State private var asking: String?
     @State private var adding = false
@@ -293,7 +292,7 @@ private struct AnotherDaySettings: View {
                     ForEach(days) { day in
                         LabeledContent {
                             Button("Add What It Held…") { asking = day.day }
-                                .disabled(copies[day.day] == nil || adding)
+                                .disabled(held[day.day] == nil || adding)
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(Self.shown(day.day, today: model.dayNow))
@@ -317,7 +316,9 @@ private struct AnotherDaySettings: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
-        .task { await look() }
+        // Again when the day changes, and once its copy is kept (2026-12-24: the page stays as it was
+        // left for days, and so did the list).
+        .task(id: "\(model.dayNow)|\(model.recordsCopied)") { await look() }
         .confirmationDialog(
             asking.map { "Add what was here on \(Self.shown($0, today: model.dayNow))?" } ?? "",
             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
@@ -334,23 +335,25 @@ private struct AnotherDaySettings: View {
         }
     }
 
-    /// The days, then each day's copy and what it held, worked out away from the window.
+    /// The days, then what each held, worked out from its copy away from the window.
     private func look() async {
         let found = await model.recordsCopies()
         days = found
-        for day in found where copies[day.day] == nil {
+        for day in found where held[day.day] == nil {
             guard let texts = try? await model.recordsCopy(of: day.day) else { continue }
             let summary = await Task.detached(priority: .userInitiated) { RecordsCopy.summary(of: texts) }.value
-            copies[day.day] = texts
             held[day.day] = summary
         }
     }
 
     private func add(_ day: String) async {
-        guard let texts = copies[day] else { return }
         adding = true
+        defer { adding = false }
+        guard let texts = try? await model.recordsCopy(of: day) else {
+            said = "What was here on \(Self.shown(day, today: model.dayNow)) couldn't be read just now. Try again in a moment."
+            return
+        }
         await model.addRecords(from: texts)
-        adding = false
         said = "What was here on \(Self.shown(day, today: model.dayNow)) was added."
     }
 
@@ -479,7 +482,14 @@ private struct MovingSettings: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
-        .task(id: model.phase) { model.loadProfileContents() }
+        .task(id: model.phase) {
+            model.loadProfileContents()
+            // An export chosen in another profile, or for another library: what it would bring here
+            // (2026-12-24: what it would have brought there stood under this profile's name).
+            if model.phase == .ready, model.importFolder != nil, model.importPreview == nil {
+                model.previewImport(parts: parts)
+            }
+        }
     }
 
     /// How the last export or import ended.

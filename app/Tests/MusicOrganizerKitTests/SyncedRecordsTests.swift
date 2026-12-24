@@ -190,6 +190,40 @@ final class SyncedRecordsTests: XCTestCase {
         XCTAssertFalse(mine.progress.isDue("tt7", every: 6 * 3600, now: at(20)))
     }
 
+    /// A series on the Watchlist begun, or gone on with, on a device: its "+N" goes by the last episode
+    /// watched, so it's read again, unless its episodes are in memory (the app works them through).
+    func testASeriesGoneOnWithOnADeviceIsReadAgain() throws {
+        var known = SeriesProgress.Known(latest: "x", caughtUp: nil, read: at(19), seen: "x")
+        known.newest = at(-600_000)  // long over: not due for a week
+        var mine = records  // tt2 is on its Watchlist, with its first episode watched
+        mine.watchlist.toggle(title("tt6", "series"), now: at(0))
+        mine.watchlist.toggle(title("tt7", "series"), now: at(0))
+        mine.progress = SeriesProgress(["tt2": known, "tt6": known, "tt7": known, "tt8": known])
+        var away = PutAwayProfile([:])
+        away.put(mine)
+        func due(_ records: SyncedRecords) -> Set<String> {
+            Set(["tt2", "tt6", "tt7", "tt8"].filter { records.progress.isDue($0, every: 6 * 3600, now: at(20)) })
+        }
+        XCTAssertEqual(due(mine), [])
+
+        // One marked Not Watched there, one begun there, and one that isn't on the Watchlist.
+        let sent = WatchSync.State(
+            watched: [.init(id: "tt6:1:1", at: WatchSync.stamp(at(5))), .init(id: "tt8:1:1", at: WatchSync.stamp(at(5)))],
+            takenOff: off("watched", "tt2:1:1"))
+        var open = mine
+        XCTAssertEqual(open.take(sent, now: at(20)).goneOn, ["tt2", "tt6"])
+        XCTAssertEqual(due(open), ["tt2", "tt6"])
+        XCTAssertEqual(open.take(sent, now: at(21)).goneOn, [])  // the same again: nothing
+
+        var kept = mine
+        XCTAssertEqual(kept.take(sent, episodesKept: ["tt6"], now: at(20)).goneOn, ["tt2", "tt6"])
+        XCTAssertEqual(due(kept), ["tt2"])
+
+        // A profile that's put away: read when it's next opened.
+        var opened = try XCTUnwrap(away.taking(sent, now: at(20)))
+        XCTAssertEqual(due(opened.records().records), ["tt2", "tt6"])
+    }
+
     func testARecordThatCantBeReadIsPutAsideAndNeverSavedOver() throws {
         var settings = PutAwayProfile([:])
         settings.put(records)

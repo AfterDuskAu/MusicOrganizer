@@ -5553,3 +5553,47 @@ owner's order, so a page can fill as they come. The request's own answer is as i
 gives no token hears nothing new.
 - A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
   down added eight seconds to every title's page.
+
+2026-12-24, night. **How the Mac app starts, runs and stops** (rules in `MenuBarSync`, `ProfileList` and
+`TransferStatus`, in the Kit):
+  - **Syncing starts whether or not the window does.** The engine, sharing and the login file waited for
+    the window's own first moment. On 8 December SwiftUI made no window, and at a start at login nothing
+    would have noticed. The app now starts them itself, once, and is in the menu bar from the first moment
+    of a start at login. The first Open Bear Media then shows the window, where one that came late was
+    hidden under the click, and it's looked for a second later in case none came.
+  - **macOS is told not to open the whole app again at login** ("Reopen windows when logging back in")
+    while the bear's own start is on. The built app only.
+  - **An export or import that's cut off says so.** It said "Exporting… 120 of 1,013", with its buttons off,
+    until the app was quit. Switching profile while one runs says it too.
+  - **An export chosen in one profile is looked at again in the next**: what it would have brought to the
+    first one stood under the second one's name.
+  - **"That didn't work" shows before a library is open too.** Make a New Library, Choose Library Folder…
+    and Rebuild the Index did nothing at all when they failed.
+  - **A wrong folder chosen as the library doesn't lose the right one**: the page for it offers the last
+    folder that opened (`Profile.openedRoot`). Another profile's folder is known however it's written.
+  - **A film from this Mac keeps its picture while an engine that stopped is started again.** Only its sound
+    went on.
+  - "What Was Watched, on Another Day" lists the days since it was first opened.
+  - The bear dragged out of the menu bar with the window away quits the app, as closing it does with the
+    switch off. It went on running, with nothing of it to see.
+  - What a device sent is written here before the engine lets go of it.
+  - A window closed while it's still going into full screen is asked out of it once more, two seconds on,
+    then left open. Closing did nothing from then on. (Not seen happen: a guard.)
+  - A channel's picture that couldn't be had is asked for again when the internet is back.
+  - Opened again while its last engine is still finishing, the app waits a minute and a half for the library
+    before it calls that a problem, not half a minute.
+
+For developers: `MUSICORG_BENCH_NO_WINDOW=<seconds>` starts the unseen copy with no window (macOS 15).
+
+2026-12-24, night. **"+N" and New Episodes don't wait hours on the Mac** (`SeriesProgress.learned`'s
+`reading`, `AppModel.relearnKept`; as the paired video apps have it). Which episodes are new was worked out
+only as a series was read: every six hours, or once a week for one that has ended. So a Watchlist series
+begun, here or on another device, showed no "+N" until then, and nor did an episode that came out in
+between:
+  - The episodes in memory are worked through again after an episode is watched or marked here, after a sync
+    that marked one, and whenever series are read (each at most every quarter of an hour). Nothing is asked
+    for, it isn't counted as a reading, and a series that says what it said before changes nothing on
+    the screen.
+  - A Watchlist series whose episodes aren't in memory, or in a profile that's put away, is read again
+    after a sync marked one of them (`SyncedRecords.Change.goneOn`), or once an episode it listed as coming is
+    out (`SeriesProgress.hasOneOutSince`).

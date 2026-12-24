@@ -203,6 +203,26 @@ enum Bench {
     static var nextStep = 0
     /// While a `switches=` step's switches are under way: the steps wait for the last.
     static var switching = false
+    /// `MUSICORG_BENCH_NO_WINDOW=<seconds>` (the unseen copy only; macOS 15): SwiftUI is told not to make
+    /// the main window as the app starts, as on 8 December, and that many seconds later the app is opened
+    /// as the bear's Open Bear Media does it. Before and after, where the window is and whether the engine
+    /// answers and shares are written out (`openLater`); then the steps, which need a window, are taken.
+    static let opensAfter: Double? = Snapshot.isOn
+        ? ProcessInfo.processInfo.environment["MUSICORG_BENCH_NO_WINDOW"].flatMap(Double.init) : nil
+
+    @MainActor static func openLater(_ model: AppModel) {
+        guard let seconds = opensAfter else { return }
+        Task { @MainActor in
+            for opened in [false, true] {
+                try? await Task.sleep(for: .seconds(opened ? 1.5 : seconds))
+                let window = MainWindowNet.mainWindow
+                say("BENCH no window: opened \(opened), made \(window != nil), showing \(window?.isVisible == true)")
+                await model.sayMenuBar()
+                if !opened, !model.showWindow() { MainWindowNet.make() }
+            }
+        }
+    }
+
     /// The app isn't to quit when its last window closes (`windownet`).
     static var holdsOpen = false
     private static let meter = BusyMeter()

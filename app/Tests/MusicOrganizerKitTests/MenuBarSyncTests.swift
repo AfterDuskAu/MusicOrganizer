@@ -126,21 +126,65 @@ final class MenuBarSyncTests: XCTestCase {
         XCTAssertNil(MenuBarSync.lastingProgram(""))
     }
 
-    func testTheMainWindowIsMadeOnlyWhenItsMissingAtTheOwnersStart() {
+    func testTheMainWindowIsMadeOnlyWhenItsMissing() {
         func missing(
-            ownersStart: Bool = true, unseen: Bool = false, showing: Bool = false, inMenuBar: Bool = false,
-            hidden: Bool = false
+            unseen: Bool = false, showing: Bool = false, inMenuBar: Bool = false, hidden: Bool = false
         ) -> Bool {
             MenuBarSync.mainWindowMissing(
-                ownersStart: ownersStart, unseen: unseen, windowShowing: showing, inMenuBar: inMenuBar, hidden: hidden)
+                unseen: unseen, windowShowing: showing, inMenuBar: inMenuBar, hidden: hidden)
         }
-        XCTAssertTrue(missing())  // 8 Dec: only the bear, no window
+        // 8 Dec: only the bear, no window. And one asked for at a start at login that didn't come.
+        XCTAssertTrue(missing())
         XCTAssertFalse(missing(showing: true))
-        XCTAssertFalse(missing(ownersStart: false))  // at login it's meant to be away
         XCTAssertFalse(missing(unseen: true))
-        XCTAssertFalse(missing(inMenuBar: true))  // the owner closed it to the menu bar
+        // The owner closed it to the menu bar, or macOS started it there at login.
+        XCTAssertFalse(missing(inMenuBar: true))
         XCTAssertFalse(missing(hidden: true))  // or hid the app
         XCTAssertGreaterThan(MenuBarSync.mainWindowCheckDelay, 1)
+    }
+
+    /// At login the window SwiftUI makes is put away; one the owner asked for first is shown, and one
+    /// made anew later is.
+    func testAtLoginOnlyAWindowNobodyAskedForIsPutAway() {
+        XCTAssertTrue(MenuBarSync.putsNewWindowAway(doneAlready: false, inMenuBar: true))
+        XCTAssertFalse(MenuBarSync.putsNewWindowAway(doneAlready: false, inMenuBar: false))
+        XCTAssertFalse(MenuBarSync.putsNewWindowAway(doneAlready: true, inMenuBar: true))
+    }
+
+    /// Closed while macOS was still taking the window into full screen: asked out of it once more, then
+    /// the closing is given up; never asked again once macOS has begun, nor for one that's out.
+    func testAWindowStuckInFullScreenIsAskedOutOnceMoreThenLeft() {
+        func step(full: Bool = true, leaving: Bool = false, again: Bool = false) -> MenuBarSync.LeavingStep {
+            MenuBarSync.leavingStep(stillFull: full, leaving: leaving, askedAgain: again)
+        }
+        XCTAssertEqual(step(), .askAgain)
+        XCTAssertEqual(step(again: true), .giveUp)
+        XCTAssertEqual(step(leaving: true), .wait)
+        XCTAssertEqual(step(leaving: true, again: true), .wait)
+        XCTAssertEqual(step(full: false), .wait)
+        XCTAssertEqual(step(full: false, again: true), .wait)
+    }
+
+    func testTheBearTakenOutByHandIsTheSwitchAndQuitsWithTheWindowAway() {
+        XCTAssertEqual(MenuBarSync.bearTakenOut(stays: true, unseen: false, inMenuBar: false), .switchedOff)
+        // With no bear and no window there'd be nothing left to see of it.
+        XCTAssertEqual(MenuBarSync.bearTakenOut(stays: true, unseen: false, inMenuBar: true), .switchedOffAndQuits)
+        // It went because the switch was turned off, or nothing is shared: nothing more to do.
+        XCTAssertEqual(MenuBarSync.bearTakenOut(stays: false, unseen: false, inMenuBar: true), .nothing)
+        XCTAssertEqual(MenuBarSync.bearTakenOut(stays: true, unseen: true, inMenuBar: true), .nothing)
+    }
+
+    /// macOS counts how often it's told not to open the app again at login, so it's told once each way,
+    /// and only by the built app.
+    func testMacOSIsToldNotToOpenItAgainAtLoginOnceEachWay() {
+        func told(_ wanted: Bool, built: Bool = true, already: Bool) -> Bool? {
+            MenuBarSync.tellsNotToReopen(wanted: wanted, builtApp: built, isTold: already)
+        }
+        XCTAssertEqual(told(true, already: false), true)
+        XCTAssertNil(told(true, already: true))
+        XCTAssertEqual(told(false, already: true), false)
+        XCTAssertNil(told(false, already: false))
+        XCTAssertNil(told(true, built: false, already: false))  // the unseen copy, or `swift run`
     }
 
     func testTheOldAgentIsTakenOutByTheOwnersStartOnly() {

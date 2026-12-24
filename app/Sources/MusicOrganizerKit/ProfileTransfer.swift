@@ -76,6 +76,24 @@ public struct TransferStatus: Decodable, Sendable {
 
     public let working: Working?
     public let last: Last?
+
+    /// An export or import being followed was cut off: it can't be asked about any more (`said` nil: the
+    /// engine doing it has stopped), or the engine that answers knows of none (a new one, started since).
+    /// Until 2026-12-24 the page then said "Exporting… 120 of 1,013" until the app was quit, with its
+    /// buttons off, in every profile.
+    public static func wasCutOff(_ said: TransferStatus?) -> Bool {
+        guard let said else { return true }
+        return said.working == nil && said.last == nil
+    }
+
+    /// Said of one that was cut off, by its kind.
+    public static func cutOff(_ kind: String) -> String {
+        kind == "import"
+            ? "The import was interrupted before it was done, so only part of it may have come in. Import it again: "
+                + "what's here already is left out."
+            : "The export was interrupted before it was done, so the folder it was making isn't a whole "
+                + "export. Delete that folder, and export again."
+    }
 }
 
 /// What an export made, or what an import brought (or would bring).
