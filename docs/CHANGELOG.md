@@ -5508,3 +5508,10 @@ Four more of what's asked for and what's playing:
   - **Another way whose torrent can't be joined isn't offered again:** the next one is looked for.
 
 For developers: a new step for the unseen copy, `tryanother`, and its `film` step says when Play All is on.
+
+2026-12-25. **Trailer shows the trailer, and the songs lined up come back after it** (`TrailerTurn` in the Kit).
+On a film's or a series' page it was only heard, until the big player was opened and put on Video by hand,
+and it took the place of the songs that were playing, for good. It opens the big player now, with its
+picture. At its end, by Next or when the big player is shut, the page it was clicked on is back, and the
+song from where it was: playing if it was playing, paused if it was paused. With nothing lined up, nothing
+is left in the player. A picture still plays only while the big player is open.

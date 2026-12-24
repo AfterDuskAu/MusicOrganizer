@@ -83,8 +83,9 @@ import os
 ///   copy that's seen), saved in the folder `MUSICORG_WINDOW_SHOTS` names
 /// - `key=<name>`: a key pressed, as one on the keyboard arrives: `space`, `up`, `down`,
 ///   `left`, `right`, `return`, `esc`, or the film player's `f`, `m` and `s`
-/// - `player`: what's in the music player, where it has got to and how loud, and where the
-///   arrows' highlight is on a page of cards, written out
+/// - `player`: what's in the music player, where it has got to and how loud, whether the big
+///   player is open with a picture, what's lined up, and where the arrows' highlight is on a page
+///   of cards, written out
 /// - `picks`: What's New, Find and Covers & Remixes filled with cards made from the
 ///   library's own songs, with no look-up; `playpick=<n>`: the nth of them played
 ///   silently, as a click on its picture does (each time the lyrics panel beside the

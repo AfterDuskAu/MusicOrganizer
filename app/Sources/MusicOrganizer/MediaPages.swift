@@ -1503,9 +1503,9 @@ struct MovieView: View {
                         Button("Trailer", systemImage: "movieclapper") {
                             model.playVideos(
                                 [SearchResult(videoId: trailer, title: "\(film.name) (Trailer)", artists: [])],
-                                startAt: 0, remember: false, apart: apart)
+                                startAt: 0, remember: false, apart: apart, asTrailer: true)
                         }
-                        .help("Play the trailer. Switch the player page to Video to see it.")
+                        .help("Play the trailer. The songs lined up come back after it.")
                     }
                     if let problem { Text(problem).foregroundStyle(.secondary) }
                     if isSeries { episodes }

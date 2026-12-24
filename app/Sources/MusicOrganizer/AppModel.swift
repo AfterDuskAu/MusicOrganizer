@@ -2248,8 +2248,14 @@ final class AppModel {
     /// "video should only play when selected when the BIG player is open"): closed, the song
     /// goes on from its own file.
     private func videoOnlyInBigPlayer() {
-        if !playerPageShowing, !pictureFullScreen { player.leaveVideo() }
+        if !playerPageShowing, !pictureFullScreen {
+            player.endTrailer()
+            player.leaveVideo()
+        }
     }
+    /// The big player is to be opened, for a trailer, or shut again once it's over. The main view
+    /// does it and clears this.
+    var wantsBigPlayer: Bool?
     /// The big cover is over the window (the player page opened from the player bar).
     var nowPlayingOpen = false
     /// The window's top bar (the sidebar's button, Customise and search) is away: while the
@@ -2411,9 +2417,12 @@ final class AppModel {
                         picture: track.artUrl, channelId: self.videoChannels[id],
                         length: track.durationS ?? 0))
             }
-            // The song before has been played: from the YouTube Queue, it's Played Already.
-            if let before = self.lastTrack, before != track { self.playedFromQueue(before) }
-            self.lastTrack = track
+            // The song before has been played: from the YouTube Queue, it's Played Already. Not one
+            // that a trailer plays over: it comes back.
+            if self.player.trailer == nil {
+                if let before = self.lastTrack, before != track { self.playedFromQueue(before) }
+                self.lastTrack = track
+            }
             // Put back from last time: a song from the service has its lyrics looked up when it's
             // played (`Player.putBack`: nothing is looked up until then).
             if self.player.isPutBack, track?.videoId != nil { return }
@@ -2431,6 +2440,12 @@ final class AppModel {
         }
         player.onVideoChange = { [weak self] showing in self?.showLyrics(forVideo: showing) }
         player.onFinished = { [weak self] track in self?.countPlay(of: track) }
+        // It was opened for the trailer: back to the page that was clicked.
+        player.onTrailerOver = { [weak self] in
+            guard let self else { return }
+            if pictureFullScreen { setPictureFullScreen(false) }
+            wantsBigPlayer = false
+        }
         player.onQueueChange = { [weak self] in self?.keepQueueSoon() }
         let centre = NowPlayingCentre(model: self)
         nowPlayingCentre = centre
@@ -5100,10 +5115,12 @@ final class AppModel {
         videoId.map(exactVideos.contains) ?? false
     }
 
-    /// Play videos as themselves (a channel's videos, a trailer), from one of them.
+    /// Play videos as themselves (a channel's videos, a trailer), from one of them. A trailer
+    /// opens the big player, since a picture plays only there, and the songs lined up come back
+    /// when it's over (2026-12-25).
     func playVideos(
         _ videos: [SearchResult], startAt index: Int, channels: [String: String] = [:],
-        remember: Bool = true, apart: Bool = false
+        remember: Bool = true, apart: Bool = false, asTrailer: Bool = false
     ) {
         if !film.isOpen { letGoOfAsked() }  // a film still being joined would open over it
         exactVideos.formUnion(videos.map(\.videoId))
@@ -5125,6 +5142,12 @@ final class AppModel {
         let left = remember && !apart && videos.indices.contains(index)
             ? history.entries.first { $0.id == videos[index].videoId && $0.kind == .video && $0.isUnfinished }
             : nil
+        if asTrailer, videos.indices.contains(index) {
+            playerPageShowing = true
+            wantsBigPlayer = true
+            player.playTrailer(videos[index].track)
+            return
+        }
         player.play(videos.map(\.track), startAt: index)
         if let left { goOn(with: left.id, at: left.seconds) }
     }

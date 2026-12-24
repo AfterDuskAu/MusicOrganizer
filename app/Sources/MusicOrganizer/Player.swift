@@ -45,6 +45,9 @@ final class Player {
     /// a video, Play on a list). A song that follows on by itself doesn't count.
     private(set) var playsAsked = 0
     private(set) var isPlaying = false
+    /// A film's trailer, playing over the songs lined up: they're left as they are in `queue`,
+    /// and come back when it's over (`endTrailer`).
+    private(set) var trailer: TrailerTurn?
     /// Waiting for YouTube to say where the song can be played from.
     private(set) var isFetching = false {
         didSet { if !isFetching { stillLooking = nil } }
@@ -107,6 +110,8 @@ final class Player {
     @ObservationIgnored var onVideoChange: ((ShowingVideo?) -> Void)?
     /// A song played to its end (not skipped): that's what counts as a play.
     @ObservationIgnored var onFinished: ((Track) -> Void)?
+    /// A trailer is over, and the songs are back.
+    @ObservationIgnored var onTrailerOver: (() -> Void)?
     /// So many seconds more were spent listening to a song (2026-10-10): time it was
     /// really playing, whether or not it reached its end. Told when the song ends, is
     /// paused, or gives way to another.
@@ -233,8 +238,44 @@ final class Player {
 
     func play(_ tracks: [Track], startAt index: Int = 0) {
         playsAsked += 1
+        dropTrailer()
         queue.play(tracks, startAt: index)
         start(queue.current)
+    }
+
+    /// A film's trailer, with its picture (the big player is open for it), over the songs lined
+    /// up.
+    func playTrailer(_ track: Track) {
+        trailer = TrailerTurn(track, place: placeToKeep, wasPlaying: isGoing, over: trailer)
+        videoOn = true
+        start(track)
+    }
+
+    /// The trailer is over: it came to its end, Next was pressed, or the big player was shut. The
+    /// songs lined up are back as they were.
+    func endTrailer() {
+        guard let turn = trailer else { return }
+        let lined = queue
+        switch turn.after(lined) {
+        case .plays(let song, let place):
+            dropTrailer()
+            start(song, at: place, byItself: true)
+        case .waits(let place):
+            letGo()  // the trailer still on: the song that comes back isn't taken for played
+            dropTrailer()
+            putBack(lined, at: place)
+        case .nothing:
+            letGo()
+            dropTrailer()
+        }
+        onTrailerOver?()
+    }
+
+    /// Something else plays now. Video was only on for the trailer.
+    private func dropTrailer() {
+        guard trailer != nil else { return }
+        trailer = nil
+        videoOn = false
     }
 
     /// Play Next: play these after the song that's playing (and after others put there the
@@ -255,6 +296,7 @@ final class Player {
 
     func playShuffled(_ tracks: [Track]) {
         guard !tracks.isEmpty else { return }
+        dropTrailer()
         queue.setShuffle(true)
         queue.play(tracks, startAt: Int.random(in: tracks.indices))
         start(queue.current)
@@ -281,8 +323,9 @@ final class Player {
     }
 
     /// How far into the song it is, for keeping: a place in the song, when it's its video
-    /// that's playing.
+    /// that's playing, and the song's that gave way to a trailer.
     var placeToKeep: Double {
+        if let trailer { return trailer.place }
         guard loaded == .video, let video else { return clock.time }
         return video.placeInSong(at: clock.time, songLength: current?.durationS)
     }
@@ -337,13 +380,14 @@ final class Player {
     }
 
     func next() {
+        if trailer != nil { return endTrailer() }
         if let track = queue.advance() { start(track) }
     }
 
     /// Like every player: back to the start of the song, or to the song before if this
     /// one has only just begun.
     func previous() {
-        if clock.time > 3 || queue.position == 0 && queue.repeatMode != .all {
+        if trailer != nil || clock.time > 3 || queue.position == 0 && queue.repeatMode != .all {
             seek(to: 0)
         } else if let track = queue.back() {
             start(track)
@@ -351,7 +395,9 @@ final class Player {
     }
 
     func jump(toUpNext offset: Int) {
-        if let track = queue.jump(toUpNext: offset) { start(track) }
+        guard let track = queue.jump(toUpNext: offset) else { return }
+        dropTrailer()
+        start(track)
     }
 
     func seek(to seconds: Double) {
@@ -376,6 +422,12 @@ final class Player {
     }
 
     func stop() {
+        dropTrailer()
+        letGo()
+    }
+
+    /// Nothing in the player any more.
+    private func letGo() {
         forgetAhead()
         ticket += 1
         videoTicket += 1
@@ -386,6 +438,8 @@ final class Player {
         isPutBack = false
         isPlaying = false
         isFetching = false
+        waitingForVideo = false
+        problem = nil
         video = nil
         videoNote = nil
         heldVideo = nil
@@ -542,7 +596,8 @@ final class Player {
         // Settings → Play Options can say to wait for the video instead, in silence.
         let playWhileLoading =
             UserDefaults.standard.object(forKey: Self.playWhileVideoLoadsKey) as? Bool ?? true
-        if videoOn, !track.isVideo, !playWhileLoading {
+        // A trailer is a picture first: its sound alone isn't played while that's looked for.
+        if videoOn, !track.isVideo, trailer != nil || !playWhileLoading {
             startVideo(track, at: position, interrupt: true, playing: true)
             return
         }
@@ -690,7 +745,7 @@ final class Player {
             wait(for: track, at: position, playing: playing)
             waitingForVideo = true
         }
-        videoNote = "Looking for this song's video…"
+        videoNote = trailer != nil ? "Looking for the trailer…" : "Looking for this song's video…"
         let again = retries > 0
         Task {
             do {
@@ -740,7 +795,8 @@ final class Player {
                         inVideoTime: inVideoTime, asked: asked)
                     return
                 }
-                videoNote = "This song's video couldn't be loaded: \(error.localizedDescription)"
+                let what = trailer != nil ? "The trailer" : "This song's video"
+                videoNote = "\(what) couldn't be loaded: \(error.localizedDescription)"
                 if interrupt {
                     retries = 0
                     playSong(
@@ -800,7 +856,7 @@ final class Player {
     /// Finding a video takes YouTube five to ten seconds. The next song's is looked for
     /// while this one plays, so one video follows another without a silence.
     private func lookAhead() {
-        guard videoOn, playerPageOpen(), !hold.isOn(), let next = queue.upNext.first, !next.isVideo
+        guard videoOn, trailer == nil, playerPageOpen(), !hold.isOn(), let next = queue.upNext.first, !next.isVideo
         else { return }
         Task { _ = try? await lookUpVideo(of: next) }
     }
@@ -992,6 +1048,7 @@ final class Player {
     private func finished(_ item: AVPlayerItem?) {
         guard item === audio.currentItem else { return }
         tellListened(of: current)
+        if trailer != nil { return endTrailer() }  // not a song heard to its end
         if let current { onFinished?(current) }
         if let track = queue.advance(finished: true) {
             start(track, byItself: true)

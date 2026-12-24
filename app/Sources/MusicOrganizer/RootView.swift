@@ -1098,6 +1098,12 @@ struct MainView: View {
                         player.clock.time, player.clock.duration, player.volume,
                         model.cardKeys.map { keys in keys.row.map { "on \($0), card \(keys.column + 1)" } ?? "nowhere" }
                             ?? "not this page's"))
+                Bench.say(
+                    "BENCH player: the big player \(showNowPlaying ? "open" : "shut"), its picture "
+                        + "\(player.showsPicture ? "showing" : "not showing"), "
+                        + "\(player.videoNote.map { "“\($0)”, " } ?? "")\(player.trailer == nil ? "no" : "a") trailer; "
+                        + "lined up: \(player.queue.current?.title ?? "nothing"), then "
+                        + "\(player.queue.upNext.prefix(5).map(\.title))")
             } else if step.name == "openfilm" {
                 // The film named by MUSICORG_BENCH_FILM opened now, silently: a film
                 // opened with the window in full screen already. Several, with spaces
@@ -2177,6 +2183,12 @@ private struct PlayerPageOpening: ViewModifier {
                 if UserDefaults.standard.bool(forKey: Player.opensBigPlayerKey), !model.film.isOpen {
                     shown = true
                 }
+            }
+            // A trailer opens it, and shuts it again when it's over.
+            .onChange(of: model.wantsBigPlayer) {
+                guard let wanted = model.wantsBigPlayer else { return }
+                model.wantsBigPlayer = nil
+                shown = wanted
             }
             // A search box left with the typing cursor would show its outline through
             // the page that has just covered it.
