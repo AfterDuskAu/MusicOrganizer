@@ -88,9 +88,11 @@ def room_to_download(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def share_on_this_computer_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A share started in a test can only be reached from this computer itself."""
+    """A share started in a test can only be reached from this computer itself, whatever the
+    shell running the tests says (`MUSICORG_SHARE_LOOPBACK` is a test's own to set)."""
     monkeypatch.setattr(sharing, "HOST", LOOPBACK)
     monkeypatch.setattr(sharing, "PORT", 0)
+    monkeypatch.delenv(sharing.LOOPBACK_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)

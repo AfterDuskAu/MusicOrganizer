@@ -154,6 +154,12 @@ PORT_TRIES = 8  # the engine before this one may still be letting go of the port
 PORT_WAIT_S = 0.25
 # Every address of this computer (IPv4). Callers are then checked one by one (`at_home`).
 HOST = ""
+# `MUSICORG_SHARE_LOOPBACK=<port>` (2026-12-24): the share listens on this computer only, at
+# that port, never on the home network (`loopback_port`). A developer's unseen copy of the app
+# sets it for its engine: a scratch profile with syncing on had answered on the real port, where
+# the owner's devices sync.
+LOOPBACK_ENV = "MUSICORG_SHARE_LOOPBACK"
+LOOPBACK_HOST = "127.0.0.1"
 CODE_LIFE_S = 300  # a pairing code is good for five minutes
 WRONG_TRIES = 5  # this many wrong codes…
 LOCK_S = 60  # …and every code is refused for this long
@@ -321,6 +327,21 @@ def host_at_home(header: str | None) -> bool:
         return False  # an IPv6 address: a share doesn't listen on one
     host = host.rsplit(":", 1)[0].rstrip(".")
     return host == "localhost" or host.endswith(".local") or at_home(host)
+
+
+def loopback_port() -> int | None:
+    """The port `MUSICORG_SHARE_LOOPBACK` names, for a share on this computer only (127.0.0.1);
+    None when it isn't set, or is set to nothing, and then nothing changes. Anything but a port
+    number is refused in plain words: never the home network instead."""
+    given = os.environ.get(LOOPBACK_ENV, "").strip()
+    if not given:
+        return None
+    if not given.isdigit() or not 1 <= int(given) <= 65535:
+        raise UserError(
+            f"Sharing couldn't be switched on: {LOOPBACK_ENV} has to be a port number from 1 to "
+            f"65535, and it's {given!r}."
+        )
+    return int(given)
 
 
 def own_address() -> str | None:
@@ -2334,8 +2355,12 @@ class Share:
         # said yet): then no film for adults is ever named to a device (2026-10-17).
         # Without anyone to ask, it's taken as a child's.
         self._child = child if child is not None else (lambda: True)
-        self._host = HOST if host is None else host
-        self._port = PORT if port is None else port
+        # On this computer only when `MUSICORG_SHARE_LOOPBACK` says so (a developer's unseen
+        # copy); a host given here (a test's) is kept as it is.
+        loop = loopback_port() if host is None else None
+        self.loopback = loop is not None
+        self._host = LOOPBACK_HOST if loop is not None else HOST if host is None else host
+        self._port = port if port is not None else loop if loop is not None else PORT
         self._clock = clock
         self._lock = threading.Lock()
         self._http: _Listener | None = None
@@ -2391,7 +2416,7 @@ class Share:
             name="sharing",
             daemon=True,
         ).start()
-        log.info("sharing: switched on")
+        log.info("sharing: switched on%s", " (this computer only)" if self.loopback else "")
 
     def stop(self) -> None:
         """Stop listening, at once: a file on its way to a phone is cut off too, and a
@@ -2421,7 +2446,7 @@ class Share:
         return {
             "on": on,
             "port": self.port,
-            "address": own_address() if on else None,
+            "address": (LOOPBACK_HOST if self.loopback else own_address()) if on else None,
             "name": self.info["name"],
             "service": SERVICE_TYPE,
             "devices": devices(),

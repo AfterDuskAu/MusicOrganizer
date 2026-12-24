@@ -2621,8 +2621,9 @@ final class AppModel {
         // one's failing isn't said over it, and its library isn't opened twice.
         var mine: EngineProcess?
         do {
-            let engine = try EngineProcess(
-                executable: executable, environment: ["MUSICORG_PROFILE": profiles.current.id])
+            // An unseen copy's engine shares on this computer only (`UnseenCopy`, 2026-12-24).
+            let environment = ["MUSICORG_PROFILE": profiles.current.id].merging(UnseenCopy.engineEnvironment()) { $1 }
+            let engine = try EngineProcess(executable: executable, environment: environment)
             mine = engine
             self.engine = engine
             // This engine is given all that's watched afresh, whatever the last one was given: after
@@ -6924,9 +6925,10 @@ final class AppModel {
             giveProfiles()
         }
         if status.on, let port = status.port {
-            // The unseen copy (a developer's check, `Snapshot`) never announces a share on the
-            // home network: the owner's devices would find a second Mac (2026-11-18).
-            if !Snapshot.isOn, !announcer.start(type: status.service, port: port) {
+            // An unseen copy (a developer's check: `Snapshot` or `Bench`) never announces a share
+            // on the home network: the owner's devices would find a second Mac (2026-11-18; the
+            // bench's too since 2026-12-24, `UnseenCopy`). Its share is on this computer only.
+            if !UnseenCopy.isOn(), !announcer.start(type: status.service, port: port) {
                 sharingNote =
                     "Sync is on, but this Mac couldn't announce itself on the network, so a "
                     + "device won't find it by itself. Type the address above into the device."

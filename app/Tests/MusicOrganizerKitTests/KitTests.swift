@@ -3279,3 +3279,25 @@ final class SentWatchingTests: XCTestCase {
         XCTAssertTrue(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "b"))
     }
 }
+
+/// An unseen copy's engine shares on this computer only (2026-12-24).
+final class UnseenCopyTests: XCTestCase {
+    func testTheOwnersCopyAddsNothing() {
+        XCTAssertFalse(UnseenCopy.isOn([:]))
+        XCTAssertEqual(UnseenCopy.engineEnvironment([:]), [:])
+        XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SNAPSHOT": "", "MUSICORG_BENCH": ""]), [:])
+        // A shell's loopback setting alone doesn't make it unseen: the engine reads that itself.
+        XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SHARE_LOOPBACK": "5000"]), [:])
+    }
+
+    func testAnUnseenCopySharesOnThisComputerOnlyWhateverTheShellSaid() {
+        let key = UnseenCopy.loopbackKey
+        let standard = String(UnseenCopy.standardPort)
+        XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SNAPSHOT": "/tmp/shots"]), [key: standard])
+        XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_BENCH": "wait/5"]), [key: standard])
+        XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_BENCH": "wait/5", key: "47850"]), [key: "47850"])
+        for wrong in ["", "no", "0", "70000", "-3"] {
+            XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SNAPSHOT": "x", key: wrong]), [key: standard], wrong)
+        }
+    }
+}

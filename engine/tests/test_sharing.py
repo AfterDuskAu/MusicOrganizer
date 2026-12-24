@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -1802,3 +1803,56 @@ def test_the_app_is_told_what_a_phone_changed(
     assert len(out.notes("listening.changed")) == 2
     assert result(opened, "listening.get")["playlists"] == []
     result(opened, "sharing.set", on=False)
+
+
+# -- on this computer only (MUSICORG_SHARE_LOOPBACK, 2026-12-24) --
+
+
+def test_without_the_loopback_setting_nothing_changes(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unset, or set to nothing: the share listens where it always has (here the tests' own
+    host and port, `share_on_this_computer_only`), and says the home network's address."""
+    for given in (None, "", "  "):
+        if given is None:
+            monkeypatch.delenv(sharing.LOOPBACK_ENV, raising=False)
+        else:
+            monkeypatch.setenv(sharing.LOOPBACK_ENV, given)
+        share = sharing.Share(filled)
+        assert (share._host, share._port, share.loopback) == (sharing.HOST, sharing.PORT, False)
+    assert sharing.loopback_port() is None
+
+
+def test_the_loopback_setting_listens_on_this_computer_only_at_its_port(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A developer's unseen copy: never the home network (2026-12-24: a scratch profile with
+    syncing on answered on the real port, where the owner's devices sync)."""
+    monkeypatch.setattr(sharing, "HOST", "")  # as the engine has it: every address
+    monkeypatch.setattr(sharing, "PORT", sharing.PORT)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind((LOOPBACK, 0))
+        free = probe.getsockname()[1]
+    monkeypatch.setenv(sharing.LOOPBACK_ENV, str(free))
+    share = sharing.Share(filled)
+    share.start()
+    try:
+        assert share._http is not None
+        assert share._http.server_address == (LOOPBACK, free)
+        status = share.status()
+        assert (status["on"], status["port"], status["address"]) == (True, free, LOOPBACK)
+        status_code, hello = ask(share, sharing.PREFIX + "hello")  # it answers on this computer
+        assert status_code == 200 and hello["format"] == sharing.FORMAT
+    finally:
+        share.stop()
+
+
+def test_a_loopback_setting_that_isnt_a_port_never_shares_on_the_home_network(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for wrong in ("yes", "0", "70000", "-1", "38521x"):
+        monkeypatch.setenv(sharing.LOOPBACK_ENV, wrong)
+        with pytest.raises(
+            sharing.UserError, match="MUSICORG_SHARE_LOOPBACK has to be a port number"
+        ):
+            sharing.Share(filled)
