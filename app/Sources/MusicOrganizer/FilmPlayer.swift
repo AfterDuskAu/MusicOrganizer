@@ -23,8 +23,9 @@ final class FilmPlayer {
     private(set) var buffering = false
     private(set) var problem: String?
     /// How loud films play, as it was left the last time the app was open (2026-12-23, as the
-    /// music's is; every film began at full until then), but never silent.
-    var volume = (UserDefaults.standard.object(forKey: FilmPlayer.volumeKey) as? Double).map { min(max($0, 10), 100) } ?? 100 {
+    /// music's is; every film began at full until then), but never silent. An unseen copy starts
+    /// silent: one played a made-up film aloud on the Mac (2026-12-25).
+    var volume: Double = FilmPlayer.firstVolume {
         didSet {
             set("volume", volume)
             if silenced { silence(false) }  // moving the sound brings it back
@@ -32,6 +33,10 @@ final class FilmPlayer {
         }
     }
     private static let volumeKey = "filmVolume"
+    private static var firstVolume: Double {
+        if Snapshot.isOn { return 0 }
+        return (UserDefaults.standard.object(forKey: volumeKey) as? Double).map { min(max($0, 10), 100) } ?? 100
+    }
 
     /// Where the film is drawn. One view for the player's whole life.
     @ObservationIgnored let surface = FilmGLView()

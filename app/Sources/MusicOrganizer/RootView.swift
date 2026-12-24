@@ -1073,7 +1073,7 @@ struct MainView: View {
                             FilmTrack.offersChoice(film.subtitleTracks, of: .subtitles)
                                 ? "subtitles menu says \(FilmTrack.chosen(film.subtitleTracks, of: .subtitles)) of "
                                     + film.subtitleTracks.map(\.label).joined(separator: ", ")
-                                : "no subtitles menu")
+                                : film.waitingSubtitles.isEmpty ? "no subtitles menu" : "subtitles only from plugins")
                             + (film.problem.map { "; says: \($0)" } ?? "")
                             + (model.sleepTimer.map { "; moon \($0.label(left: model.sleepLeft))" } ?? "")
                             + (model.trying.map { "; trying: \($0)" } ?? "")
@@ -1119,7 +1119,8 @@ struct MainView: View {
                             ?? "not this page's"))
                 Bench.say(
                     "BENCH player: the big player \(showNowPlaying ? "open" : "shut"), its picture "
-                        + "\(player.showsPicture ? "showing" : "not showing"), "
+                        + "\(player.showsPicture ? "showing" : "not showing")"
+                        + "\(model.pictureFullScreen ? " on the whole screen" : ""), "
                         + "\(player.videoNote.map { "“\($0)”, " } ?? "")\(player.trailer == nil ? "no" : "a") trailer; "
                         + "lined up: \(player.queue.current?.title ?? "nothing"), then "
                         + "\(player.queue.upNext.prefix(5).map(\.title))")
@@ -1171,11 +1172,17 @@ struct MainView: View {
                 if let place = Int(which), tracks.indices.contains(place - 1) {
                     if sound { film.chooseSound(tracks[place - 1]) } else { film.chooseSubtitles(tracks[place - 1]) }
                     Bench.say("BENCH \(sound ? "sound" : "subs"): \(tracks[place - 1].label)")
+                } else if !sound, let place = Int(which), film.waitingSubtitles.indices.contains(place - 1 - tracks.count) {
+                    // One of a plugin's, listed under the film's own.
+                    let choice = film.waitingSubtitles[place - 1 - tracks.count]
+                    film.show(choice)
+                    Bench.say("BENCH subs: \(choice.label), from a plugin")
                 } else if !sound, which == "off" {
                     film.chooseSubtitles(nil)
                     Bench.say("BENCH subs: off")
                 } else {
-                    Bench.say("BENCH \(step.name): no such track, of \(tracks.map(\.label))")
+                    let waiting = sound ? [] : film.waitingSubtitles.map(\.label)
+                    Bench.say("BENCH \(step.name): no such track, of \(tracks.map(\.label) + waiting)")
                 }
             } else if step.name.hasPrefix("go=") {
                 // A page of the sidebar shown, as a click on its row does: `go=watchlist`,
@@ -1249,6 +1256,21 @@ struct MainView: View {
                 // A click on the cover in the player bar: the big player opened, or put away.
                 showNowPlaying.toggle()
                 Bench.say("BENCH bigplayer: \(showNowPlaying ? "open" : "put away")")
+            } else if step.name.hasPrefix("importfolder=") {
+                // Import Playlists → Copy In Song Files: this folder chosen (a made-up one, only read).
+                model.importing.readFolder(String(step.name.dropFirst("importfolder=".count)))
+            } else if step.name == "importcopy" {
+                // Its Copy In button. Only ever into a scratch library.
+                if let root = model.root, UnseenCopy.isScratch(root.path) { model.importing.copyFolderIn() }
+            } else if step.name == "nextsong" {
+                // Next, as its button, a media key and the end of a full-screen picture's bar press it.
+                model.player.next()
+            } else if step.name == "savevideo" {
+                // Download Video on the big player, for the song that's playing, and how it stands.
+                if let track = model.player.current {
+                    if case .ready = model.videoState(of: track) { model.downloadVideoOf(track) }
+                    Bench.say("BENCH savevideo: \(track.title), \(model.videoState(of: track))")
+                }
             } else if step.name == "library" {
                 // The songs listed, which of their files are there, and what the index's rebuild says.
                 let tracks = model.library.tracks

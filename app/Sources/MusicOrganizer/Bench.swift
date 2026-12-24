@@ -32,7 +32,9 @@ import os
 /// - `click=<x>x<y>`: the mouse pressed and let go at this spot, as a click by hand arrives
 ///   (with the unseen copy, which is never in front, that's a click on an app behind
 ///   another; it works the pages' own lines and buttons, but a song list's rows don't
-///   answer a made-up press at all, in front or not)
+///   answer a made-up press at all, in front or not); with a sheet up, a spot of the sheet's
+/// - `rightclick=<x>x<y>[|<item>]`: the right-click menu at this spot, written out without being shown,
+///   and that item of it chosen
 /// - `double=<x>x<y>`: a double click at this spot, as one by hand arrives (a film's double
 ///   click asks for full screen, which the unseen copy only writes out)
 /// - `down=<points>`: the page that's showing (one that isn't a song list) scrolled down
@@ -121,6 +123,10 @@ import os
 ///   the last one's library has opened (only profiles whose libraries are scratch folders, in a
 ///   folder for temporary files: `UnseenCopy.isScratch`)
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
+/// - `importfolder=<path>`, `importcopy`: Import Playlists → Copy In Song Files' folder chosen, and
+///   its Copy In button (only with a scratch library)
+/// - `nextsong`: Next pressed, wherever its button is (over a picture with the whole screen too)
+/// - `savevideo`: Download Video for the song that's playing, and what its button says (again: only that)
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
 /// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
@@ -564,8 +570,34 @@ enum Bench {
             // A press and a let-go at this spot, sent the way real ones arrive, so macOS's
             // own rule for a click on an app that isn't in front is the one applied.
             let spot = name.dropFirst(6).split(separator: "x").compactMap { Double($0) }
-            guard spot.count == 2, let window else { return true }
+            // With a sheet up, the spot is the sheet's own.
+            guard spot.count == 2, let window = window?.attachedSheet ?? window else { return true }
             click(at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            return true
+        }
+        if name.hasPrefix("rightclick=") {
+            // The right-click menu at this spot, read without ever being shown; with a title after
+            // a bar, that item of it chosen, as a click on it does: `rightclick=300x420|Mark as Watched`.
+            let halves = name.dropFirst(11).split(separator: "|", maxSplits: 1).map(String.init)
+            let spot = (halves.first ?? "").split(separator: "x").compactMap { Double($0) }
+            guard spot.count == 2, let window, let frame = window.contentView?.superview,
+                let press = mouse(.rightMouseDown, at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            else { return true }
+            var under = frame.hitTest(press.locationInWindow)
+            var menu: NSMenu?
+            while let view = under, menu == nil { (menu, under) = (view.menu(for: press), view.superview) }
+            guard let menu else {
+                say("BENCH rightclick: none at \(Int(spot[0]))x\(Int(spot[1]))")
+                return true
+            }
+            menu.delegate?.menuNeedsUpdate?(menu)
+            menu.update()
+            say("BENCH rightclick: \(menu.items.filter { !$0.isSeparatorItem }.map { $0.title + ($0.isEnabled ? "" : " (off)") })")
+            if halves.count == 2 {
+                let place = menu.indexOfItem(withTitle: halves[1])
+                if place >= 0 { menu.performActionForItem(at: place) }
+                say("BENCH rightclick: \(halves[1]) \(place >= 0 ? "chosen" : "isn't there")")
+            }
             return true
         }
         if name.hasPrefix("double=") {

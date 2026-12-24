@@ -63,7 +63,8 @@ final class Player {
     /// The song has stopped to wait for more of itself to arrive.
     private(set) var isBuffering = false
     var problem: String?
-    var volume: Float = UserDefaults.standard.object(forKey: "volume") as? Float ?? 1 {
+    /// (An unseen copy starts silent: `FilmPlayer.volume`.)
+    var volume: Float = Snapshot.isOn ? 0 : UserDefaults.standard.object(forKey: "volume") as? Float ?? 1 {
         didSet {
             audio.volume = volume
             UserDefaults.standard.set(volume, forKey: "volume")

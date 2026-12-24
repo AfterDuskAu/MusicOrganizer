@@ -8108,7 +8108,8 @@ final class AppModel {
         guard on != pictureFullScreen else { return }
         pictureFullScreen = on
         tidyFullScreenTopBar()
-        guard let window = mainWindow else { return }
+        // The unseen copy never takes the screen: its picture only fills its window.
+        guard !Snapshot.isOn, let window = mainWindow else { return }
         let isFull = window.styleMask.contains(.fullScreen)
         if on {
             if !isFull {

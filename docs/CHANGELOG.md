@@ -5858,3 +5858,7 @@ check that says it's done. Read again with Try Again, it said "1 you have alread
 engine counts those settled the time before too (`already`).
 
 2026-12-25. **Paste a List says once that nothing was found** by a name. Every such line said it twice.
+
+2026-12-25. For whoever looks at the app: the unseen copy starts silent (a made-up film was heard on the Mac)
+and never takes the whole screen. New steps: `rightclick=`, `nextsong`, `savevideo`, `importfolder=` and
+`importcopy`; `click=` reaches a sheet, and `subs=` a plugin's subtitles.
