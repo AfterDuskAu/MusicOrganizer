@@ -53,6 +53,58 @@ final class ImportWaysTests: XCTestCase {
         XCTAssertEqual(small.megabytes, 3)
         XCTAssertEqual(small.words, "1 song in the folder.")
         XCTAssertNil(FolderCopy(summary: ["songs": 3]))
+        // AIFF and the like aren't read, so the engine counts them apart (2026-12-25).
+        let odd = try XCTUnwrap(
+            FolderCopy(summary: ["plan_id": "p_3", "songs": 0, "left_out": 2, "summary": [:] as [String: Any]]))
+        XCTAssertEqual(
+            odd.words,
+            "2 songs in the folder: 2 of a kind the library doesn't take (such as WAV or AIFF), left out.")
+    }
+
+    /// 2026-12-24: a folder bigger than the free space was copied until the drive was full.
+    func testAFolderThatWontFitSaysSoFirst() throws {
+        let plan: [String: Any] = ["with_details": 2, "disk_mb": 41_250.0]
+        func read(_ room: Any?) throws -> FolderCopy {
+            var said: [String: Any] = ["plan_id": "p_1", "songs": 2, "summary": plan]
+            said["room_mb"] = room
+            return try XCTUnwrap(FolderCopy(summary: said))
+        }
+        let words = try XCTUnwrap(try read(12_000.0).wontFit)
+        XCTAssertTrue(words.hasPrefix("They won't all fit: they take about 41.2 GB, and"), words)
+        XCTAssertTrue(words.contains("has room for 12 GB. What fits is copied in"), words)
+        XCTAssertNil(try read(41_250).wontFit)  // a whole number, and just enough
+        XCTAssertNil(try read(nil).wontFit)  // the drive can't say
+        XCTAssertNotNil(try read(0).wontFit)
+    }
+
+    /// 2026-12-24: once they were "being copied", nothing said how it ended.
+    func testHowAFolderCopiedInStands() throws {
+        let said = """
+            {"batch_id": "b_1", "copied": 12, "waiting": 287, "held": null, "failed": 1,
+             "problems": [{"job_id": 7, "name": "Band - Melody.mp3", "message": "It was on YouTube Music."}],
+             "folder": "/Volumes/Old/Songs"}
+            """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let going = try decoder.decode(CopiedIn.self, from: Data(said.utf8))
+        XCTAssertFalse(going.isOver)
+        XCTAssertEqual(
+            going.words,
+            "12 of 300 copied into your library so far, each showing up as it's copied. The folder "
+                + "itself isn't changed. 1 song couldn't be.")
+        XCTAssertEqual(going.problems.map(\.why), ["It was on the music service."])
+        XCTAssertEqual(CopiedIn.Problem(jobId: 1, name: "A").why, "It couldn't be copied in.")
+        XCTAssertTrue(
+            CopiedIn(batchId: "b_1", copied: 1, waiting: 2, held: "The drive is full.").words
+                .hasSuffix("isn't changed. The drive is full."))
+
+        func ended(_ copied: Int, _ failed: Int) -> String {
+            CopiedIn(batchId: "b_1", copied: copied, failed: failed).words
+        }
+        XCTAssertEqual(ended(288, 12), "288 songs copied into your library · 12 couldn't be.")
+        XCTAssertEqual(ended(1, 0), "1 song copied into your library.")
+        XCTAssertEqual(ended(0, 3), "3 songs couldn't be copied in.")
+        XCTAssertEqual(ended(0, 0), "There's nothing left to copy in.")
     }
 
     func testSongsAlreadyOnTheirWayJoinThePlaylist() {

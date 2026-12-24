@@ -2320,6 +2320,10 @@ final class AppModel {
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
             return try await self.copyFolderIn(found)
         }
+        importing.lookAtCopying = { [weak self] batch in
+            try await Self.ask(
+                self, "queue.copied", batch.map { ["batch_id": $0 as Any] } ?? [:], as: CopiedIn.self)
+        }
         for page in [whatsNew, find] {
             page.ask = { [weak self] seeds, count, shuffle, name, exclude in
                 guard let self else { throw CancellationError() }
@@ -6831,15 +6835,10 @@ final class AppModel {
     /// Copy in the songs of a folder that was read (Import Playlists → Apple Music → Copy
     /// In Song Files): the engine's plan is applied, and the queue copies each. The click
     /// is the owner's yes; the folder itself is only ever read.
-    private func copyFolderIn(_ found: FolderCopy) async throws -> String {
-        _ = try await ask("plan.apply", ["plan_id": found.planId], as: BatchAnswer.self)
+    private func copyFolderIn(_ found: FolderCopy) async throws -> CopiedIn {
+        let batch = try await ask("plan.apply", ["plan_id": found.planId], as: BatchAnswer.self)
         await refreshDownloads()
-        let count = found.copies
-        return "\(count.formatted()) \(count == 1 ? "song is" : "songs are") being copied into "
-            + "your library, each showing up as it's copied. The folder itself isn't changed."
-            + (found.ownNames > 0
-                ? " Those under their own names wait in Review, where you can say what they are."
-                : "")
+        return CopiedIn(batchId: batch.batchId, waiting: found.copies)
     }
 
     // MARK: Accounts (for reading playlists)
