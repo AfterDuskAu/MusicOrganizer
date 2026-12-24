@@ -5518,3 +5518,16 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
     before it calls that a problem, not half a minute.
 
 For developers: `MUSICORG_BENCH_NO_WINDOW=<seconds>` starts the unseen copy with no window (macOS 15).
+
+2026-12-24, night. **"+N" and New Episodes don't wait hours on the Mac** (`SeriesProgress.learned`'s
+`reading`, `AppModel.relearnKept`; as the paired video apps have it). Which episodes are new was worked out
+only as a series was read: every six hours, or once a week for one that has ended. So a Watchlist series
+begun, here or on another device, showed no "+N" until then, and nor did an episode that came out in
+between:
+  - The episodes in memory are worked through again after an episode is watched or marked here, after a sync
+    that marked one, and whenever series are read (each at most every quarter of an hour). Nothing is asked
+    for, it isn't counted as a reading, and a series that says what it said before changes nothing on
+    the screen.
+  - A Watchlist series whose episodes aren't in memory, or in a profile that's put away, is read again
+    after a sync marked one of them (`SyncedRecords.Change.goneOn`), or once an episode it listed as coming is
+    out (`SeriesProgress.hasOneOutSince`).

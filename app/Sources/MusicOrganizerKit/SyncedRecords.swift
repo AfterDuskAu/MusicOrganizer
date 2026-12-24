@@ -37,6 +37,9 @@ public struct SyncedRecords: Equatable, Sendable {
         public var parts: Set<Part> = []
         /// The titles that went on the Watchlist, or came off it.
         public var moved: Set<String> = []
+        /// The series on the Watchlist with an episode marked watched by it, or marked not watched: which
+        /// episodes are new goes by the last one watched.
+        public var goneOn: Set<String> = []
         public init() {}
     }
 
@@ -45,10 +48,14 @@ public struct SyncedRecords: Equatable, Sendable {
     /// - a series whose latest episode is watched is caught up, and only one on the Watchlist has new
     ///   episodes. One put on it has its episodes read again at the next reading: which are new goes by
     ///   its being there, and for a profile put away it waited up to six hours after the profile was
-    ///   opened, or a week for a series that has ended (2026-12-24);
+    ///   opened, or a week for a series that has ended (2026-12-24). The same day, one on it that was
+    ///   begun or gone on with there: its "+N" waited as long. Not one in `episodesKept`: those whose
+    ///   episodes the app has in memory are worked through again, with nothing asked for;
     /// - the names kept for marks follow (`followNames`).
     @discardableResult
-    public mutating func take(_ sent: WatchSync.State, now: Date = Date()) -> Change {
+    public mutating func take(
+        _ sent: WatchSync.State, episodesKept: Set<String> = [], now: Date = Date()
+    ) -> Change {
         let before = self
         let watching = WatchSync.merge(sent, into: &watchlist, finished: &finished, history: &history, now: now)
         let likes = WatchSync.mergeLikes(sent, hearts: &favourites, thumbsDown: &thumbsDown, now: now)
@@ -61,7 +68,11 @@ public struct SyncedRecords: Equatable, Sendable {
             change.moved = was.symmetricDifference(listed)
             progress.notice(finished)
             progress.onlyFollowing(watchlist)
-            progress.readAgain(listed.subtracting(was))
+            if finished != before.finished {
+                let marks = Set(finished.days.keys).symmetricDifference(before.finished.days.keys)
+                change.goneOn = Finished.titles(of: marks, among: Set(watchlist.of(type: "series").map(\.id)))
+            }
+            progress.readAgain(listed.subtracting(was).union(change.goneOn.subtracting(episodesKept)))
         }
         followNames(from: before, came: (sent.watchlist + (sent.hearts ?? [])).map(\.item))
         func note<T: Equatable>(_ part: Part, _ path: KeyPath<SyncedRecords, T>) {

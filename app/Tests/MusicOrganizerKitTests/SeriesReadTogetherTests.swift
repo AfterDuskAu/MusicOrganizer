@@ -86,4 +86,79 @@ final class SeriesReadTogetherTests: XCTestCase {
         XCTAssertFalse(after.sameToShow(as: before))
         XCTAssertFalse(before.sameToShow(as: after))
     }
+
+    /// The episodes in memory worked through again (2026-12-24): one out since they were read is new at
+    /// once, and so is what's left of a series just begun; and it doesn't count as a reading.
+    func testKeptEpisodesWorkedThroughAgainSayWhatsNewButArentAReading() throws {
+        let (read, later) = (day("2026-11-14"), day("2026-11-15"))
+        let kept = try episodes("s", [(1, 1, "2026-10-01"), (1, 2, "2026-10-08"), (1, 3, "2026-11-15"), (1, 4, "2026-11-22")])
+        var done = Finished()
+        done.mark("s:1:1", watched: true, now: read)
+        done.mark("s:1:2", watched: true, now: read)
+        let asked = [(id: "s", episodes: kept, listed: true)]
+        let before = SeriesProgress().learning(asked, finished: done, now: read)
+        XCTAssertEqual(before.newEpisodes("s", finished: done), [])
+
+        // The next day the third is out: said, and still due when it was.
+        let after = before.learning(asked, finished: done, now: later, reading: false)
+        XCTAssertEqual(after.newEpisodes("s", finished: done), ["s:1:3"])
+        XCTAssertFalse(after.sameToShow(as: before))
+        XCTAssertEqual(after.series["s"]?.read, read)
+        // Again: it says what it said, so nothing is drawn.
+        XCTAssertTrue(after.learning(asked, finished: done, now: later, reading: false).sameToShow(as: after))
+
+        // Followed and not begun, with nothing out since: none. Its first watched: the rest are new.
+        let new = SeriesProgress().learning(asked, finished: Finished(), now: later, since: ["s": later])
+        XCTAssertEqual(new.newEpisodes("s", finished: Finished()), [])
+        var begun = Finished()
+        begun.mark("s:1:1", watched: true, now: later)
+        let on = new.learning(asked, finished: begun, now: later, since: ["s": later], reading: false)
+        XCTAssertEqual(on.newEpisodes("s", finished: begun), ["s:1:2", "s:1:3"])
+
+        // One never read stays due.
+        let never = SeriesProgress().learning(asked, finished: done, now: later, reading: false)
+        XCTAssertTrue(never.isDue("s", every: 6 * 3600, now: later))
+    }
+
+    /// Read afresh while the kept ones were being worked through: what was read stays.
+    func testKeptEpisodesDontTakeThePlaceOfOnesReadMeanwhile() throws {
+        let (first, later) = (day("2026-11-14"), day("2026-11-15"))
+        let kept = try episodes("s", [(1, 1, "2026-10-01")])
+        let list = Watchlist([MediaItem(
+            id: "s", type: "series", name: "S", poster: nil, posterShape: "poster", year: nil, rating: nil, genres: [])])
+        var done = Finished()
+        done.mark("s:1:1", watched: true, now: first)
+        let old = [(id: "s", episodes: kept, listed: true)]
+        let before = SeriesProgress().learning(old, finished: done, now: first)
+        let worked = before.learning(old, finished: done, now: later, reading: false)
+
+        let fresh = try episodes("s", [(1, 1, "2026-10-01"), (1, 2, "2026-11-10")])
+        var here = before.learning([(id: "s", episodes: fresh, listed: true)], finished: done, now: later)
+        let read = here
+        here.take(
+            worked, read: old, from: before, finished: done, since: [:], finished: done, watchlist: list, now: later,
+            reading: false)
+        XCTAssertEqual(here, read)
+        XCTAssertEqual(here.newEpisodes("s", finished: done), ["s:1:2"])
+    }
+
+    /// Read at five with an episode out at seven, and the app opened again at eight, with no episodes in
+    /// memory: it's read again then, not at eleven.
+    func testAnEpisodeOutSinceItWasReadIsKnownWithoutItsEpisodes() throws {
+        let (read, later) = (day("2026-11-14"), day("2026-11-15"))
+        let list = try episodes("s", [(1, 1, "2026-10-01"), (1, 2, "2026-11-15"), (1, 3, "2026-11-22")])
+        let asked = [(id: "s", episodes: list, listed: true)]
+        let before = SeriesProgress().learning(asked, finished: Finished(), now: read)
+        XCTAssertFalse(before.hasOneOutSince("s", now: read))
+        XCTAssertTrue(before.hasOneOutSince("s", now: later))
+        XCTAssertFalse(before.hasOneOutSince("other", now: later))
+        let after = before.learning(asked, finished: Finished(), now: later)
+        XCTAssertFalse(after.hasOneOutSince("s", now: later))
+        XCTAssertTrue(after.hasOneOutSince("s", now: day("2026-11-23")))
+        // Kept for the next start; and one kept before this was noted says nothing.
+        let known = try XCTUnwrap(before.series["s"])
+        XCTAssertEqual(try JSONDecoder().decode(SeriesProgress.Known.self, from: JSONEncoder().encode(known)), known)
+        let old = Data(#"{"latest":"s:1:1","read":0,"seen":"s:1:1"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(SeriesProgress.Known.self, from: old).next)
+    }
 }

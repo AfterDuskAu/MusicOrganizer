@@ -893,6 +893,7 @@ final class AppModel {
         if let made = mark(ids, watched, of: title) {
             canUndo(watched ? "Mark as Watched" : "Mark as Not Watched") { $0.takeBack([made]) }
         }
+        if let title { relearnKept([title], always: true) }
     }
 
     /// What one mark changed, for Edit → Undo: the films or episodes it changed and no others, and
@@ -1101,7 +1102,8 @@ final class AppModel {
     }
 
     /// Several series' episodes read: noted together, saved once, and the pages told once.
-    private func learn(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) {
+    /// `reading` false: they're the ones in memory (`SeriesProgress.learned`).
+    private func learn(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])], reading: Bool = true) {
         let read = read.filter { $0.series.type == "series" && !$0.episodes.isEmpty }
         guard !read.isEmpty else { return }
         Bench.time("learn") {
@@ -1113,7 +1115,7 @@ final class AppModel {
                 // (the owner, 2026-11-10, for every app).
                 progress.learned(
                     series.id, episodes: videos, finished: finished, listed: watchlist.contains(series),
-                    since: watchlist.since(series.id))
+                    since: watchlist.since(series.id), reading: reading)
             }
             (seriesEpisodes, seriesProgress) = (episodes, progress)
             keepProgress()
@@ -1131,8 +1133,10 @@ final class AppModel {
     /// seconds of work for the owner's hundred and fifty, and a page is being scrolled while
     /// they're read. **A series that says what it said before changes nothing on the screen**
     /// (`SeriesProgress.sameToShow`): only its reading time differs, and the pages aren't drawn
-    /// again for it.
-    private func learnAway(_ read: [(series: MediaItem, episodes: [MediaDetails.Video])]) async {
+    /// again for it. `reading` false: the episodes in memory, worked through again (`relearnKept`).
+    private func learnAway(
+        _ read: [(series: MediaItem, episodes: [MediaDetails.Video])], reading: Bool = true
+    ) async {
         let wanted = read.filter { $0.series.type == "series" && !$0.episodes.isEmpty }
         guard !wanted.isEmpty else { return }
         let profile = profiles.currentId
@@ -1145,7 +1149,7 @@ final class AppModel {
         for one in wanted { since[one.series.id] = listed.since(one.series.id) }
         let following = since
         let worked = await Task.detached(priority: .userInitiated) {
-            progress.learning(asked, finished: done, since: following)
+            progress.learning(asked, finished: done, since: following, reading: reading)
         }.value
         guard profiles.currentId == profile else { return }  // another profile's records are here now
         Bench.time("learn") {
@@ -1158,15 +1162,20 @@ final class AppModel {
             var learned = seriesProgress
             learned.take(
                 worked, read: asked, from: progress, finished: done, since: following, finished: finished,
-                watchlist: watchlist)
+                watchlist: watchlist, reading: reading)
             _ = learned.onlyFollowing(watchlist)
-            // Put back here in one go.
-            var episodes = seriesEpisodes
-            for one in wanted { episodes[one.series.id] = one.episodes }
-            seriesEpisodes = episodes
-            clearWorked()
-            seriesRead += 1
-            if learned.sameToShow(as: seriesProgress) {
+            let same = learned.sameToShow(as: seriesProgress)
+            if reading {
+                // Put back here in one go.
+                var episodes = seriesEpisodes
+                for one in wanted { episodes[one.series.id] = one.episodes }
+                seriesEpisodes = episodes
+                clearWorked()
+                seriesRead += 1
+            } else if same {
+                return  // nothing was read, and nothing's new: nothing changes at all
+            }
+            if same {
                 noteProgressQuietly(learned)
             } else {
                 seriesProgress = learned
@@ -1174,6 +1183,27 @@ final class AppModel {
                 recountWatched()
             }
         }
+    }
+
+    /// When each series' episodes in memory were last worked through again (`relearnKept`).
+    @ObservationIgnored private var relearned: [String: Date] = [:]
+
+    /// **Which episodes are new, worked out again from the episodes in memory** (2026-12-24, as the paired
+    /// video apps have it), without asking for them or counting as a reading. A "+N" was worked out only
+    /// as a series was read, so one on the Watchlist just begun, here or on another device, and one with
+    /// an episode out since had none for up to six hours, or a week for one that has ended. All together
+    /// and off the main thread (`learnAway`), and one that says what it said before changes nothing. Each
+    /// at most every quarter of an hour, unless `always` (an episode marked).
+    private func relearnKept(_ items: [MediaItem], always: Bool = false, now: Date = Date()) {
+        let kept = items.compactMap { item -> (series: MediaItem, episodes: [MediaDetails.Video])? in
+            guard item.type == "series", let episodes = seriesEpisodes[item.id],
+                always || relearned[item.id].map({ now.timeIntervalSince($0) > 15 * 60 }) ?? true
+            else { return nil }
+            return (item, episodes)
+        }
+        guard !kept.isEmpty else { return }
+        for one in kept { relearned[one.series.id] = now }
+        Task { await learnAway(kept, reading: false) }
     }
 
     // MARK: a pasted list (2026-11-14, as the iPad has it since 2026-11-13)
@@ -1571,10 +1601,10 @@ final class AppModel {
     /// main thread (2026-11-14: about 30 ms of work with the owner's records, and a paired video app's
     /// sync brings one whenever another device changes anything), then put in place here.
     private func take(_ sent: WatchSync.State) async {
-        let (profile, was) = (profiles.currentId, syncedRecords)
+        let (profile, was, kept) = (profiles.currentId, syncedRecords, Set(seriesEpisodes.keys))
         var (made, change) = await Task.detached(priority: .utility) {
             var records = was
-            let change = records.take(sent)
+            let change = records.take(sent, episodesKept: kept)
             return (records, change)
         }.value
         // The profile may have been switched while it was being added up.
@@ -1586,7 +1616,7 @@ final class AppModel {
         let here = syncedRecords
         if here != was {
             made = here
-            change = made.take(sent)
+            change = made.take(sent, episodesKept: Set(seriesEpisodes.keys))
         }
         let parts = change.parts
         guard !parts.isEmpty else { return }
@@ -1628,11 +1658,13 @@ final class AppModel {
         // again from its episodes, as when it's put on or taken off here.
         learn(change.moved.compactMap { id in
             seriesEpisodes[id].flatMap { episodes in knownItem(id).map { (series: $0, episodes: episodes) } }
-        })
-        // One put on whose episodes haven't been read since the app opened: read now, as when it's put on
-        // here (2026-12-24: until then at its next reading, up to six hours on). Every series that's
+        }, reading: false)
+        // Begun, or gone on with, on a device: its "+N" now, not at its next reading.
+        relearnKept(change.goneOn.compactMap(knownItem), always: true)
+        // One of either whose episodes haven't been read since the app opened: read now, as when it's put
+        // on here (2026-12-24: until then at its next reading, up to six hours on). Every series that's
         // due, since only one reading goes on at a time and Home asks for them only once.
-        if change.moved.contains(where: { watchlist.contains(id: $0) && seriesEpisodes[$0] == nil }) {
+        if change.moved.union(change.goneOn).contains(where: { watchlist.contains(id: $0) && seriesEpisodes[$0] == nil }) {
             Task { await readSeries(ownSeries) }
         }
     }
@@ -1882,9 +1914,12 @@ final class AppModel {
         guard !readingSeries else { return }
         let due = items.filter {
             $0.type == "series"
-                && (force || (episodes && seriesEpisodes[$0.id] == nil)
+                && (force || (seriesEpisodes[$0.id] == nil && (episodes || seriesProgress.hasOneOutSince($0.id)))
                     || seriesProgress.isDue($0.id, every: 6 * 3600))
         }
+        // The rest: what's out by now, from the episodes in memory.
+        let read = Set(due.map(\.id))
+        relearnKept(items.filter { !read.contains($0.id) })
         guard !due.isEmpty else { return }
         let profile = profiles.currentId
         readingSeriesFor = profile
@@ -3265,11 +3300,13 @@ final class AppModel {
             seriesProgress.finished(now.episodeId, of: id)
             keepProgress()
             recountWatched()
-            // Whether the series is watched now goes by its latest episode: read it if
-            // it never has been.
-            if seriesProgress.latest(of: id) == nil {
-                let series = now.series
+            // Whether the series is watched now goes by its latest episode: read it if it never has
+            // been. Which are new goes by the last one watched: from its episodes in memory, or read.
+            let series = now.series
+            if seriesProgress.latest(of: id) == nil || seriesEpisodes[id] == nil {
                 Task { await readSeries([series], force: true) }
+            } else {
+                relearnKept([series], always: true)
             }
         } else if finished.played(id, to: seconds, of: length) {
             keepFinished()
@@ -5625,7 +5662,7 @@ final class AppModel {
         noteRecordsCopy()  // the next profile's day's copy, as its records stand before any change
         readRecords()
         followWatchlist()
-        seriesEpisodes = [:]
+        (seriesEpisodes, relearned) = ([:], [:])
         channelNews = ChannelNews.load(from: channelNewsFile)  // the next profile's own
         seriesRead += 1
         changedRecords()  // the next profile's: nothing worked out from the last one's holds
