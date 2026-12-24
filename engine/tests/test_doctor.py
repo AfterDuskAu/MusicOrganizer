@@ -394,6 +394,18 @@ def test_the_one_this_engine_runs_on_is_never_cleared(pip: Pip) -> None:
     assert running in folders() and len(folders()) == 3
 
 
+def test_nothing_is_cleared_while_the_settings_cant_be_read(pip: Pip) -> None:
+    """2026-12-25: the settings say which downloader is in use. Not read, the engine's own was
+    taken to be, and the one in use was cleared by the next hour's sweep."""
+    doctor.update_ytdlp()
+    in_use, settings = config.downloader(), config.app_dirs().config / "config.json"
+    kept = settings.read_text(encoding="utf-8")
+    settings.write_text("{ not json", encoding="utf-8")
+    doctor.forget_old_ytdlp(now=time.time() + 2 * 24 * 3600)
+    settings.write_text(kept, encoding="utf-8")
+    assert config.downloader() == in_use and folders() == [in_use[0]]
+
+
 def test_only_the_apps_own_downloaders_are_ever_cleared(tmp_path: Path) -> None:
     root = config.downloaders_folder()
     folder = fileops.make_downloader_folder(root)

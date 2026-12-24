@@ -18,7 +18,7 @@ from pathlib import Path
 
 from musicorg import config, fileops, tools
 from musicorg.config import OWN_DOWNLOADER, Config
-from musicorg.errors import UserError
+from musicorg.errors import ConfigError, UserError
 
 log = logging.getLogger(__name__)
 
@@ -293,9 +293,15 @@ def rollback_ytdlp() -> UpdateResult:
 def forget_old_ytdlp(now: float | None = None) -> None:
     """Clear the fetched downloaders that aren't used any more, and what came of one that
     was cut off: every one but the one in use, the one before it and the one this engine runs
-    on, once it's a day old (one may be arriving)."""
+    on, once it's a day old (one may be arriving). None while the settings, which say which
+    those are, can't be read (2026-12-25: the one in use was cleared with the rest)."""
     root = config.downloaders_folder()
-    kept = {*config.downloader(), *(Path(p).name for p in sys.path if Path(p).parent == root)}
+    try:
+        named = config.downloader(sure=True)
+    except ConfigError as exc:
+        log.warning("The downloaders that aren't used weren't cleared: %s", exc.message)
+        return
+    kept = {*named, *(Path(p).name for p in sys.path if Path(p).parent == root)}
     now = time.time() if now is None else now
     if not root.is_dir():
         return

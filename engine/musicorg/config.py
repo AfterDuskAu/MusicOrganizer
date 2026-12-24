@@ -293,13 +293,16 @@ def downloaders_folder() -> Path:
     return app_dirs().config / "downloader"
 
 
-def downloader() -> tuple[str, str | None]:
+def downloader(*, sure: bool = False) -> tuple[str, str | None]:
     """Which downloader is in use, and the one before it, if there's one to go back to: each
     the name of its folder in `downloaders_folder`, or `OWN_DOWNLOADER`. Settings that can't
-    be read, or that say something else, mean the engine's own."""
+    be read, or that say something else, mean the engine's own; with `sure`, ones that can't
+    be read are a ConfigError."""
     try:
         kept = Config.load().data.get("downloader")
     except ConfigError:
+        if sure:
+            raise
         kept = None
     if not isinstance(kept, dict):
         return OWN_DOWNLOADER, None
@@ -386,6 +389,10 @@ _BEGIN_AGAIN = {
     "yours can be added again in Settings → Plugins.",
     "devicefilms.json": "The films on your devices were in it: each device says again what it "
     "has at its next sync.",
+    "watching.json": "What's watched was in it, on its way between Bear Media and your devices: "
+    "each of them gives all of its own again.",
+    "downloads.json": "The day's downloads were counted in it: the count goes on from the ones "
+    "this library knows of.",
 }
 _aside_lock = threading.Lock()
 _untold: list[dict[str, str]] = []  # put aside, and nobody to tell yet
@@ -637,14 +644,10 @@ def watching_path() -> Path:
 
 def load_watching() -> dict[str, Any]:
     """`{"given": {profile: watching}, "sent": [sending]}`. A missing or damaged file
-    reads as nothing: the app gives its watching again, and a device sends all of its
-    own at every sync."""
-    try:
-        loaded = json.loads(watching_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        loaded = None
-    given = loaded.get("given") if isinstance(loaded, dict) else None
-    sent = loaded.get("sent") if isinstance(loaded, dict) else None
+    reads as nothing (`_read_whole`): the app gives its watching again, and a device sends
+    all of its own at every sync."""
+    loaded = _read_whole(watching_path(), "given", dict) or {}
+    given, sent = loaded.get("given"), loaded.get("sent")
     return {
         "given": {
             k: dict(v) for k, v in given.items() if isinstance(k, str) and isinstance(v, dict)
@@ -921,12 +924,8 @@ def download_times_path() -> Path:
 def load_download_times() -> list[str]:
     """When this computer's recent downloads started, whichever library they went into.
     YouTube counts a computer, not a person: with several profiles the daily limit has
-    to be one count. Missing or damaged reads as none."""
-    try:
-        loaded = json.loads(download_times_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    times = loaded.get("times") if isinstance(loaded, dict) else None
+    to be one count. Missing or damaged reads as none (`_read_whole`)."""
+    times = (_read_whole(download_times_path(), "times", list) or {}).get("times")
     return [t for t in times if isinstance(t, str)] if isinstance(times, list) else []
 
 

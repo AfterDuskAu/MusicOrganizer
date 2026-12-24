@@ -922,8 +922,11 @@ class _Runner:
         return now
 
     def uncount_download(self, when: datetime) -> None:
-        with _COUNTING:
-            _uncount(self.store, self._recent_downloads(self.clock.now()), when)
+        try:
+            with _COUNTING:
+                _uncount(self.store, self._recent_downloads(self.clock.now()), when)
+        except ConfigError as exc:  # it stays counted: one too many, never one too few
+            log.warning("A download that never began stays counted: %s", exc.message)
         self.session_downloads -= 1
 
     def downloaded(self) -> None:
@@ -1176,10 +1179,16 @@ def spend_download(
         _count(store, recent, now)
 
 
-def recent_downloads(store: QueueStore, now: datetime) -> list[datetime]:
+def recent_downloads(
+    store: QueueStore, now: datetime, *, only_shown: bool = False
+) -> list[datetime]:
     """Download times in the 24 hours before `now`, oldest first: this library's, and
     every other library's on this computer (another profile's). YouTube counts the
-    computer, so the daily limit is one count however many people share it."""
+    computer, so the daily limit is one count however many people share it.
+
+    ConfigError when the computer's list is there and can't be read (2026-12-25: it counted
+    as none, and the next download was written over it): nothing is downloaded on a count
+    that isn't known. `only_shown`: then it's this library's own."""
     try:
         raw = json.loads(store.meta(DOWNLOADS) or "[]")
     except ValueError:
@@ -1193,7 +1202,13 @@ def recent_downloads(store: QueueStore, now: datetime) -> list[datetime]:
     # A download is in this library's list and in the computer's: counted once. Two that
     # started at the very same moment are two. One dated ahead of the clock was counted by
     # a clock that was wrong: it isn't counted, or it would hold the limit until that date.
-    merged = times(raw) | times(load_download_times())
+    try:
+        everyones = load_download_times()
+    except ConfigError:
+        if not only_shown:
+            raise
+        everyones = []
+    merged = times(raw) | times(everyones)
     return sorted(t for t in merged.elements() if -CLOCK_SLACK <= now - t < DAY)
 
 
@@ -1215,7 +1230,7 @@ def status(
         reason = store.meta(YOUTUBE_PAUSE_REASON)
         held_until = _parse(store.meta(HELD_UNTIL))
         held_reason = store.meta(HELD_REASON)
-        recent = recent_downloads(store, now)
+        recent = recent_downloads(store, now, only_shown=True)
     daily = len(recent)
     # At the daily limit the next download waits for the oldest of them to be a day old.
     daily_resume = recent[daily - cap] + DAY if cap > 0 and daily >= cap else None

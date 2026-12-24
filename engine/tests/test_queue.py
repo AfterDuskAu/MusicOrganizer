@@ -7,6 +7,7 @@ without the lock."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import subprocess
@@ -25,7 +26,13 @@ import yt_dlp
 
 from musicorg import config, fileops, library, queue, tools, youtube
 from musicorg.config import Config
-from musicorg.errors import DailyLimitError, MusicOrgError, OfflineError, YouTubeRefusedError
+from musicorg.errors import (
+    ConfigError,
+    DailyLimitError,
+    MusicOrgError,
+    OfflineError,
+    YouTubeRefusedError,
+)
 from musicorg.index import open_queue
 from musicorg.library import Library
 from musicorg.queue import Kind, Outcome
@@ -304,6 +311,51 @@ def test_the_daily_limit_is_one_count_for_every_library_on_the_computer(
     # A count that can't be read (the file is damaged) falls back to this library's own.
     config.download_times_path().write_text("not json", encoding="utf-8")
     assert queue.status(lib.paths, now=clock.t, config=cfg)["daily_count"] == 2
+
+
+def test_a_count_of_the_day_that_cant_be_read_doesnt_start_again_at_none(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-25: it counted as no downloads at all, and the next one was written over it."""
+    cfg = settings(daily_cap=3)
+    others = [(clock.t - timedelta(hours=n)).isoformat() for n in (3, 2, 1)]
+    config.save_download_times(others)  # another profile's: the day's three
+    path, real = config.download_times_path(), Path.read_text
+
+    def refused(self: Path, *args: Any, **more: Any) -> str:
+        if self == path:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(self, *args, **more)
+
+    enqueue(lib, 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", refused)
+        with pytest.raises(ConfigError, match="couldn't read its own file"):
+            run(lib, clock, cfg)
+        with pytest.raises(ConfigError, match="couldn't read its own file"):
+            queue.spend_download(lib.paths, "Karaoke", now=clock.t, config=cfg)
+        # What's only shown goes by this library's own.
+        shown = queue.status(lib.paths, now=clock.t, config=cfg)
+        assert (shown["daily_count"], shown["queued"]) == (0, 1)
+    assert yt.downloads == [] and config.load_download_times() == others
+    assert run(lib, clock, cfg).stopped == "daily_cap"
+
+
+def test_a_download_that_never_began_stays_counted_when_the_count_cant_be_read(
+    lib: Library, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What went wrong with the download itself (no internet, say) is still what's said."""
+    with queue.open_queue(lib.paths, write=True) as store:
+        runner = queue._Runner(lib, store, settings().throttle(), clock, KINDS, None)
+        when = runner.count_download()
+
+        def refused() -> list[str]:
+            raise ConfigError("Bear Media couldn't read its own file just now.")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(queue, "load_download_times", refused)
+            runner.uncount_download(when)
+        assert len(queue.recent_downloads(store, clock.t)) == 1 and runner.session_downloads == 0
 
 
 def test_what_the_owner_asked_for_by_hand_runs_before_a_long_batch(
