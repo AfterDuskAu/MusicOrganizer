@@ -143,16 +143,35 @@ public final class RPCConnection: @unchecked Sendable {
     /// One line written, never once our end has been closed or asked to be: `closedError` then.
     private func write(_ line: Data) throws {
         writing.lock()
-        defer {
-            closeIfAsked()
-            writing.unlock()
-        }
+        defer { doneWriting() }
         lock.lock()
         let asked = closeAsked
         lock.unlock()
         if asked { throw Self.closedError }
         try input.write(contentsOf: line)
     }
+
+    /// `writing` let go of, our end closed first if that's been asked. A close asked after that
+    /// look, while this writer still held `writing`, found it held and left the closing to it: so
+    /// it looks again once it has let go, and closes then if nobody else holds it (whoever does
+    /// looks again too, after letting go). Without this the engine was never told to stop
+    /// (2026-12-24, read by the main chat: the old engine went on after a profile switch).
+    private func doneWriting() {
+        closeIfAsked()
+        betweenLookAndLetGo?()
+        writing.unlock()
+        lock.lock()
+        let asked = closeAsked
+        lock.unlock()
+        if asked, writing.try() {
+            closeIfAsked()
+            writing.unlock()
+        }
+    }
+
+    /// Tests only: run between a writer's look for a close and its letting go of `writing`, the
+    /// moment a close can come and find `writing` held.
+    var betweenLookAndLetGo: (() -> Void)?
 
     /// Our end closed, if that's been asked and it isn't yet. Only under `writing`.
     private func closeIfAsked() {

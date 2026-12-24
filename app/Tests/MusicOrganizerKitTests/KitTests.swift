@@ -657,6 +657,28 @@ final class RPCConnectionTests: XCTestCase {
         }
     }
 
+    /// A close asked just after a writer looked for one, while it still holds the writing lock,
+    /// finds that lock held and leaves the closing to the writer: the writer closes our end once
+    /// it lets go (2026-12-24: nobody closed it, and the old engine was never told to stop).
+    func testACloseAskedAsAWriterLetsGoStillClosesOurEnd() async throws {
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        var once = true
+        connection.betweenLookAndLetGo = {
+            guard once else { return }
+            once = false
+            connection.close()  // on the writer's own thread: `writing.try()` fails, as on another
+        }
+        XCTAssertTrue(connection.tell("torrent.keeping", ["hashes": []]))
+        let request = try readRequest(toEngine)
+        XCTAssertEqual(request["method"] as? String, "torrent.keeping")
+        let ended = expectation(description: "our end closed")
+        let handle = toEngine
+        DispatchQueue.global().async { if handle.availableData.isEmpty { ended.fulfill() } }
+        await fulfillment(of: [ended], timeout: 3)
+        try fromEngine.close()
+    }
+
     /// A long request being written when our end is closed is written whole, then our end is
     /// closed by its writer; `close()` doesn't wait for it meanwhile (an engine that has stopped
     /// reading would keep the window waiting).
