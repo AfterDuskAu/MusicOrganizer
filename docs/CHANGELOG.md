@@ -5525,3 +5525,10 @@ file of their own.
 - In a child's profile an export neither names nor holds a plugin for adults only, and the engine
   refuses a download for the 18+ folder.
 - An import says which film it's copying, and quitting in the middle of one leaves no half of it.
+
+2026-12-25. **Ways to play as each plugin answers** (the engine's half). `addon.streams` asked with a `token`
+tells what each plugin gave the moment it answers or fails (`addon.answered`), with its place in the
+owner's order, so a page can fill as they come. The request's own answer is as it was, and an app that
+gives no token hears nothing new.
+- A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
+  down added eight seconds to every title's page.

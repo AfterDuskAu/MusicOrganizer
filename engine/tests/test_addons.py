@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -742,6 +744,77 @@ def test_every_add_on_is_asked_at_once_and_answers_in_the_owners_order(
         {"addon": "Three", "message": "three.invalid couldn't be reached."}
     ]
     assert most[0] == 4 and took < 1.8, took  # one after another: 2.7 s
+
+
+def test_each_add_ons_ways_to_play_are_heard_as_they_come(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-24: a film's ways to play as each add-on answers, enough of each to put it where
+    the whole answer will have it."""
+
+    def http(url: str) -> Any:
+        host = url[8:].split(".")[0]
+        time.sleep({"one": 0.6, "two": 0.0, "three": 0.3, "four": 0.15}[host])
+        if host == "three":
+            raise addons.AddonError("three.invalid took too long to answer.")
+        if host == "four":
+            return {"streams": []}
+        return {"streams": [{"url": f"{url[:20]}/film.mp4", "name": "1080p"}]}
+
+    monkeypatch.setattr(addons, "_http", http)
+    mine = [streaming(name, f"https://{name.lower()}.invalid")
+            for name in ("One", "Two", "Three", "Four")]  # fmt: skip
+    asked_first = {**mine[0], "resources": []}  # one that has no ways to play isn't counted
+    heard: list[dict[str, Any]] = []
+    whole = addons.streams([asked_first, *mine], "movie", "tt0012349", heard.append)
+    assert [(one["place"], one["of"]) for one in heard] == [(1, 4), (3, 4), (2, 4), (0, 4)]
+    in_order = sorted(heard, key=lambda one: one["place"])
+    assert [one["source"] for one in in_order if one["source"]] == whole["sources"]
+    assert [one["problem"] for one in in_order if one["problem"]] == whole["problems"]
+    assert in_order[3]["source"] is None and in_order[3]["problem"] is None  # it has nothing
+    # And the answer is what it is when nobody listens.
+    assert addons.streams([asked_first, *mine], "movie", "tt0012349") == whole
+
+
+def test_an_add_on_that_took_too_long_is_given_less_time_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import requests
+
+    class Session:
+        def __init__(self) -> None:
+            self.given: list[tuple[str, float]] = []
+            self.down = True
+
+        def get(self, url: str, *, timeout: float, headers: dict[str, str]) -> Any:
+            self.given.append((url[8:].split(".")[0], timeout))
+            if self.down and url.startswith("https://down."):
+                raise requests.exceptions.ReadTimeout
+            return SimpleNamespace(status_code=200, json=lambda: {})
+
+    session, clock = Session(), [1000.0]
+    monkeypatch.delenv(addons.REPLAY_ENV, raising=False)  # (nothing is reached: the stand-in)
+    monkeypatch.setattr(addons, "_session", lambda: session)
+    monkeypatch.setattr(addons, "_slow_until", {})
+    monkeypatch.setattr(addons, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+
+    def ask(host: str) -> None:
+        with suppress(addons.AddonError):
+            addons._http(f"https://{host}.invalid/stream/movie/tt1.json")
+
+    for host in ("down", "fine", "down", "fine"):
+        ask(host)
+    assert session.given == [("down", 8), ("fine", 8), ("down", 2), ("fine", 8)]
+    # Asked in full again once the few minutes are over, however often it was asked meanwhile.
+    session.given.clear()
+    clock[0] += addons.SLOW_FOR_S - 1
+    ask("down")
+    clock[0] += 2
+    ask("down")
+    assert session.given == [("down", 2), ("down", 8)]
+    # One that answers is believed at once.
+    session.down = False
+    ask("down")
+    ask("down")
+    assert session.given[2:] == [("down", 2), ("down", 8)]
 
 
 def test_a_rating_that_isnt_a_number_is_no_rating() -> None:

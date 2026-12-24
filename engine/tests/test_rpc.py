@@ -1434,6 +1434,40 @@ def test_half_an_emoji_in_an_answer_is_still_an_answer(server: rpc.Server, out: 
     assert said[0]["result"] == {"items": ["Caf\u00e9 ?"]}
 
 
+def test_ways_to_play_are_told_as_each_add_on_answers(
+    opened: rpc.Server, out: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from musicorg import addons
+
+    offers = [{"name": "stream", "types": ["movie"], "id_prefixes": []}]
+    config.save_addons([
+        {"id": f"a.{name}", "name": name, "version": "1", "types": ["movie"], "catalogs": [],
+         "address": f"https://{name}.invalid/manifest.json", "base": f"https://{name}.invalid",
+         "resources": offers, "adult": name == "grown"}
+        for name in ("one", "grown", "two", "three")
+    ], offered=list(addons.STARTING))  # fmt: skip
+
+    def http(url: str) -> Any:
+        host = url[8:].split(".")[0]
+        time.sleep({"one": 0.3, "two": 0.0, "three": 0.15}[host])
+        if host == "three":
+            raise addons.AddonError("three.invalid couldn't be reached.")
+        return {"streams": [{"url": f"https://{host}.invalid/film.mp4", "name": "1080p"}]}
+
+    monkeypatch.setattr(addons, "_http", http)
+    asked = {"type": "movie", "id": "tt1"}
+    whole = result(opened, "addon.streams", **asked)
+    assert out.notes("addon.answered") == []  # an app that doesn't ask for them hears nothing
+    assert result(opened, "addon.streams", **asked, token="t1") == whole
+    told = out.notes("addon.answered")
+    assert [(one["token"], one["place"], one["of"]) for one in told] == [
+        ("t1", 1, 3), ("t1", 2, 3), ("t1", 0, 3),
+    ]  # fmt: skip
+    one, two = whole["sources"]
+    assert [part["source"] for part in told] == [two, None, one]
+    assert [part["problem"] for part in told] == [None, whole["problems"][0], None]
+
+
 def test_a_childs_profile_downloads_nothing_for_adults(opened: rpc.Server) -> None:
     result(opened, "kids.set", on=True)
     for method, more in (("torrent.keep", {"info_hash": "ab" * 20}),

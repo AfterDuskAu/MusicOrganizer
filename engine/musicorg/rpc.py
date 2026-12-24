@@ -1730,7 +1730,15 @@ class Server:
         # One side of the fence or the other: an ordinary film's ways to play never
         # come from an add-on for adults only.
         asked = addons.kept_to(want(params, "adult", bool) is True)
-        return addons.streams(asked, need(params, "type", str), need(params, "id", str))
+        token = want(params, "token", str)
+
+        def heard(part: dict[str, Any]) -> None:
+            self.writer.notify("addon.answered", {"token": token, **part})
+
+        return addons.streams(
+            asked, need(params, "type", str), need(params, "id", str),
+            heard if token is not None else None,
+        )  # fmt: skip
 
     # -- methods: videos of any kind, and the channels the owner follows (2026-10-07) --
 

@@ -76,6 +76,10 @@ from musicorg.errors import ReplayMissError, UserError
 log = logging.getLogger(__name__)
 
 TIMEOUT_S = 8
+# One that took too long is given only this long for the next few minutes (2026-12-24): one
+# plugin that was down added eight seconds to every title's page.
+SLOW_TIMEOUT_S = 2
+SLOW_FOR_S = 300.0
 STARTING_AGAIN_S = 300.0  # one of the app's own that couldn't be read is asked again after this
 REPLAY_ENV = "MUSICORG_REPLAY_DIR"
 MANIFEST = "/manifest.json"
@@ -115,22 +119,27 @@ def _http(url: str) -> Any:
     import requests
 
     host = urlsplit(url).hostname or "the add-on"
+    slow = time.monotonic() < _slow_until.get(host, 0.0)
+    timeout = SLOW_TIMEOUT_S if slow else TIMEOUT_S
     # Named for what it is: some add-ons turn away a program that doesn't say
     # (Anime Kitsu answered 403 to the library's own name, 2026-10-08).
     headers = {"User-Agent": USER_AGENT}
     costs.count(costs.QUESTIONS)
     try:
         try:
-            response = _session().get(url, timeout=TIMEOUT_S, headers=headers)
+            response = _session().get(url, timeout=timeout, headers=headers)
         except requests.exceptions.ConnectionError as exc:
             if isinstance(exc, requests.exceptions.Timeout):
                 raise
             # A connection kept open that the add-on has since closed: asked once more, afresh.
-            response = _session().get(url, timeout=TIMEOUT_S, headers=headers)
+            response = _session().get(url, timeout=timeout, headers=headers)
     except requests.exceptions.Timeout:
+        if not slow:  # (not made longer by the short time not being enough: it's asked in full
+            _slow_until[host] = time.monotonic() + SLOW_FOR_S  # again once these have passed)
         raise AddonError(f"{host} took too long to answer.") from None
     except requests.exceptions.RequestException:
         raise AddonError(f"{host} couldn't be reached.") from None
+    _slow_until.pop(host, None)
     if response.status_code != 200:
         raise AddonError(f"{host} answered with an error (HTTP {response.status_code}).")
     try:
@@ -139,6 +148,7 @@ def _http(url: str) -> Any:
         raise AddonError(f"{host} gave an answer that can't be read.") from None
 
 
+_slow_until: dict[str, float] = {}  # the hosts that took too long, and until when that counts
 _kept_lock = threading.Lock()
 _kept_session: Any = None
 
@@ -172,22 +182,28 @@ def _session() -> Any:
 ADDONS_AT_ONCE = 16
 
 
-def _at_once(addons: list[Any], ask: Callable[[Any], Any]) -> list[Any]:
+def _at_once(
+    addons: list[Any], ask: Callable[[Any], Any], heard: Callable[[int, Any], None] | None = None
+) -> list[Any]:
     """`ask` of each at once, the answers in the list's order, never the order they came in:
     an add-on's AddonError is its answer; anything else wrong (replay mode's miss) is raised,
-    as it was when they were asked in turn."""
+    as it was when they were asked in turn. `heard` is given each as it comes: its place in
+    the list, and the answer; all of them before this returns."""
 
-    def one(addon: Any) -> Any:
+    def one(place: int, addon: Any) -> Any:
         try:
-            return ask(addon)
+            answer = ask(addon)
         except AddonError as exc:
-            return exc
+            answer = exc
+        if heard is not None:
+            heard(place, answer)
+        return answer
 
     if len(addons) <= 1:
-        return [one(addon) for addon in addons]
+        return [one(place, addon) for place, addon in enumerate(addons)]
     at_once = min(len(addons), ADDONS_AT_ONCE)
     with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="addons") as pool:
-        return list(pool.map(one, addons))
+        return list(pool.map(one, range(len(addons)), addons))
 
 
 # ---- the manifest ------------------------------------------------------------------------
@@ -870,27 +886,44 @@ def _stream(raw: Any) -> dict[str, Any] | None:
     return None
 
 
-def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, Any]:
+def streams(
+    addons: list[dict[str, Any]],
+    kind: str,
+    item_id: str,
+    heard: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Every way to play one film, from every add-on that offers streams for it:
     `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}]}`.
     An add-on that fails is named in `problems` and the rest still answer. They're asked at
     once (2026-12-23: in turn, the wait was every add-on's time added up, eight seconds more
     for each one that was down), and answer in the owner's order, never the order they came
-    in, which the next episode's rule and the three of a quality go by."""
+    in, which the next episode's rule and the three of a quality go by.
+
+    `heard` (2026-12-24) is given each add-on's part of that as it comes, from the thread that
+    asked it: `{place, of, source, problem}`, its place among the ones asked, from 0, how many
+    those are, and what `sources` or `problems` will have of it (both None: it has nothing)."""
     asked = [addon for addon in addons if supports(addon, "stream", kind, item_id)]
-    answers = _at_once(
-        asked, lambda addon: _http(build_url(addon["base"], "stream", kind, item_id))
-    )
-    sources, problems = [], []
-    for addon, raw in zip(asked, answers, strict=True):
+    parts: list[dict[str, Any]] = [{} for _ in asked]
+
+    def answered(place: int, raw: Any) -> None:
+        addon, source, problem = asked[place], None, None
         if isinstance(raw, AddonError):
-            problems.append({"addon": addon["name"], "message": raw.message})
-            continue
-        given = raw.get("streams") if isinstance(raw, dict) else None
-        found = [s for s in (_stream(one) for one in given or []) if s is not None]
-        if found:
-            sources.append({"addon_id": addon["id"], "addon": addon["name"], "streams": found})
-    return {"sources": sources, "problems": problems}
+            problem = {"addon": addon["name"], "message": raw.message}
+        else:
+            given = raw.get("streams") if isinstance(raw, dict) else None
+            given = given if isinstance(given, list) else []
+            found = [s for s in (_stream(one) for one in given) if s is not None]
+            if found:
+                source = {"addon_id": addon["id"], "addon": addon["name"], "streams": found}
+        parts[place] = {"source": source, "problem": problem}
+        if heard is not None:
+            heard({"place": place, "of": len(asked), **parts[place]})
+
+    _at_once(asked, lambda a: _http(build_url(a["base"], "stream", kind, item_id)), answered)
+    return {
+        "sources": [part["source"] for part in parts if part["source"] is not None],
+        "problems": [part["problem"] for part in parts if part["problem"] is not None],
+    }
 
 
 # ---- the owner's list of add-ons ---------------------------------------------------------
