@@ -95,7 +95,8 @@ final class ImportPage {
     @ObservationIgnored private var chunkStart = 0
 
     private var readingToken: String { "\(ImportRequest.readingToken)-\(run)" }
-    private var findingToken: String { "import-\(run)" }
+    /// Each lot's own, so what's said of one can't be put on another's lines.
+    private var findingToken: String { "import-\(run)-\(chunkStart)" }
 
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
@@ -233,9 +234,11 @@ final class ImportPage {
         phase = .ready
     }
 
-    /// The engine says how far one lot of songs has got.
-    func progress(_ token: String, done: Int) {
-        if phase == .finding, token == findingToken { self.done = min(chunkStart + done, rows.count) }
+    /// The engine says how far one lot of songs has got, and what it found for the last of them.
+    func progress(_ token: String, done: Int, found: ImportFound?) {
+        guard phase == .finding, token == findingToken else { return }
+        self.done = min(chunkStart + done, rows.count)
+        Imports.put(found, done: done, from: chunkStart, in: &rows)
     }
 
     /// The engine says how far the reading of a playlist has got (one read a track at a

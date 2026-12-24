@@ -3211,18 +3211,20 @@ class Server:
         tracks = need(params, "tracks", list)
         token = want(params, "token", str)
 
-        def progress(done: int, total: int) -> None:
-            self.writer.notify("import.progress", {"token": token, "done": done, "of": total})
+        child, allow = self._kids["on"], self._kids["allow_explicit"]
+
+        def clean(found: dict[str, Any]) -> dict[str, Any]:
+            return kids.clean_found(found, allow_explicit=allow) if child else found
+
+        def answered(done: int, total: int, found: dict[str, Any]) -> None:
+            self.writer.notify("import.progress", {"token": token, "done": done, "of": total,
+                                                   "found": clean(found)})  # fmt: skip
 
         with self._index(write=True) as index:  # the index keeps YouTube Music's answers
             found = imports.find(
-                self._library(), index, tracks, progress=progress,
-                prefer_explicit=not self._kids["on"],
-            )  # fmt: skip
-        if self._kids["on"]:
-            allow = self._kids["allow_explicit"]
-            found = [kids.clean_found(one, allow_explicit=allow) for one in found]
-        return {"found": found}
+                self._library(), index, tracks, answered=answered, prefer_explicit=not child
+            )
+        return {"found": [clean(one) for one in found]}
 
     def import_folder(self, params: dict[str, Any]) -> dict[str, Any]:
         """A folder of the owner's songs (the Music app's own, an iTunes folder) read, each

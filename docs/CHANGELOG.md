@@ -5847,4 +5847,9 @@ plugin for adults only. Kept in the app's own settings on this Mac.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
 
+2026-12-25. **Import Playlists: each song is on its line as it's found, and Stop keeps them.** The lines waited
+for fifty at a time, two minutes or more, so Stop at 17 of 40 left all forty waiting to be looked for, though
+the page says what's been found is kept. The engine's `import.progress` carries each song's answer now
+(`found`), for a child's profile as its answer has it.
+
 2026-12-25. **Paste a List says once that nothing was found** by a name. Every such line said it twice.

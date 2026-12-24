@@ -384,10 +384,11 @@ def find(
     index: Index,
     tracks: list[dict[str, Any]],
     *,
-    progress: Progress | None = None,
+    answered: Callable[[int, int, dict[str, Any]], None] | None = None,
     prefer_explicit: bool = True,
 ) -> list[dict[str, Any]]:
-    """What each imported song is to the owner, in the order given. Each answer has a
+    """What each imported song is to the owner, in the order given, each told to `answered`
+    as it's known (how many are, of how many, and the answer). Each answer has a
     `state` (docs/ENGINE_API.md → "Import track state") and, by state:
 
     - `owned`: `track_id`, the owner's own copy (None for a copy with no id yet)
@@ -409,8 +410,8 @@ def find(
     answers = []
     for done, raw in enumerate(tracks):
         answers.append(_find_one(_track(raw), owned, waiting, index, prefer_explicit))
-        if progress is not None:
-            progress(done + 1, len(tracks))
+        if answered is not None:
+            answered(done + 1, len(tracks), answers[-1])
     return answers
 
 

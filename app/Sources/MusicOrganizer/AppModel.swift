@@ -2848,7 +2848,8 @@ final class AppModel {
                             Task { @MainActor in self?.importing.reading(token, done: done, of: total) }
                             return
                         }
-                        Task { @MainActor in self?.importing.progress(token, done: done) }
+                        let found = ImportFound.told(in: params)
+                        Task { @MainActor in self?.importing.progress(token, done: done, found: found) }
                         return
                     }
                     if method == "addon.answered" {

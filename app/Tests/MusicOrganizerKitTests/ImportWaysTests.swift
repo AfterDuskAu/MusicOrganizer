@@ -6,6 +6,25 @@ import XCTest
 /// the owner's own playlists on the music service, a folder of song files copied in, and
 /// songs already on their way joining the playlist.
 final class ImportWaysTests: XCTestCase {
+    func testASongFoundIsOnItsLineAtOnce() throws {
+        // 2026-12-25: Stop at the 17th of 40 left all forty waiting.
+        var rows = (0..<4).map { ImportRow(id: $0, track: ImportTrack(title: "Song \($0)")) }
+        let told = try XCTUnwrap(ImportFound.told(in: [
+            "token": "page", "done": 2, "of": 3, "found": ["state": "owned", "track_id": "t1"],
+        ]))
+        XCTAssertEqual(told, ImportFound(state: .owned, trackId: "t1"))
+        Imports.put(told, done: 2, from: 1, in: &rows)
+        XCTAssertEqual(rows.map(\.found?.trackId), [nil, nil, "t1", nil])
+        XCTAssertEqual(Imports.counts(rows).waiting, 3)
+        // A note with no answer (a playlist being read), or for a line that isn't there, changes nothing.
+        XCTAssertNil(ImportFound.told(in: ["token": "page", "done": 1, "of": 3]))
+        let before = rows
+        Imports.put(nil, done: 1, from: 0, in: &rows)
+        Imports.put(told, done: 9, from: 0, in: &rows)
+        Imports.put(told, done: 0, from: 0, in: &rows)
+        XCTAssertEqual(rows, before)
+    }
+
     func testWhatEachNewWayAsksTheEngine() {
         XCTAssertEqual(
             ImportRequest.youtubeAccount(playlistId: "LM").params,

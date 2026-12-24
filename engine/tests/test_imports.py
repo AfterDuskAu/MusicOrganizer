@@ -257,7 +257,10 @@ def test_import_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F81
     found = result(opened, "import.find", tracks=songs[:3], token="page")["found"]
     assert [f["state"] for f in found] == ["found"] * 3
     assert [note["done"] for note in out.notes("import.progress")] == [1, 2, 3]
-    assert out.notes("import.progress")[0] == {"token": "page", "done": 1, "of": 3}
+    # Each is told as it's found, so the page has it even if the finding is stopped (2026-12-25).
+    assert out.notes("import.progress")[0] == {"token": "page", "done": 1, "of": 3,
+                                               "found": found[0]}  # fmt: skip
+    assert [note["found"] for note in out.notes("import.progress")] == found
     assert code(opened, "import.playlist", source="spotify", link=JAZZ) == rpc.INVALID_PARAMS
     assert code(opened, "import.playlist", source="youtube", link="nonsense here") == rpc.USER_ERROR
     assert code(opened, "import.find") == rpc.INVALID_PARAMS
