@@ -16,14 +16,14 @@ final class DownloaderUpdate {
 
     enum Stage {
         case fetching
-        /// It's here, and a film or a long piece of work the engine is at comes first.
-        case waiting
+        /// What the engine is at comes first: it would be cut off.
+        case waiting(EngineWork)
         case starting
 
         var words: String {
             switch self {
             case .fetching: "Fetching…"
-            case .waiting: "Ready once what's going on is done"
+            case .waiting(let work): work.waiting
             case .starting: "Starting the engine again…"
             }
         }
@@ -39,6 +39,15 @@ final class DownloaderUpdate {
 }
 
 extension AppModel {
+    /// Asked from another alert's button: a moment on, since that one has to be gone or this one doesn't
+    /// show (as `tellNews` waits).
+    func askToUpdateDownloader() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            downloader.asking = .update
+        }
+    }
+
     /// After the owner's yes. Whatever happens, there's a downloader that works: the one in use
     /// isn't touched by a new one arriving, and an engine that won't start on the new one is
     /// started on the one before.
@@ -49,10 +58,10 @@ extension AppModel {
             defer { downloader.stage = nil }
             do {
                 let changed = try await Downloader.run(change, engine: program, environment: engineEnvironment)
-                if changed.isNew, await !startsAgain() {
+                if changed.isNew, await !startsAgain(on: changed.to) {
                     guard change == .update else { return }  // the page says the engine didn't start
                     _ = try await Downloader.run(.goBack, engine: program, environment: engineEnvironment)
-                    if await startsAgain() { say(Downloader.wentBack(changed)) }
+                    if await startsAgain(on: changed.from) { say(Downloader.wentBack(changed)) }
                     return
                 }
                 say(Downloader.ended(change, changed))
@@ -67,17 +76,25 @@ extension AppModel {
         info = Info(title: words.title, text: words.text)
     }
 
-    /// The engine stopped and started again, once nothing would be cut off by it: whether it
-    /// answered.
-    private func startsAgain() async -> Bool {
-        while engineIsNeeded {
-            downloader.stage = .waiting
+    /// The engine stopped and started again on this downloader, once nothing would be cut off by it:
+    /// whether it answered. Another profile chosen meanwhile starts an engine of its own, on it too: that
+    /// one is waited for, and its answer is the one that counts (`Downloader.start`).
+    private func startsAgain(on version: String?) async -> Bool {
+        while phase == .starting || engineWork != nil {
+            downloader.stage = engineWork.map { .waiting($0) } ?? .starting
             try? await Task.sleep(for: .seconds(1))
         }
+        if Downloader.isInUse(version, heard: downloader.version) { return true }
         downloader.stage = .starting
         downloader.heard(version: nil, before: nil)
         await startAfresh()
-        return downloader.version != nil
+        while true {
+            switch Downloader.start(heard: downloader.version, starting: phase == .starting) {
+            case .answered: return true
+            case .didNotAnswer: return false
+            case .starting: try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 
     /// Downloads held because the downloader may have been why go on at once, with the new one.

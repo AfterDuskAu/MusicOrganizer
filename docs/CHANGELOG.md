@@ -5846,3 +5846,16 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     hasn't what was asked for (an HTTP 4xx) is an answer.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
+
+2026-12-25. **Update the Downloader waits for what it would cut off, and six smaller things put right.**
+  - It waited for an open film, but not for a profile's export or import, a film being converted, a video being
+    saved from the browser window, Find Missing Lyrics, or a playlist, a season or a pasted list being looked
+    up. It waits for each now, and says which (`EngineWork` in the Kit).
+  - Another profile chosen while the engine was starting again was taken for a downloader that didn't work, and
+    a good new one was gone back from.
+  - Films on their way are asked for again once the engine is back. One still being followed said "That didn't
+    work" of a download that was carrying on.
+  - A film being converted when the engine stopped no longer says "Converting… 42%" for good.
+  - Update the Downloader, in the alert that a song couldn't be downloaded, asks once that alert has gone.
+  - Import Playlists: Carry On is off while a download is being queued. With Stop after it, the page stayed busy.
+  - What an Add a Device that failed had said goes when it's pressed again.

@@ -2930,6 +2930,7 @@ final class AppModel {
         rebuilding = nil
         importing.engineStopped()  // a folder being read won't say it's finished now
         if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
+        conversionNotes = FilmConversion.cutOff(conversionNotes)
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
         stopping = true
@@ -2943,6 +2944,7 @@ final class AppModel {
         rebuilding = nil
         importing.engineStopped()
         if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
+        conversionNotes = FilmConversion.cutOff(conversionNotes)
         announcer.stop()
         (sharing, deviceCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
@@ -2955,8 +2957,11 @@ final class AppModel {
         Task { await startAfresh() }
     }
 
-    /// The engine stopped, and started again.
+    /// The engine stopped, and started again. Films on their way are asked for again once it's open
+    /// (`carryOnKeeps`): one still followed asked the new engine about a film it didn't know yet, and
+    /// "That didn't work" was said of a download that was carrying on (2026-12-25).
     func startAfresh() async {
+        stopFollowingKeeps()
         stopEngine()
         await connect()
     }
@@ -2970,10 +2975,25 @@ final class AppModel {
     /// Update the Downloader (2026-12-24): `DownloaderUpdate`.
     let downloader = DownloaderUpdate()
 
-    /// The engine is at something that starting it again would cut off: a film that's open, or a
-    /// long piece of work (`rebuildIndex` names them).
-    var engineIsNeeded: Bool {
-        film.isOpen || rebuilding != nil || importing.folderIsWorking || isUndoingLyrics
+    /// What the engine is at that starting it again would cut off, if anything.
+    var engineWork: EngineWork? { EngineWork.allCases.first { isAt($0) } }
+
+    private func isAt(_ work: EngineWork) -> Bool {
+        switch work {
+        case .film: film.isOpen
+        case .index: rebuilding != nil
+        case .folder: importing.folderIsWorking
+        case .lyrics: if case .working = lyricsSearch { true } else { false }
+        case .lyricsUndone: isUndoingLyrics
+        case .export: transfer?.working?.kind == "export"
+        case .import: transfer?.working?.kind == "import"
+        case .conversion: conversionNotes.values.contains { FilmConversion.isUnderWay($0) }
+        case .browserSave: browserSaves.contains { $0.running }
+        case .playlist: importing.isBusy
+        case .season: !seasonFinding.isEmpty
+        case .pastedList: pasting.underWay != nil
+        case .stremio: stremio.isWorking
+        }
     }
 
     // MARK: the library's index made again (2026-12-23)
@@ -5001,10 +5021,12 @@ final class AppModel {
         conversionWatch = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                guard
-                    let said = try? await connection.call(
-                        "media.converting", as: FilmConversion.self)
-                else { return }
+                let answer = try? await connection.call("media.converting", as: FilmConversion.self)
+                guard !Task.isCancelled else { return }
+                guard let said = answer else {
+                    conversionNotes = FilmConversion.cutOff(conversionNotes)  // nothing more is heard of them
+                    return
+                }
                 // Each row's note: under way, waiting its turn, ended (`FilmConversion.notes`).
                 let before = conversionNotes
                 conversionNotes = said.notes(over: before)
@@ -5338,17 +5360,22 @@ final class AppModel {
     /// (`PendingKeeps`), and carry on when it's switched back to. The browser windows are that
     /// profile's too; what they were saving stops with the engine it was handed to.
     private func leaveKeeps() {
-        for (id, task) in filmKeepTasks {
-            keepTickets[id, default: 0] += 1
-            task.cancel()
-        }
-        filmKeepTasks = [:]
+        stopFollowingKeeps()
         (filmKeeps, listedKeeps, adultKeeps, seasonFinding) = ([:], [], [], [:])
         keptFrom = []
         for window in browserWindows { window.shutNow() }
         (browserWindows, browserSaves, browserStops) = ([], [], [:])
         // The next profile's own, read from its settings.
         seasonWaiting = SeasonQueue.load().waiting
+    }
+
+    /// Nobody asks how the films on their way are getting on, until `carryOnKeeps` asks for each again.
+    private func stopFollowingKeeps() {
+        for (id, task) in filmKeepTasks {
+            keepTickets[id, default: 0] += 1
+            task.cancel()
+        }
+        filmKeepTasks = [:]
     }
 
     /// How a keep is going, as the engine says it: a torrent's status, or a download from
@@ -7607,7 +7634,7 @@ final class AppModel {
     /// few minutes.
     func addDevice() {
         guard let connection = engine?.connection else { return }
-        justAdded = nil
+        (justAdded, sharingNote) = (nil, nil)  // what a try before this one said is over
         let profiles = DeviceSetup.profiles(self.profiles)
         Task {
             do {
@@ -7615,6 +7642,7 @@ final class AppModel {
                     "sharing.setup", ["profiles": profiles], as: PairingCode.self)
                 deviceCodeUntil = Date().addingTimeInterval(Double(code.seconds))
                 deviceCode = code
+                loadSharing()  // a note that still holds (this Mac couldn't announce itself) is back
             } catch {
                 sharingNote = error.localizedDescription
             }
@@ -7639,7 +7667,7 @@ final class AppModel {
     /// Unpair a device: it can't sync again until it's paired again. Its copies stay.
     func forgetDevice(_ id: String) {
         guard let connection = engine?.connection else { return }
-        justAdded = nil
+        (justAdded, sharingNote) = (nil, nil)
         Task {
             do {
                 sharingSaid(

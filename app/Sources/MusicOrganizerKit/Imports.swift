@@ -532,6 +532,12 @@ public enum Imports {
         public var waiting = 0  // not looked for yet
     }
 
+    /// Whether Carry On looks for the rest now: not while a download is being put in the queue
+    /// (2026-12-25: Stop, pressed after it, left the download's spinner and its button off for good).
+    public static func canCarryOn(_ rows: [ImportRow], ready: Bool, downloading: Bool) -> Bool {
+        ready && !downloading && rows.contains { $0.found == nil }
+    }
+
     public static func counts(_ rows: [ImportRow]) -> Counts {
         var counts = Counts()
         for row in rows {

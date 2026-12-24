@@ -47,6 +47,10 @@ final class FilmMemoryTests: XCTestCase {
         XCTAssertFalse(stopped.isGoing)
         XCTAssertTrue(FilmConversion.isUnderWay(FilmConversion.waitingNote))
         XCTAssertFalse(FilmConversion.isUnderWay(FilmConversion.convertedNote))
+        // The engine stopped: only what had ended is still said.
+        XCTAssertEqual(
+            FilmConversion.cutOff([a: FilmConversion.convertedNote, b: "Converting… 25%", c: FilmConversion.waitingNote]),
+            [a: FilmConversion.convertedNote])
     }
 
     func testTryAgainOnAPluginAddressThatRanOutTakesTheSameQualityAskedAgain() throws {

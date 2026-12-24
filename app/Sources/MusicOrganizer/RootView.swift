@@ -46,7 +46,7 @@ struct RootView: View {
         ) {
             Button("OK") {}
             if model.downloader.offered, model.downloader.stage == nil, Downloader.isPerhapsWhy(model.notice) {
-                Button("Update the Downloader…") { model.downloader.asking = .update }
+                Button("Update the Downloader…") { model.askToUpdateDownloader() }
             }
         } message: {
             Text(model.notice ?? "")
