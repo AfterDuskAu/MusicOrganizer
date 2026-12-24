@@ -194,6 +194,20 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertNil(moved.batch)
     }
 
+    /// The next song read before it starts (2026-12-25): a song whole, of a saved video only the
+    /// parts asked for first, and a file that isn't there is nothing to read.
+    func testTheNextSongIsReadBeforeItStarts() throws {
+        XCTAssertEqual(ReadAhead.parts(ofSize: 4_000_000), [0..<4_000_000])
+        XCTAssertEqual(
+            ReadAhead.parts(ofSize: 300_000_000), [0..<8_000_000, 298_000_000..<300_000_000])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).m4a")
+        XCTAssertEqual(ReadAhead.read(file), 0)
+        try Data(count: 2_500_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(ReadAhead.read(file), 2_500_000)
+        XCTAssertEqual(try Data(contentsOf: file).count, 2_500_000)
+    }
+
     /// The room songs set aside take (2026-12-25): more bytes than a small number holds, and
     /// nothing said with none.
     func testTheRoomSongsSetAsideTakeIsSaid() throws {

@@ -5868,3 +5868,8 @@ plugin for adults only. Kept in the app's own settings on this Mac.
   - **How much room songs set aside take** is said in Settings → Downloads, under the library's folder: the old
     copies a better one replaced and the downloads deleted but kept, all in `_Replaced` (`library.set_aside`).
     Only said: nothing clears it, and there's no line with nothing in it.
+  - **A shorter silence between two songs of the library.** A song's file was read from the disk only as it started:
+    measured on this Mac's spinning disk with made-up songs (AAC and MP3), the silence before one that hadn't
+    been read lately was 0.3 to 1.7 seconds, 0.8 as a rule (26 times). The next song's file is read once in the last
+    half minute of the one before it now (`ReadAhead`), and it's 0.2, the player's own (13 times of 13). Nothing is
+    kept by the app: macOS holds what was read. A song chosen by hand starts as it did.
