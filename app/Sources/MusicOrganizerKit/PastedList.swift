@@ -452,6 +452,11 @@ public enum PastedList {
         public var needsALook: Bool { sureness != .sure }
         /// Nothing was found by this name at all.
         public var foundNothing: Bool { options.isEmpty && !unanswered }
+        /// What's said under the line: why it wants a look, or that nothing was found and what to do
+        /// about it. Once: until 2026-12-25 the card said "Nothing was found by this name." twice.
+        public var note: String? {
+            foundNothing ? "Nothing was found by this name. Change the line and find them again." : why
+        }
         /// The titles this line will add.
         public var picked: [MediaItem] { options.filter { chosen.contains($0.id) } }
     }

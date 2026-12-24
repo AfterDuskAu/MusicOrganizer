@@ -5846,3 +5846,5 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     hasn't what was asked for (an HTTP 4xx) is an answer.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
+
+2026-12-25. **Paste a List says once that nothing was found** by a name. Every such line said it twice.

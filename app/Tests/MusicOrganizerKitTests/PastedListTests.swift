@@ -413,10 +413,20 @@ final class PastedReadingTests: XCTestCase {
         let unanswered = PastedList.unanswered(line("Dune"))
         XCTAssertFalse(unanswered.foundNothing)
         XCTAssertEqual(unanswered.why, "Your plugins didn't answer, so it couldn't be looked for.")
+        XCTAssertEqual(unanswered.note, unanswered.why)
         XCTAssertEqual(
             PastedList.said([unanswered, reading(1, "Two")], choosing: "click"),
             "0 of 2 found exactly · 1 found nothing · 1 couldn't be looked for")
         XCTAssertEqual(PastedList.notAdded([unanswered], missed: []), [unanswered])
+    }
+
+    func testALineThatFoundNothingSaysSoOnce() {
+        // 2026-12-25: its row said "Nothing was found by this name." twice, one under the other.
+        let nothing = PastedList.reading(line("No Such Film"), among: [])
+        XCTAssertTrue(nothing.foundNothing)
+        XCTAssertEqual(nothing.note, "Nothing was found by this name. Change the line and find them again.")
+        // One that found something says why it wants a look, or nothing when it's sure.
+        XCTAssertNil(reading(0, "One", options: ["a"], chosen: ["a"]).note)
     }
 
     func testAClickWhileTheRestAreLookedForIsKept() {

@@ -180,15 +180,10 @@ private struct PastedLineRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if let why = reading.why {
-                Text(why).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let note = reading.note {
+                Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if reading.foundNothing {
-                Text("Nothing was found by this name. Change the line and find them again.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if !reading.options.isEmpty {
+            if !reading.options.isEmpty {
                 // The options, with an arrow at each end for the ones off the edge (the owner,
                 // 2026-11-14: "cant move the option further to the right to see more than the
                 // options available"). A row that only scrolls sideways can't be moved by a
