@@ -72,12 +72,58 @@ final class SyncedRecordsTests: XCTestCase {
         XCTAssertEqual(mine.take(sent, now: at(21)), SyncedRecords.Change())
     }
 
-    func testTheNamesFollowAnImportToo() throws {
-        func scratch() throws -> UserDefaults {
-            let name = "SyncedRecordsTests-\(UUID().uuidString)"
-            addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
-            return try XCTUnwrap(UserDefaults(suiteName: name))
+    private func scratch() throws -> UserDefaults {
+        let name = "SyncedRecordsTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: name) }
+        return try XCTUnwrap(UserDefaults(suiteName: name))
+    }
+
+    func testAnImportsNameComesOnlyWithItsMark() throws {
+        let (here, export) = (try scratch(), try scratch())
+        // Marked Not Watched here since the export was made: a film, and one of a series' two episodes.
+        var done = Finished()
+        for id in ["tt1", "tt2:1:1"] {
+            done.mark(id, watched: true, now: at(1))
+            done.mark(id, watched: false, now: at(10))
         }
+        done.save(in: here)
+        MarkedTitles([title("tt8")]).save(in: here)
+        // The export has both marked, a film nothing here has heard of, and a pasted series with no mark.
+        Finished(["tt1": at(2), "tt2:1:1": at(2), "tt2:1:2": at(2), "tt3": at(2)]).save(in: export)
+        MarkedTitles([title("tt1"), title("tt2", "series"), title("tt3"), title("tt4", "series"), title("tt8")])
+            .save(in: export)
+        SettingsCarrier.join(export, into: here, now: at(20))
+        XCTAssertEqual(Finished.saved(in: here).map { Set($0.days.keys) }, ["tt2:1:2", "tt3"])
+        XCTAssertEqual(MarkedTitles.saved(in: here).items.map(\.id), ["tt8", "tt2", "tt3", "tt4"])
+    }
+
+    func testASeriesAnImportPutsOnTheWatchlistIsReadAgain() throws {
+        let (here, export) = (try scratch(), try scratch())
+        var list = Watchlist()
+        list.toggle(title("tt1", "series"), now: at(0))
+        list.save(in: here)
+        func known(_ id: String) -> SeriesProgress.Known {
+            .init(latest: "\(id):1:9", caughtUp: nil, read: at(15), seen: "\(id):1:1")
+        }
+        SeriesProgress(["tt1": known("tt1"), "tt2": known("tt2"), "tt3": known("tt3")]).save(in: here)
+        list.toggle(title("tt2", "series"), now: at(5))
+        list.save(in: export)
+        Finished(["tt3:1:9": at(5)]).save(in: export)
+        SettingsCarrier.join(export, into: here, now: at(20))
+        let progress = SeriesProgress.saved(in: here)
+        XCTAssertTrue(progress.isDue("tt2", every: 21_600, now: at(20)))
+        XCTAssertFalse(progress.isDue("tt1", every: 21_600, now: at(20)))  // on it already
+        XCTAssertFalse(progress.isDue("tt3", every: 21_600, now: at(20)))  // not on it
+        XCTAssertEqual(progress.series["tt3"]?.caughtUp, "tt3:1:9")  // its latest episode, watched there
+        // The same again changes nothing: nothing is newly on it.
+        var read = progress
+        read.readAgain(["tt1"])
+        read.save(in: here)
+        SettingsCarrier.join(export, into: here, now: at(21))
+        XCTAssertEqual(SeriesProgress.saved(in: here), read)
+    }
+
+    func testTheNamesFollowAnImportToo() throws {
         let (here, export) = (try scratch(), try scratch())
         records.watchlist.save(in: here)
         records.finished.save(in: here)

@@ -1263,6 +1263,34 @@ struct MainView: View {
                         Bench.say("BENCH playway: \(item.name) has \(ways.count) ways")
                     }
                 }
+            } else if step.name.hasPrefix("playall=") {
+                // Play All on a series' page, by its first episode's first way: `playall=tt0000001:Name`.
+                let named = step.name.dropFirst("playall=".count).split(separator: ":").map(String.init)
+                if named.count == 2 {
+                    let series = MediaItem(
+                        id: named[0], type: "series", name: named[1], poster: nil, posterShape: "poster",
+                        year: nil, rating: nil, genres: [])
+                    let about: [String: Any] = ["type": series.type, "id": series.id, "adult": false]
+                    let episodes = (try? await model.ask("addon.details", about, as: MediaDetails.self))?.videos
+                    let first = episodes?.filter { $0.season == 1 }.min { ($0.episode ?? 0) < ($1.episode ?? 0) }
+                    let ways = try? await model.ask(
+                        "addon.streams", ["type": series.type, "id": first?.id ?? "", "adult": false],
+                        as: StreamsAnswer.self)
+                    if let first, let way = ways?.ways.first {
+                        model.film.volume = 0
+                        model.playAll(series, from: first, by: way, episodes: episodes)
+                    }
+                    Bench.say("BENCH playall: \(series.name), playing all of \(model.playingAll ?? "nothing")")
+                }
+            } else if step.name.hasPrefix("resume=") {
+                // Home's Continue Watching, this title's card clicked.
+                let id = String(step.name.dropFirst("resume=".count))
+                if let entry = model.history.entries.first(where: { $0.id == id }) { model.resume(entry) }
+                Bench.say("BENCH resume: \(id), playing all of \(model.playingAll ?? "nothing")")
+            } else if step.name == "nextepisode" {
+                // Next Episode, as the Controls menu and the keyboard's media keys have it, which reach
+                // it whatever the player is showing.
+                model.playNextEpisode()
             } else if step.name.hasPrefix("snap=") {
                 // A picture of the window now, named (with `MUSICORG_SNAPSHOT`).
                 Snapshot.snap(String(step.name.dropFirst("snap=".count)))
@@ -1358,18 +1386,24 @@ struct MainView: View {
                 } else {
                     Bench.say("BENCH markcard: there is no card \(which) in \(named.first ?? ""), of \(list.items.count)")
                 }
-            } else if step.name.hasPrefix("paste=") {
-                // These titles marked watched as a pasted list's ticked ones are (Settings → Profile →
-                // Paste a List): `paste=movie:tt0000001:Name+series:tt0000002:Name`.
-                let items = step.name.dropFirst("paste=".count).split(separator: "+").compactMap { one -> MediaItem? in
+            } else if step.name.hasPrefix("paste=") || step.name.hasPrefix("pastelist=") {
+                // These titles marked watched, or with `pastelist=` put on the Watchlist, as a pasted
+                // list's ticked ones are (Settings → Profile → Paste a List):
+                // `paste=movie:tt0000001:Name+series:tt0000002:Name`.
+                let named = step.name.drop { $0 != "=" }.dropFirst()
+                let items = named.split(separator: "+").compactMap { one -> MediaItem? in
                     let named = one.split(separator: ":").map(String.init)
                     guard named.count == 3 else { return nil }
                     return MediaItem(
                         id: named[1], type: named[0], name: named[2], poster: nil, posterShape: "poster", year: nil,
                         rating: nil, genres: [])
                 }
-                let missed = await model.markWatched(pasted: items, told: { _ in })
-                Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
+                if step.name.hasPrefix("pastelist=") {
+                    Bench.say("BENCH pastelist: \(model.addToWatchlist(pasted: items)) put on the Watchlist")
+                } else {
+                    let missed = await model.markWatched(pasted: items, told: { _ in })
+                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
+                }
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
                 // is left out of Recommended and on the calendar.
@@ -1449,7 +1483,8 @@ struct MainView: View {
             } else if step.name.hasPrefix("recent=") {
                 // Home's Recently Watched of a kind (video, movie, series), as the row shows it.
                 if let kind = WatchHistory.Entry.Kind(rawValue: String(step.name.dropFirst("recent=".count))) {
-                    Bench.say("BENCH recent: \(model.recentlyWatched(kind).map(\.id))")
+                    let shown = model.recentlyWatched(kind).map { "\($0.episodeId ?? $0.id) at \(Int($0.seconds)) s" }
+                    Bench.say("BENCH recent: \(shown)")
                 }
             } else if step.name.hasPrefix("rating=") {
                 // A child's profile's rating ticked or unticked, as Settings → Profile does:

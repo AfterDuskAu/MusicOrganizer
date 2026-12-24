@@ -31,16 +31,33 @@ public enum UnseenCopy {
         return [loopbackKey: String(port)]
     }
 
-    /// Whether a folder is a scratch one: outside the home of the account running the app, by
-    /// the system's own record whatever `HOME` says. The bench's steps that change files or
-    /// switch libraries act only on one, never on the owner's library or Movies folder (2026-12-24,
-    /// a second reader: `convert=` would have kept a copy in the real Movies folder if the engine's
-    /// own hadn't been named yet). None isn't one.
+    /// Where a scratch folder may be: the system's folders for temporary files, `/tmp` and this
+    /// account's own. A developer's scratch folders are all in the first.
+    public static let scratchPlaces = ["/tmp", NSTemporaryDirectory()]
+
+    /// Whether a folder is a scratch one: **inside one of the named places** (`scratchPlaces`), once links
+    /// are followed, and never in the home of the account running the app, by the system's own record
+    /// whatever `HOME` says. The bench's steps that change files or switch libraries act only on one, never
+    /// on the owner's library or Movies folder (2026-12-24, a second reader: `convert=` would have kept a
+    /// copy in the real Movies folder if the engine's own hadn't been named yet; and the main chat's:
+    /// anywhere outside the home was taken for scratch, a library on an external drive too). None isn't one.
     public static func isScratch(_ path: String?, realHome: String = realHome) -> Bool {
         guard let path, !path.isEmpty, !realHome.isEmpty else { return false }
-        let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-        let home = URL(fileURLWithPath: realHome).resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
-        return folder != home && !folder.hasPrefix(home.hasSuffix("/") ? home : home + "/")
+        func inside(_ place: String) -> Bool { real(path).hasPrefix(real(place) + "/") }
+        return scratchPlaces.contains(where: inside) && !inside(realHome) && real(path) != real(realHome)
+    }
+
+    /// A folder's path with its links followed, in small letters (the Mac's own disk ignores case).
+    /// Followed from the nearest folder above it that's there, so one still to be made is read too;
+    /// `/private/tmp` and `/tmp`, one folder, read the same.
+    private static func real(_ path: String) -> String {
+        var (there, below) = (URL(fileURLWithPath: path).standardizedFileURL, [String]())
+        while there.path != "/", !FileManager.default.fileExists(atPath: there.path) {
+            below.insert(there.lastPathComponent, at: 0)
+            there.deleteLastPathComponent()
+        }
+        let found = below.reduce(there.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path.lowercased()
+        return found.hasPrefix("/private/") ? String(found.dropFirst("/private".count)) : found
     }
 
     /// The home of the account running the app, as the system records it (never `HOME`).

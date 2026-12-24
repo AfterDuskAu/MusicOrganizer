@@ -3334,11 +3334,26 @@ final class UnseenCopyTests: XCTestCase {
         }
     }
 
-    /// The bench changes files only in a folder outside the real home, whatever `HOME` says.
-    func testOnlyAFolderOutsideTheRealHomeIsScratch() {
+    /// The bench changes files only in a folder for temporary files, whatever `HOME` says.
+    func testOnlyAFolderInANamedPlaceIsScratch() throws {
         let home = "/Users/someone"
         XCTAssertTrue(UnseenCopy.isScratch("/private/tmp/look/eng/Movies", realHome: home))
-        XCTAssertTrue(UnseenCopy.isScratch("/Users/someone2/Movies", realHome: home))
+        XCTAssertTrue(UnseenCopy.isScratch("/tmp/look/eng/Movies", realHome: home))
+        XCTAssertTrue(UnseenCopy.isScratch(NSTemporaryDirectory() + "look/Movies", realHome: home))
+        // Outside the home isn't enough: another disk's library is a real one, and so is another account's.
+        XCTAssertFalse(UnseenCopy.isScratch("/Volumes/Music Disk/Library", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/someone2/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/Shared/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/tmpfiles/Movies", realHome: home))
+        // Nor is the place itself, a way out of it, a link in it to somewhere else, or a home there.
+        XCTAssertFalse(UnseenCopy.isScratch("/private/tmp", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/private/tmp/../../Volumes/Disk/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/tmp/home/Movies", realHome: "/tmp/home"))
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/Users/Shared"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: link) }
+        XCTAssertFalse(UnseenCopy.isScratch(link.path, realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch(link.path + "/Movies/Not Made Yet", realHome: home))
         XCTAssertFalse(UnseenCopy.isScratch("/Users/someone", realHome: home))
         XCTAssertFalse(UnseenCopy.isScratch("/Users/someone/Movies", realHome: home))
         XCTAssertFalse(UnseenCopy.isScratch("/Users/SomeOne/Desktop/Music", realHome: home))  // a disk that ignores case

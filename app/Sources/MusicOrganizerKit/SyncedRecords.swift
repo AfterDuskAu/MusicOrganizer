@@ -92,6 +92,17 @@ public struct SyncedRecords: Equatable, Sendable {
         marked.keep(before.titles + came, known: Set(titles.map(\.id)), finished: finished)
     }
 
+    /// The names an export kept for marks alone, added after the ones here, in the room left. **Not one
+    /// whose mark wasn't taken** (2026-12-24): `marks` is what the export has watched, and a title of
+    /// those with nothing watched here now was marked Not Watched here since; its name, with no mark, kept
+    /// a film out of Recommended and a series on the calendar for good. One with nothing watched in the
+    /// export either was never kept for a mark (a pasted series whose episodes couldn't be read): it stays.
+    mutating func takeNames(_ names: [MediaItem], marks: Finished) {
+        let ids = Set(names.map(\.id)).subtracting(marked.items.map(\.id))
+        let refused = marks.titles(among: ids).subtracting(finished.titles(among: ids))
+        marked.noteSpare(names.filter { ids.contains($0.id) && !refused.contains($0.id) })
+    }
+
     /// A profile's records as its settings hold them (the open one's, an export's), but for its series'
     /// episodes.
     init(savedIn defaults: UserDefaults) {

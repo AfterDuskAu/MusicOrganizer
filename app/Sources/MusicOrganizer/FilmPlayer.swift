@@ -48,10 +48,13 @@ final class FilmPlayer {
     /// Answers whether the app keeps that place itself (a film or an episode it knows the title of,
     /// in its small note); a file played with no title known is kept here every ten seconds, as before.
     @ObservationIgnored var onPlace: ((_ seconds: Double, _ length: Double, _ full: Bool) -> Bool)?
-    /// Hears that the film has played to its end: once for each film opened. The app
-    /// shuts the player then (`AppModel.filmEnded`).
+    /// Hears that the film has played to its end: once, and again if it's gone back in and played to
+    /// its end again. The app shuts the player then, or goes on (`AppModel.filmEnded`).
     @ObservationIgnored var onEnded: (() -> Void)?
-    @ObservationIgnored private var ended = false
+    /// Gone back from its end, where it waited: it's playing again.
+    @ObservationIgnored var onGoneBack: (() -> Void)?
+    /// It's at its end, on its last picture.
+    @ObservationIgnored private(set) var ended = false
     /// The film's web address (a torrent's, a plugin's: not a file on this Mac), and where
     /// and when it was last opened again where it stopped, how many times there (`reopen`).
     @ObservationIgnored private var streamed: String?
@@ -616,6 +619,14 @@ final class FilmPlayer {
         // a film whose stream stopped part way is left where it stopped, not taken for
         // finished and shut; and one from a web address is opened again there (`reopen`).
         let nearItsEnd = duration - time <= min(max(60, duration * 0.02), duration * 0.1)
+        // Gone back from its end, where it waited for the next episode or the owner: it isn't at its end
+        // now. The player paused itself there (`keep-open`), and plays on unless the owner has paused it.
+        if ended, endKnown, atEnd == 0 {
+            ended = false
+            var off: Int32 = 0
+            if !paused { mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &off) }
+            onGoneBack?()
+        }
         if atEnd != 0, duration > 0, nearItsEnd, !ended, !peeking {
             ended = true
             remember()

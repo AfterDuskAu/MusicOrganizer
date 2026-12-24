@@ -5445,3 +5445,45 @@ the others, and the two had come to differ. One now, for both:
     history all were.
   - An import, and a day's copy added back, had the same two faults with names (one lost by a take-off, one
     left behind by a Not Watched): they go by the same rule now (`SyncedRecords.followNames`).
+
+2026-12-24, night. **A film that was asked for and let go of leaves nothing behind** (`FilmTurn` in the
+Kit). A film from a torrent opens a moment after Play is pressed. In that moment, closing the window,
+switching profile or opening a file stopped it from opening, but the app went on thinking it was the one
+playing. What's asked for is now kept in one piece, and taken up only by the film that opens for it:
+  - **The next file opened isn't taken for it.** Its place was written as that film's or series', and near
+    its end that film or episode was marked watched, on the paired devices too, and in the other
+    profile's records after a switch. The same happened when the torrent couldn't be joined.
+  - **An episode that never opened doesn't take the place of the one left part way.** It went into Continue
+    Watching as Play or Next Episode was pressed; now it does as it opens.
+  - **The film still in the player goes on being noted as itself** until the next one opens. Next Episode
+    pressed while a film wouldn't start could play that film's other way as the next episode, and mark
+    that one watched.
+  - **Another card clicked on Home, or a video played, lets go of a film still being joined.** It opened
+    all the same, over what was clicked last.
+  - **Switching profile shuts a film that's open.** Where it got to goes in the records of the profile
+    it was played in, and nothing of it in the next one's.
+  - The moon, once it has gone off, also stops an episode whose torrent was being joined by itself.
+
+**Next Episode pressed in an episode's last seconds plays the next episode** (`FilmEnd` in the Kit). If the
+episode ended while the next one was being looked for or joined, the player shut and the series' page came
+up instead. It now stays on its last picture until the next one opens, with the button waiting as it does
+while the next is looked for, and never looks for it twice. Only if it can't be had does the player shut and
+the series' page open, with the reason. Three more of the same kind:
+  - The next episode following by itself: if it couldn't be joined, the last picture stayed up for good.
+  - Next Episode pressed part way: if it couldn't be joined, the episode in the player, whose own torrent
+    had been left for it, stopped a little later and looked for its connection for three minutes. It shuts
+    then too, and its place is kept.
+  - A film gone back into from its last picture plays on by itself, and ends again as any film does. "Are you
+    still watching?" goes away then: somebody is.
+
+**An import, and a pasted list undone:**
+  - A title marked Not Watched here since an export was made isn't named by it any more. Its mark was
+    refused, but its name came in all the same, which kept the film out of Recommended, or the series on
+    the calendar, for good. A pasted series that has no marks at all keeps its name.
+  - A series an import puts on the Watchlist has its episodes read again, as one a device puts there does,
+    so its "+N" doesn't wait hours, or a week for one that has ended.
+  - Two or more titles taken off the Watchlist by Undo keep their names if they're watched, as one does.
+
+For developers: the unseen copy's steps that change files or switch profiles act only in a folder for
+temporary files (`UnseenCopy.isScratch`). Anywhere outside the home was taken for scratch until now, a
+library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode`, `pastelist=`.

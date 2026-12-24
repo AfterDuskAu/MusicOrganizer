@@ -112,12 +112,15 @@ import os
 ///   series' episodes again and what's watched and the "+2" are worked out
 /// - `switches=<id>+<id>…@<seconds>`: profiles switched to one after another, that far apart, none
 ///   waited for to open, as fast clicks in Settings → Profile do; the steps after it carry on once
-///   the last one's library has opened (only profiles whose libraries are scratch folders, outside
-///   the real home: `UnseenCopy.isScratch`)
+///   the last one's library has opened (only profiles whose libraries are scratch folders, in a
+///   folder for temporary files: `UnseenCopy.isScratch`)
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
 /// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
+/// - `playall=<series id>:<name>`: Play All on that series' page, silently, by its first episode's
+///   first way; `resume=<id>`: that title's card in Continue Watching clicked; `nextepisode`: Next
+///   Episode, as the Controls menu has it
 /// - `snap=<name>`: a picture of the window now, `<name>.png`, and of another window or a sheet
 ///   `<name>-2.png` and on (with `MUSICORG_SNAPSHOT`)
 /// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an
@@ -140,12 +143,13 @@ import os
 /// - `markcard=<list>:<n>`: the nth card of a Finder's list (`movies`, `series`, `anime`) marked
 ///   watched, or not if it is, as its right-click menu does; `watchedpage`: the Watchlist's Watched
 ///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
-/// - `paste=<kind>:<id>:<name>+…`: these titles marked watched as a pasted list's are
+/// - `paste=<kind>:<id>:<name>+…`, `pastelist=…`: these titles marked watched, or put on the
+///   Watchlist, as a pasted list's are
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
 /// - `profile=<id>`: another profile switched to, as Settings → Profile does (only one whose
-///   library is a scratch folder, outside the real home)
+///   library is a scratch folder)
 /// - `records`: the profile in use, and how much of what's watched and liked it has (and what has
 ///   a thumbs down, what's hearted, and what the Watchlist and New Episodes come to)
 /// - `seed=<series>x<episodes>+<movies>`: records the size of the owner's made up and put in

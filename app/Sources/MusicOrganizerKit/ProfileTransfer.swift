@@ -308,18 +308,14 @@ public enum SettingsCarrier {
             if removals.add(RowRemovals.saved(in: export).all) { removals.save(in: defaults) }
         }
 
-        if holds([MarkedTitles.key]) {
-            let marked = MarkedTitles.saved(in: defaults)
-            let ids = Set(marked.items.map(\.id))
-            let fresh = MarkedTitles.saved(in: export).items.filter { !ids.contains($0.id) }
-            if !fresh.isEmpty {
-                MarkedTitles(Array((marked.items + fresh).prefix(MarkedTitles.most))).save(in: defaults)
-            }
-        }
-        // The names follow what was taken off, as after a sync (2026-12-24): a watched title an export
-        // took off the Watchlist keeps its name, and one whose mark it took off lets it go.
+        // The names kept for marks alone: the export's added (`takeNames`), then, as after a sync
+        // (2026-12-24), a watched title an export took off the Watchlist keeps its name, and one whose
+        // mark it took off lets it go.
         var joined = SyncedRecords(savedIn: defaults)
         let names = joined.marked
+        if holds([MarkedTitles.key]) {
+            joined.takeNames(MarkedTitles.saved(in: export).items, marks: Finished.saved(in: export) ?? Finished())
+        }
         joined.followNames(from: before, came: SyncedRecords(savedIn: export).titles)
         if joined.marked != names { joined.marked.save(in: defaults) }
 
@@ -348,9 +344,19 @@ public enum SettingsCarrier {
             kept.save(in: defaults)
         }
 
-        // Read again from the plugins here: only a profile with none takes the export's.
-        if holds([SeriesProgress.key]), defaults.object(forKey: SeriesProgress.key) == nil {
+        // Read again from the plugins here: only a profile with none takes the export's. In a profile's
+        // own, the series that watching brought to its latest episode are caught up, and those put on the
+        // Watchlist are due to be read again, as after a sync (`SyncedRecords.take`, 2026-12-24): which of
+        // their episodes are new goes by their being there, and it waited hours, or a week for one that
+        // has ended.
+        if defaults.object(forKey: SeriesProgress.key) == nil {
             copy([SeriesProgress.key])
+        } else {
+            var progress = SeriesProgress.saved(in: defaults)
+            let was = progress
+            progress.notice(joined.finished)
+            progress.readAgain(Set(joined.watchlist.items.map(\.id)).subtracting(before.watchlist.items.map(\.id)))
+            if progress != was { progress.save(in: defaults) }
         }
     }
 
