@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Settings, as a page of the app (the cog wheel, or ⌘,). **One page that scrolls**, in
 /// the five groups the owner chose on 2026-10-12, in their order: Profile, Player,
-/// Plugins, Sync (with Lyrics in it) and General. The groups are named down the left, and
-/// a click on a name goes to that part of the page; the name of the part in sight is the
-/// one marked. From 2026-10-07 until then it was seven sections, the one chosen shown on
+/// Plugins, Sync (with Lyrics in it) and General (`SettingsGroup`, in the Kit). The groups
+/// are named down the left, and a click on a name goes to that part of the page; the name of
+/// the part in sight is the one marked. From 2026-10-07 until then it was seven sections, the one chosen shown on
 /// the right; before that, a window of its own with tabs. A row marked "Coming" is
 /// planned but not built.
 struct SettingsView: View {
@@ -21,45 +21,6 @@ struct SettingsView: View {
     /// Which account under Settings → Profile is open (its arrow turned down).
     static let openAccountKey = "settingsOpenAccount"
 
-    /// A part of a group: one of the forms the page is made of, with its own heading
-    /// when it isn't the group's first.
-    struct Part: Identifiable {
-        let id: String
-        var title: String?
-    }
-
-    struct Group: Identifiable {
-        let id: String
-        let title: String
-        let parts: [Part]
-    }
-
-    /// The owner's groups and order. A part's id is what a page asks for by name (the
-    /// names the seven sections had are still good: "downloads", "lyrics", "deleted"…).
-    static let groups: [Group] = [
-        Group(id: "profile", title: "Profile", parts: [
-            Part(id: "profiles"), Part(id: "deleted", title: "Deleted Items"),
-            Part(id: "paste", title: "Paste a List"),
-            Part(id: "moving", title: "Export and Import"),
-            Part(id: "anotherDay", title: "What Was Watched, on Another Day"),
-        ]),
-        Group(id: "player", title: "Player", parts: [Part(id: "play")]),
-        Group(id: "plugins", title: "Plugins", parts: [
-            Part(id: "addons"), Part(id: "tmdb", title: "TMDB"), Part(id: "downloads", title: "Downloads"),
-        ]),
-        Group(id: "sync", title: "Sync", parts: [Part(id: "sharing"), Part(id: "lyrics", title: "Lyrics")]),
-        Group(id: "general", title: "General", parts: [
-            Part(id: "look"), Part(id: "legal", title: "Terms and Privacy"),
-        ]),
-    ]
-
-    /// Where a name leads: a group's own, a part's, or one from before the regrouping.
-    static func anchor(for asked: String) -> String {
-        let known = groups.flatMap { [$0.id] + $0.parts.map(\.id) }
-        if asked == "terms" || asked == "privacy" { return "legal" }
-        return known.contains(asked) ? asked : "profile"
-    }
-
     var body: some View {
         ScrollViewReader { page in
             HStack(spacing: 0) {
@@ -69,7 +30,7 @@ struct SettingsView: View {
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Self.groups) { group in
+                        ForEach(SettingsGroup.all) { group in
                             Text(group.title)
                                 .font(.largeTitle)
                                 .heading()
@@ -87,7 +48,7 @@ struct SettingsView: View {
                                 }
                                 // A form of its own, as tall as what's in it: the page
                                 // does the scrolling.
-                                SettingsPart(key: part.id)
+                                SettingsPart(key: part.id) { go(to: part.id, on: page) }
                                     .scrollDisabled(true)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .id(part.id)
@@ -118,7 +79,7 @@ struct SettingsView: View {
                     // At the very end of the page the last group is the one marked: it's
                     // short, and its heading can't come up as far as the line.
                     if let end = spans[SettingsPlace.end], place.height > 0, end.upperBound <= place.height + 2,
-                        let last = Self.groups.last
+                        let last = SettingsGroup.all.last
                     {
                         if place.group != last.id { place.group = last.id }
                         return
@@ -127,11 +88,11 @@ struct SettingsView: View {
                     let across = known.first { $0.value.lowerBound <= line && line < $0.value.upperBound }?.key
                     let next = known.filter { $0.value.lowerBound > line }
                         .min { $0.value.lowerBound < $1.value.lowerBound }?.key
-                    guard let at = across ?? next, let now = Self.group(of: at) else { return }
+                    guard let at = across ?? next, let now = SettingsGroup.of(at) else { return }
                     if place.group != now { place.group = now }
                 }
             }
-            .onChange(of: tab, initial: true) { go(to: Self.anchor(for: tab), on: page) }
+            .onChange(of: tab, initial: true) { go(to: SettingsGroup.anchor(for: tab), on: page) }
         }
         // Come back to, the page asks again what its parts ask when they first appear.
         .onChange(of: isActive) { _, now in
@@ -154,15 +115,10 @@ struct SettingsView: View {
         }
     }
 
-    /// The group a heading or a part belongs to.
-    static func group(of id: String) -> String? {
-        groups.first { $0.id == id || $0.parts.contains { $0.id == id } }?.id
-    }
-
     /// The groups' names, down the left.
     private func names(go: @escaping (String) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            ForEach(Self.groups) { group in
+            ForEach(SettingsGroup.all) { group in
                 let isChosen = group.id == place.group
                 Button {
                     go(group.id)
@@ -244,6 +200,8 @@ private struct SettingsSpan: View {
 /// One part of Settings, by its name.
 private struct SettingsPart: View {
     let key: String
+    /// Brings this part to the top of the window.
+    let toTop: () -> Void
 
     var body: some View {
         switch key {
@@ -254,7 +212,7 @@ private struct SettingsPart: View {
         case "addons": AddonSettings()
         case "tmdb": TMDBSettings()
         case "deleted": DeletedItemsSettings()
-        case "paste": PasteListSettings()
+        case "paste": PasteListSettings(toTop: toTop)
         case "moving": MovingSettings()
         case "anotherDay": AnotherDaySettings()
         case "look":

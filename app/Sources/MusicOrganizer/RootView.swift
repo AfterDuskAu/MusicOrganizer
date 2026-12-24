@@ -1388,7 +1388,7 @@ struct MainView: View {
                 }
             } else if step.name.hasPrefix("paste=") || step.name.hasPrefix("pastelist=") {
                 // These titles marked watched, or with `pastelist=` put on the Watchlist, as a pasted
-                // list's ticked ones are (Settings → Profile → Paste a List):
+                // list's ticked ones are (Settings → General → Paste a List):
                 // `paste=movie:tt0000001:Name+series:tt0000002:Name`.
                 let named = step.name.drop { $0 != "=" }.dropFirst()
                 let items = named.split(separator: "+").compactMap { one -> MediaItem? in
@@ -1434,9 +1434,11 @@ struct MainView: View {
                         + "address \(status?.address ?? "-"), devices "
                         + "\((status?.devices ?? []).map { "\($0.device) (\($0.lastSynced ?? "never"))" })")
             } else if step.name.hasPrefix("codes=") {
-                // Pair a Device's code and Add a Device's, kept fresh in files in a folder for as long
-                // as the app runs (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: both,
-                // with when each stops working), for devices pairing with an unseen copy.
+                // Add a Device's code, kept fresh in files in a folder for as long as the app runs, for
+                // devices pairing with an unseen copy. It's the one code for every device since
+                // 2026-12-24, and is still written under both names the scripts read, from when there
+                // were two (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: with when
+                // it stops working). Used under one name, a new one is there within seconds.
                 // Only while the share is on this computer only (127.0.0.1): a code that could pair
                 // a device on the home network is never written down (CLAUDE.md: never logged).
                 let folder = URL(fileURLWithPath: String(step.name.dropFirst("codes=".count)), isDirectory: true)
@@ -1458,17 +1460,17 @@ struct MainView: View {
                             continue
                         }
                         if model.sharing?.on == true {
-                            if model.pairingCode == nil || (model.pairingUntil ?? .distantPast) < soon { model.pairDevice() }
-                            if model.setupCode == nil || (model.setupUntil ?? .distantPast) < soon { model.addDevice() }
+                            if model.deviceCode == nil || (model.deviceCodeUntil ?? .distantPast) < soon { model.addDevice() }
                         }
                         try? await Task.sleep(for: .seconds(2))
-                        let pair = model.pairingCode?.code ?? "", setup = model.setupCode?.code ?? ""
-                        let until = { (date: Date?) in date.map { ISO8601DateFormatter().string(from: $0) } ?? "-" }
-                        let both = "pair \(pair) until \(until(model.pairingUntil))\nsetup \(setup) until \(until(model.setupUntil))\n"
+                        let code = model.deviceCode?.code ?? ""
+                        let until = model.deviceCodeUntil.map { ISO8601DateFormatter().string(from: $0) } ?? "-"
+                        let both = "pair \(code) until \(until)\nsetup \(code) until \(until)\n"
                         if both != written {
                             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                            try? (pair + "\n").write(to: folder.appendingPathComponent("pair-code.txt"), atomically: true, encoding: .utf8)
-                            try? (setup + "\n").write(to: folder.appendingPathComponent("setup-code.txt"), atomically: true, encoding: .utf8)
+                            for name in ["pair-code.txt", "setup-code.txt"] {
+                                try? (code + "\n").write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                            }
                             try? both.write(to: folder.appendingPathComponent("codes.txt"), atomically: true, encoding: .utf8)
                             written = both
                         }
