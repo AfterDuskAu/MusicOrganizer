@@ -5510,3 +5510,7 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
 - **The browser window says why a page couldn't be opened**, and that an address is a file and not a page.
   The URL page no longer puts a slow answer on the page looked at since. A series moved to the Trash goes on
   past a file that won't go, and says which.
+- **A child's profile kept to some ratings stays kept to them with no TMDB key** (`TitleRules.of` in the Kit).
+  Without a key, or when the question about it failed as the app opened, such a profile was shown everything.
+  A title whose rating isn't known isn't shown, so with no key it's shown nothing, and the page says why. Only
+  the language filter goes with the key. A question that fails leaves the answer from before.

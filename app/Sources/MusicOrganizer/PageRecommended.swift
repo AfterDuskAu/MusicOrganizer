@@ -101,7 +101,7 @@ struct PageRecommendedRow: View {
         let rules = model.titleRules(language: originalLanguage)
         // As in the Finders: the language chosen for films and series, not for anime.
         let languageToo = !isAnime
-        let filtering = !rules.wanted(languageToo: languageToo).isEmpty
+        let filtering = rules.leavesOut(languageToo: languageToo)
         let titles = model.titles
         let leavingOut: (MediaItem) -> Bool = { item in
             model.isLeftOutOfRecommended(item.id) || (filtering && !titles.shows(item, rules, languageToo: languageToo))

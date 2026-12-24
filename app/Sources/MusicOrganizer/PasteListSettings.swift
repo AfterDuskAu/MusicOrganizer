@@ -313,6 +313,11 @@ final class PasteJob {
             problem = "Paste a list of titles first, one on each line."
             return
         }
+        // Every title would be left out, as if none had been found.
+        if let needs = model.titleRules(language: OriginalLanguage.all).needsKey {
+            problem = needs
+            return
+        }
         task?.cancel()
         (problem, readings, done, ofLines, working, asked) = (nil, [], 0, lines.count, true, lines)
         task = Task {

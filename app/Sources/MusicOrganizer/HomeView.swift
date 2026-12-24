@@ -570,14 +570,15 @@ private struct HomeRow: View {
                         : "Loading…")
             } else if items.isEmpty {
                 let waiting = rated && model.titles.isWaiting(list.items, rules, languageToo: false)
+                let problem = rules.needsKey ?? list.problem
                 let readsOn = rated && EmptyRow.readsOn(
-                    found: list.items.count, waiting: waiting, more: list.more, problem: list.problem)
+                    found: list.items.count, waiting: waiting, more: list.more, problem: problem)
                 note(
                     EmptyRow.said(
                         loaded: model.media.loaded, trouble: model.media.problem, hasList: hasList,
-                        problem: list.problem, turnedAway: rated && !list.items.isEmpty,
+                        problem: problem, turnedAway: rated && !list.items.isEmpty,
                         goesOn: waiting || readsOn || list.working))
-                    .task(id: rated ? list.items.map(\.id) : []) {
+                    .task(id: rules.wanted(languageToo: false) + (rated ? list.items.map(\.id) : [])) {
                         if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                     }
                     // Everything so far turned away: the next of the list, as a Finder reads on.
@@ -594,7 +595,7 @@ private struct HomeRow: View {
                     loadingMore: list.working, loadMore: { Task { await load(adding: true) } },
                     open: { model.open(isAnime ? $0.asAnime : $0) }
                 ) { filmCard($0, marks: marks[$0.id] ?? CardMarks()) }
-                .task(id: rated ? list.items.map(\.id) : []) {
+                .task(id: rules.wanted(languageToo: false) + (rated ? list.items.map(\.id) : [])) {
                     if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                 }
             }

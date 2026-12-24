@@ -42,6 +42,7 @@ final class TitleFilter {
 
     /// What's known of a title for these rules, or nil while it hasn't been asked.
     private func known(_ id: String, _ wanted: [String]) -> TitleFacts? {
+        guard !wanted.isEmpty else { return facts[id] }  // no key: only what was said before
         guard (asked[id] ?? []).isSuperset(of: wanted) else { return nil }
         return facts[id] ?? TitleFacts(id: id, language: nil, rating: nil)
     }
@@ -219,7 +220,7 @@ struct PersonView: View {
                         Text(
                             person.credits.isEmpty
                                 ? "TMDB lists nothing they're in."
-                                : "Nothing they're in is rated for this profile.")
+                                : rules.needsKey ?? "Nothing they're in is rated for this profile.")
                             .foregroundStyle(.secondary)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 20)], spacing: 20) {

@@ -5415,8 +5415,11 @@ final class AppModel {
     // MARK: TMDB (2026-11-05)
 
     /// Whether the computer has a TMDB key (Settings → Plugins → TMDB). Without one,
-    /// everything is as it was before TMDB: no TMDB list, no filter, no cast's photos.
-    private(set) var tmdbHasKey = false {
+    /// everything is as it was before TMDB: no TMDB list, no language filter, no cast's photos; but
+    /// a child's profile kept to some ratings shows nothing, since none is known (`TitleRules`).
+    var tmdbHasKey: Bool { tmdbKey == true }
+    /// The same, nil until the engine has said.
+    private var tmdbKey: Bool? {
         didSet { media.tmdb = tmdbHasKey }
     }
     /// What TMDB said of the titles the pages list.
@@ -5426,15 +5429,22 @@ final class AppModel {
     @ObservationIgnored var pageRecommendedKept: [String: PageRecommended] = [:]
 
     /// What a page shows of its titles: by the original language chosen (Movie Finder and
-    /// Series Finder), and in a child's profile by the ratings allowed. Nothing, without a key.
+    /// Series Finder), and in a child's profile by the ratings allowed.
     func titleRules(language: String) -> TitleRules {
-        guard tmdbHasKey else { return TitleRules() }
-        return TitleRules(language: language, ratings: profiles.current.ratingsKept)
+        TitleRules.of(language: language, ratings: profiles.current.ratingsKept, key: tmdbKey)
     }
 
-    /// Whether the computer has a TMDB key: asked each time the engine opens.
+    /// Whether the computer has a TMDB key: asked each time the engine opens. A question that fails
+    /// leaves the answer from before; with none yet, it's asked again in a while.
     func readTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.status", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.status", [:], as: TMDBStatus.self) {
+            tmdbKey = said.hasKey
+        } else if tmdbKey == nil {
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                if tmdbKey == nil, engine?.connection != nil { await readTMDB() }
+            }
+        }
         // TMDB's genres, for its lists' menus (2026-11-11, TMDB the standard plugin).
         await media.readTMDBGenres(self)
     }
@@ -5442,7 +5452,7 @@ final class AppModel {
     /// Save the owner's TMDB key, once TMDB has taken it. Nil when it's saved; else why not.
     func connectTMDB(_ key: String) async -> String? {
         do {
-            tmdbHasKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
+            tmdbKey = try await ask("tmdb.connect", ["key": key], as: TMDBStatus.self).hasKey
             await media.readTMDBGenres(self)
             return nil
         } catch {
@@ -5451,7 +5461,7 @@ final class AppModel {
     }
 
     func forgetTMDB() async {
-        tmdbHasKey = (try? await ask("tmdb.forget", [:], as: TMDBStatus.self))?.hasKey ?? false
+        if let said = try? await ask("tmdb.forget", [:], as: TMDBStatus.self) { tmdbKey = said.hasKey }
     }
 
     /// A rating ticked, or unticked, for a child's profile.

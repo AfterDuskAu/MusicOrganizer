@@ -170,9 +170,19 @@ public struct TitleRules: Equatable, Sendable {
     public var language: String
     /// nil for any rating; else only these.
     public var ratings: Set<String>?
+    /// Whether the computer has a TMDB key, which finding a title's language and rating takes; nil
+    /// until the engine has said.
+    public var key: Bool?
 
-    public init(language: String = OriginalLanguage.all, ratings: Set<String>? = nil) {
-        (self.language, self.ratings) = (language, ratings)
+    public init(language: String = OriginalLanguage.all, ratings: Set<String>? = nil, key: Bool? = true) {
+        (self.language, self.ratings, self.key) = (language, ratings, key)
+    }
+
+    /// The rules of a page: without a key the language chosen isn't gone by, and a child's ratings
+    /// are all the same (2026-12-24: with no key, or the question about it failing as the app opened,
+    /// a profile kept to G and PG was shown everything).
+    public static func of(language: String, ratings: Set<String>?, key: Bool?) -> TitleRules {
+        TitleRules(language: key == true ? language : OriginalLanguage.all, ratings: ratings, key: key)
     }
 
     public enum Decision: Equatable, Sendable {
@@ -181,9 +191,34 @@ public struct TitleRules: Equatable, Sendable {
         case waiting
     }
 
-    /// What TMDB is to be asked of a title, for the rules a page goes by.
+    /// Whether any title is left out by these.
+    public func leavesOut(languageToo: Bool) -> Bool {
+        (languageToo && !language.isEmpty) || ratings != nil
+    }
+
+    /// What TMDB is to be asked of a title, for the rules a page goes by; nothing until there's
+    /// known to be a key.
     public func wanted(languageToo: Bool) -> [String] {
-        (languageToo && !language.isEmpty ? ["language"] : []) + (ratings != nil ? ["rating"] : [])
+        guard key == true else { return [] }
+        return (languageToo && !language.isEmpty ? ["language"] : []) + (ratings != nil ? ["rating"] : [])
+    }
+
+    /// Why nothing at all is shown in a child's profile kept to some ratings, with no key to find
+    /// them by; nil otherwise.
+    public var needsKey: String? {
+        guard ratings != nil, key == false else { return nil }
+        return "This is a child's profile: it shows only titles with an Australian rating ticked in "
+            + "Settings → Profile, and finding ratings needs a TMDB key (Settings → Plugins → TMDB)."
+    }
+
+    /// Said by a Finder when its whole list is left out by these; `trouble`: why TMDB's last answers
+    /// didn't come.
+    public func noneKept(trouble: String?) -> String {
+        if let needsKey { return needsKey }
+        if let trouble { return "\(trouble) What TMDB hasn't said is left out." }
+        if ratings != nil { return "Nothing here is rated for this profile." }
+        return "Nothing here was first made in \(OriginalLanguage.name(language)), as TMDB has it. "
+            + "The choice is in Settings → Plugins → TMDB."
     }
 
     /// Whether a title is shown. `languageToo`: the page goes by the language chosen (Movie
@@ -191,8 +226,9 @@ public struct TitleRules: Equatable, Sendable {
     /// said nothing of is left out, as is one rated otherwise or not rated.
     public func decide(_ facts: TitleFacts?, languageToo: Bool) -> Decision {
         let byLanguage = languageToo && !language.isEmpty
-        guard byLanguage || ratings != nil else { return .show }
-        guard let facts else { return .waiting }
+        guard leavesOut(languageToo: languageToo) else { return .show }
+        // With no key nobody can say, so it isn't shown.
+        guard let facts else { return key == false ? .hide : .waiting }
         if byLanguage, facts.language != language { return .hide }
         if let ratings, !(facts.rating.map(ratings.contains) ?? false) { return .hide }
         return .show

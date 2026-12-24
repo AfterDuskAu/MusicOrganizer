@@ -274,7 +274,7 @@ struct MediaGrid: View {
         } else if list.items.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if items.isEmpty {
-            if waiting || list.working || (list.more && list.problem == nil) {
+            if waiting || list.working || (mayAskMore && list.more && list.problem == nil) {
                 VStack(spacing: 10) {
                     ProgressView()
                     Text("Looking through the list…").foregroundStyle(.secondary)
@@ -1234,7 +1234,7 @@ struct MovieFinderView: View {
     ) -> some View {
         let rules = model.titleRules(language: originalLanguage)
         let languageToo = !apart
-        let filtering = !isAdult && !rules.wanted(languageToo: languageToo).isEmpty
+        let filtering = !isAdult && rules.leavesOut(languageToo: languageToo)
         let titles = model.titles
         // The Watched switch off: what's been watched is left out of this list, its genre lists
         // and its searches (2026-11-13). Never in the Finder kept apart, which remembers none.
@@ -1246,15 +1246,14 @@ struct MovieFinderView: View {
                     && (!filtering || titles.shows(item, rules, languageToo: languageToo))
             } : nil
         let waiting = filtering && titles.isWaiting(list.items, rules, languageToo: languageToo)
-        let ahead = !filtering || titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead
+        // With no key to find a child's ratings by, more of the list would be left out too.
+        let ahead =
+            !filtering
+            || (rules.needsKey == nil
+                && titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead)
         let none =
-            !showingWatched
-            ? WatchedShown.allWatched
-            : titles.trouble.map { "\($0) What TMDB hasn't said is left out." }
-            ?? (rules.ratings != nil
-                ? "Nothing here is rated for this profile."
-                : "Nothing here was first made in \(OriginalLanguage.name(rules.language)), as TMDB has it. "
-                    + "The choice is in Settings → Plugins → TMDB.")
+            !showingWatched && rules.needsKey == nil
+            ? WatchedShown.allWatched : rules.noneKept(trouble: titles.trouble)
         return MediaGrid(
             list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none, menu: !isAdult,
             anime: isAnime,

@@ -1151,7 +1151,7 @@ private struct ProfileSettingsTab: View {
                             Text(
                                 model.tmdbHasKey
                                     ? "Australia's rating; where it has none, the UK's, then the US's. A title with none of the three isn't shown."
-                                    : "Needs a TMDB key: Settings → Plugins → TMDB.")
+                                    : "Needs a TMDB key (Settings → Plugins → TMDB): without one no title's rating is known, and none is shown.")
                         }
                     }
                     Button("Remove from the List…") { removing = profile }

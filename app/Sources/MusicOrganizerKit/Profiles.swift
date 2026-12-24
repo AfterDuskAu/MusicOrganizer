@@ -22,7 +22,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var allowsExplicit: Bool
     /// In a child's profile (2026-11-05): the Australian ratings its films and series may
     /// have (`AustralianRating`), or nil for any. Kept to these, a title with no rating known
-    /// (Australia's, else the UK's, else the US's: the engine's) isn't shown. Needs the computer's TMDB key; without it nothing is kept out.
+    /// (Australia's, else the UK's, else the US's: the engine's) isn't shown. Finding ratings needs the computer's TMDB key; without it
+    /// none is known, so nothing is shown (2026-12-24; until then nothing was kept out).
     public var allowedRatings: [String]?
     /// When its child mark or its ratings were last changed on this Mac (the owner's yes, 2026-12-23:
     /// "A child's age ratings set on the Mac also apply on the iPad, tablet and TVs"): given to the
