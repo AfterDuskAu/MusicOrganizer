@@ -44,6 +44,7 @@ enum Snapshot {
 
     private static func take(into folder: URL, named: String? = nil) {
         // The main window and Settings, and a sheet that's up on either.
+        var drawn = 0  // this time: a named picture's second window is `<name>-2.png`, and so on
         for window in NSApp.windows where window.canBecomeMain || window.isSheet {
             // `MUSICORG_SNAPSHOT_WIDTH=<points>`: after the first picture the window
             // is made this wide, to see a page follow the change.
@@ -70,8 +71,10 @@ enum Snapshot {
                 NSGraphicsContext.restoreGraphicsState()
             }
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            taken += 1
-            let file = folder.appendingPathComponent(named.map { "\($0).png" } ?? String(format: "window-%03d.png", taken))
+            drawn += 1
+            if named == nil { taken += 1 }  // a named one leaves the numbered pictures and the width alone
+            let file = folder.appendingPathComponent(
+                named.map { drawn == 1 ? "\($0).png" : "\($0)-\(drawn).png" } ?? String(format: "window-%03d.png", taken))
             try? bitmap.representation(using: .png, properties: [:])?.write(to: file)
         }
     }

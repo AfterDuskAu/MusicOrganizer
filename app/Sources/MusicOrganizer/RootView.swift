@@ -918,6 +918,11 @@ struct MainView: View {
         guard Bench.isOn, model.phase == .ready else { return }
         Bench.say(String(format: "BENCH ready %.2f s after the app was started", Bench.sinceLaunch()))
         try? await Task.sleep(for: .seconds(3))
+        while Bench.switching {  // a `switches=` step's switches aren't all done yet
+            try? await Task.sleep(for: .milliseconds(200))
+            if Task.isCancelled { return }
+        }
+        guard model.phase == .ready else { return }
         Bench.report("launch")  // everything since the app started
         // Started again when a library has opened (a profile switched to), the steps carry on
         // after the last one begun, never from the first again (2026-12-24: a `profile=` step
@@ -1152,8 +1157,14 @@ struct MainView: View {
                 model.clickedInSidebar(wanted)
                 item = wanted
             } else if step.name.hasPrefix("profile=") {
-                // Another profile switched to, as Settings → Profile does.
-                model.switchProfile(to: String(step.name.dropFirst("profile=".count)))
+                // Another profile switched to, as Settings → Profile does: only one whose library is
+                // a scratch folder (`UnseenCopy.isScratch`).
+                let id = String(step.name.dropFirst("profile=".count))
+                if UnseenCopy.isScratch(model.profiles.profile(id)?.libraryRoot) {
+                    model.switchProfile(to: id)
+                } else {
+                    Bench.say("BENCH profile: not \(id): only a profile whose library is a scratch folder")
+                }
             } else if step.name == "records" {
                 // The profile in use, and how much of what's watched and liked it has.
                 Bench.say(
@@ -1191,11 +1202,19 @@ struct MainView: View {
                 let asked = step.name.dropFirst("switches=".count).split(separator: "@")
                 let apart = asked.count > 1 ? Double(asked[1]) ?? 1 : 1
                 let ids = asked.first.map { $0.split(separator: "+").map(String.init) } ?? []
-                Task { @MainActor in
-                    for id in ids {
-                        Bench.say("BENCH switches: to \(id), the phase was \(model.phase)")
-                        model.switchProfile(to: id)
-                        try? await Task.sleep(for: .seconds(apart))
+                if let away = ids.first(where: { !UnseenCopy.isScratch(model.profiles.profile($0)?.libraryRoot) }) {
+                    Bench.say("BENCH switches: not \(away): only profiles whose libraries are scratch folders")
+                } else {
+                    // The steps started again by a library opened between switches wait for the last
+                    // (`Bench.switching`), so none is begun and cut off by the next switch.
+                    Bench.switching = true
+                    Task { @MainActor in
+                        defer { Bench.switching = false }
+                        for id in ids {
+                            Bench.say("BENCH switches: to \(id), the phase was \(model.phase)")
+                            model.switchProfile(to: id)
+                            try? await Task.sleep(for: .seconds(apart))
+                        }
                     }
                 }
             } else if step.name == "bigplayer" {
@@ -1251,8 +1270,11 @@ struct MainView: View {
                 let stopping = step.name.hasPrefix("stopconvert=")
                 let name = String(step.name.drop { $0 != "=" }.dropFirst())
                 let movies = model.moviesFolder
-                let files = await Task.detached { movies.map(VideoFiles.inside) ?? [] }.value
-                if let file = files.first(where: { $0.url.lastPathComponent == name }) {
+                let scratch = UnseenCopy.isScratch(movies?.path)
+                let files = scratch ? await Task.detached { movies.map(VideoFiles.inside) ?? [] }.value : []
+                if !scratch {
+                    Bench.say("BENCH \(stopping ? "stopconvert" : "convert"): only in a scratch Movies folder")
+                } else if let file = files.first(where: { $0.url.lastPathComponent == name }) {
                     if stopping { model.stopConverting(file.url) } else { model.convertFilm(file.url) }
                 } else {
                     Bench.say("BENCH \(stopping ? "stopconvert" : "convert"): there's no \(name) in the Movies folder")
@@ -1273,8 +1295,12 @@ struct MainView: View {
                     Bench.say("BENCH browserstop: nothing to stop there")
                 }
             } else if step.name == "rebuildnow" {
-                // Settings → Downloads → Library index: Rebuild pressed.
-                model.rebuildIndex()
+                // Settings → Downloads → Library index: Rebuild pressed (only a scratch library).
+                if UnseenCopy.isScratch(model.root?.path) {
+                    model.rebuildIndex()
+                } else {
+                    Bench.say("BENCH rebuildnow: only a scratch library")
+                }
             } else if step.name.hasPrefix("sleep=") {
                 // The moon's menu: `sleep=30`, `sleep=episode` (After This Episode), `sleep=off`.
                 let what = String(step.name.dropFirst("sleep=".count))
@@ -1331,11 +1357,26 @@ struct MainView: View {
                 // Pair a Device's code and Add a Device's, kept fresh in files in a folder for as long
                 // as the app runs (`pair-code.txt`, `setup-code.txt`: the code alone; `codes.txt`: both,
                 // with when each stops working), for devices pairing with an unseen copy.
+                // Only while the share is on this computer only (127.0.0.1): a code that could pair
+                // a device on the home network is never written down (CLAUDE.md: never logged).
                 let folder = URL(fileURLWithPath: String(step.name.dropFirst("codes=".count)), isDirectory: true)
                 Task { @MainActor in
                     var written = ""
                     while true {
                         let soon = Date().addingTimeInterval(60)
+                        guard model.sharing?.address == "127.0.0.1" else {
+                            if written != "none" {
+                                for name in ["pair-code.txt", "setup-code.txt", "codes.txt"] {
+                                    try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+                                }
+                                if model.sharing?.on == true {
+                                    Bench.say("BENCH codes: none written: this share isn't on this computer only")
+                                }
+                                written = "none"
+                            }
+                            try? await Task.sleep(for: .seconds(2))
+                            continue
+                        }
                         if model.sharing?.on == true {
                             if model.pairingCode == nil || (model.pairingUntil ?? .distantPast) < soon { model.pairDevice() }
                             if model.setupCode == nil || (model.setupUntil ?? .distantPast) < soon { model.addDevice() }

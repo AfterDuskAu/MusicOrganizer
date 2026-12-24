@@ -1829,7 +1829,6 @@ def test_the_loopback_setting_listens_on_this_computer_only_at_its_port(
     """A developer's unseen copy: never the home network (2026-12-24: a scratch profile with
     syncing on answered on the real port, where the owner's devices sync)."""
     monkeypatch.setattr(sharing, "HOST", "")  # as the engine has it: every address
-    monkeypatch.setattr(sharing, "PORT", sharing.PORT)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind((LOOPBACK, 0))
         free = probe.getsockname()[1]
@@ -1856,3 +1855,13 @@ def test_a_loopback_setting_that_isnt_a_port_never_shares_on_the_home_network(
             sharing.UserError, match="MUSICORG_SHARE_LOOPBACK has to be a port number"
         ):
             sharing.Share(filled)
+
+
+def test_a_loopback_setting_never_takes_the_port_devices_know(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On this computer a share at 127.0.0.1:38521 would be asked what the owner's own share is
+    asked there, and say it never paired them."""
+    monkeypatch.setenv(sharing.LOOPBACK_ENV, str(sharing.DEVICES_PORT))
+    with pytest.raises(sharing.UserError, match="can't be 38521, the port paired devices sync"):
+        sharing.Share(filled)

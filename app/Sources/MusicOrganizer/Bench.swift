@@ -112,15 +112,18 @@ import os
 ///   series' episodes again and what's watched and the "+2" are worked out
 /// - `switches=<id>+<id>…@<seconds>`: profiles switched to one after another, that far apart, none
 ///   waited for to open, as fast clicks in Settings → Profile do; the steps after it carry on once
-///   the last one's library has opened (only with a scratch copy's own profiles)
+///   the last one's library has opened (only profiles whose libraries are scratch folders, outside
+///   the real home: `UnseenCopy.isScratch`)
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
 /// - `playway=<kind>:<id>:<name>:<n>`: Play beside a film's nth way to play on its page, silently
-/// - `snap=<name>`: a picture of the window now, `<name>.png` (with `MUSICORG_SNAPSHOT`)
+/// - `snap=<name>`: a picture of the window now, `<name>.png`, and of another window or a sheet
+///   `<name>-2.png` and on (with `MUSICORG_SNAPSHOT`)
 /// - `sharing=on|off`, `sharingstatus`: Settings → Sync's switch, and what the share says (only an
 ///   unseen copy, which shares on this computer only)
-/// - `codes=<folder>`: Pair a Device's and Add a Device's codes kept fresh in files there
+/// - `codes=<folder>`: Pair a Device's and Add a Device's codes kept fresh in files there, only
+///   while the share is on this computer only (127.0.0.1: an unseen copy's)
 /// - `likes`: the open profile's hearts, thumbs downs and Watchlist
 /// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
 /// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
@@ -137,8 +140,8 @@ import os
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
-/// - `profile=<id>`: another profile switched to, as Settings → Profile does (only with a
-///   scratch copy's own profiles)
+/// - `profile=<id>`: another profile switched to, as Settings → Profile does (only one whose
+///   library is a scratch folder, outside the real home)
 /// - `records`: the profile in use, and how much of what's watched and liked it has (and what has
 ///   a thumbs down, what's hearted, and what the Watchlist and New Episodes come to)
 /// - `seed=<series>x<episodes>+<movies>`: records the size of the owner's made up and put in
@@ -190,6 +193,8 @@ enum Bench {
     /// The step to take next: the steps started again when a library has opened carry on from
     /// here (`RootView.bench`).
     static var nextStep = 0
+    /// While a `switches=` step's switches are under way: the steps wait for the last.
+    static var switching = false
     /// The app isn't to quit when its last window closes (`windownet`).
     static var holdsOpen = false
     private static let meter = BusyMeter()

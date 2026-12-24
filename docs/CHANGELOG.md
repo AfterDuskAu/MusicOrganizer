@@ -5360,3 +5360,25 @@ in the main chat's notes). Two faults found and put right:
     and has steps for what no click can do in an unseen copy (`switches=`, `rebuildnow`, `library`,
     `playkept=`, `bigplayer`, `playway=`, `convert=`, `browserstop=`, `snap=`, the moon, Clearer Voices and
     others; `Bench.swift` lists them).
+
+2026-12-24, later. **What the main chat's reading of the morning's work found, put right**:
+  - **A close could still be lost**: one asked as a request finished found the writer still holding
+    the lock, and the writer had already looked. It looks again once it lets go (a test that waits
+    in that very moment). And a request asked after a close is refused at once, not after waiting
+    for a long one to finish.
+  - **A device's sync could be lost at a profile switch**: what it sent to the profile being left,
+    while it was being added up, was let go of in the engine anyway. Now only what was added up is
+    (`WatchSync.isTaken`); the rest waits for the next look, which adds it to that profile's
+    put-away records.
+  - **"Rebuilt: 2 songs." with 4 listed** now says the other two couldn't be read just now and were
+    kept as they were (`kept_tracks`, in the engine's summary and its own line).
+  - **An unseen copy shares on this computer only** (`MUSICORG_SHARE_LOOPBACK`, 47840 as standard,
+    never the devices' 38521; no Bonjour), after a scratch profile with syncing on answered on the
+    real port that morning.
+  - With it, hearts, a heart taken off, a thumbs down taking a heart off and a child's ratings were
+    checked both ways with a made-up device paired by Add a Device, on both profiles.
+  - A second reader's finds: the long-write test waited on a guess at how soon a write starts (it
+    could spin for ever on a busy runner); the CLI's line said "they were" of one song; the
+    bench's steps that change files or switch libraries act only on folders outside the real home
+    (`UnseenCopy.isScratch`); `codes=` writes codes only while the share is on this computer only;
+    `switches=` holds the steps until its last switch; `snap=` names each window's picture.

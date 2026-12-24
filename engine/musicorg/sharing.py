@@ -149,7 +149,8 @@ PREFIX = "/sync/v1/"
 SERVICE_TYPE = "_homemusicsync._tcp"  # how the app announces a share (Bonjour)
 # The port a share listens on, so that an address typed into a phone by hand keeps
 # working. If another program has it, any free port is used instead (the app shows it).
-PORT = 38521
+DEVICES_PORT = 38521  # the one devices know: never a share on this computer only's
+PORT = DEVICES_PORT
 PORT_TRIES = 8  # the engine before this one may still be letting go of the port
 PORT_WAIT_S = 0.25
 # Every address of this computer (IPv4). Callers are then checked one by one (`at_home`).
@@ -332,7 +333,9 @@ def host_at_home(header: str | None) -> bool:
 def loopback_port() -> int | None:
     """The port `MUSICORG_SHARE_LOOPBACK` names, for a share on this computer only (127.0.0.1);
     None when it isn't set, or is set to nothing, and then nothing changes. Anything but a port
-    number is refused in plain words: never the home network instead."""
+    number is refused in plain words: never the home network instead. So is the port devices
+    know (38521): on this computer, a share there would answer what was asked of the owner's
+    own share at 127.0.0.1, as one that had never paired them."""
     given = os.environ.get(LOOPBACK_ENV, "").strip()
     if not given:
         return None
@@ -340,6 +343,11 @@ def loopback_port() -> int | None:
         raise UserError(
             f"Sharing couldn't be switched on: {LOOPBACK_ENV} has to be a port number from 1 to "
             f"65535, and it's {given!r}."
+        )
+    if int(given) == DEVICES_PORT:
+        raise UserError(
+            f"Sharing couldn't be switched on: {LOOPBACK_ENV} can't be {DEVICES_PORT}, the port "
+            "paired devices sync with. Give it another (the app's unseen copies use 47840)."
         )
     return int(given)
 

@@ -3328,8 +3328,24 @@ final class UnseenCopyTests: XCTestCase {
         XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SNAPSHOT": "/tmp/shots"]), [key: standard])
         XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_BENCH": "wait/5"]), [key: standard])
         XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_BENCH": "wait/5", key: "47850"]), [key: "47850"])
-        for wrong in ["", "no", "0", "70000", "-3"] {
+        for wrong in ["", "no", "0", "70000", "-3", "38521"] {  // 38521: the devices' port
             XCTAssertEqual(UnseenCopy.engineEnvironment(["MUSICORG_SNAPSHOT": "x", key: wrong]), [key: standard], wrong)
         }
     }
+
+    /// The bench changes files only in a folder outside the real home, whatever `HOME` says.
+    func testOnlyAFolderOutsideTheRealHomeIsScratch() {
+        let home = "/Users/someone"
+        XCTAssertTrue(UnseenCopy.isScratch("/private/tmp/look/eng/Movies", realHome: home))
+        XCTAssertTrue(UnseenCopy.isScratch("/Users/someone2/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/someone", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/someone/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/SomeOne/Desktop/Music", realHome: home))  // a disk that ignores case
+        XCTAssertFalse(UnseenCopy.isScratch("/Users/someone/../someone/Movies", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch(nil, realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("", realHome: home))
+        XCTAssertFalse(UnseenCopy.isScratch("/private/tmp/x", realHome: ""))
+        XCTAssertFalse(UnseenCopy.realHome.isEmpty)
+    }
 }
+
