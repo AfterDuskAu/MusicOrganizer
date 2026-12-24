@@ -1,4 +1,5 @@
 import AVFoundation
+import MusicOrganizerKit
 import UniformTypeIdentifiers
 
 /// A song's sound (or a video's picture) from the service, fetched whole into memory and
@@ -17,8 +18,6 @@ final class FetchedMedia: NSObject, AVAssetResourceLoaderDelegate, URLSessionDat
     /// How much is asked for at a time. The service refuses some addresses to anyone asking
     /// for the whole file at once, and gives the same ones in pieces (tried, 2026-12-22).
     private static let piece = 1_000_000
-    /// How often a connection that breaks off is taken up again where it stopped.
-    private static let tries = 3
     /// A connection that says nothing for this long has broken off.
     private static let patience: TimeInterval = 15
 
@@ -69,7 +68,7 @@ final class FetchedMedia: NSObject, AVAssetResourceLoaderDelegate, URLSessionDat
     // Everything below is only touched on `queue`.
     private var pieces: [Int: Data] = [:]  // what's here, by which million bytes it is
     private var asked = 0  // the piece on its way
-    private var left = FetchedMedia.tries
+    private var failures = 0  // in a row; how often it's taken up again is `FetchTries`
     private var problem: Error?
     private var waiting: [AVAssetResourceLoadingRequest] = []
 
@@ -139,7 +138,6 @@ final class FetchedMedia: NSObject, AVAssetResourceLoaderDelegate, URLSessionDat
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 206 else {
             // Refused: the player is told, and asks for the song's address afresh.
-            left = 0
             problem = URLError(status == 403 ? .noPermissionsToReadFile : .badServerResponse)
             return completionHandler(.cancel)
         }
@@ -154,13 +152,14 @@ final class FetchedMedia: NSObject, AVAssetResourceLoaderDelegate, URLSessionDat
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard self.session != nil else { return }  // let go meanwhile
         if missing(asked) <= 0 {
-            left = Self.tries
+            failures = 0
             if next() != nil { return fetch() }
-        } else if left > 0 {
-            left -= 1
-            return queue.asyncAfter(deadline: .now() + 0.5) { self.fetch() }
-        } else {
-            problem = problem ?? error ?? URLError(.networkConnectionLost)
+        } else if problem == nil {
+            failures += 1
+            if let wait = FetchTries.wait(after: failures, begun: !pieces.isEmpty) {
+                return queue.asyncAfter(deadline: .now() + wait) { self.fetch() }
+            }
+            problem = error ?? URLError(.networkConnectionLost)
         }
         self.session?.finishTasksAndInvalidate()  // it keeps this alive until it's told to stop
         serve()

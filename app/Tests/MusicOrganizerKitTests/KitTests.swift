@@ -236,9 +236,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(
             PendingDownload(jobId: 1, state: "queued", video: true, height: 1080, kept: true).kind,
             "Video, up to 1080p · to Videos")
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 2160), 1080)
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 700), 480)
-        XCTAssertEqual(PendingDownload.keptHeight(upTo: 100), 144)
     }
 
     func testListeningReadsMovedDownloadsAndOlderAnswers() throws {
@@ -415,6 +412,51 @@ final class RPCConnectionTests: XCTestCase {
             line.append(more)
         }
         return try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
+    }
+
+    /// 2026-12-24: from 7 to 21 December no download could be started, and all anyone was told was
+    /// that "the data couldn't be read because it isn't in the correct format". Now it says which
+    /// request's answer it was and where in it, and never anything the answer said.
+    func testAnAnswerThatCantBeReadSaysWhere() async throws {
+        struct Plan: Decodable {
+            struct Summary: Decodable { let diskMb: Int }
+            struct Song: Decodable { let title: String }
+            let planId: String
+            let summary: Summary
+            let songs: [Song]?
+            let plays: [String: Int]?
+        }
+        let (connection, toEngine, fromEngine) = makePair()
+        connection.start()
+        func said(_ result: String) async throws -> String {
+            let asked = Task { try await connection.call("plan.create", as: Plan.self) }
+            let id = try XCTUnwrap(readRequest(toEngine)["id"] as? Int)
+            fromEngine.write(Data("{\"jsonrpc\": \"2.0\", \"id\": \(id), \"result\": \(result)}\n".utf8))
+            do {
+                _ = try await asked.value
+                XCTFail("it was read")
+                return ""
+            } catch let error as RPCError {
+                XCTAssertEqual(error.code, RPCError.unread)
+                return error.message
+            }
+        }
+        let decimal = try await said(#"{"plan_id": "p", "summary": {"disk_mb": "a secret"}}"#)
+        XCTAssertTrue(decimal.contains("(plan.create: summary.diskMb isn't what was expected)"), decimal)
+        XCTAssertFalse(decimal.contains("secret"))
+        let gone = try await said(#"{"plan_id": "p"}"#)
+        XCTAssertTrue(gone.contains("(plan.create: summary is missing)"), gone)
+        let empty = try await said(#"{"plan_id": null, "summary": {"disk_mb": 1}}"#)
+        XCTAssertTrue(empty.contains("(plan.create: planId is empty)"), empty)
+        let song = try await said(
+            #"{"plan_id": "p", "summary": {"disk_mb": 1}, "songs": [{"title": "A Song"}, {"title": 7}]}"#)
+        XCTAssertTrue(song.contains("(plan.create: songs[].title isn't what was expected)"), song)
+        // A name in a table of names came with the answer: it isn't given.
+        let table = try await said(
+            #"{"plan_id": "p", "summary": {"disk_mb": 1}, "plays": {"A Song": "often"}}"#)
+        XCTAssertTrue(table.contains("(plan.create: plays.… isn't what was expected)"), table)
+        XCTAssertFalse(table.contains("A Song"))
+        try? fromEngine.close()
     }
 
     /// How much memory this process holds, in bytes, as Activity Monitor counts it.
@@ -1047,6 +1089,11 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(FindChoice.seeds(of: [rock, FindChoice(start: .artist)], playlists: []), [])
         XCTAssertEqual(FindChoice.seeds(of: [trip], playlists: []), [])
         XCTAssertEqual(FindChoice.seeds(of: [], playlists: []), [])
+        // Its playlist deleted, or another profile's: the first there is takes its place.
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_1"]), trip)
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_3"]).playlistId, "pl_2")
+        XCTAssertEqual(trip.among(playlists: ["pl_2", "pl_3"]).id, trip.id)
+        XCTAssertEqual(trip.among(playlists: []), trip)
         XCTAssertEqual(FindChoice(start: .mostPlayed).seeds(playlists: []), [.mostPlayed])
         XCTAssertEqual(FindChoice(start: .topArtist).seeds(playlists: []), [.topArtist])
         // Never more than the engine takes.

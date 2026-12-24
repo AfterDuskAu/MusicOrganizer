@@ -173,6 +173,9 @@ struct FindView: View {
             }
         }
         .sheet(isPresented: $guiding) { GuideSheet().environment(model).dressed() }
+        .onChange(of: model.listening.playlists.map(\.id)) { _, there in
+            choices = choices.map { $0.among(playlists: there) }
+        }
         .onAppear {
             // Whether Last.fm is set up, for the starting point that needs it.
             if model.accounts == nil { model.loadAccounts() }
@@ -528,11 +531,12 @@ private struct PickCard: View {
                     .help("Artist: about \(artist), their songs and albums")
                 }
             }
-            Text(pick.why)
+            // Why it was picked; or, over Try Again, why its download didn't work.
+            Text(problem(owned: owned) ?? pick.why)
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(problem(owned: owned) == nil ? .tertiary : .secondary)
                 .lineLimit(2, reservesSpace: true)
-                .help(pick.why)
+                .help(problem(owned: owned) ?? pick.why)
             HStack(spacing: 6) {
                 status(owned: owned)
                 let queued = model.isQueued(pick.result)
@@ -575,6 +579,10 @@ private struct PickCard: View {
         .font(.callout)
         .onHover { hovering = $0 }
         .contextMenu { PickMenuItems(pick: pick).environment(model) }
+    }
+
+    private func problem(owned: Bool) -> String? {
+        if !owned, case .failed(let why) = model.downloadState(of: pick.videoId) { why } else { nil }
     }
 
     @ViewBuilder

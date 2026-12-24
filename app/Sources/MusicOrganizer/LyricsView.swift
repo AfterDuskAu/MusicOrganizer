@@ -16,6 +16,10 @@ struct LyricsView: View {
                 ProgressView()
             case .missing:
                 note("No lyrics for this song yet.")
+            case .couldntBeAsked:
+                note(
+                    "The lyrics couldn't be looked up just now. They're looked for again once the "
+                        + "internet is back, or when the song is played again.")
             case .plain(let text):
                 ScrollView {
                     Text(text)
