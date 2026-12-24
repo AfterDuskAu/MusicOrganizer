@@ -407,9 +407,51 @@ def test_a_starting_add_on_that_cant_be_reached_is_tried_again_next_time(
     monkeypatch: pytest.MonkeyPatch, asked: list[str]
 ) -> None:
     monkeypatch.delitem(ANSWERS, f"{CHANNELS}/manifest.json")
-    assert [one["name"] for one in addons.listed()] == [
-        "Cinemeta", "Public Domain Movies", "Anime Kitsu"]  # fmt: skip
-    assert config.load_addons() is None  # not kept short: the next time asks again
+    three = ["Cinemeta", "Public Domain Movies", "Anime Kitsu"]
+    assert [one["name"] for one in addons.listed()] == three
+    # What answered is kept (2026-12-24: nothing was, and every list and page read all four
+    # again first), and the one that didn't is asked again a few minutes later, not each time.
+    assert config.addons_offered() == [one for one in addons.STARTING if CHANNELS not in one]
+    asked.clear()
+    assert [one["name"] for one in addons.listed()] == three and asked == []
+    monkeypatch.setattr(addons, "STARTING_AGAIN_S", 0.0)
+    monkeypatch.setitem(ANSWERS, f"{CHANNELS}/manifest.json", "channels-manifest.json")
+    assert [one["name"] for one in addons.listed()] == [*three, "YouTube"]
+    assert asked == [f"{CHANNELS}/manifest.json"]
+    assert sorted(config.addons_offered() or []) == sorted(addons.STARTING)
+
+
+def test_with_no_starting_add_on_answering_nothing_is_kept(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """The computer is offline: they're all asked again the next time, not minutes later."""
+    answers = dict(ANSWERS)
+    ANSWERS.clear()
+    try:
+        assert addons.listed() == [] and config.load_addons() is None
+    finally:
+        ANSWERS.update(answers)
+    assert len(addons.listed()) == len(addons.STARTING)
+
+
+def test_a_change_made_while_one_is_read_is_kept(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """Restore reads the add-ons it puts back, which can take seconds: one the owner removed
+    meanwhile came back."""
+    addons.listed()
+    addons.remove("community.anime.kitsu")
+    real = addons._http
+
+    def slowly(url: str) -> Any:
+        if url.startswith(KITSU):
+            addons.remove("com.linvo.stremiochannels")  # on the app's page, meanwhile
+        return real(url)
+
+    monkeypatch.setattr(addons, "_http", slowly)
+    names = [one["name"] for one in addons.restore()]
+    assert names == ["Cinemeta", "Public Domain Movies", "Anime Kitsu"]
+    assert [one["name"] for one in addons.listed()] == names
 
 
 # ---- a list by two genres (2026-10-08; read side by side and at once since 2026-11-11) -------
@@ -702,6 +744,12 @@ def test_every_add_on_is_asked_at_once_and_answers_in_the_owners_order(
     assert most[0] == 4 and took < 1.8, took  # one after another: 2.7 s
 
 
+def test_a_rating_that_isnt_a_number_is_no_rating() -> None:
+    for wrong in ("NaN", float("nan"), "inf", float("-inf"), "N/A", "", None, [], "7,1"):
+        assert addons._rating(wrong) is None
+    assert addons._rating("7.1") == 7.1
+
+
 def test_a_search_asks_every_add_on_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same for a search, each add-on's own pages still one after another."""
     asked: list[str] = []
@@ -780,8 +828,11 @@ def test_a_new_starting_add_on_that_cant_be_reached_is_tried_next_time(
     answer = ANSWERS[f"{KITSU}/manifest.json"]
     monkeypatch.delitem(ANSWERS, f"{KITSU}/manifest.json")
     assert [one["name"] for one in addons.listed()] == ["Cinemeta"]
-    assert config.addons_offered() == list(addons.FIRST_STARTING)
+    assert config.addons_offered() is None  # not given one yet
+    asked.clear()
+    assert [one["name"] for one in addons.listed()] == ["Cinemeta"] and asked == []
     monkeypatch.setitem(ANSWERS, f"{KITSU}/manifest.json", answer)
+    monkeypatch.setattr(addons, "STARTING_AGAIN_S", 0.0)
     assert [one["name"] for one in addons.listed()] == ["Cinemeta", "Anime Kitsu"]
 
 

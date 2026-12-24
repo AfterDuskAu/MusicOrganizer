@@ -1326,10 +1326,13 @@ def test_where_kept_movies_and_videos_go_can_be_chosen(
     films, clips = tmp_path / "Big Disk" / "Films", tmp_path / "Big Disk" / "Clips"
     films.mkdir(parents=True)
     clips.mkdir()
+    opened._fetching()  # a download from an address has been asked for before (2026-12-24)
     said = result(opened, "settings.set", movies_folder=str(films))
+    assert opened._fetcher is not None and opened._fetcher.movies == films
     assert (said["movies_folder"], said["videos_folder"]) == (str(films), usual["videos_folder"])
     assert said["movies_folder_default"] == usual["movies_folder"]
     said = result(opened, "settings.set", videos_folder=str(clips))
+    assert (opened._fetcher.movies, opened._fetcher.videos) == (films, clips)
     assert (said["movies_folder"], said["videos_folder"]) == (str(films), str(clips))
     assert config.media_folders() == {"movies": films, "media": clips}
     assert said["daily_cap"] == usual["daily_cap"]  # nothing else is touched
@@ -1415,6 +1418,37 @@ def test_a_childs_engine_hides_adults_only_add_ons(opened: rpc.Server) -> None:
     assert code(opened, "addon.mark", addon_id="a.b", adult=True) == rpc.USER_ERROR
     result(opened, "kids.set", on=False)
     assert len(result(opened, "addon.list")["addons"]) == 2
+
+
+def test_half_an_emoji_in_an_answer_is_still_an_answer(server: rpc.Server, out: Capture) -> None:
+    """2026-12-24: a plugin that cuts its words at so many characters sent one, the answer
+    couldn't be written, and the app waited for it for good."""
+    server.methods["addon.catalog"] = lambda _: {"items": ["Caf\u00e9 \ud83c"]}
+    result(server, "engine.hello", client="pytest")
+    line = {"jsonrpc": "2.0", "id": 9, "method": "addon.catalog", "params": {}}
+    server.handle_line(json.dumps(line).encode() + b"\n")
+    until = time.monotonic() + 5
+    while not (said := [m for m in out.lines() if m.get("id") == 9]):
+        assert time.monotonic() < until, out.lines()
+        time.sleep(0.01)
+    assert said[0]["result"] == {"items": ["Caf\u00e9 ?"]}
+
+
+def test_a_childs_profile_downloads_nothing_for_adults(opened: rpc.Server) -> None:
+    result(opened, "kids.set", on=True)
+    for method, more in (("torrent.keep", {"info_hash": "ab" * 20}),
+                         ("stream.keep", {"url": "https://x.invalid/a.mp4"})):  # fmt: skip
+        reply = call(opened, method, title="A Film", kind="adult", **more)
+        assert reply["error"]["code"] == rpc.USER_ERROR
+        assert "isn't part of this profile" in reply["error"]["message"]
+
+
+def test_the_browser_windows_pieces_have_a_lane_of_their_own() -> None:
+    """2026-12-24: each piece, flushed right to the disk, held up everything else."""
+    methods = {m for m in rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO())).methods
+               if m.startswith("browser.")}  # fmt: skip
+    assert methods == rpc.BROWSER_LANE
+    assert {m for m, lane in rpc.LANE_OF.items() if lane == "browser"} == rpc.BROWSER_LANE
 
 
 def test_a_list_by_two_genres_is_asked_on_with_its_reading(

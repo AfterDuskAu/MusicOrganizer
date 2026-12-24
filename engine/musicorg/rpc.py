@@ -208,11 +208,15 @@ QUEUE_LANE = frozenset(
 # The day's copy of the app's own records (2026-12-23): some megabytes flushed right to the disk
 # as the app opens, when everything else is being asked for, what devices sent included.
 RECORDS_LANE = frozenset({"records.copy", "records.copies", "records.read"})
+# What the app's browser window sends (2026-12-24): up to 64 MB a piece, each flushed right to
+# the disk, and everything else the app asked waited behind each one.
+BROWSER_LANE = frozenset({"browser.start", "browser.part", "browser.progress", "browser.done"})
 LANE_OF = {
     **dict.fromkeys(WATCHING_LANE, "watching"),
     **dict.fromkeys(FILM_LANE, "film"),
     **dict.fromkeys(QUEUE_LANE, "queue"),
     **dict.fromkeys(RECORDS_LANE, "records"),
+    **dict.fromkeys(BROWSER_LANE, "browser"),
 }
 # The library's songs looked at on the disk, behind the list the app was given (2026-12-23,
 # `_look_again`): once the app has had a few seconds of the disk for itself; never within a
@@ -238,6 +242,7 @@ CARE_QUIET_S = 30.0
 CARE_PAUSE_S = 1.0
 CARE_EVERY_S = 3600.0
 CARE_BATCH = 25  # answers changed in one go
+IMPORT_STOP_S = 4.0  # an import's film being copied as the engine stops has this to clear up
 FILM_DRAIN_S = 2.0  # a film's request under way as the engine stops is given this long
 # How many files, connections included, the engine may have open at once (`_allow_more_files`).
 # Under 1,024, what still asks macOS by `select` works with every one of them.
@@ -400,7 +405,11 @@ class Writer:
         self._lock = threading.Lock()
 
     def send(self, message: dict[str, Any]) -> None:
-        line = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8") + b"\n"
+        # Half an emoji (a plugin that cuts its words at so many characters sends one) can't be
+        # written as UTF-8: it's a "?" (2026-12-24; it ended the thread that was answering, and
+        # the app waited for that answer for good).
+        line = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8", "replace")
+        line += b"\n"
         with self._lock:
             try:
                 self._stream.write(line)
@@ -529,6 +538,7 @@ class Server:
         self._keeping_said = threading.Event()
         # Films being downloaded from a plugin's web address (2026-10-17), if any.
         self._fetcher: fetch.Fetcher | None = None
+        self._fetcher_lock = threading.Lock()  # asked for from two lines: made once
         self._converter: convert.Converter | None = None  # a kept film being converted
         self._day = costs.Day()  # since the last line about what the engine costs
         self._awake = tools.AwakeWhile(
@@ -847,6 +857,8 @@ class Server:
             self._fetcher.stop_all()  # nor any download from an address (what came is noted)
         if self._converter is not None:
             self._converter.stop()  # nor a film half converted
+        if ((self._transfer.status()["working"]) or {}).get("kind") == "import":
+            self._transfer.wait(IMPORT_STOP_S)  # nor one an import had half copied
         if self._relay is not None:
             self._relay.stop()  # nor any long video's playlist left to be read
             self._relay = None
@@ -1636,8 +1648,14 @@ class Server:
             if folder is not None:
                 self._check_media_folder(folder)
             save_media_folder(kind, folder)
-            if kind == "movies" and self._films is not None:
-                self._films.movies = media_folders()["movies"]  # the next film kept
+            chosen_now = media_folders()  # for the next one kept, one on its way included
+            if self._films is not None:
+                self._films.movies = chosen_now["movies"]
+            if self._fetcher is not None:
+                self._fetcher.movies, self._fetcher.videos = (
+                    chosen_now["movies"],
+                    chosen_now["media"],
+                )
         return _settings(Config.load())
 
     def _check_media_folder(self, folder: Path) -> None:
@@ -2131,7 +2149,9 @@ class Server:
 
         self._transfer.start(
             "import",
-            lambda tick: transfer.import_profile(lib, folder, parts=parts, tick=tick),
+            lambda tick: transfer.import_profile(
+                lib, folder, parts=parts, tick=tick, should_stop=self.stopping.is_set
+            ),
             finished=finished,
         )
         return {"started": True}
@@ -2146,8 +2166,9 @@ class Server:
             raise RpcError(INVALID_PARAMS, f"parts should be any of {', '.join(transfer.PARTS)}.")
         return list(parts)
 
-    @staticmethod
-    def _kept_place(params: dict[str, Any], movies: Path | None) -> tuple[tuple[str, ...], str]:
+    def _kept_place(
+        self, params: dict[str, Any], movies: Path | None
+    ) -> tuple[tuple[str, ...], str]:
         """Where a film the owner keeps goes in the Movies folder, from what `torrent.keep`
         and `stream.keep` are told (`naming.kept_place`): its folders and its name. Kind
         `adult` (2026-10-17) is a film from the Finder for adults, kept in `18+`."""
@@ -2158,6 +2179,8 @@ class Server:
         season, episode = want(params, "season", int), want(params, "episode", int)
         if kind not in naming.KEPT_KINDS:
             raise RpcError(INVALID_PARAMS, "kind should be movie, series, anime or adult.")
+        if kind == naming.KEPT_ADULT and self._kids["on"]:
+            raise RpcError(USER_ERROR, "That isn't part of this profile.")
         if show and kind == naming.KEPT_MOVIE:
             raise RpcError(INVALID_PARAMS, "show is for a series or an anime: say which in kind.")
         if not show and (season is not None or episode is not None):
@@ -2234,15 +2257,16 @@ class Server:
     # -- methods: a film downloaded from a plugin's web address (2026-10-17) --
 
     def _fetching(self) -> fetch.Fetcher:
-        if self._fetcher is None:
-            folders = media_folders()
-            self._fetcher = fetch.Fetcher(
-                app_dirs().cache,
-                folders["movies"],
-                videos=folders["media"],
-                forbidden=lambda: [self.lib.root] if self.lib is not None else [],
-            )
-        return self._fetcher
+        with self._fetcher_lock:
+            if self._fetcher is None:
+                folders = media_folders()
+                self._fetcher = fetch.Fetcher(
+                    app_dirs().cache,
+                    folders["movies"],
+                    videos=folders["media"],
+                    forbidden=lambda: [self.lib.root] if self.lib is not None else [],
+                )
+            return self._fetcher
 
     def stream_keep(self, params: dict[str, Any]) -> dict[str, Any]:
         """Download a film from a web address a plugin gave (a Stream of kind `url`) and

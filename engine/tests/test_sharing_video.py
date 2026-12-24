@@ -24,6 +24,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1593,6 +1594,82 @@ def test_a_film_that_cant_be_kept_is_kept_for_another_try(
     assert start(share, key)[1] == {"upload": upload, "have": 0, "already": True}
     assert (movies() / "A Made-up Film (2021).mkv").read_bytes() == FILM
     assert list(uploads().iterdir()) == []
+
+
+def test_the_same_film_sent_by_two_devices_at_once_is_kept_once(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: whether it's here was looked at only as each began to send, so two devices
+    coming home left it twice."""
+    share.films = True
+    keys = [paired_with(share, monkeypatch, KID), paired(share, "Tablet")]
+    theirs = [start(share, key)[1]["upload"] for key in keys]
+    assert len(set(theirs)) == 2
+    real = fileops._sync_file
+
+    def slowly(fd: int) -> None:
+        time.sleep(0.05)
+        real(fd)
+
+    monkeypatch.setattr(fileops, "_sync_file", slowly)
+    said: list[tuple[int, Any]] = []
+    sending = [
+        threading.Thread(target=lambda k=key, u=upload: said.append(put(share, k, u, 0, FILM)))
+        for key, upload in zip(keys, theirs, strict=True)
+    ]
+    for one in sending:
+        one.start()
+    for one in sending:
+        one.join(20)
+    assert said == [(200, {"have": len(FILM), "kept": True})] * 2  # each may let go of its own
+    assert [p.name for p in movies().iterdir()] == ["A Made-up Film (2021).mkv"]
+    assert list(uploads().iterdir()) == []
+
+
+def test_sharing_switched_off_as_a_film_is_copied_leaves_nothing_behind(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share.films = True
+    key = paired(share)
+    upload = start(share, key)[1]["upload"]
+    copying, real = threading.Event(), fileops._sync_file
+
+    def slowly(fd: int) -> None:
+        if share._keeps:
+            copying.set()
+            while share.listening:
+                time.sleep(0.01)
+            time.sleep(0.3)
+        real(fd)
+
+    monkeypatch.setattr(fileops, "_sync_file", slowly)
+
+    def send() -> None:
+        with suppress(OSError, http.client.HTTPException, ValueError):
+            put(share, key, upload, 0, FILM)
+
+    threading.Thread(target=send, daemon=True).start()
+    assert copying.wait(20)
+    assert [p.name.startswith(".musicorg-") for p in movies().iterdir()] == [True]
+    share.stop()
+    assert list(movies().iterdir()) == []
+    assert (uploads() / f"{upload}.part").read_bytes() == FILM  # for the next try
+
+
+def test_switching_on_never_looks_up_the_computers_name(
+    filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: the server's own class does, which asks the network, for half a minute when
+    nobody answers, with everything else the app asked waiting."""
+    asked: list[object] = []
+    monkeypatch.setattr(socket, "getfqdn", lambda *name: asked.append(name) or "a name")
+    share = sharing.Share(filled)
+    share.start()
+    try:
+        assert ask(share, "/sync/v1/hello")[0] == 200 and share.port
+    finally:
+        share.stop()
+    assert asked == []
 
 
 def test_paired_devices_that_cant_be_read_just_now_arent_told_theyre_unpaired(

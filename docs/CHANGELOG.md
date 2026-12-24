@@ -5510,3 +5510,18 @@ file of their own.
 - A damaged one is put aside by another name in the same folder and a new one is begun. The engine
   tells the app once, in words for the owner (`settings.put_aside`).
 - Two sign-ins saved at the same moment are both kept.
+
+2026-12-25. **Smaller faults of plugins, sharing and the export** (the engine), from the same look through.
+- Half an emoji in a plugin's words, or a rating that isn't a number, no longer leaves the page waiting
+  for ever.
+- Changing the Movies or Videos folder in Settings reaches every kind of download at once.
+- A video saved from the browser window no longer holds up everything else the app asks.
+- Switching sharing on doesn't look up this computer's name on the network any more, which could take
+  many seconds with everything else waiting.
+- The same film sent by two devices at once is kept once. Switching sharing off, or quitting, as one is
+  copied leaves no hidden half of it.
+- With one of the app's own starting plugins down, the others are kept at once and it's tried again every
+  few minutes. A plugin removed or moved while another is being read stays as the owner left it.
+- In a child's profile an export neither names nor holds a plugin for adults only, and the engine
+  refuses a download for the 18+ folder.
+- An import says which film it's copying, and quitting in the middle of one leaves no half of it.
