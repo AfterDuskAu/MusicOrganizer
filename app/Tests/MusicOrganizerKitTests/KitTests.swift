@@ -3196,3 +3196,48 @@ final class HomeTests: XCTestCase {
         defaults.removePersistentDomain(forName: "media-favourites-test")
     }
 }
+
+/// Rounds of something looked at again and again (a save's progress): once stopped, a round
+/// already under way shows nothing (2026-12-24: the browser window's Stop said "Stopped.", and the
+/// round asking the engine just then put "Saving: 18%" back over it).
+@MainActor
+final class RoundsTests: XCTestCase {
+    private final class Seen {
+        var shown: [Int] = []
+        var round = 0
+        var waiting: CheckedContinuation<Void, Never>?
+    }
+
+    func testARoundUnderWayWhenStoppedShowsNothing() async throws {
+        let seen = Seen()
+        let rounds = Rounds.start(every: .milliseconds(10)) { () -> Int? in
+            seen.round += 1
+            let round = seen.round
+            if round == 2 { await withCheckedContinuation { seen.waiting = $0 } }
+            return round
+        } show: { seen.shown.append($0) }
+        // Round 1 is shown; round 2 is waiting on its question.
+        let until = Date().addingTimeInterval(5)
+        while seen.waiting == nil, Date() < until { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNotNil(seen.waiting, "round 2 never started")
+        XCTAssertEqual(seen.shown, [1])
+        rounds.cancel()
+        seen.waiting?.resume()
+        await rounds.value
+        XCTAssertEqual(seen.shown, [1], "the round under way when it was stopped showed what it found")
+        XCTAssertEqual(seen.round, 2, "no round starts once it's stopped")
+    }
+
+    func testEachRoundShowsWhatItFindsAndNothingWhenItFindsNothing() async throws {
+        let seen = Seen()
+        let rounds = Rounds.start(every: .milliseconds(5)) { () -> Int? in
+            seen.round += 1
+            return seen.round.isMultiple(of: 2) ? nil : seen.round
+        } show: { seen.shown.append($0) }
+        let until = Date().addingTimeInterval(5)
+        while seen.shown.count < 3, Date() < until { try await Task.sleep(for: .milliseconds(5)) }
+        rounds.cancel()
+        await rounds.value
+        XCTAssertEqual(Array(seen.shown.prefix(3)), [1, 3, 5])
+    }
+}

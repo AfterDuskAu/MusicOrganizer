@@ -533,19 +533,22 @@ final class PageBrowser {
         let download = await web.startDownload(using: request)
         downloads[media.id] = download
         defer { downloads[media.id] = nil }
-        let watch = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard let self, let model = self.model else { return }
-                let progress = download.progress
-                guard progress.totalUnitCount > 0 else { continue }
-                let fraction = progress.fractionCompleted
-                _ = try? await model.ask(
-                    "browser.progress",
-                    ["id": engineId, "progress": fraction, "size": Int(progress.totalUnitCount)], as: Empty.self)
-                let size = ByteCountFormatter.string(fromByteCount: progress.totalUnitCount, countStyle: .file)
-                self.say(media.id, "Saving: \(Int(fraction * 100))% of \(size). Keep this window open until it's done.", progress: fraction)
-            }
+        // Its progress, each second; a round under way when the save stops shows nothing, so
+        // "Stopped." stays (`Rounds`, 2026-12-24: it was written over with "Saving: 18%").
+        let watch = Rounds.start { [weak self] () -> (fraction: Double, total: Int64)? in
+            guard let self, let model = self.model else { return nil }
+            let progress = download.progress
+            guard progress.totalUnitCount > 0 else { return nil }
+            let fraction = progress.fractionCompleted
+            _ = try? await model.ask(
+                "browser.progress",
+                ["id": engineId, "progress": fraction, "size": Int(progress.totalUnitCount)], as: Empty.self)
+            return (fraction, progress.totalUnitCount)
+        } show: { [weak self] found in
+            let size = ByteCountFormatter.string(fromByteCount: found.total, countStyle: .file)
+            self?.say(
+                media.id, "Saving: \(Int(found.fraction * 100))% of \(size). Keep this window open until it's done.",
+                progress: found.fraction)
         }
         defer { watch.cancel() }
         try await withTaskCancellationHandler {
