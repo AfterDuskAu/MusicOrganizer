@@ -1523,42 +1523,9 @@ private struct LyricsSettings: View {
                     + "it always leaves a fifth of them for songs you want. Off: only the Karaoke "
                     + "button does it.")
             LabeledContent("Songs without timed lyrics") {
-                switch model.lyricsSearch {
-                case .working(let done, let total):
-                    VStack(alignment: .trailing, spacing: 4) {
-                        if total > 0 {
-                            ProgressView(value: Double(done), total: Double(total)).levelTint().frame(width: 200)
-                            Text("\(done.formatted()) of \(total.formatted())")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                default:
-                    Button("Find Missing Lyrics") { model.findMissingLyrics() }
-                        .disabled(model.isUndoingLyrics)
-                }
+                looking(model.lyricsSearch, "Find Missing Lyrics", find: model.findMissingLyrics)
             }
-            switch model.lyricsSearch {
-            case .finished(let run):
-                HStack(spacing: 12) {
-                    Text(run.words).fixedSize(horizontal: false, vertical: true)
-                    if run.batch != nil {
-                        Spacer(minLength: 0)
-                        Button("Undo") { model.undoLyrics(run) }
-                            .help("Put every song's lyrics back as they were before this run")
-                    }
-                }
-            case .undoing(let run):
-                HStack(spacing: 12) {
-                    Text(run.words).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    ProgressView().controlSize(.small)
-                }
-            case .working, nil:
-                EmptyView()
-            }
+            found(model.lyricsSearch, undo: model.undoLyrics)
             SideNote(
                 "Goes through every song that has no lyrics, or only plain ones, and saves what "
                     + "it finds: timed lyrics where somebody has published them, or timed by "
@@ -1567,9 +1534,60 @@ private struct LyricsSettings: View {
                     + "It takes about fifteen seconds a song, you can keep using the app while "
                     + "it runs, and Undo, beside what it found, puts everything back as it was, "
                     + "for as long as it's shown there.")
+            LabeledContent("Songs without a cover") {
+                looking(model.coverSearch, "Find Missing Covers", find: model.findMissingCovers)
+            }
+            found(model.coverSearch, undo: model.undoCovers)
+            SideNote(
+                "Goes through every song with no cover, or only a picture out of a video, and gives "
+                    + "it its album's own, where the music service knows the album. A cover you "
+                    + "chose yourself stays. Undo, beside what it found, puts everything back.")
         }
         .formStyle(.grouped)
         .scrollContentBackground(Theme.current.listBackground)
+    }
+
+    /// The button that starts a run, or how far along it is.
+    @ViewBuilder
+    private func looking(_ search: AppModel.LyricsSearch?, _ name: String, find: @escaping () -> Void) -> some View {
+        if case .working(let done, let total) = search {
+            VStack(alignment: .trailing, spacing: 4) {
+                if total > 0 {
+                    ProgressView(value: Double(done), total: Double(total)).levelTint().frame(width: 200)
+                    Text("\(done.formatted()) of \(total.formatted())")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+        } else {
+            Button(name, action: find).disabled(model.isUndoing)
+        }
+    }
+
+    /// What a run ended with, and its Undo.
+    @ViewBuilder
+    private func found(_ search: AppModel.LyricsSearch?, undo: @escaping (LyricsRun) -> Void) -> some View {
+        switch search {
+        case .finished(let run):
+            HStack(spacing: 12) {
+                Text(run.words).fixedSize(horizontal: false, vertical: true)
+                if run.batch != nil {
+                    Spacer(minLength: 0)
+                    Button("Undo") { undo(run) }
+                        .help("Put every song's \(run.covers ? "cover" : "lyrics") back as before this run")
+                }
+            }
+        case .undoing(let run):
+            HStack(spacing: 12) {
+                Text(run.words).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                ProgressView().controlSize(.small)
+            }
+        case .working, nil:
+            EmptyView()
+        }
     }
 }
 

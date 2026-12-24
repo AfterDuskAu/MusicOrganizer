@@ -165,7 +165,8 @@ final class LibraryPagesTests: XCTestCase {
     func testHowAnUndoWentIsSaid() {
         let run = LyricsRun(words: "Looked at 2 songs", batch: "b_1")
         func ended(_ steps: [(String, String)]) -> LyricsRun {
-            run.undone(["ok": true, "summary": ["operations": steps.map { ["status": $0.0, "path": $0.1] }]])
+            run.undone(
+                UndoEnd(["ok": true, "summary": ["operations": steps.map { ["status": $0.0, "path": $0.1] }]]))
         }
         XCTAssertEqual(
             ended([("done", "a.lrc"), ("done", "b.lrc")]).words,
@@ -178,18 +179,36 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertEqual(
             ended([("skipped", "a.lrc"), ("skipped", "b.lrc")]).words,
             "Undone, but for 2 songs changed or deleted since: they were left as they are.")
-        let failed = run.undone(["ok": false, "error": "The disk is full."])
+        let failed = run.undone(UndoEnd(["ok": false, "error": "The disk is full."]))
         XCTAssertEqual(failed.words, "It couldn't be undone: The disk is full.")
         XCTAssertEqual(failed.batch, "b_1")  // so it can be tried again
         // The engine's words for this are about batches and commands, which aren't the app's.
-        let moved = run.undone([
+        let moved = run.undone(UndoEnd([
             "ok": false,
             "error": "Batch b_1 can't be undone yet. One of its files was renamed or moved by a later "
                 + "batch: Music/A/One/1.m4a. Undo batch b_2 first (`musicorg undo b_2`), then this one.",
-        ])
+        ]))
         XCTAssertEqual(
             moved.words,
             "It can't be undone: some of its songs have been renamed or moved since. Nothing was changed.")
         XCTAssertNil(moved.batch)
+    }
+
+    /// Find Missing Covers (2026-12-25): the engine's words for a cover it saved, and for none.
+    func testHowARunForCoversWentIsSaid() {
+        let got = JobsAnswer.Job(state: "done", message: "cover 1200×1200")
+        let none = JobsAnswer.Job(state: "done", message: "none: no cover could be fetched")
+        let gone = JobsAnswer.Job(state: "needs_review", message: "The file has moved or changed since the plan.")
+        let some = LyricsRun(covers: [got, got, none, gone], batch: "b_1")
+        XCTAssertEqual(some.words, "Looked for 4 covers: 2 songs have theirs now, and 2 couldn't be had.")
+        XCTAssertEqual(some.batch, "b_1")
+        XCTAssertEqual(LyricsRun(covers: [got], batch: "b_1").words, "Looked for 1 cover: 1 song has its now.")
+        XCTAssertNil(LyricsRun(covers: [none], batch: "b_1").batch)  // nothing to undo
+        // Taken back, it's covers that are said to be as they were; the album's picture isn't a song.
+        let steps = [["status": "skipped", "path": "Music/A/One/cover.jpg"], ["status": "done", "path": "a.m4a"]]
+        XCTAssertEqual(
+            some.undone(UndoEnd(["ok": true, "summary": ["operations": steps]])).words,
+            "Undone: your songs' covers are as they were before it.")
+        XCTAssertTrue(some.undone(.failed("No.")).covers)
     }
 }

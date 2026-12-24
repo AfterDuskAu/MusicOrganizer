@@ -5854,3 +5854,7 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     help says so. `queue.pause` was in the engine from the start and the app never called it. It holds
     downloads only now: it held everything, so an Edit Details or a Delete would have waited for Resume as well.
     `queue.status` says `paused` before a refusal or a hold, which would have promised to carry on by itself.
+  - **Find Missing Covers**, in Settings under Find Missing Lyrics: each song with no cover, or only a picture out
+    of a video, is given its album's own. The engine's plan for it (`artwork`, `missing`) was there and the app
+    never ran it. Undo beside what it found puts them all back. A cover the owner chose by hand in Edit Details
+    is left (`browse.owner_covers`): one that isn't square was taken for a video's picture.
