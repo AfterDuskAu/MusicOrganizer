@@ -45,9 +45,18 @@ public struct IndexRebuild: Equatable, Sendable {
         guard params["ok"] as? Bool == true else {
             return (false, params["error"] as? String ?? "The index couldn't be made again.")
         }
-        guard let songs = (params["summary"] as? [String: Any])?["library_tracks"] as? Int else {
-            return (true, "Rebuilt.")
-        }
-        return (true, songs == 1 ? "Rebuilt: 1 song." : "Rebuilt: \(songs.formatted()) songs.")
+        let summary = params["summary"] as? [String: Any]
+        guard let songs = summary?["library_tracks"] as? Int else { return (true, "Rebuilt.") }
+        let read = songs == 1 ? "1 song" : "\(songs.formatted()) songs"
+        // Songs that couldn't be read just now were kept as they were (2026-12-24: "Rebuilt: 2
+        // songs." while 4 were listed, two of them in a folder that was away).
+        let kept = summary?["kept_tracks"] as? Int ?? 0
+        guard kept > 0 else { return (true, "Rebuilt: \(read).") }
+        let some = kept == 1 ? "1 song" : "\(kept.formatted()) songs"
+        let why = kept == 1
+            ? "couldn't be read just now (its folder is away, or it can't be opened), so it was kept as it was"
+            : "couldn't be read just now (their folder is away, or they can't be opened), so they were kept as they were"
+        guard songs > 0 else { return (true, "Rebuilt. \(some) \(why).") }
+        return (true, "Rebuilt: \(read) read. \(kept == 1 ? "1 more" : "\(kept.formatted()) more") \(why).")
     }
 }

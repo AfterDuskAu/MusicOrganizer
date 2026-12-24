@@ -512,7 +512,10 @@ def test_a_rebuild_keeps_the_songs_of_a_folder_thats_away(
     two_songs(lib, index, samples)
     band, elsewhere = lib.paths.music / "Band", lib.root / "Away"
     band.rename(elsewhere)
-    assert scan.rebuild(lib, index).library_tracks == 1
+    result = scan.rebuild(lib, index)
+    # One read, one kept: so the app can say why two are listed.
+    assert (result.library_tracks, result.kept_tracks) == (1, 1)
+    assert result.to_dict()["kept_tracks"] == 1
     assert ids(index) == {"t_1", "t_2"}
     assert index.library_tracks_with_source_id("aaaaaaaaaaa")  # so it isn't downloaded again
     elsewhere.rename(band)
@@ -520,7 +523,8 @@ def test_a_rebuild_keeps_the_songs_of_a_folder_thats_away(
 
     # Given another name for good, the songs are known where they are now, once.
     band.rename(lib.paths.music / "The Band")
-    assert scan.rebuild(lib, index).library_tracks == 2
+    result = scan.rebuild(lib, index)
+    assert (result.library_tracks, result.kept_tracks) == (2, 0)
     where = sorted(str(row["rel_path"]) for row in index.library_tracks())
     assert where == ["Music/Other/Album/01 Song.m4a", "Music/The Band/Album/01 Song.m4a"]
 

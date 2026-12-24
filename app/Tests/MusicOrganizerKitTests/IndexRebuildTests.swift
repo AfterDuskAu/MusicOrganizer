@@ -33,6 +33,22 @@ final class IndexRebuildTests: XCTestCase {
             IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 12]]).words, "Rebuilt: 12 songs.")
         XCTAssertEqual(
             IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 1]]).words, "Rebuilt: 1 song.")
+        XCTAssertEqual(
+            IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 12, "kept_tracks": 0]]).words,
+            "Rebuilt: 12 songs.")
+        // Some kept without being read (2026-12-24: "Rebuilt: 2 songs." while 4 were listed).
+        XCTAssertEqual(
+            IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 2, "kept_tracks": 2]]).words,
+            "Rebuilt: 2 songs read. 2 more couldn't be read just now (their folder is away, or they can't be "
+                + "opened), so they were kept as they were.")
+        XCTAssertEqual(
+            IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 3, "kept_tracks": 1]]).words,
+            "Rebuilt: 3 songs read. 1 more couldn't be read just now (its folder is away, or it can't be "
+                + "opened), so it was kept as it was.")
+        XCTAssertEqual(
+            IndexRebuild.ended(["ok": true, "summary": ["library_tracks": 0, "kept_tracks": 4]]).words,
+            "Rebuilt. 4 songs couldn't be read just now (their folder is away, or they can't be opened), so "
+                + "they were kept as they were.")
         XCTAssertTrue(IndexRebuild.ended(["ok": true]).worked)
         let failed = IndexRebuild.ended(["ok": false, "error": "The drive is full."])
         XCTAssertFalse(failed.worked)

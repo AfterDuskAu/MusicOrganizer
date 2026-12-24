@@ -557,11 +557,20 @@ def _read_songs(
 
 @dataclass
 class RebuildResult:
+    """`library_tracks`: the songs read; `kept_tracks`: the songs that couldn't be read just now
+    and were kept as the index had them (`_with_what_was_known`), so the app can say why the
+    list has more than were read (2026-12-24: "Rebuilt: 2 songs." with 4 listed)."""
+
     library_tracks: int
     scan: ScanResult
+    kept_tracks: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {"library_tracks": self.library_tracks, "scan": self.scan.to_dict()}
+        return {
+            "library_tracks": self.library_tracks,
+            "kept_tracks": self.kept_tracks,
+            "scan": self.scan.to_dict(),
+        }
 
 
 def rebuild(
@@ -590,8 +599,8 @@ def rebuild(
     index.reset(library_tracks=rows, kept=kept)
     tracks = len(rows)
     if not state.sources(lib.load_state().data):
-        return RebuildResult(tracks, ScanResult())
-    return RebuildResult(tracks, scan(lib, index, progress=progress))
+        return RebuildResult(tracks, ScanResult(), kept_tracks=len(kept))
+    return RebuildResult(tracks, scan(lib, index, progress=progress), kept_tracks=len(kept))
 
 
 def _with_what_was_known(
