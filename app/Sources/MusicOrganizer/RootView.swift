@@ -650,13 +650,13 @@ struct MainView: View {
             .contextMenu { rowMenu(entry, shown: shown, layout: layout) }
         if entry == .downloads {
             // Dragged back here, a download leaves the main library's lists.
-            plain.dropDestination(for: String.self) { ids, _ in
+            plain.takesDrops(of: String.self) { ids in
                 model.moveDownloads(DraggedSongs.ids(in: ids), toLibrary: false)
                 return true
             }
         } else if entry.libraryName != nil, entry != .videos {
             // A download dragged onto one of Music's own lists moves into the main library.
-            plain.dropDestination(for: String.self) { ids, _ in
+            plain.takesDrops(of: String.self) { ids in
                 model.moveDownloads(DraggedSongs.ids(in: ids), toLibrary: true)
                 return true
             }
@@ -766,7 +766,7 @@ struct MainView: View {
                     }
                     // Songs dragged here from any list go at its end, as Add to Playlist puts them
                     // (2026-12-25); the row they'd go in is marked while they're over it.
-                    .dropDestination(for: DroppedSong.self) { dropped, _ in
+                    .takesDrops(of: DroppedSong.self) { dropped in
                         let songs = DraggedSongs.songs(
                             in: dropped.map(\.what), of: model.everything.tracks, root: model.root)
                         guard !songs.isEmpty, let playlist = model.playlist(id) else { return false }
@@ -1500,9 +1500,39 @@ struct MainView: View {
                     "BENCH watchedpage: "
                         + "\(watched.map { "\($0.name)\($0.anime == true ? " (anime)" : "")" }), kept for a mark "
                         + "\(model.markedTitles.items.map(\.name)), on the calendar \(model.calendarSeries.map(\.name))")
+            } else if step.name == "gaps" {
+                // The silence between two songs, by the player's own clock: when the one before was at
+                // its end, and when this one was at its start, each worked out from the last and the
+                // first time it was seen moving (so how often it's looked at doesn't matter).
+                Task { @MainActor in
+                    var was: (item: ObjectIdentifier, end: Double)?
+                    var last: (item: ObjectIdentifier, at: Double)?
+                    while true {
+                        try? await Task.sleep(for: .milliseconds(10))
+                        guard let moment = model.player.moment() else { continue }
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let moved = last.map { $0.item == moment.item && moment.seconds > $0.at } ?? false
+                        last = (moment.item, moment.seconds)
+                        guard moved, moment.seconds < moment.length else { continue }
+                        if let before = was, before.item != moment.item {
+                            Bench.say(String(
+                                format: "BENCH gap: %.2f s before %@", now - moment.seconds - before.end,
+                                model.player.current?.title ?? "?"))
+                        }
+                        was = (moment.item, now + moment.length - moment.seconds)
+                    }
+                }
             } else if step.name == "undo" || step.name == "redo" {
                 // Edit → Undo, or Redo, in the app's window.
                 let undo = (NSApp.windows.first(where: \.canBecomeMain))?.undoManager
+                // What the app's own Edit menu says of it, as when it's opened.
+                let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first { menu in
+                    menu.items.contains { $0.keyEquivalent == "z" }
+                }
+                edit?.update()
+                let words = edit?.items.filter { $0.keyEquivalent.lowercased() == "z" }
+                    .map { "\($0.title)\($0.isEnabled ? "" : " (grey)")" } ?? []
+                Bench.say("BENCH \(step.name): the menu says \(words.joined(separator: ", "))")
                 if step.name == "undo" { undo?.undo() } else { undo?.redo() }
                 Bench.say("BENCH \(step.name): next is \(undo?.undoMenuItemTitle ?? "none"), \(undo?.redoMenuItemTitle ?? "none")")
             } else if step.name.hasPrefix("recentremove=") {
@@ -2597,6 +2627,19 @@ private struct AddingAgainQuestion: ViewModifier {
                             + "Add Again puts every one in, the ones already there a second time.")
             }
         }
+    }
+}
+
+extension View {
+    /// Songs let go of on this row of the sidebar. A drop is taken as far out as a chosen row's bar
+    /// reaches (`chosenRow`): put on the row's words alone, it was 16 points of the row's 28, and songs
+    /// let go near its edge went nowhere (2026-12-25).
+    fileprivate func takesDrops<Dropped: Transferable>(
+        of kind: Dropped.Type, _ take: @escaping ([Dropped]) -> Bool, isTargeted: @escaping (Bool) -> Void = { _ in }
+    ) -> some View {
+        padding(.horizontal, 8).padding(.vertical, 5)
+            .dropDestination(for: kind) { dropped, _ in take(dropped) } isTargeted: { isTargeted($0) }
+            .padding(.horizontal, -8).padding(.vertical, -5)
     }
 }
 

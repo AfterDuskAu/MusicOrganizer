@@ -5917,3 +5917,12 @@ engine counts those settled the time before too (`already`).
 2026-12-25. For whoever looks at the app: the unseen copy starts silent (a made-up film was heard on the Mac)
 and never takes the whole screen. New steps: `rightclick=`, `nextsong`, `savevideo`, `importfolder=` and
 `importcopy`; `click=` reaches a sheet, and `subs=` a plugin's subtitles.
+
+2026-12-25. **Songs let go of anywhere on a row of the sidebar are taken.** Only the middle 16 of a row's 28
+points took them, a playlist's and Music's own alike, though the mark goes across the whole row: let go near
+its edge, they went nowhere.
+
+2026-12-25. For whoever looks at the app: more steps in the unseen copy. `dragover=` holds songs over a spot of
+the window as a hand does, and `letgo` drops them; `menu=<row>|<item>` chooses from a song's menu; `fill=`
+types in a sheet's box; `gaps` writes out the silence between two songs by the player's own clock (0.19 s,
+fifteen times of sixteen, on made-up songs put out of the Mac's memory first); `undo` says the Edit menu's words.

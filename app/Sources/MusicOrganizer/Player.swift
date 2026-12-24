@@ -830,6 +830,13 @@ final class Player {
         return found
     }
 
+    /// Which song's sound is loaded, how far into it the player is and how long it is, this very
+    /// moment (`Bench`'s `gaps`: the page's clock ticks too seldom to time a silence by).
+    func moment() -> (item: ObjectIdentifier, seconds: Double, length: Double)? {
+        guard let item = audio.currentItem, item.duration.isNumeric else { return nil }
+        return (ObjectIdentifier(item), audio.currentTime().seconds, item.duration.seconds)
+    }
+
     /// The next song's sound, when it comes from the service, is found and fetched in the last
     /// half minute of this one, so it starts without a silence (finding one takes over two
     /// seconds). Once for each song that follows, and nothing is kept if another is chosen.

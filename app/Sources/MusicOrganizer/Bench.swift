@@ -21,7 +21,14 @@ import os
 /// - `column=<name>`: this column of it shown, or hidden if it's showing
 /// - `stretch=<column>@<points>`: the line after this column's heading dragged this far, as a
 ///   hand drags it (`stretch=title@-120`: the title narrower), and every width written out
-/// - `menu=<row>`: this row right-clicked; the menu's items are written out, and it isn't opened
+/// - `menu=<row>`: this row right-clicked; the menu's items are written out, and it isn't opened;
+///   `menu=<row>|<item>`: that item of it chosen, as a click on it does (`menu=1|Edit Details…`)
+/// - `fill=<n>|<words>`: these words put in place of what's in the nth box of the sheet that's up
+///   (from 1, from the top), as typing over it does
+/// - `dragover=<row>+<row>@<x>x<y>`: these rows of the song list held over this spot of the window, as
+///   a drag by hand holds them (a playlist in the sidebar marks itself); `letgo`: dropped there
+/// - `gaps`: from here on, the silence between one song and the next written out, by the player's
+///   own clock
 /// - `scroll=<row>`: the table scrolled to this row
 /// - `heart=<row>`: this row's heart clicked
 /// - `drag=rows`: how many rows can be dragged, and what the first carries, written out
@@ -338,7 +345,7 @@ enum Bench {
     /// The steps that work the song table as a click would.
     private static func tookTable(_ name: String) -> Bool {
         let parts = name.split(separator: "=", maxSplits: 1).map(String.init)
-        let steps = ["sort", "select", "column", "stretch", "menu", "scroll", "heart", "drag", "move"]
+        let steps = ["sort", "select", "column", "stretch", "menu", "scroll", "heart", "drag", "move", "dragover"]
         guard parts.count == 2, steps.contains(parts[0]) else {
             return false
         }
@@ -394,7 +401,9 @@ enum Bench {
                     + shown.map { "\($0.identifier.rawValue) \(Int($0.width))" }.joined(separator: ", ")
                     + "; the table \(Int(table.frame.width)) in \(Int(table.enclosingScrollView?.contentSize.width ?? 0))")
         case "menu":
-            guard let row = Int(value), row < table.numberOfRows, let window = table.window else { break }
+            let halves = value.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let row = halves.first.flatMap({ Int($0) }), row < table.numberOfRows, let window = table.window
+            else { break }
             let spot = table.convert(table.rect(ofRow: row).insetBy(dx: 60, dy: 4).origin, to: nil)
             let click = NSEvent.mouseEvent(
                 with: .rightMouseDown, location: spot, modifierFlags: [], timestamp: 0,
@@ -402,6 +411,11 @@ enum Bench {
             let menu = click.flatMap { table.menu(for: $0) }
             menu?.update()
             say("BENCH menu: " + (menu?.items.map { $0.isSeparatorItem ? "---" : $0.title } ?? ["none"]).joined(separator: " | "))
+            if halves.count == 2 {
+                let place = menu?.indexOfItem(withTitle: halves[1]) ?? -1
+                if place >= 0 { menu?.performActionForItem(at: place) }
+                say("BENCH menu: \(halves[1]) \(place >= 0 ? "chosen" : "isn't there")")
+            }
         case "heart":
             guard let row = Int(value), row < table.numberOfRows else { break }
             // The mouse pressed and let go over the heart, through the window, as a click
@@ -437,7 +451,7 @@ enum Bench {
             let halves = value.split(separator: "@")
             guard halves.count == 2, let to = Int(halves[1]) else { break }
             let dragged = halves[0].split(separator: "+").compactMap { Int($0) }
-            let board = NSPasteboard(name: NSPasteboard.Name("org.musicorganizer.bench.move"))
+            let board = NSPasteboard.withUniqueName()
             board.clearContents()
             board.writeObjects(
                 dragged.compactMap { table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) })
@@ -453,31 +467,70 @@ enum Bench {
                 "BENCH move: rows \(dragged) above row \(to): "
                     + (asked == .move ? (taken ? "moved" : "allowed, then refused") : "not allowed here"))
             board.releaseGlobally()
+        case "dragover":
+            // Held over whatever takes drops there, the frontmost first. Found by its place and not by a
+            // click's rule: SwiftUI's `dropDestination` is a view of its own that clicks go through, as
+            // big as what it's put on.
+            let halves = value.split(separator: "@")
+            let spot = halves.last.map { $0.split(separator: "x").compactMap { Double($0) } } ?? []
+            guard halves.count == 2, spot.count == 2, let window = table.window else { break }
+            let place = NSPoint(x: spot[0], y: window.frame.height - spot[1])
+            // Of this drag's own: a named one is the whole Mac's, and two copies looked at side by side
+            // would carry each other's songs.
+            let board = NSPasteboard.withUniqueName()
+            board.writeObjects(
+                halves[0].split(separator: "+").compactMap { Int($0) }
+                    .compactMap { table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) })
+            let drop = MadeUpDrop(from: table, carrying: board, at: place)
+            var takers: [NSView] = []
+            func look(in view: NSView) {
+                guard !view.isHidden else { return }
+                if !view.registeredDraggedTypes.isEmpty, view.convert(view.bounds, to: nil).contains(place) {
+                    takers.append(view)
+                }
+                view.subviews.forEach(look(in:))
+            }
+            window.contentView?.superview.map(look(in:))
+            var asked: [String] = []
+            held = nil
+            for view in takers.reversed() where held == nil {
+                let says = view.draggingEntered(drop).union(view.draggingUpdated(drop))
+                let its = view.convert(view.bounds, to: nil)
+                asked.append(
+                    "\(type(of: view)), \(Int(its.width)) by \(Int(its.height)), \(says.isEmpty ? "no" : "yes")")
+                if says.isEmpty { view.draggingExited(drop) } else { held = (view, drop) }
+            }
+            say("BENCH dragover: \(asked.isEmpty ? "nothing there takes a drop" : asked.joined(separator: ", then "))")
         default:
             if let row = Int(value) { table.scrollRowToVisible(min(row, table.numberOfRows - 1)) }
         }
         return true
     }
 
-    /// A drop no hand made, for the `move` step: where it's from and what it carries are
-    /// real, and nothing else about it is asked.
+    /// What `dragover` holds, and over what, until `letgo`.
+    private static var held: (over: NSView, drop: MadeUpDrop)?
+
+    /// A drop no hand made, for the `move` and `dragover` steps: where it's from, where it is and
+    /// what it carries are real, and nothing else about it is asked.
     private final class MadeUpDrop: NSObject, NSDraggingInfo {
         private let table: NSTableView
         private let board: NSPasteboard
+        private let place: NSPoint
 
-        init(from table: NSTableView, carrying board: NSPasteboard) {
+        init(from table: NSTableView, carrying board: NSPasteboard, at place: NSPoint = .zero) {
             self.table = table
             self.board = board
+            self.place = place
         }
 
         var draggingDestinationWindow: NSWindow? { table.window }
         var draggingSourceOperationMask: NSDragOperation { [.copy, .move] }
-        var draggingLocation: NSPoint { .zero }
+        var draggingLocation: NSPoint { place }
         var draggedImageLocation: NSPoint { .zero }
         var draggedImage: NSImage? { nil }
         var draggingPasteboard: NSPasteboard { board }
         var draggingSource: Any? { table }
-        var draggingSequenceNumber: Int { 0 }
+        var draggingSequenceNumber: Int { board.changeCount }
         var draggingFormation: NSDraggingFormation = .default
         var animatesToDestination = false
         var numberOfValidItemsForDrop = 0
@@ -489,7 +542,14 @@ enum Bench {
             options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?,
             classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
             using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-        ) {}
+        ) {
+            var stop = ObjCBool(false)
+            let carried = board.readObjects(forClasses: classArray, options: searchOptions) ?? []
+            for (place, one) in carried.enumerated() where !stop.boolValue {
+                guard let writer = one as? NSPasteboardWriting else { continue }
+                block(NSDraggingItem(pasteboardWriter: writer), place, &stop)
+            }
+        }
     }
 
     private static func mouse(
@@ -573,6 +633,48 @@ enum Bench {
             // With a sheet up, the spot is the sheet's own.
             guard spot.count == 2, let window = window?.attachedSheet ?? window else { return true }
             click(at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            return true
+        }
+        if name.hasPrefix("fill=") {
+            let halves = name.dropFirst(5).split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+            guard halves.count == 2, let place = Int(halves[0]), let sheet = window?.attachedSheet else {
+                say("BENCH fill: no sheet is up")
+                return true
+            }
+            var boxes: [NSTextField] = []
+            func look(in view: NSView) {
+                if let box = view as? NSTextField, box.isEditable, !box.isHiddenOrHasHiddenAncestor { boxes.append(box) }
+                view.subviews.forEach(look(in:))
+            }
+            sheet.contentView.map(look(in:))
+            let top = { (box: NSTextField) in box.convert(box.bounds, to: nil) }
+            boxes.sort { (-top($0).minY, top($0).minX) < (-top($1).minY, top($1).minX) }
+            guard boxes.indices.contains(place - 1), sheet.makeFirstResponder(boxes[place - 1]),
+                let editor = boxes[place - 1].currentEditor() as? NSTextView
+            else {
+                say("BENCH fill: there's no box \(place), of \(boxes.count)")
+                return true
+            }
+            editor.selectAll(nil)
+            editor.insertText(String(halves[1]), replacementRange: editor.selectedRange())
+            say("BENCH fill: box \(place) of \(boxes.count) has \(editor.string)")
+            return true
+        }
+        if name == "letgo" {
+            guard let (view, drop) = held else {
+                say("BENCH letgo: nothing is held")
+                return true
+            }
+            held = nil
+            // What it carries is read a moment after it's let go of.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { drop.draggingPasteboard.releaseGlobally() }
+            let taken = view.prepareForDragOperation(drop) && view.performDragOperation(drop)
+            if !taken { view.draggingExited(drop) }
+            // SwiftUI's own view has no answer to this one, whatever Swift thinks.
+            if taken, view.responds(to: #selector(NSDraggingDestination.concludeDragOperation(_:))) {
+                view.concludeDragOperation(drop)
+            }
+            say("BENCH letgo: \(taken ? "taken" : "refused")")
             return true
         }
         if name.hasPrefix("rightclick=") {
