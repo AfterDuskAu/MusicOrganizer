@@ -400,6 +400,8 @@ struct MainView: View {
     @State private var paths: [SidebarItem: NavigationPath] = [:]
     @State private var showNowPlaying = false
     @State private var deleting: Playlist?
+    /// The playlist songs are being dragged over.
+    @State private var droppingOn: String?
     @AppStorage("showLyrics") private var showLyrics = false
     @AppStorage(Player.fullScreenLyricsKey) private var fullScreenLyrics = false
     /// Lyrics beside the cover or video in the big player (Settings → Play Options).
@@ -758,6 +760,23 @@ struct MainView: View {
                         Button("Export Playlist…") { model.export(playlist) }
                             .disabled(playlist.trackIds.isEmpty)
                         Button("Delete…", role: .destructive) { deleting = playlist }
+                    }
+                    // Songs dragged here from any list go at its end, as Add to Playlist puts them
+                    // (2026-12-25); the row they'd go in is marked while they're over it.
+                    .dropDestination(for: DroppedSong.self) { dropped, _ in
+                        let songs = DraggedSongs.songs(
+                            in: dropped.map(\.what), of: model.everything.tracks, root: model.root)
+                        guard !songs.isEmpty, let playlist = model.playlist(id) else { return false }
+                        model.add(songs, to: playlist)
+                        return true
+                    } isTargeted: { over in
+                        if over { droppingOn = id } else if droppingOn == id { droppingOn = nil }
+                    }
+                    .background {
+                        if droppingOn == id {
+                            RoundedRectangle(cornerRadius: 6).fill(.tint.opacity(0.25))
+                                .padding(.horizontal, -8).padding(.vertical, -5)
+                        }
                     }
             }
         }
@@ -2553,5 +2572,16 @@ private struct AddingAgainQuestion: ViewModifier {
                             + "Add Again puts every one in, the ones already there a second time.")
             }
         }
+    }
+}
+
+/// What can be dropped on a playlist in the sidebar (`DraggedSongs.songs`). A song's file is asked
+/// for first: a download's row carries its id beside it.
+private struct DroppedSong: Transferable {
+    let what: DraggedSongs.Dropped
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(importing: { (file: URL) in DroppedSong(what: .file(file)) })
+        ProxyRepresentation(importing: { (ids: String) in DroppedSong(what: .text(ids)) })
     }
 }

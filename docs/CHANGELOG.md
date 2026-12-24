@@ -5862,3 +5862,6 @@ plugin for adults only. Kept in the app's own settings on this Mac.
     its names, cover, lyrics and place in the library (`journal.undo` of that edit's batch). The Edit Details
     window says so at the bottom. Several are taken back newest first. One that can't be is said, in plain words,
     and if trying again may help it's offered again. No Redo.
+  - **Songs dragged onto a playlist in the sidebar** go at its end, from any list, as Add to Playlist puts them (it
+    asks first about ones already there). The playlist they'd go in is marked while they're over it. Known by the
+    file each row carries already, or the ids a line of the Downloads page does; only the playlist changes.
