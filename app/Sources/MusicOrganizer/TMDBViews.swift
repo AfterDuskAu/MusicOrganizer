@@ -33,6 +33,9 @@ final class TitleFilter {
     @ObservationIgnored private var showing = false
     /// How many titles have been answered about, or given up on, since the app opened.
     @ObservationIgnored private(set) var answers = 0
+    /// Goes up when titles given up on may be asked about again: the pages showing look again.
+    private(set) var again = 0
+    @ObservationIgnored private var waitingAgain = false
     @ObservationIgnored private weak var model: AppModel?
 
     /// Questions out at once: the engine asks TMDB `TOGETHER` (eight) at a time.
@@ -70,7 +73,7 @@ final class TitleFilter {
         let wanted = Set(rules.wanted(languageToo: languageToo))
         guard !wanted.isEmpty else { return }
         self.model = model
-        for item in items where !(asked[item.id] ?? []).isSuperset(of: wanted) {
+        for item in items where !(asked[item.id] ?? []).isSuperset(of: wanted) || line.mayAskAgain(item.id) {
             // What was asked of it before too, so an answer is whole.
             line.add(item.id, type: item.type, fields: wanted.union(asked[item.id] ?? []))
         }
@@ -93,14 +96,16 @@ final class TitleFilter {
                     "tmdb.facts",
                     ["titles": [["id": one.id, "type": one.type]], "want": Array(one.fields)],
                     as: FactsAnswer.self)
-                if trouble != nil { trouble = nil }
-                if let said = answer.facts.first(where: { $0.id == one.id }) {
+                let (said, counts) = answer.said(of: one.id)
+                let words = counts ? nil : FactsAnswer.away
+                if trouble != words { trouble = words }
+                if let said {
                     line.answered(one)
                     hear(said, one)
                 } else {
                     // TMDB couldn't be asked about it just now: again in a while.
-                    if !line.failed(one, counts: true) { hear(nil, one) }
-                    try? await Task.sleep(for: .seconds(3))
+                    if !line.failed(one, counts: counts) { giveUp(one) }
+                    try? await Task.sleep(for: .seconds(counts ? 3 : 5))
                 }
             } catch {
                 let words = error.localizedDescription
@@ -109,10 +114,28 @@ final class TitleFilter {
                 // again once it's back, counted against nothing. An error the engine gave
                 // (the key turned away) counts.
                 let away = (error as? RPCError)?.code == RPCError.closed
-                if !line.failed(one, counts: !away) { hear(nil, one) }
+                if !line.failed(one, counts: !away) { giveUp(one) }
                 try? await Task.sleep(for: .seconds(away ? 2 : 5))
             }
         }
+    }
+
+    /// Not known for now, so not shown; asked about again after ten minutes, by a page showing it.
+    private func giveUp(_ one: FactsQueue.Ask) {
+        hear(nil, one)
+        guard !waitingAgain else { return }
+        waitingAgain = true
+        Task {
+            try? await Task.sleep(for: .seconds(FactsQueue.againAfter + 1))
+            waitingAgain = false
+            again += 1
+        }
+    }
+
+    /// What a page's list is looked at again for: its rules, a key just added, titles given up on
+    /// that may be asked about again.
+    func asking(_ rules: TitleRules, languageToo: Bool) -> String {
+        "\(rules.wanted(languageToo: languageToo))|\(again)"
     }
 
     /// An answer, or a title given up on (nil: not known, so not shown), shown with the others
@@ -246,6 +269,9 @@ struct PersonView: View {
         .keepsItsPlace()
         // Over the film's own page, which is drawn on black.
         .background { Color.black }
+        .onChange(of: titles.again) {
+            titles.look((person?.credits ?? []).map(\.item), rules, languageToo: false, model: model)
+        }
         .task(id: "\(cast.personId)|\(tries)") {
             problem = nil
             do {

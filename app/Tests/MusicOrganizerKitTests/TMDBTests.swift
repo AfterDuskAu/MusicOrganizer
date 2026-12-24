@@ -78,7 +78,7 @@ final class TMDBTests: XCTestCase {
         XCTAssertEqual(TitleRules(ratings: ["G"]).noneKept(trouble: nil), "Nothing here is rated for this profile.")
         XCTAssertEqual(
             TitleRules(ratings: ["G"]).noneKept(trouble: "TMDB is away."),
-            "TMDB is away. What TMDB hasn't said is left out.")
+            "TMDB is away. What isn't known yet is left out; it's asked again in ten minutes.")
         XCTAssertTrue(TitleRules(language: "en").noneKept(trouble: nil).hasPrefix("Nothing here was first made in English"))
     }
 

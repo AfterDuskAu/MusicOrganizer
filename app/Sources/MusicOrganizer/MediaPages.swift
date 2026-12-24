@@ -218,6 +218,8 @@ struct MediaGrid: View {
     var mayAskMore = true
     /// Said when nothing of the list is kept.
     var noneKept = ""
+    /// Why TMDB's answers aren't coming, said while they're waited for.
+    var trouble: String?
     /// A film's or a series' card has its right-click menu (`TitleMenuItems`): not in the
     /// Finder kept apart.
     var menu = false
@@ -277,7 +279,7 @@ struct MediaGrid: View {
             if waiting || list.working || (mayAskMore && list.more && list.problem == nil) {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("Looking through the list…").foregroundStyle(.secondary)
+                    Text((waiting ? trouble : nil) ?? "Looking through the list…").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // Nothing kept of what's come: the next page, once TMDB has answered, and
@@ -1255,8 +1257,8 @@ struct MovieFinderView: View {
             !showingWatched && rules.needsKey == nil
             ? WatchedShown.allWatched : rules.noneKept(trouble: titles.trouble)
         return MediaGrid(
-            list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none, menu: !isAdult,
-            anime: isAnime,
+            list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none,
+            trouble: titles.trouble, menu: !isAdult, anime: isAnime,
             open: { open(isAnime ? $0.asAnime : $0) }
         ) {
             Task {
@@ -1265,7 +1267,7 @@ struct MovieFinderView: View {
                     language: listLanguage, adding: true)
             }
         }
-        .task(id: "\(list.items.count)|\(rules.wanted(languageToo: languageToo))") {
+        .task(id: "\(list.items.count)|\(titles.asking(rules, languageToo: languageToo))") {
             if filtering { titles.look(list.items, rules, languageToo: languageToo, model: model) }
         }
     }

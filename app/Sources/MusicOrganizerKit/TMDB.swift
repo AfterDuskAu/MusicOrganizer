@@ -127,6 +127,17 @@ public struct TitleFacts: Decodable, Equatable, Sendable {
 
 public struct FactsAnswer: Decodable, Sendable {
     public let facts: [TitleFacts]
+    /// The titles left out because TMDB wasn't reached at all (2026-12-24): that says nothing of
+    /// them. Nil from an engine before then, and when there are none.
+    public let unreached: [String]?
+
+    public static let away = "TMDB couldn't be reached. Check the internet connection."
+
+    /// What the answer is to a question about one title: what's known, or (nil) whether not knowing
+    /// counts as a try (`FactsQueue.failed`), being offline never counting.
+    public func said(of id: String) -> (facts: TitleFacts?, counts: Bool) {
+        (facts.first { $0.id == id }, unreached?.contains(id) != true)
+    }
 }
 
 /// A film's first days in Australia (2026-12-23, the owner's yes to "Watchlist films on the
@@ -215,7 +226,7 @@ public struct TitleRules: Equatable, Sendable {
     /// didn't come.
     public func noneKept(trouble: String?) -> String {
         if let needsKey { return needsKey }
-        if let trouble { return "\(trouble) What TMDB hasn't said is left out." }
+        if let trouble { return "\(trouble) What isn't known yet is left out; it's asked again in ten minutes." }
         if ratings != nil { return "Nothing here is rated for this profile." }
         return "Nothing here was first made in \(OriginalLanguage.name(language)), as TMDB has it. "
             + "The choice is in Settings → Plugins → TMDB."

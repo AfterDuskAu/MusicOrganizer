@@ -5517,3 +5517,7 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
 - **A film finished on another device starts at its beginning here.** Half of it watched here and the rest on
   a device, it opened at the old half months later: the history gave no place for a finished film, so this
   Mac's own won. Its place is its beginning now, when it was finished later than it was left here.
+- **A short loss of the internet no longer hides a child's titles until the app is next opened**
+  (`FactsQueue`). Being offline isn't counted as a try any more: `tmdb.facts` names the titles TMDB wasn't
+  reached for (`unreached`), and they're asked about until it is, the page saying why it waits. A title given
+  up because TMDB answered with errors is asked about again after ten minutes, when a page shows it.

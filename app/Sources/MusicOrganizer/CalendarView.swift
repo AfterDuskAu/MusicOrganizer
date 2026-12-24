@@ -90,6 +90,10 @@ struct CalendarView: View {
         // taken off (2026-11-17): it isn't on the calendar while it has one.
         .task(id: "\(model.seriesRead)|\(model.thumbsDown.ids.count)") { await layOut() }
         .task(id: "\(monthKey)|\(general)|\(model.dayNow)") { if general { await readReleases() } }
+        .onChange(of: model.titles.again) {
+            let shown = general ? (releases[monthKey] ?? []).map(\.item) : model.watchlist.items.filter { filmDays[$0.id] != nil }
+            model.titles.look(shown, model.titleRules(language: OriginalLanguage.all), languageToo: false, model: model)
+        }
         .task(id: "\(general)|\(model.dayNow)|\(model.tmdbHasKey)|\(model.watchlist.items.count)") {
             if !general, model.tmdbHasKey { await readFilmDays() }
         }

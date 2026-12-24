@@ -54,6 +54,33 @@ final class FactsQueueTests: XCTestCase {
         XCTAssertTrue(line.failed(one, counts: true))
     }
 
+    func testATitleGivenUpMayBeAskedAboutAgainAfterTenMinutes() {
+        // 2026-12-24: given up, it was hidden until the app was next opened.
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        var line = FactsQueue()
+        line.add("tt1", type: "movie", fields: ["rating"])
+        XCTAssertFalse(line.mayAskAgain("tt1", now: now))
+        while let one = line.next() { _ = line.failed(one, counts: true, now: now) }
+        XCTAssertFalse(line.mayAskAgain("tt1", now: now.addingTimeInterval(599)))
+        XCTAssertTrue(line.mayAskAgain("tt1", now: now.addingTimeInterval(600)))
+        // In line again: once, and with all its tries.
+        line.add("tt1", type: "movie", fields: ["rating"])
+        XCTAssertFalse(line.mayAskAgain("tt1", now: now.addingTimeInterval(600)))
+        for _ in 1..<FactsQueue.mostTries { XCTAssertTrue(line.failed(line.next()!, counts: true)) }
+        // Answered at last: never asked again.
+        line.answered(line.next()!)
+        XCTAssertFalse(line.mayAskAgain("tt1", now: now.addingTimeInterval(9999)))
+    }
+
+    func testBeingOfflineIsNotATryAndAnEngineFromBeforeSaysNothingOfIt() throws {
+        func answer(_ json: String) throws -> FactsAnswer { try JSONDecoder().decode(FactsAnswer.self, from: Data(json.utf8)) }
+        let offline = try answer(#"{"facts": [{"id": "tt2", "language": null, "rating": "G"}], "unreached": ["tt1"]}"#)
+        XCTAssertNil(offline.said(of: "tt1").facts)
+        XCTAssertFalse(offline.said(of: "tt1").counts)
+        XCTAssertEqual(offline.said(of: "tt2").facts?.rating, "G")
+        XCTAssertTrue(try answer(#"{"facts": []}"#).said(of: "tt1").counts)
+    }
+
     func testAnAnswerAboutTheRatingAloneKeepsTheLanguageKnown() {
         let known = TitleFacts(id: "tt1", language: "en", rating: nil)
         let said = TitleFacts(id: "tt1", language: nil, rating: "PG")

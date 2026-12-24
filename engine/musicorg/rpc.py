@@ -2397,9 +2397,13 @@ class Server:
     def tmdb_facts(self, params: dict[str, Any]) -> dict[str, Any]:
         titles = need(params, "titles", list)
         wanted = [w for w in want(params, "want", list, ["language"]) or [] if isinstance(w, str)]
-        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted)
+        unreached: list[str] = []
+        found = tmdb.facts([t for t in titles if isinstance(t, dict)], wanted, unreached)
         # A list, not a dictionary by id: an id is never a JSON key the app might rewrite.
-        return {"facts": [{"id": title_id, **said} for title_id, said in found.items()]}
+        answer: dict[str, Any] = {
+            "facts": [{"id": title_id, **said} for title_id, said in found.items()]
+        }
+        return {**answer, "unreached": unreached} if unreached else answer
 
     def tmdb_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         """A page of one of TMDB's lists; by up to two of TMDB's genres at once, and in an
