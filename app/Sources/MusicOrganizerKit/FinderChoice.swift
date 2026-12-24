@@ -29,6 +29,27 @@ public struct GenreChoice: Equatable, Sendable {
         guard list != shown else { return }
         (genre, also) = ("", "")
     }
+
+    /// Where a genre clicked on a title's page opens (2026-12-25): which of its Finder's lists, by
+    /// their genres, and the list's own name for it (TMDB's "Science Fiction" is the plugins'
+    /// "Sci-Fi"). The list chosen in the Finder (`first`) if it has the genre, else the first that
+    /// does; nil when none has, and then it isn't a button.
+    public static func opening(_ genre: String, among lists: [[String]], first: Int?) -> (list: Int, genre: String)? {
+        let places = (first.map { [$0] } ?? []) + lists.indices.filter { $0 != first }
+        for place in places where lists.indices.contains(place) {
+            if let name = named(genre, in: lists[place]) { return (place, name) }
+        }
+        return nil
+    }
+
+    /// A list's own name for a genre: the same name, else the same words, else one that has it
+    /// among its words ("Action & Adventure" for Action).
+    private static func named(_ genre: String, in offered: [String]) -> String? {
+        let words = Recommending.genreWords(genre)
+        return offered.first { $0.caseInsensitiveCompare(genre) == .orderedSame }
+            ?? offered.first { Recommending.genreWords($0) == words }
+            ?? offered.first { !Recommending.genreWords($0).isDisjoint(with: words) }
+    }
 }
 
 /// What a list by two genres says when an answer brings nothing with both (2026-11-11). The

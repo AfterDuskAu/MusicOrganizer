@@ -11,12 +11,15 @@ enum OverPage: Identifiable, Hashable {
     case channel(ChannelRef)
     /// A card of Videos → Movies/Series, by its key.
     case keptFolder(String)
+    /// A genre clicked on a title's page, in the Finder of that kind ("movie", "series", "anime").
+    case genre(String, kind: String)
 
     var id: String {
         switch self {
         case .title(let item, _, _): "title:\(item.id)"
         case .channel(let channel): "channel:\(channel.channelId)"
         case .keptFolder(let key): "folder:\(key)"
+        case .genre(let genre, let kind): "genre:\(kind):\(genre)"
         }
     }
 }
@@ -75,6 +78,7 @@ extension OverPage {
         case .title(let item, _, _): item.name
         case .channel(let channel): channel.name
         case .keptFolder(let key): model.keptShelf.all.first { $0.key == key }?.name ?? "the series"
+        case .genre(let genre, _): genre
         }
     }
 }
@@ -109,6 +113,8 @@ private struct OverPageView: View {
             .environment(\.picturesOnDisk, !apart)
         case .channel(let channel):
             ChannelView(channel: channel, backHelp: "Back to \(backTo)", back: back)
+        case .genre(let genre, let kind):
+            GenrePage(kind: kind, genre: genre, backHelp: "Back to \(backTo)", back: back)
         case .keptFolder(let key):
             if let card = model.keptShelf.all.first(where: { $0.key == key }) {
                 KeptFolderView(card: card, backHelp: "Back to \(backTo)", back: back)

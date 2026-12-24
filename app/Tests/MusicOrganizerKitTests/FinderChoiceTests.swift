@@ -35,6 +35,34 @@ final class FinderChoiceTests: XCTestCase {
         XCTAssertEqual(choice, GenreChoice(genre: "2026", also: ""))
     }
 
+    /// A genre clicked on a title's page (2026-12-25): the list it opens in, by that list's name.
+    func testAGenreOpensInTheListThatHasIt() throws {
+        let tmdb = ["Action", "Science Fiction", "Drama"]
+        let plugins = ["Action", "Sci-Fi", "Western"]
+        let years = ["2026", "2025"]
+        let first = try XCTUnwrap(GenreChoice.opening("Sci-Fi", among: [tmdb, years, plugins], first: nil))
+        XCTAssertEqual(first.list, 0)
+        XCTAssertEqual(first.genre, "Science Fiction")
+        // The list chosen in the Finder, when it has it.
+        let chosen = try XCTUnwrap(GenreChoice.opening("Science Fiction", among: [tmdb, years, plugins], first: 2))
+        XCTAssertEqual(chosen.list, 2)
+        XCTAssertEqual(chosen.genre, "Sci-Fi")
+        // It hasn't: the first that has.
+        XCTAssertEqual(GenreChoice.opening("Drama", among: [tmdb, years, plugins], first: 1)?.list, 0)
+        XCTAssertEqual(GenreChoice.opening("Western", among: [tmdb, years, plugins], first: 0)?.list, 2)
+        // None has: no button.
+        XCTAssertNil(GenreChoice.opening("Film-Noir", among: [tmdb, years, plugins], first: 0))
+        XCTAssertNil(GenreChoice.opening("Drama", among: [], first: nil))
+        XCTAssertNil(GenreChoice.opening("Drama", among: [years], first: 7))  // a list gone since
+    }
+
+    func testAGenresOwnNameComesBeforeOneThatOnlyHasIt() {
+        let series = ["Action & Adventure", "Sci-Fi & Fantasy", "Fantasy", "Adventure"]
+        XCTAssertEqual(GenreChoice.opening("fantasy", among: [series], first: nil)?.genre, "Fantasy")
+        XCTAssertEqual(GenreChoice.opening("Science Fiction", among: [series], first: nil)?.genre, "Sci-Fi & Fantasy")
+        XCTAssertEqual(GenreChoice.opening("Adventure & Action", among: [series], first: nil)?.genre, "Action & Adventure")
+    }
+
     func testTheNewestAskingIsTheOneShown() {
         var askings = Askings()
         XCTAssertFalse(askings.isAsking)

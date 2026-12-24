@@ -5518,3 +5518,8 @@ is left in the player. A picture still plays only while the big player is open.
 
 2026-12-25. **Mark Season 2 as Watched** on an episode's right-click menu: every episode of its season that's
 out. Not for the specials, or a season with only one episode out.
+
+2026-12-25. **A click on a genre opens it.** The genres on a film's or a series' page looked like buttons and did
+nothing. Each opens its Finder's list of that genre now, over the page, and Back returns to it. It's the list
+chosen in that Finder if it has the genre, else the first that has; the Finder itself stays at the list and
+genre it was left at. One no list has is plain words, and so are they all on a page from the Finder kept apart.

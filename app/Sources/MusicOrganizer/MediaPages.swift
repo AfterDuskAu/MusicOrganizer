@@ -907,13 +907,18 @@ struct MovieFinderView: View {
 
     init(kind: String) {
         self.kind = kind
-        let name =
-            ["series": "seriesFinder", "anime": "animeFinder", "adult": "adultFinder"][kind]
-            ?? "movieFinder"
-        _listKey = AppStorage(wrappedValue: "", "\(name)List")
+        let name = Self.settingsName(of: kind)
+        _listKey = AppStorage(wrappedValue: "", Self.listKey(of: kind))
         _genre = AppStorage(wrappedValue: "", "\(name)Genre")
         _also = AppStorage(wrappedValue: "", "\(name)Also")
     }
+
+    private static func settingsName(of kind: String) -> String {
+        ["series": "seriesFinder", "anime": "animeFinder", "adult": "adultFinder"][kind] ?? "movieFinder"
+    }
+
+    /// Where a Finder's chosen list is saved.
+    static func listKey(of kind: String) -> String { "\(settingsName(of: kind))List" }
 
     private var isSeries: Bool { kind == "series" }
     /// Anime: the lists add-ons give under that name (2026-10-08). What's in them are
@@ -1211,14 +1216,7 @@ struct MovieFinderView: View {
             } : nil
         let waiting = filtering && titles.isWaiting(list.items, rules, languageToo: languageToo)
         let ahead = !filtering || titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead
-        let none =
-            !showingWatched
-            ? WatchedShown.allWatched
-            : titles.trouble.map { "\($0) What TMDB hasn't said is left out." }
-            ?? (rules.ratings != nil
-                ? "Nothing here is rated for this profile."
-                : "Nothing here was first made in \(OriginalLanguage.name(rules.language)), as TMDB has it. "
-                    + "The choice is in Settings → Plugins → TMDB.")
+        let none = Self.noneKept(showingWatched: showingWatched, rules: rules, trouble: titles.trouble)
         return MediaGrid(
             list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none, menu: !isAdult,
             anime: isAnime,
@@ -1233,6 +1231,16 @@ struct MovieFinderView: View {
         .task(id: "\(list.items.count)|\(rules.wanted(languageToo: languageToo))") {
             if filtering { titles.look(list.items, rules, languageToo: languageToo, model: model) }
         }
+    }
+
+    /// Why a list with titles in it shows none of them.
+    static func noneKept(showingWatched: Bool, rules: TitleRules, trouble: String?) -> String {
+        guard showingWatched else { return WatchedShown.allWatched }
+        return trouble.map { "\($0) What TMDB hasn't said is left out." }
+            ?? (rules.ratings != nil
+                ? "Nothing here is rated for this profile."
+                : "Nothing here was first made in \(OriginalLanguage.name(rules.language)), as TMDB has it. "
+                    + "The choice is in Settings → Plugins → TMDB.")
     }
 
     /// A film's or a series' page, opened over this Finder. Nothing opened from the Finder
@@ -1327,12 +1335,12 @@ struct MovieFinderView: View {
         }
     }
 
-    private static func key(_ list: (addon: Addon, catalog: Addon.Catalog)) -> String {
+    static func key(_ list: (addon: Addon, catalog: Addon.Catalog)) -> String {
         "\(list.addon.id)|\(list.catalog.id)"
     }
 
     /// A list's name: its own, or else what it's called in its add-on ("top").
-    private static func name(_ list: (addon: Addon, catalog: Addon.Catalog)) -> String {
+    static func name(_ list: (addon: Addon, catalog: Addon.Catalog)) -> String {
         if let name = list.catalog.name, !name.isEmpty { return name }
         switch list.catalog.id {
         case "top": return "Popular"
@@ -1489,7 +1497,7 @@ struct MovieView: View {
                     }
                     .font(.title3.weight(.semibold))
                     money
-                    chips("Genres", details?.genres ?? film.genres)
+                    chips("Genres", details?.genres ?? film.genres, open: genreOpener)
                     if let cast = extras?.cast, !cast.isEmpty {
                         CastRow(cast: cast) { person = $0 }
                     } else {
@@ -2127,16 +2135,35 @@ struct MovieView: View {
         }
     }
 
+    /// A click on a genre: it, in this title's Finder, over this page (2026-12-25). Nil for one no
+    /// list there has, and always on a page from the Finder kept apart: it isn't a button then.
+    private func genreOpener(_ genre: String) -> (() -> Void)? {
+        let kind = film.anime == true ? "anime" : film.type
+        guard !apart, ["movie", "series", "anime"].contains(kind),
+            GenreChoice.opening(genre, among: model.media.catalogs(of: kind).map(\.catalog.genres), first: nil) != nil
+        else { return nil }
+        return { model.openOver(.genre(genre, kind: kind)) }
+    }
+
     @ViewBuilder
-    private func chips(_ title: String, _ names: [String]) -> some View {
+    private func chips(
+        _ title: String, _ names: [String], open: @escaping (String) -> (() -> Void)? = { _ in nil }
+    ) -> some View {
         if !names.isEmpty {
             part(title) {
                 HStack(spacing: 10) {
                     ForEach(names.prefix(6), id: \.self) { name in
-                        Text(name)
+                        let chip = Text(name)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
                             .background(.white.opacity(0.12), in: Capsule())
+                        if let open = open(name) {
+                            Button(action: open) { chip.contentShape(Capsule()) }
+                                .buttonStyle(.plain)
+                                .help("\(name) in \(film.anime == true ? "Anime" : isSeries ? "Series" : "Movie") Finder")
+                        } else {
+                            chip
+                        }
                     }
                 }
             }
