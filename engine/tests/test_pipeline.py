@@ -1261,6 +1261,32 @@ def test_a_video_frame_cover_counts_as_missing(lib: Library, index: Index, adopt
     assert pipeline.plan_artwork(lib, index, missing=True).summary["operations"] == 1
 
 
+def test_a_cover_the_owner_chose_isnt_a_missing_one(
+    lib: Library, index: Index, adopted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-25, with Find Missing Covers in the app: a picture chosen in Edit Details that
+    isn't square looked like a converter's video frame. Undone, it's not theirs any more."""
+    from PIL import Image
+
+    picture = tmp_path / "wide.jpg"
+    Image.new("RGB", (1200, 675), (200, 10, 10)).save(picture, "JPEG")
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    chose = edit(lib, index, rel, cover_file=picture)
+    plan = pipeline.plan_artwork(lib, index, missing=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"owner_cover": 1})
+    assert browse.owner_covers(lib) == {tags.read_tags(adopted).musicorg_id}
+    pipeline.undo(lib, chose)
+    assert browse.owner_covers(lib) == set()
+    plan = pipeline.plan_artwork(lib, index, missing=True)
+    assert plan.summary["operations"] == 1
+    # Chosen while that plan waited its turn (an edit goes first): still theirs.
+    official = artwork.Art(cover(), 1200, 1200)
+    monkeypatch.setattr(artwork, "album_art", lambda browse_id, *, cache=None: official)
+    pipeline.apply(lib, index, plan.plan_id)
+    edit(lib, index, rel, cover_file=picture)
+    assert tags.read_tags(adopted).cover == picture.read_bytes()
+
+
 def test_an_only_copy_song_gets_a_cover_only_from_the_owners_art_url(
     lib: Library,
     index: Index,
@@ -5357,6 +5383,26 @@ def test_editing_the_explicit_mark(lib: Library, index: Index, adopted: Path) ->
     for wrong in (1, "yes"):
         with pytest.raises(UserError, match="true or false"):
             pipeline.plan_edit(lib, index, rel, changes={"explicit": wrong})
+
+
+def test_two_edits_of_a_song_are_taken_back_newest_first(
+    lib: Library, index: Index, adopted: Path
+) -> None:
+    """Edit → Undo in the app, twice (2026-12-25): each edit moved the file, and the first is
+    still found once the second has been taken back."""
+    before = tags.read_tags(adopted)
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    first = edit(lib, index, rel, changes={"title": "One"}, lyrics_text="Words of mine")
+    (moved,) = lib.paths.music.rglob("*One.mp3")
+    rel = PurePosixPath(*moved.relative_to(lib.root).parts).as_posix()
+    second = edit(lib, index, rel, changes={"title": "Two", "artist": "Somebody Else"})
+    assert not moved.exists()
+    pipeline.undo(lib, second)
+    assert tags.read_tags(moved).title == "One"
+    pipeline.undo(lib, first)
+    assert not moved.exists()
+    after = tags.read_tags(adopted)
+    assert (after.title, after.artist, after.lyrics) == (before.title, before.artist, before.lyrics)
 
 
 def test_edits_that_are_refused(lib: Library, index: Index, adopted: Path) -> None:

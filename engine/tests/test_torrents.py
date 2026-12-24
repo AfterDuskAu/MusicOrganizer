@@ -1425,6 +1425,30 @@ def test_a_programs_torrent_being_downloaded_is_left_the_moment_its_details_come
         player.stop()
 
 
+def test_the_player_letting_go_as_the_next_is_kept_doesnt_leave_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The episode before is closed (its player shut) on one line as this one's Download is
+    asked for on another: joined, it was left before it was known to be kept (2026-12-25)."""
+    session = ProgramSession()
+    monkeypatch.setattr(torrents, "_new_session", lambda: session)
+    monkeypatch.setattr(torrents.Player, "_close_idle", lambda self: None)
+    player = torrents.Player(tmp_path / "cache", movies=tmp_path / "Movies")
+    real = player.play
+
+    def then_closed(*args: object, **more: object) -> dict[str, object]:
+        answer = real(*args, **more)  # type: ignore[arg-type]
+        player.close(HASH)
+        return answer
+
+    monkeypatch.setattr(player, "play", then_closed)
+    try:
+        assert player.keep(HASH, None, [], "A Film (2026)")["keeping"]
+        assert session.removed == [] and player.status(HASH)["keeping"]
+    finally:
+        player.stop()
+
+
 def test_another_file_of_a_kept_torrent_that_isnt_a_video_isnt_fetched(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

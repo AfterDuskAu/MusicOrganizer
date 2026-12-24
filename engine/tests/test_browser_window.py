@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,38 @@ def test_stopped_or_gone_quiet_what_came_is_let_go(monkeypatch: pytest.MonkeyPat
     status = fetching.status(quiet["id"])
     assert "stopped sending" in status["keep_error"] and not status["keeping"]
     assert left_in_cache() == []
+
+
+def test_the_same_one_downloaded_again_at_once_keeps_its_own_pieces(
+    made: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped while its pieces were being joined, and Download pressed again: they go by the
+    same names, and the first one's end took the second's away (2026-12-25)."""
+    fetching = fetcher()
+    joining, go_on = threading.Event(), threading.Event()
+
+    def held(job: Any, command: list[str]) -> str | None:
+        joining.set()
+        go_on.wait(20)
+        raise fetch._Stopped
+
+    with monkeypatch.context() as patched:
+        patched.setattr(fetching, "_run_ffmpeg", held)
+        first = fetching.browser_start(PAGE, MEDIA, "A Stream", to_videos=True)["id"]
+        send(fetching, first, "video", made["ts"])
+        fetching.browser_done(first)
+        assert joining.wait(20)
+        ending = next(t for t in threading.enumerate() if t.name == "fetch")
+        fetching.stop(first)
+        again = fetching.browser_start(PAGE, MEDIA, "A Stream", to_videos=True)
+        assert again["id"] == first
+        send(fetching, first, "video", made["ts"])
+        go_on.set()
+        ending.join(20)
+    assert f"{first}.video.part" in left_in_cache()
+    fetching.browser_done(first)
+    status = waited(fetching, first)
+    assert status["keep_error"] is None and Path(status["kept_path"]).is_file()
 
 
 def test_a_video_with_no_room_for_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1949,11 +1949,18 @@ class Player:
     # -- what the app asks for --
 
     def play(
-        self, info_hash: str, file_index: int | None, trackers: list[str], *, first: bool = True
+        self,
+        info_hash: str,
+        file_index: int | None,
+        trackers: list[str],
+        *,
+        first: bool = True,
+        joined_as: Callable[[_Joined], None] | None = None,
     ) -> dict[str, Any]:
         """Join a torrent (or carry on with one already joined) and give the address
         its film plays at. Returns at once: the address waits for the film. A film that's
-        played goes `first` in libtorrent's queue; one that's only being kept doesn't."""
+        played goes `first` in libtorrent's queue; one that's only being kept doesn't.
+        `joined_as` is told of the film once it's joined, still under `_lock` (`keep`)."""
         info_hash = info_hash.lower()
         link = magnet(info_hash, every_tracker(trackers))
         refused = self._refused.get(info_hash)
@@ -1992,6 +1999,8 @@ class Player:
                 joined.asked_at, joined.details_at = time.monotonic(), None
                 joined.given = False
             joined.asked_now()
+            if joined_as is not None:
+                joined_as(joined)
             port = self._server.server_address[1] if self._server else 0
         self._apply_upload()  # a film that's arriving is sent on freely, from the start
         # The address names the file, so one torrent's films each have their own.
@@ -2166,10 +2175,17 @@ class Player:
             before = self._joined.get(info_hash.lower())
             if before is not None:
                 before.keep_anew(file_index)
-        self.play(info_hash, file_index, trackers, first=False)
-        joined = self._joined[info_hash.lower()]
-        joined.keep_name, joined.keep_error, joined.convert = name.strip(), None, convert
-        joined.keep_folder = tuple(folder)
+        found: list[_Joined] = []
+
+        def kept(joined: _Joined) -> None:
+            # Under the lock it was joined under (2026-12-25: the player letting go of the
+            # episode before, in between, left the torrent, and nothing was kept).
+            joined.keep_name, joined.keep_error, joined.convert = name.strip(), None, convert
+            joined.keep_folder = tuple(folder)
+            found.append(joined)
+
+        self.play(info_hash, file_index, trackers, first=False, joined_as=kept)
+        joined = found[0]
         if joined.path is None and joined.refused is None:
             # Its film is chosen the moment its details arrive, as for a film that's
             # playing, not at the next look two seconds on (2026-11-18, the owner: what

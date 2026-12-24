@@ -79,13 +79,17 @@ final class AppModel {
         case finished(LyricsRun)
         case undoing(LyricsRun)
     }
-    var isUndoingLyrics: Bool {
-        if case .undoing = lyricsSearch { true } else { false }
-    }
+    /// The same for covers (Find Missing Covers, 2026-12-25).
+    private(set) var coverSearch: LyricsSearch?
+    /// What the engine is taking back (`undo(batch:)`), to be told how it went.
+    private var undoing: ((_ went: UndoEnd?) -> Void)?
+    var isUndoing: Bool { undoing != nil }
     private(set) var status: LibraryStatus?
     /// What could lose the library's files, in sentences (Settings → Downloads): asked for once an
     /// opening, after the first page shows, and whenever Settings is opened (`askWarnings`).
     private(set) var libraryWarnings: [String] = []
+    /// The room the songs set aside in the library's `_Replaced` folder take, asked with those.
+    private(set) var setAsideRoom: SetAside?
     private(set) var root: URL?
     private(set) var engineVersion: String?
     private(set) var listening = Listening.empty
@@ -2500,10 +2504,10 @@ final class AppModel {
                     code: 0,
                     message: "The library's index is being made again. Copy the folder in once that's done.")
             }
-            if self.isUndoingLyrics {
+            if self.isUndoing {
                 throw RPCError(
                     code: 0,
-                    message: "Find Missing Lyrics is being undone. Copy the folder in once that's done.")
+                    message: "Something is being undone. Copy the folder in once that's done.")
             }
             _ = try await self.ask("import.folder", ["path": path], as: Empty.self)
         }
@@ -2868,8 +2872,9 @@ final class AppModel {
                         let said = IndexRebuild(heard: params)
                         let ended = method == "job.finished" ? IndexRebuild.ended(params) : nil
                         // The engine runs one such job at a time: a folder being copied in
-                        // (Import Playlists, 2026-12-23), the index made again, or a run of
-                        // Find Missing Lyrics undone.
+                        // (Import Playlists, 2026-12-23), the index made again, or something
+                        // undone (a run of Find Missing Lyrics, an Edit Details).
+                        let went = method == "job.finished" ? UndoEnd(params) : nil
                         var folderEnd: ImportPage.FolderEnd?
                         if method == "job.finished" {
                             if params["ok"] as? Bool == true,
@@ -2886,8 +2891,8 @@ final class AppModel {
                             guard let self else { return }
                             if self.rebuilding == nil, self.importing.folderIsWorking {
                                 self.importing.folderSaid(said, ended: folderEnd)
-                            } else if self.rebuilding == nil, case .undoing(let run) = self.lyricsSearch {
-                                if ended != nil { self.lyricsSearch = .finished(run.undone(params)) }
+                            } else if self.rebuilding == nil, self.isUndoing {
+                                if let went { self.undoEnded(went) }
                             } else {
                                 self.rebuildSaid(said, ended: ended)
                             }
@@ -2930,7 +2935,8 @@ final class AppModel {
     private func stopEngine() {
         rebuilding = nil
         importing.engineStopped()  // a folder being read won't say it's finished now
-        if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
+        undoEnded(nil)
+        conversionNotes = FilmConversion.cutOff(conversionNotes)
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
         stopping = true
@@ -2943,7 +2949,8 @@ final class AppModel {
         engine = nil
         rebuilding = nil
         importing.engineStopped()
-        if case .undoing(let run) = lyricsSearch { lyricsSearch = .finished(run) }
+        undoEnded(nil)
+        conversionNotes = FilmConversion.cutOff(conversionNotes)
         announcer.stop()
         (sharing, deviceCode) = (nil, nil)
         let detail = closed.lastErrors.split(whereSeparator: \.isNewline).last.map(String.init)
@@ -2956,8 +2963,11 @@ final class AppModel {
         Task { await startAfresh() }
     }
 
-    /// The engine stopped, and started again.
+    /// The engine stopped, and started again. Films on their way are asked for again once it's open
+    /// (`carryOnKeeps`): one still followed asked the new engine about a film it didn't know yet, and
+    /// "That didn't work" was said of a download that was carrying on (2026-12-25).
     func startAfresh() async {
+        stopFollowingKeeps()
         stopEngine()
         await connect()
     }
@@ -2971,10 +2981,26 @@ final class AppModel {
     /// Update the Downloader (2026-12-24): `DownloaderUpdate`.
     let downloader = DownloaderUpdate()
 
-    /// The engine is at something that starting it again would cut off: a film that's open, or a
-    /// long piece of work (`rebuildIndex` names them).
-    var engineIsNeeded: Bool {
-        film.isOpen || rebuilding != nil || importing.folderIsWorking || isUndoingLyrics
+    /// What the engine is at that starting it again would cut off, if anything.
+    var engineWork: EngineWork? { EngineWork.allCases.first { isAt($0) } }
+
+    private func isAt(_ work: EngineWork) -> Bool {
+        switch work {
+        case .film: film.isOpen
+        case .index: rebuilding != nil
+        case .folder: importing.folderIsWorking
+        case .lyrics: if case .working = lyricsSearch { true } else { false }
+        case .covers: if case .working = coverSearch { true } else { false }
+        case .undone: isUndoing
+        case .export: transfer?.working?.kind == "export"
+        case .import: transfer?.working?.kind == "import"
+        case .conversion: conversionNotes.values.contains { FilmConversion.isUnderWay($0) }
+        case .browserSave: browserSaves.contains { $0.running }
+        case .playlist: importing.isBusy
+        case .season: !seasonFinding.isEmpty
+        case .pastedList: pasting.underWay != nil
+        case .stremio: stremio.isWorking
+        }
     }
 
     // MARK: the library's index made again (2026-12-23)
@@ -2993,8 +3019,8 @@ final class AppModel {
             notice = "A folder of songs is being copied in (Import Playlists). Rebuild once it's done."
             return
         }
-        guard !isUndoingLyrics else {
-            notice = "Find Missing Lyrics is being undone. Rebuild once it's done."
+        guard !isUndoing else {
+            notice = "Something is being undone. Rebuild once it's done."
             return
         }
         (rebuilding, rebuilt) = (IndexRebuild(), nil)
@@ -3334,7 +3360,7 @@ final class AppModel {
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
         forgetTransfer()
-        (libraryWarnings, lyricsSearch) = ([], nil)  // and so were these
+        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)  // and so were these
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 
@@ -5002,10 +5028,12 @@ final class AppModel {
         conversionWatch = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                guard
-                    let said = try? await connection.call(
-                        "media.converting", as: FilmConversion.self)
-                else { return }
+                let answer = try? await connection.call("media.converting", as: FilmConversion.self)
+                guard !Task.isCancelled else { return }
+                guard let said = answer else {
+                    conversionNotes = FilmConversion.cutOff(conversionNotes)  // nothing more is heard of them
+                    return
+                }
                 // Each row's note: under way, waiting its turn, ended (`FilmConversion.notes`).
                 let before = conversionNotes
                 conversionNotes = said.notes(over: before)
@@ -5339,17 +5367,22 @@ final class AppModel {
     /// (`PendingKeeps`), and carry on when it's switched back to. The browser windows are that
     /// profile's too; what they were saving stops with the engine it was handed to.
     private func leaveKeeps() {
-        for (id, task) in filmKeepTasks {
-            keepTickets[id, default: 0] += 1
-            task.cancel()
-        }
-        filmKeepTasks = [:]
+        stopFollowingKeeps()
         (filmKeeps, listedKeeps, adultKeeps, seasonFinding) = ([:], [], [], [:])
         keptFrom = []
         for window in browserWindows { window.shutNow() }
         (browserWindows, browserSaves, browserStops) = ([], [], [:])
         // The next profile's own, read from its settings.
         seasonWaiting = SeasonQueue.load().waiting
+    }
+
+    /// Nobody asks how the films on their way are getting on, until `carryOnKeeps` asks for each again.
+    private func stopFollowingKeeps() {
+        for (id, task) in filmKeepTasks {
+            keepTickets[id, default: 0] += 1
+            task.cancel()
+        }
+        filmKeepTasks = [:]
     }
 
     /// How a keep is going, as the engine says it: a torrent's status, or a download from
@@ -6058,7 +6091,7 @@ final class AppModel {
         episodeToChoose = nil
         (library, everything, downloaded, videos, newestSongs) = (.empty, .empty, [], [], [])
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
-        (libraryWarnings, lyricsSearch) = ([], nil)
+        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)
         (pending, starting, startProblems) = ([], [], [:])
         (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
@@ -6255,9 +6288,14 @@ final class AppModel {
         }
     }
 
-    /// Settings has been opened: the warnings as they are now.
+    /// Settings has been opened: the warnings as they are now, and the room songs set aside take.
     func askWarnings() {
-        if phase == .ready { readStatus(warnings: true) }
+        guard phase == .ready, let connection = engine?.connection else { return }
+        readStatus(warnings: true)
+        Task {
+            let found = try? await connection.call("library.set_aside", as: SetAside.self)
+            if let found, engine?.connection === connection, found != setAsideRoom { setAsideRoom = found }
+        }
     }
 
     /// One reading, and if it fails the next after the first of `waits`, on its own: whoever asked
@@ -7608,7 +7646,7 @@ final class AppModel {
     /// few minutes.
     func addDevice() {
         guard let connection = engine?.connection else { return }
-        justAdded = nil
+        (justAdded, sharingNote) = (nil, nil)  // what a try before this one said is over
         let profiles = DeviceSetup.profiles(self.profiles)
         Task {
             do {
@@ -7616,6 +7654,7 @@ final class AppModel {
                     "sharing.setup", ["profiles": profiles], as: PairingCode.self)
                 deviceCodeUntil = Date().addingTimeInterval(Double(code.seconds))
                 deviceCode = code
+                loadSharing()  // a note that still holds (this Mac couldn't announce itself) is back
             } catch {
                 sharingNote = error.localizedDescription
             }
@@ -7640,7 +7679,7 @@ final class AppModel {
     /// Unpair a device: it can't sync again until it's paired again. Its copies stay.
     func forgetDevice(_ id: String) {
         guard let connection = engine?.connection else { return }
-        justAdded = nil
+        (justAdded, sharingNote) = (nil, nil)
         Task {
             do {
                 sharingSaid(
@@ -7758,9 +7797,11 @@ final class AppModel {
     }
 
     /// Why the waiting downloads aren't moving, if they aren't: the daily limit, or
-    /// YouTube refusing this Mac for a while.
+    /// YouTube refusing this Mac for a while. Paused by hand is said with nothing waiting too
+    /// (2026-12-25): the next one asked for would wait, and Resume is beside it.
     var downloadsHoldUp: String? {
-        guard pending.contains(where: { $0.isActive && !$0.isRunning }) else { return nil }
+        guard queueStatus?.isPaused == true || pending.contains(where: { $0.isActive && !$0.isRunning })
+        else { return nil }
         return queueStatus?.holdUp { $0.formatted(date: .omitted, time: .shortened) }
     }
 
@@ -7965,10 +8006,16 @@ final class AppModel {
     }
 
     /// Downloads' Resume: the queue goes on, held by itself (`QueueStatus.canResume`) or paused.
-    func resumeDownloads() {
+    func resumeDownloads() { tellQueue("queue.resume") }
+
+    /// Downloads' Pause Downloads (2026-12-25), for a film night: the one arriving finishes, and
+    /// the rest wait for Resume. Songs and videos only: a film from a torrent isn't the queue's.
+    func pauseDownloads() { tellQueue("queue.pause") }
+
+    private func tellQueue(_ method: String) {
         Task {
             do {
-                _ = try await ask("queue.resume", [:], as: Empty.self)
+                _ = try await ask(method, [:], as: Empty.self)
                 await refreshQueueStatus()
                 watchDownloads()
             } catch {
@@ -8163,7 +8210,10 @@ final class AppModel {
         }
         let plan = try await connection.call(
             "plan.create", ["kind": kind, "options": options], as: PlanAnswer.self)
-        guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
+        guard plan.summary.operations > 0 else {
+            if kind == "artwork" { throw RPCError(code: 0, message: LyricsRun.noCovers) }
+            throw Self.nothingToDo(plan)
+        }
         let batch = try await connection.call(
             "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
         applied?(batch.batchId)
@@ -8293,29 +8343,88 @@ final class AppModel {
         }
     }
 
-    /// Undo, beside what that run found: every song's lyrics as they were before it. How it ends
-    /// comes as the end of a job (`job.finished`).
+    /// Undo, beside what that run found: every song's lyrics as they were before it.
     func undoLyrics(_ run: LyricsRun) {
         guard let batch = run.batch, lyricsSearch == .finished(run) else { return }
-        // One long piece of work at a time, and they'd share its notes.
-        guard rebuilding == nil else {
-            notice = "The library's index is being made again. Undo once that's done."
-            return
+        let began = undo(batch: batch) {
+            guard self.lyricsSearch == .undoing(run) else { return }  // another library's by now
+            self.lyricsSearch = .finished($0.map(run.undone) ?? run)
         }
-        guard !importing.folderIsWorking else {
-            notice = "A folder of songs is being copied in (Import Playlists). Undo once it's done."
-            return
+        if began { lyricsSearch = .undoing(run) }
+    }
+
+    /// Look for the cover of every song that has none, or only a converter's video frame: its
+    /// album's own, from the music service. One the owner chose by hand is left.
+    func findMissingCovers() {
+        switch coverSearch {
+        case .working, .undoing: return
+        case .finished, nil: break
         }
-        lyricsSearch = .undoing(run)
+        coverSearch = .working(done: 0, total: 0)
+        let profile = profiles.currentId
+        Task {
+            var batch: String?
+            var ended: LyricsRun
+            do {
+                let jobs = try await run(plan: "artwork", ["missing": true], applied: { batch = $0 }) { done, total in
+                    if self.profiles.currentId == profile { self.coverSearch = .working(done: done, total: total) }
+                }
+                ended = LyricsRun(covers: jobs, batch: batch)
+            } catch {
+                ended = LyricsRun(stopped: error.localizedDescription, batch: batch, covers: true)
+            }
+            guard profiles.currentId == profile else { return }
+            coverSearch = .finished(ended)
+            Covers.shared.forgetAll()
+        }
+    }
+
+    func undoCovers(_ run: LyricsRun) {
+        guard let batch = run.batch, coverSearch == .finished(run) else { return }
+        let began = undo(batch: batch) {
+            guard self.coverSearch == .undoing(run) else { return }
+            self.coverSearch = .finished($0.map(run.undone) ?? run)
+            Covers.shared.forgetAll()
+        }
+        if began { coverSearch = .undoing(run) }
+    }
+
+    /// Take a whole batch back (`journal.undo`). `then` is told how it went (the engine says so at
+    /// the end of a job, `job.finished`), or nil if it couldn't be started or the engine stopped.
+    /// False, and why is said, while the engine is at another long piece of work: it does one at a
+    /// time, and they'd share its notes.
+    private func undo(batch: String, then: @escaping (_ went: UndoEnd?) -> Void) -> Bool {
+        let busy: String? =
+            if rebuilding != nil {
+                "The library's index is being made again. Undo once that's done."
+            } else if importing.folderIsWorking {
+                "A folder of songs is being copied in (Import Playlists). Undo once it's done."
+            } else if isUndoing {
+                "Something else is being undone. Undo this once it's done."
+            } else {
+                nil
+            }
+        if let busy {
+            notice = busy
+            return false
+        }
+        undoing = then
         Task {
             do {
                 _ = try await ask("journal.undo", ["batch_id": batch, "dry_run": false], as: Empty.self)
             } catch {
-                guard lyricsSearch == .undoing(run) else { return }  // it had ended by then
-                lyricsSearch = .finished(run)
+                guard isUndoing else { return }  // it had ended by then
+                undoEnded(nil)
                 notice = error.localizedDescription
             }
         }
+        return true
+    }
+
+    private func undoEnded(_ went: UndoEnd?) {
+        let then = undoing
+        undoing = nil
+        then?(went)
     }
 
     // MARK: fixing a song by hand
@@ -8354,14 +8463,47 @@ final class AppModel {
         case couldntBeAsked
     }
 
+    /// Edit → Undo (⌘Z) takes it back, called by what it was (`named`).
     func saveEdit(
-        of track: Track, changes: [String: Any], lyrics: String?, coverFile: URL?
+        of track: Track, changes: [String: Any], lyrics: String?, coverFile: URL?,
+        named: String = "Edit Details"
     ) async throws {
         var options: [String: Any] = ["path": track.path, "changes": changes]
         if let lyrics { options["lyrics"] = lyrics }
         if let coverFile { options["cover_file"] = coverFile.path }
-        try await run(plan: "edit", options)
-        Covers.shared.forgetAll()  // a cover may have changed
+        let library = root
+        var batch: String?
+        try await run(plan: "edit", options, applied: { batch = $0 })
+        edited(track)
+        if let batch { offerUndo(of: batch, track, in: library, named) }
+    }
+
+    private func offerUndo(of batch: String, _ track: Track, in library: URL?, _ named: String) {
+        guard root == library else { return }  // another library is open by now
+        canUndo(named) { $0.undoEdit(batch, of: track, in: library, named) }
+    }
+
+    /// Edit → Undo, after Edit Details (2026-12-25): the song's file as it was before the edit, its
+    /// names, its cover, its lyrics and its place in the library.
+    private func undoEdit(_ batch: String, of track: Track, in library: URL?, _ named: String) {
+        guard root == library else { return }
+        let began = undo(batch: batch) { went in
+            if let said = went?.saidOfAnEdit { self.notice = said }
+            // Not taken back, but it may be yet: it's offered again.
+            if went?.mayBeTriedAgain ?? true { self.offerUndo(of: batch, track, in: library, named) }
+            Task {
+                await self.reload()
+                self.edited(track)
+            }
+        }
+        // The engine was at something else, which is said. (A moment later: offered while undoing,
+        // it would be Redo.)
+        if !began { Task { offerUndo(of: batch, track, in: library, named) } }
+    }
+
+    /// A song's file was changed: its cover and its lyrics are shown as they are now.
+    private func edited(_ track: Track) {
+        Covers.shared.forgetAll()
         if player.current?.trackId == track.trackId, let id = track.trackId,
             let now = everything.tracks(withIDs: [id]).first
         {
@@ -8727,7 +8869,8 @@ final class AppModel {
             let ownSong = track.trackId != nil && track.videoId == nil && !track.isVideo
             if ownSong {
                 do {
-                    try await saveEdit(of: track, changes: [:], lyrics: text, coverFile: nil)
+                    try await saveEdit(
+                        of: track, changes: [:], lyrics: text, coverFile: nil, named: "Save Lyrics")
                     lyricsNote = timed
                         ? "Timed lyrics found and saved with the song."
                         : "Lyrics found and saved with the song (not timed)."

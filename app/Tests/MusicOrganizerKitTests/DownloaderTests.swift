@@ -66,6 +66,26 @@ final class DownloaderTests: XCTestCase {
         }
     }
 
+    /// An engine started for another profile, on the same new downloader, isn't one that didn't answer.
+    func testOnlyAnEngineThatDidNotAnswerIsGoneBackFrom() {
+        XCTAssertEqual(Downloader.start(heard: "2099.1.2", starting: false), .answered)
+        XCTAssertEqual(Downloader.start(heard: nil, starting: true), .starting)
+        XCTAssertEqual(Downloader.start(heard: nil, starting: false), .didNotAnswer)
+        // Started again for another reason while this waited: it isn't started a second time.
+        XCTAssertTrue(Downloader.isInUse("2099.1.2", heard: "2099.1.2"))
+        XCTAssertFalse(Downloader.isInUse("2099.1.2", heard: "2026.12.12"))
+        XCTAssertFalse(Downloader.isInUse(nil, heard: nil))
+    }
+
+    func testWhatItWaitsForIsSaid() {
+        let said = EngineWork.allCases.map(\.waiting)
+        XCTAssertEqual(Set(said).count, EngineWork.allCases.count)
+        for words in said {
+            XCTAssertTrue(words.hasPrefix("Waiting for "), words)
+            XCTAssertEqual(Wording.plain(words), words)
+        }
+    }
+
     /// The command itself, with a stand-in for the engine that prints what it was asked.
     func testTheEnginesOwnProgramIsRun() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

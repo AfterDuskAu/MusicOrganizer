@@ -100,6 +100,7 @@ final class ImportPage {
 
     var isBusy: Bool { phase == .reading || phase == .finding || downloading }
     var counts: Imports.Counts { Imports.counts(rows) }
+    var canCarryOn: Bool { Imports.canCarryOn(rows, ready: phase == .ready, downloading: downloading) }
     var toDownload: [ImportCandidate] { Imports.toDownload(rows, ticked: ticked) }
     func isListing(_ place: PlaylistLister) -> Bool { listingFrom.contains(place) }
 
@@ -204,7 +205,7 @@ final class ImportPage {
     /// Look for the songs that haven't been looked for yet (after the looking stopped
     /// early: what was found before then is kept).
     func carryOn() {
-        guard phase == .ready, rows.contains(where: { $0.found == nil }) else { return }
+        guard canCarryOn else { return }
         let mine = run
         Task { await findRest(mine) }
     }

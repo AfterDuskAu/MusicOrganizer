@@ -1239,6 +1239,13 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(QueueStatus(state: "paused").canResume)
         XCTAssertFalse(refused.canResume)
         XCTAssertFalse(limit.canResume)
+        // Pause Downloads (2026-12-25): while they're going, or at the day's limit; not while
+        // they're paused, held or refused already, which is what the page says then.
+        XCTAssertTrue(QueueStatus(state: "running", queued: 40, running: 1).canPause)
+        XCTAssertTrue(limit.canPause)
+        for stopped in [QueueStatus(state: "paused"), held, refused] { XCTAssertFalse(stopped.canPause) }
+        XCTAssertTrue(QueueStatus(state: "paused").isPaused)
+        XCTAssertFalse(held.isPaused)
         // The engine's times, with and without parts of a second.
         XCTAssertNotNil(engineDate("2026-10-03T05:10:00.250000Z"))
         XCTAssertEqual(
@@ -2202,6 +2209,28 @@ final class RowSelectionTests: XCTestCase {
         let text = DraggedSongs.text(of: ["one", "two"])
         XCTAssertEqual(DraggedSongs.ids(in: [text, "three"]), ["one", "two", "three"])
         XCTAssertEqual(DraggedSongs.ids(in: ["only"]), ["only"])
+    }
+
+    /// Dropped on a playlist in the sidebar (2026-12-25): a row of a list carries its song's file,
+    /// a line of the Downloads page its songs' ids, and nothing else is a song.
+    func testSongsDroppedOnAPlaylistAreFoundByTheirFileOrId() {
+        let root = URL(fileURLWithPath: "/Volumes/Made Up/Library", isDirectory: true)
+        let mine = Track(path: "Music/Béa/One/1 Söng?.mp3", title: "Söng?", trackId: "a")
+        let got = Track(path: "Music/B/Two/2.m4a", title: "Two", trackId: "b")
+        func found(_ dropped: DraggedSongs.Dropped...) -> [String?] {
+            DraggedSongs.songs(in: dropped, of: [mine, got], root: root).map(\.trackId)
+        }
+        XCTAssertEqual(found(.file(got.file(in: root)!), .file(mine.file(in: root)!)), ["b", "a"])
+        XCTAssertEqual(found(.text("b\na"), .text("gone")), ["b", "a"])
+        // The Finder may write an accent as two letters: it's the same file.
+        let apart = root.path + "/" + mine.path.decomposedStringWithCanonicalMapping
+        XCTAssertEqual(found(.file(URL(fileURLWithPath: apart))), ["a"])
+        XCTAssertEqual(
+            found(
+                .file(URL(fileURLWithPath: "/Volumes/Made Up/Library 2/Music/B/Two/2.m4a")),
+                .file(root), .file(URL(fileURLWithPath: "/etc/hosts")), .text("words of another app")),
+            [])
+        XCTAssertEqual(DraggedSongs.songs(in: [.text("a")], of: [mine], root: nil), [])
     }
 
     func testATablesColumnsKeepTheOrderTheyWereDraggedInto() {

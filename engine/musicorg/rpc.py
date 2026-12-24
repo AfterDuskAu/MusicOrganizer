@@ -172,6 +172,7 @@ SLOW_METHODS = frozenset(
      "page.videos",  # reads a web page (2026-10-17)
      "media.move",  # to another drive, a film is copied
      "profile.contents", "profile.import",  # walk the library; a dry run reads every tag
+     "library.set_aside",  # walks `_Replaced/` (2026-12-25)
      # TMDB (2026-11-05): a question for each title asked about, four at a time.
      "tmdb.connect", "tmdb.facts", "tmdb.catalog", "tmdb.details", "tmdb.person", "tmdb.imdb",
      "tmdb.calendar",
@@ -559,6 +560,7 @@ class Server:
         self._fetcher: fetch.Fetcher | None = None
         self._fetcher_lock = threading.Lock()  # asked for from two lines: made once
         self._converter: convert.Converter | None = None  # a kept film being converted
+        self._converter_lock = threading.Lock()  # two asked for at once: made once
         self._day = costs.Day()  # since the last line about what the engine costs
         self._awake = tools.AwakeWhile(
             self._films_at_work, "A film is being downloaded or converted"
@@ -579,6 +581,7 @@ class Server:
             "library.open": self.library_open,
             "library.status": self.library_status,
             "library.removed": self.library_removed,
+            "library.set_aside": self.library_set_aside,
             "library.put_back": self.library_put_back,
             "library.tracks": self.library_tracks,
             "library.rebuild": self.library_rebuild,
@@ -788,18 +791,24 @@ class Server:
                 continue
             self._answer(message)
 
-    def _drain(self, name: str, wait_s: float) -> None:
-        """What the app sent on a lane before it closed the engine is answered (the watching:
-        written) before the engine stops, as the main line's requests are: for up to
-        `wait_s`."""
-        with self._lanes_lock:
-            lane = self._lanes.get(name)
-        if lane is None:
-            return
-        drained = threading.Event()
-        lane.put({_DRAINED: drained})
-        if not drained.wait(wait_s):
-            log.warning("serve: the %s requests sent last weren't all done in %.0f s", name, wait_s)
+    def _drain(self, lanes: dict[str, float]) -> None:
+        """What the app sent on these lanes before it closed the engine is answered (the
+        watching: written) before the engine stops, as the main line's requests are: each for
+        up to its seconds, all counted from now (2026-12-25: they were waited for one after
+        another, sixteen seconds in all)."""
+        began, waiting = time.monotonic(), []
+        for name, wait_s in lanes.items():
+            with self._lanes_lock:
+                lane = self._lanes.get(name)
+            if lane is not None:
+                drained = threading.Event()
+                lane.put({_DRAINED: drained})
+                waiting.append((name, wait_s, drained))
+        for name, wait_s, drained in waiting:
+            if not drained.wait(max(0.0, began + wait_s - time.monotonic())):
+                log.warning(
+                    "serve: the %s requests sent last weren't all done in %.0f s", name, wait_s
+                )
 
     def handle(self, message: Any) -> dict[str, Any] | None:
         """One request → its response (None for a notification from the app)."""
@@ -862,18 +871,19 @@ class Server:
         """Stop taking work, give the queue's job 10 s, release the lock."""
         if self.stopping.is_set() and self.lib is None:
             return
+        if self.on_stopping is not None:
+            self.on_stopping()  # `SHUTDOWN_LIMIT_S` is counted from here, for all of it
         if not self.stopping.is_set():
             # (Once stopping, a request is refused.)
-            self._drain("film", FILM_DRAIN_S)
-            self._drain("plans", FILM_DRAIN_S)
-            self._drain("records", FILM_DRAIN_S)
-            self._drain("watching", SHUTDOWN_GRACE_S)
+            self._drain({"film": FILM_DRAIN_S, "plans": FILM_DRAIN_S, "records": FILM_DRAIN_S,
+                         "watching": SHUTDOWN_GRACE_S})  # fmt: skip
         self.stopping.set()
-        if self.on_stopping is not None:
-            self.on_stopping()
         when_put_aside(None)
         spotify.cancel_sign_in()  # stop listening for a sign-in nobody finished
         self._stop_sharing()  # first of all: nothing is shared once the app has gone
+        # The sync's watching and last syncs, kept only in memory till now: before the films,
+        # which on a slow disk can take longer to end than the engine has (2026-12-25).
+        sharing.flush()
         self._awake.stop()
         self._stop_films()  # and no torrent is left joined (what arrived stays its day)
         if self._fetcher is not None:
@@ -886,7 +896,7 @@ class Server:
             self._relay.stop()  # nor any long video's playlist left to be read
             self._relay = None
         tmdb.flush()  # what TMDB said in the last moments, kept
-        sharing.flush()  # and the sync's watching and last syncs, kept only in memory till now
+        sharing.flush()  # and what has changed of the watching since, if anything has
         deadline = time.monotonic() + SHUTDOWN_GRACE_S
         for thread in (self._queue_thread, self._job.thread if self._job else None):
             if thread is not None and thread.is_alive():
@@ -1139,6 +1149,8 @@ class Server:
                 listening.arrived_all(lib, self._songs_here(waiting))
         except MusicOrgError as exc:
             log.warning("Songs waiting to join a playlist weren't looked for: %s", exc.message)
+        except Exception:  # (2026-12-25: the library was open, and its queue never started)
+            log.exception("Songs waiting to join a playlist weren't looked for")
 
     def _songs_here(self, video_ids: Iterable[str]) -> dict[str, str]:
         """The track ids of the songs among these video ids that are in the library."""
@@ -1155,6 +1167,10 @@ class Server:
     def library_removed(self, params: dict[str, Any]) -> dict[str, Any]:
         """The downloads deleted from the library whose files were kept: a log."""
         return {"removed": pipeline.removed(self._library())}
+
+    def library_set_aside(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How much room the files in `_Replaced/` take: asked for when Settings is opened."""
+        return status.set_aside(self._library().paths)
 
     def library_put_back(self, params: dict[str, Any]) -> dict[str, Any]:
         """One of them put back in the library: that batch undone, here and now (it's a
@@ -2074,8 +2090,9 @@ class Server:
         """Start converting one film or video in the Movies or the videos folder. The
         copy goes beside it as an MP4; the film itself is only read."""
         film = Path(need(params, "path", str))
-        if self._converter is None:
-            self._converter = convert.Converter(app_dirs().cache)
+        with self._converter_lock:
+            if self._converter is None:
+                self._converter = convert.Converter(app_dirs().cache)
         folders = media_folders()
         return self._converter.start(
             film,
@@ -2854,9 +2871,12 @@ class Server:
         with open_queue(self._library().paths, write=False) as store:
             batch_id, states = store.tally(kind)
             problem = store.meta(queue.SIGN_IN_PROBLEM) if kind in queue.SIGN_IN_KINDS else None
+            if kind in queue.SIGN_IN_KINDS and store.meta(queue.PAUSED) == "1":
+                problem = "Downloads are paused. Resume is on the Downloads page."
         return {
             "batch_id": batch_id, "total": sum(states.values()), "states": states,
-            # Why its songs are waiting (the swap's sign-in), while some are.
+            # Why its songs are waiting (the swap's sign-in, or the owner's pause: 2026-12-25),
+            # while some are.
             "held": problem if states.get("queued") else None,
         }  # fmt: skip
 

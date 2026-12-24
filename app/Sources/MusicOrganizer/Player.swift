@@ -161,6 +161,7 @@ final class Player {
         let likes: Int?
     }
     @ObservationIgnored private var ahead: Ahead?
+    /// The next song looked after already: its video id, or its file's path.
     @ObservationIgnored private var askedAhead: String?
     private static let maxRetries = 2
     /// Whether a song that can't be played is passed over for the next (`goesOn`).
@@ -832,8 +833,15 @@ final class Player {
     /// The next song's sound, when it comes from the service, is found and fetched in the last
     /// half minute of this one, so it starts without a silence (finding one takes over two
     /// seconds). Once for each song that follows, and nothing is kept if another is chosen.
+    /// A song of the library's is read from the disk then, for the same reason (`ReadAhead`).
     private func fetchNext(_ seconds: Double) {
         let left = clock.duration - seconds
+        if isPlaying, left > 3, left < 30, let next = queue.upNext.first, let file = next.file(in: root) {
+            guard askedAhead != next.path, queue.repeatMode != .one else { return }
+            askedAhead = next.path
+            Task.detached(priority: .utility) { ReadAhead.read(file) }
+            return
+        }
         guard isPlaying, left > 3, left < 30, let findStream, let next = queue.upNext.first,
             let videoId = next.videoId, !next.isVideo, askedAhead != videoId,
             !(videoOn && playerPageOpen()), !isSendingToAirPlay, queue.repeatMode != .one,

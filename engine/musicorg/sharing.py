@@ -1499,6 +1499,8 @@ def flush() -> None:
             _watching_writer.submit(snapshot)
         except ConfigError as exc:
             log.warning("sharing: %s", exc.message)
+        except Exception:  # the rest of the stop goes on all the same
+            log.exception("sharing: what was watched couldn't be written at the stop")
     elif path is not None and made:
         until = time.monotonic() + WATCHING_SAVE_S
         while not (_watching_writer.has(path, made) or _watching_file["dirty"]):  # (one failed)

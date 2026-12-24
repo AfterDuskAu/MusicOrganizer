@@ -456,6 +456,20 @@ public struct RemovedAnswer: Decodable, Sendable {
     public let removed: [RemovedSong]
 }
 
+/// `library.set_aside`: how much room the files kept in the library's `_Replaced` folder take
+/// (Settings → Downloads, 2026-12-25). Only said: nothing clears it but the owner, by hand.
+public struct SetAside: Decodable, Equatable, Sendable {
+    public let files: Int
+    public let bytes: Int64
+
+    /// "3.2 GB, 1,204 files"; nil with none, when there's nothing to say.
+    public var words: String? {
+        guard files > 0 else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "\(size), \(files.formatted()) \(files == 1 ? "file" : "files")"
+    }
+}
+
 public struct JobsAnswer: Decodable, Sendable {
     public struct Job: Decodable, Sendable {
         public let state: String
@@ -762,6 +776,12 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     /// Held by the queue itself, or paused by hand: Resume lets the downloads go on. (Not while
     /// the service refuses this Mac: going on would only make it refuse for longer.)
     public var canResume: Bool { state == "held" || state == "paused" }
+
+    /// Paused by hand (2026-12-25): said, with Resume, whether anything is waiting or not.
+    public var isPaused: Bool { state == "paused" }
+
+    /// Downloads' Pause Downloads. Not while something else holds them: the page says that then.
+    public var canPause: Bool { state == "running" || state == "idle" }
 }
 
 /// How much of the daily download limit is used: the counter at the bottom of the
@@ -1268,19 +1288,83 @@ public func lyricsTally(_ jobs: [JobsAnswer.Job]) -> (timed: Int, plain: Int, no
     return (timed, plain, jobs.count - timed - plain)
 }
 
+/// How taking a batch back went, as the engine says it when it's over (`job.finished`).
+public enum UndoEnd: Equatable, Sendable {
+    case done
+    /// Some of its songs were changed or deleted since, and are left as they are: how many.
+    case butFor(Int)
+    /// Its songs have been renamed or moved since, so nothing was changed. Trying again can't help.
+    case movedSince
+    case failed(String)
+
+    public init(_ params: [String: Any]) {
+        guard params["ok"] as? Bool == true else {
+            let why = params["error"] as? String ?? "The engine didn't say why."
+            // The engine's own sentence is about batches and what to type for them.
+            self = why.contains("renamed or moved by a later") ? .movedSince : .failed(why)
+            return
+        }
+        let steps = (params["summary"] as? [String: Any])?["operations"] as? [[String: Any]] ?? []
+        // A song has two: its tags, and the lyrics file beside it. The album's picture isn't a song.
+        let left = Set(
+            steps.filter { $0["status"] as? String == "skipped" }
+                .map { ($0["path"] as? String ?? "") as NSString }
+                .filter { $0.lastPathComponent != "cover.jpg" }
+                .map(\.deletingPathExtension)
+        ).count
+        self = left == 0 ? .done : .butFor(left)
+    }
+
+    /// What's said of one song's edit taken back (Edit → Undo): nothing when it was, since the song
+    /// shows it.
+    public var saidOfAnEdit: String? {
+        switch self {
+        case .done: nil
+        case .butFor:
+            "The song has been changed or deleted since that edit, so some or all of it was left as it is."
+        case .movedSince:
+            "That edit can't be undone: the song has been renamed or moved since. Nothing was changed."
+        case .failed(let why): "That edit couldn't be undone: \(why)"
+        }
+    }
+
+    /// Nothing was taken back, and it may be if it's asked again.
+    public var mayBeTriedAgain: Bool {
+        if case .failed = self { true } else { false }
+    }
+}
+
 /// What Find Missing Lyrics ended with (Settings → Lyrics), and taking the whole run back
-/// (2026-12-23: the page said it could be, and nothing in the app did it).
+/// (2026-12-23: the page said it could be, and nothing in the app did it). And, since
+/// 2026-12-25, Find Missing Covers.
 public struct LyricsRun: Equatable, Sendable {
     public let words: String
     /// The run's batch, while there's something of it to undo.
     public let batch: String?
+    /// It looked for covers, not lyrics.
+    public let covers: Bool
 
-    public init(words: String, batch: String? = nil) {
-        (self.words, self.batch) = (words, batch)
+    public init(words: String, batch: String? = nil, covers: Bool = false) {
+        (self.words, self.batch, self.covers) = (words, batch, covers)
+    }
+
+    /// Find Missing Covers with nothing to look for.
+    public static let noCovers = "Every song whose album the music service knows has its cover."
+
+    /// How a run of Find Missing Covers went. Undo is offered if it saved any.
+    public init(covers jobs: [JobsAnswer.Job], batch: String?) {
+        let got = jobs.filter { $0.worked && $0.message?.hasPrefix("cover ") == true }.count
+        let left = jobs.count - got
+        self.init(
+            words: "Looked for \(jobs.count.formatted()) \(jobs.count == 1 ? "cover" : "covers"): "
+                + "\(got.formatted()) \(got == 1 ? "song has its" : "songs have theirs") now"
+                + (left == 0 ? "." : ", and \(left.formatted()) couldn't be had."),
+            batch: got > 0 ? batch : nil, covers: true)
     }
 
     /// How a run went. Undo is offered if it saved anything.
     public init(jobs: [JobsAnswer.Job], batch: String?) {
+        covers = false
         let tally = lyricsTally(jobs)
         words =
             "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
@@ -1290,36 +1374,31 @@ public struct LyricsRun: Equatable, Sendable {
     }
 
     /// A run that stopped part way. `batch` if it had begun: what it had saved can be undone.
-    public init(stopped why: String, batch: String?) {
+    public init(stopped why: String, batch: String?, covers: Bool = false) {
         self.init(
             words: batch == nil ? why : "\(why)\n\nUndo takes back what it had saved before that.",
-            batch: batch)
+            batch: batch, covers: covers)
     }
 
     /// How its undoing went, as the engine says it (`job.finished`). One that couldn't be done
     /// can be tried again, unless trying again can't help.
-    public func undone(_ params: [String: Any]) -> LyricsRun {
-        guard params["ok"] as? Bool == true else {
-            let why = params["error"] as? String ?? "The engine didn't say why."
-            // The engine's own sentence is about batches and what to type for them.
-            if why.contains("renamed or moved by a later") {
-                return LyricsRun(
-                    words: "It can't be undone: some of its songs have been renamed or moved since. "
-                        + "Nothing was changed.")
-            }
-            return LyricsRun(words: "It couldn't be undone: \(why)", batch: batch)
+    public func undone(_ end: UndoEnd) -> LyricsRun {
+        func said(_ words: String, again: String? = nil) -> LyricsRun {
+            LyricsRun(words: words, batch: again, covers: covers)
         }
-        let steps = (params["summary"] as? [String: Any])?["operations"] as? [[String: Any]] ?? []
-        // A song has two: its tags, and the lyrics file beside it.
-        let left = Set(
-            steps.filter { $0["status"] as? String == "skipped" }.map {
-                (($0["path"] as? String ?? "") as NSString).deletingPathExtension
-            }
-        ).count
-        if left == 0 { return LyricsRun(words: "Undone: your songs' lyrics are as they were before it.") }
-        return LyricsRun(
-            words: "Undone, but for \(left == 1 ? "one song" : "\(left.formatted()) songs") changed or "
-                + "deleted since: \(left == 1 ? "it was" : "they were") left as \(left == 1 ? "it is" : "they are").")
+        switch end {
+        case .done:
+            return said("Undone: your songs' \(covers ? "covers" : "lyrics") are as they were before it.")
+        case .butFor(let left):
+            return said(
+                "Undone, but for \(left == 1 ? "one song" : "\(left.formatted()) songs") changed or "
+                    + "deleted since: \(left == 1 ? "it was" : "they were") left as \(left == 1 ? "it is" : "they are").")
+        case .movedSince:
+            return said(
+                "It can't be undone: some of its songs have been renamed or moved since. Nothing was changed.")
+        case .failed(let why):
+            return said("It couldn't be undone: \(why)", again: batch)
+        }
     }
 }
 

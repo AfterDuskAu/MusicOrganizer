@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import threading
 import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import pytest
@@ -123,9 +126,13 @@ class Answer:
 
     def __exit__(self, *_: object) -> None: ...
 
-    def iter_content(self, size: int) -> Any:
-        stream = io.BytesIO(self.body)
-        return iter(lambda: stream.read(size), b"")
+    @property
+    def raw(self) -> Any:
+        self.stream = getattr(self, "stream", None) or io.BytesIO(self.body)
+        return self
+
+    def read1(self, size: int, decode_content: bool) -> bytes:
+        return self.stream.read(size)
 
 
 def fetching(monkeypatch: pytest.MonkeyPatch, web: dict[str, Answer]) -> list[str]:
@@ -139,6 +146,8 @@ def fetching(monkeypatch: pytest.MonkeyPatch, web: dict[str, Answer]) -> list[st
 
     monkeypatch.delenv("MUSICORG_REPLAY_DIR")
     monkeypatch.setattr(addons, "_session", Session)
+    far = str(ipaddress.IPv4Address(0x08080808))
+    monkeypatch.setattr(addons.socket, "getaddrinfo", lambda *_: [(2, 1, 6, "", (far, 0))])
     return asked
 
 
@@ -172,6 +181,87 @@ def test_one_that_trickles_in_is_let_go_of(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     with pytest.raises(addons.AddonError, match="too long"):
         addons.subtitle_text(addon("subs", "subtitles"), "https://f.example/a", ENGLISH)
+
+
+def test_a_name_that_leads_home_is_never_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name on the internet can be given any address: the router's, or this computer's."""
+    subs = addon("subs", "subtitles")
+    asked = fetching(monkeypatch, {
+        "https://f.example/a": Answer(302, to="https://sly.example/admin"),
+        "https://f.example/gone": Answer(302, to="https://nowhere.example/a"),
+        "https://sly.example/admin": Answer(body=SRT.encode()),
+        "https://both.example/a": Answer(body=SRT.encode()),
+        "https://subs.example/a": Answer(body=SRT.encode()),
+    })  # fmt: skip
+    near, far = str(ipaddress.IPv4Address(0xC0A80001)), str(ipaddress.IPv4Address(0x08080808))
+    leads = {"f.example": [far], "sly.example": [near], "both.example": [far, near],
+             "subs.example": [near]}  # fmt: skip
+
+    def looked_up(host: str, port: object, **_: object) -> list[Any]:
+        if host not in leads:
+            raise OSError("no such name")
+        return [(2, 1, 6, "", (address, 0)) for address in leads[host]]
+
+    monkeypatch.setattr(addons.socket, "getaddrinfo", looked_up)
+    for url in ("https://sly.example/admin", "https://f.example/a", "https://both.example/a",
+                "https://f.example/gone"):  # fmt: skip
+        with pytest.raises(addons.AddonError, match="couldn't be fetched"):
+            addons.subtitle_text(subs, url, ENGLISH)
+    assert asked == ["https://f.example/a", "https://f.example/gone"]
+    # Where the add-on itself is, its files may be too.
+    assert addons.subtitle_text(subs, "https://subs.example/a", ENGLISH)["form"] == "srt"
+
+
+class Trickling(BaseHTTPRequestHandler):
+    """Sends a file two bytes at a time, or (`/head`) its headers a line at a time."""
+
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.flush_headers()
+        if self.path != "/head":
+            self.send_header("Content-Length", str(len(SRT.encode())))
+            self.end_headers()
+        body = SRT.encode()
+        try:
+            for at in range(0, len(body), 2):
+                if self.path == "/head":
+                    self.wfile.write(b"X-More: %d\r\n" % at)
+                else:
+                    self.wfile.write(body[at : at + 2])
+                self.wfile.flush()
+                if self.path != "/quick":
+                    time.sleep(0.1)
+        except OSError:
+            pass  # the engine hung up
+
+    def log_message(self, *_: object) -> None: ...
+
+
+@pytest.fixture
+def trickling(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    server = ThreadingHTTPServer((str(ipaddress.IPv4Address(0x7F000001)), 0), Trickling)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.delenv("MUSICORG_REPLAY_DIR")
+    yield f"http://{server.server_address[0]}:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("page", ["a", "head"])
+def test_one_that_trickles_in_is_waited_for_no_longer_than_that(
+    page: str, trickling: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-25: 64 KB of it was waited for before the time was looked at."""
+    subs = addon("subs", "subtitles") | {"base": trickling}
+    assert addons.subtitle_text(subs, f"{trickling}/quick", ENGLISH) == {"text": SRT, "form": "srt"}
+    monkeypatch.setattr(addons, "SUBTITLE_TIMEOUT_S", 1.0)
+    began = time.monotonic()
+    with pytest.raises(addons.AddonError, match="too long"):
+        addons.subtitle_text(subs, f"{trickling}/{page}", ENGLISH)
+    assert time.monotonic() - began < 2.5
 
 
 def test_the_network_is_never_reached_in_tests() -> None:

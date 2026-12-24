@@ -7,13 +7,30 @@ counts (step 09a). Needs no lock: the index and the queue are opened read-only.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 from musicorg import __version__, library, normalize, queue, state
 from musicorg.errors import MusicOrgError
 from musicorg.index import Index
-from musicorg.naming import LibraryPaths
+from musicorg.naming import LibraryPaths, is_junk
+
+
+def set_aside(paths: LibraryPaths) -> dict[str, int]:
+    """How many files are in `_Replaced/`, and their bytes (the app's Settings, 2026-12-25). It's
+    only looked at: nothing clears it (rule 4). One that can't be looked at isn't counted."""
+    files = size = 0
+    for folder, _, names in os.walk(paths.replaced):
+        for name in names:
+            if is_junk(name):
+                continue
+            try:
+                size += (Path(folder) / name).lstat().st_size
+            except OSError:
+                continue
+            files += 1
+    return {"files": files, "bytes": size}
 
 
 def get_status(root: Path | None, *, brief: bool = False, warnings: bool = True) -> dict[str, Any]:

@@ -77,6 +77,25 @@ public enum Downloader {
         public var errorDescription: String? { words }
     }
 
+    // MARK: the engine started again on another downloader
+
+    public enum Start: Equatable, Sendable {
+        case answered, starting, didNotAnswer
+    }
+
+    /// How the engine's start stands, by the downloader it says it uses (`engine.hello`; nil: it hasn't
+    /// said). Another profile chosen meanwhile has an engine of its own, on the same new downloader, that's
+    /// still starting: that isn't one that didn't answer (2026-12-25: a good one was gone back from).
+    public static func start(heard version: String?, starting: Bool) -> Start {
+        if version != nil { return .answered }
+        return starting ? .starting : .didNotAnswer
+    }
+
+    /// Whether the engine that's running is on it already: started again for another reason while this waited.
+    public static func isInUse(_ wanted: String?, heard version: String?) -> Bool {
+        version != nil && version == wanted
+    }
+
     // MARK: words
 
     public static let question = "Update the Downloader?"
@@ -141,5 +160,31 @@ public enum Downloader {
         let printed = said.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return try read(printed)
+    }
+}
+
+/// What the engine can be at that starting it again would cut off for good, or leave half done. Update the
+/// Downloader waits for it, and says what for. (Downloads aren't here: they carry on by themselves.)
+public enum EngineWork: CaseIterable, Sendable {
+    case film, index, folder, lyrics, covers, undone, export, `import`, conversion, browserSave
+    case playlist, season, pastedList, stremio
+
+    public var waiting: String {
+        switch self {
+        case .film: "Waiting for the film to be closed"
+        case .index: "Waiting for the library's index to be made again"
+        case .folder: "Waiting for a folder of songs to be copied in"
+        case .lyrics: "Waiting for Find Missing Lyrics to finish"
+        case .covers: "Waiting for Find Missing Covers to finish"
+        case .undone: "Waiting for a change to be undone"
+        case .export: "Waiting for the profile's export to finish"
+        case .import: "Waiting for the profile's import to finish"
+        case .conversion: "Waiting for a film to be converted"
+        case .browserSave: "Waiting for a video to be saved from the browser window"
+        case .playlist: "Waiting for a playlist's songs to be found"
+        case .season: "Waiting for a season's episodes to be found"
+        case .pastedList: "Waiting for a pasted list to be looked up"
+        case .stremio: "Waiting for the import from Stremio to finish"
+        }
     }
 }

@@ -26,7 +26,19 @@ import pytest
 from conftest import require_tool
 from index_support import add_candidates, add_item, add_source, candidate
 
-from musicorg import addons, browse, config, fileops, library, queue, rpc, scan, tools, youtube
+from musicorg import (
+    addons,
+    browse,
+    config,
+    fileops,
+    library,
+    queue,
+    rpc,
+    scan,
+    sharing,
+    tools,
+    youtube,
+)
 from musicorg.errors import OfflineError
 from musicorg.index import Index, open_index, open_queue
 
@@ -861,6 +873,18 @@ def test_plans_queue_and_journal(opened: rpc.Server, tmp_path: Path, samples: di
     finished = out.notes("job.finished")[-1]
     assert finished["job_id"] == job["job_id"] and finished["ok"]
     assert not (lib.paths.music / "Band" / "Unsorted" / "Rare.mp3").exists()
+
+
+def test_the_room_songs_set_aside_take(opened: rpc.Server) -> None:
+    """2026-12-25: said in the app's Settings. It walks the folder, so nothing waits behind it."""
+    assert result(opened, "library.set_aside") == {"files": 0, "bytes": 0}
+    replaced = opened._library().paths.replaced
+    (replaced / "2026-12-01" / "Band").mkdir(parents=True)
+    (replaced / "2026-12-01" / "Band" / "1 Song.mp3").write_bytes(b"x" * 3000)
+    (replaced / "2026-12-01" / "Band" / "1 Song.lrc").write_bytes(b"x" * 20)
+    (replaced / "2026-12-01" / ".DS_Store").write_bytes(b"x" * 500)
+    assert result(opened, "library.set_aside") == {"files": 2, "bytes": 3020}
+    assert "library.set_aside" in rpc.SLOW_METHODS
 
 
 def test_search(opened: rpc.Server) -> None:
@@ -2016,3 +2040,78 @@ def test_a_look_up_has_the_disk_looked_at_once_an_hour(
     result(opened, "discover.suggest")
     assert opened._look_thread is not first
     wait_look(opened)
+
+
+def test_the_whole_stop_keeps_to_one_limit_and_the_watching_is_written_before_the_films(
+    server: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-25: the lanes were waited for one after another before the limit was counted,
+    and the watching was written after libtorrent had ended, a minute on a slow disk."""
+    result(server, "engine.hello", client="pytest")
+    go_on = threading.Event()
+    for method in ("torrent.keep", "plan.apply", "records.copy", "watching.sent"):
+        monkeypatch.setitem(server.methods, method, lambda params: go_on.wait(20))
+        line = {"jsonrpc": "2.0", "id": method, "method": method, "params": {}}
+        server.handle_line(json.dumps(line).encode() + b"\n")
+    monkeypatch.setattr(rpc, "FILM_DRAIN_S", 0.5)
+    monkeypatch.setattr(rpc, "SHUTDOWN_GRACE_S", 0.5)
+    sharing.set_watching("default", {})
+    sharing.flush()
+    sharing.set_watching("another", {})  # written within the minute, or at the stop
+    said: list[str] = []
+    drained: list[float] = []
+
+    def films() -> None:
+        drained.append(time.monotonic() - began)
+        said.append("films" if "another" in config.load_watching()["given"] else "unwritten")
+
+    server.on_stopping = lambda: said.append(f"counted, {server.stopping.is_set()}")
+    monkeypatch.setattr(server, "_stop_films", films)
+    began = time.monotonic()
+    server.shutdown()
+    go_on.set()
+    assert said == ["counted, False", "films"]
+    assert drained[0] < 1.5  # half a second for the four of them, not for each
+
+
+def test_two_films_converted_at_once_are_given_to_one_converter(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[object] = []
+
+    class Slow:
+        def __init__(self, cache: Path) -> None:
+            time.sleep(0.2)
+            made.append(self)
+
+        def start(self, film: Path, folders: list[Path], **more: Any) -> dict[str, Any]:
+            return {"needed": True}
+
+        def stop(self) -> None: ...
+
+    monkeypatch.setattr(rpc.convert, "Converter", Slow)
+    asked = [
+        threading.Thread(target=opened.media_convert, args=({"path": f"/{n}.mkv"},))
+        for n in range(2)
+    ]
+    for one in asked:
+        one.start()
+    for one in asked:
+        one.join(10)
+    assert len(made) == 1
+    opened._converter = None
+
+
+def test_the_queue_starts_whatever_goes_wrong_with_the_songs_waiting_for_a_playlist(
+    server: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[bool] = []
+    monkeypatch.setattr(server, "start_queue", lambda: started.append(True))
+
+    def broken(lib: Any) -> Any:
+        raise KeyError("a record of another shape")
+
+    monkeypatch.setattr(rpc.listening, "all_waiting", broken)
+    result(server, "engine.hello", client="pytest")
+    assert result(server, "library.open", root=str(root)) == {"status": "open"}
+    assert started == [True]

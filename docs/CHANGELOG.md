@@ -5847,6 +5847,61 @@ plugin for adults only. Kept in the app's own settings on this Mac.
   - One that was late a moment ago is given 2 seconds instead of 8 for five minutes. Failing in those 2 isn't
     counted, either way: it wasn't given its time.
 
+2026-12-25. **The engine, read once more from end to end:** nine small faults put right, none of which had
+harmed the library.
+  - A video from the browser window, stopped while it was being put together and downloaded again at once, lost
+    the second download's pieces.
+  - What's watched (`watching.json`) and the day's count of downloads (`downloads.json`) were written over when
+    they couldn't be read. A damaged one is put aside and the owner told, as the other files are; while the
+    count can't be read nothing is downloaded, and the queue says why.
+  - The engine is gone within its 20 seconds however it stops (it could take 36), and what's watched is written
+    before the films are let go of, which on a slow disk could use up all of it.
+  - The downloader in use was cleared with the old ones when the settings couldn't be read at that hour.
+  - A plugin's subtitles are waited for 8 seconds, however slowly they come (35 were measured), and a name on
+    the internet that leads to this computer or the home network isn't asked for them.
+  - A film's Download pressed as the player let go of the episode before could be dropped; two films converted
+    at once could have had two converters; and a fault in the songs waiting for a playlist left the queue off.
+
+2026-12-25. **Update the Downloader waits for what it would cut off, and six smaller things put right.**
+  - It waited for an open film, but not for a profile's export or import, a film being converted, a video being
+    saved from the browser window, Find Missing Lyrics, or a playlist, a season or a pasted list being looked
+    up. It waits for each now, and says which (`EngineWork` in the Kit).
+  - Another profile chosen while the engine was starting again was taken for a downloader that didn't work, and
+    a good new one was gone back from.
+  - Films on their way are asked for again once the engine is back. One still being followed said "That didn't
+    work" of a download that was carrying on.
+  - A film being converted when the engine stopped no longer says "Converting… 42%" for good.
+  - Update the Downloader, in the alert that a song couldn't be downloaded, asks once that alert has gone.
+  - Import Playlists: Carry On is off while a download is being queued. With Stop after it, the page stayed busy.
+  - What an Add a Device that failed had said goes when it's pressed again.
+
+2026-12-25. **Six small things for the music.**
+  - **Pause Downloads**, on the Downloads page beside Cancel Waiting…, for a film night: the song or video
+    downloading finishes and the rest wait for Resume, which stays on the page while they're paused, with
+    nothing waiting too. Songs, videos and the 256 swap; what comes from a torrent carries on, and the button's
+    help says so. `queue.pause` was in the engine from the start and the app never called it. It holds
+    downloads only now: it held everything, so an Edit Details or a Delete would have waited for Resume as well.
+    `queue.status` says `paused` before a refusal or a hold, which would have promised to carry on by itself.
+  - **Find Missing Covers**, in Settings under Find Missing Lyrics: each song with no cover, or only a picture out
+    of a video, is given its album's own. The engine's plan for it (`artwork`, `missing`) was there and the app
+    never ran it. Undo beside what it found puts them all back. A cover the owner chose by hand in Edit Details
+    is left (`browse.owner_covers`): one that isn't square was taken for a video's picture.
+  - **Edit → Undo (⌘Z) after Edit Details**, and after Karaoke saved a song's lyrics: the file as it was before,
+    its names, cover, lyrics and place in the library (`journal.undo` of that edit's batch). The Edit Details
+    window says so at the bottom. Several are taken back newest first. One that can't be is said, in plain words,
+    and if trying again may help it's offered again. No Redo.
+  - **Songs dragged onto a playlist in the sidebar** go at its end, from any list, as Add to Playlist puts them (it
+    asks first about ones already there). The playlist they'd go in is marked while they're over it. Known by the
+    file each row carries already, or the ids a line of the Downloads page does; only the playlist changes.
+  - **How much room songs set aside take** is said in Settings → Downloads, under the library's folder: the old
+    copies a better one replaced and the downloads deleted but kept, all in `_Replaced` (`library.set_aside`).
+    Only said: nothing clears it, and there's no line with nothing in it.
+  - **A shorter silence between two songs of the library.** A song's file was read from the disk only as it started:
+    measured on this Mac's spinning disk with made-up songs (AAC and MP3), the silence before one that hadn't
+    been read lately was 0.3 to 1.7 seconds, 0.8 as a rule (26 times). The next song's file is read once in the last
+    half minute of the one before it now (`ReadAhead`), and it's 0.2, the player's own (13 times of 13). Nothing is
+    kept by the app: macOS holds what was read. A song chosen by hand starts as it did.
+
 2026-12-25. **Import Playlists: each song is on its line as it's found, and Stop keeps them.** The lines waited
 for fifty at a time, two minutes or more, so Stop at 17 of 40 left all forty waiting to be looked for, though
 the page says what's been found is kept. The engine's `import.progress` carries each song's answer now

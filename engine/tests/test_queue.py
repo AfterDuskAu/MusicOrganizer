@@ -7,6 +7,7 @@ without the lock."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import subprocess
@@ -25,7 +26,13 @@ import yt_dlp
 
 from musicorg import config, fileops, library, queue, tools, youtube
 from musicorg.config import Config
-from musicorg.errors import DailyLimitError, MusicOrgError, OfflineError, YouTubeRefusedError
+from musicorg.errors import (
+    ConfigError,
+    DailyLimitError,
+    MusicOrgError,
+    OfflineError,
+    YouTubeRefusedError,
+)
 from musicorg.index import open_queue
 from musicorg.library import Library
 from musicorg.queue import Kind, Outcome
@@ -304,6 +311,51 @@ def test_the_daily_limit_is_one_count_for_every_library_on_the_computer(
     # A count that can't be read (the file is damaged) falls back to this library's own.
     config.download_times_path().write_text("not json", encoding="utf-8")
     assert queue.status(lib.paths, now=clock.t, config=cfg)["daily_count"] == 2
+
+
+def test_a_count_of_the_day_that_cant_be_read_doesnt_start_again_at_none(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-25: it counted as no downloads at all, and the next one was written over it."""
+    cfg = settings(daily_cap=3)
+    others = [(clock.t - timedelta(hours=n)).isoformat() for n in (3, 2, 1)]
+    config.save_download_times(others)  # another profile's: the day's three
+    path, real = config.download_times_path(), Path.read_text
+
+    def refused(self: Path, *args: Any, **more: Any) -> str:
+        if self == path:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(self, *args, **more)
+
+    enqueue(lib, 1)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", refused)
+        with pytest.raises(ConfigError, match="couldn't read its own file"):
+            run(lib, clock, cfg)
+        with pytest.raises(ConfigError, match="couldn't read its own file"):
+            queue.spend_download(lib.paths, "Karaoke", now=clock.t, config=cfg)
+        # What's only shown goes by this library's own.
+        shown = queue.status(lib.paths, now=clock.t, config=cfg)
+        assert (shown["daily_count"], shown["queued"]) == (0, 1)
+    assert yt.downloads == [] and config.load_download_times() == others
+    assert run(lib, clock, cfg).stopped == "daily_cap"
+
+
+def test_a_download_that_never_began_stays_counted_when_the_count_cant_be_read(
+    lib: Library, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What went wrong with the download itself (no internet, say) is still what's said."""
+    with queue.open_queue(lib.paths, write=True) as store:
+        runner = queue._Runner(lib, store, settings().throttle(), clock, KINDS, None)
+        when = runner.count_download()
+
+        def refused() -> list[str]:
+            raise ConfigError("Bear Media couldn't read its own file just now.")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(queue, "load_download_times", refused)
+            runner.uncount_download(when)
+        assert len(queue.recent_downloads(store, clock.t)) == 1 and runner.session_downloads == 0
 
 
 def test_what_the_owner_asked_for_by_hand_runs_before_a_long_batch(
@@ -1125,6 +1177,53 @@ def test_in_a_pause_a_rest_or_a_hold_only_what_asks_nothing_goes_on(
             store.set_meta(until, None)
     assert run(lib, clock, kinds=kinds).stopped == "empty"
     assert jobs(lib)[details]["state"] == "done" and len(yt.downloads) == 1
+
+
+def test_downloads_paused_by_the_owner_hold_up_nothing_else(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """2026-12-25: the app has a button for it now, and until Resume an Edit Details, a Delete
+    or a folder being copied in would have waited with the downloads."""
+    enqueue(lib, 2)
+    enqueue(lib, 1, kind="lyrics")
+    enqueue(lib, 1, kind="adopt")
+    details = with_details(lib)
+    done: list[tuple[str, datetime]] = []
+    kinds = noting(done, clock)
+    queue.pause(lib.paths)
+    result = run(lib, clock, kinds=kinds)
+    assert (result.stopped, result.resume_at) == ("paused", None)
+    assert sorted(kind for kind, _ in done) == ["adopt", "adopt", "lyrics"]
+    assert yt.downloads == [] and jobs(lib)[details]["state"] == "done"
+
+    # Something else that's to be tried again: the queue is started again for it.
+    def not_yet(ctx: Any) -> Outcome:
+        raise MusicOrgError("Not just now.")
+
+    enqueue(lib, 1, kind="lyrics")
+    result = run(lib, clock, kinds={**kinds, "lyrics": Kind(not_yet, network=False)})
+    assert (result.stopped, result.resume_at) == ("paused", clock.t + timedelta(minutes=1))
+
+    clock.t += timedelta(minutes=1)
+    queue.resume(lib.paths)
+    assert run(lib, clock, kinds=kinds).stopped == "empty" and len(yt.downloads) == 2
+
+
+def test_the_owners_pause_is_said_before_any_other(lib: Library, clock: FakeClock) -> None:
+    """2026-12-25: the others end by themselves and say so, and with this on nothing would."""
+    enqueue(lib, 1)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(clock.t + timedelta(hours=6)))
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+    queue.pause(lib.paths)
+    found = queue.status(lib.paths, now=clock.t)
+    assert (found["state"], found["reason"], found["resume_at"]) == (
+        "paused",
+        "paused by you",
+        None,
+    )
+    queue.resume(lib.paths)
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
 
 
 def test_a_refusal_lets_nothing_that_asks_the_service_ahead_of_it(
