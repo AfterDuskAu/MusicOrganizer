@@ -28,6 +28,8 @@ struct GuideSheet: View {
     @State private var download = false
     @State private var count = 50
     @State private var otherCount = ""
+    /// What follows the three answers, stopped when the guide is closed.
+    @State private var finding: Task<Void, Never>?
     @FocusState private var typing: Bool
 
     private static let ideas = ["Hip hop", "R&B", "Pop", "Rock", "Indie", "Electronic"]
@@ -78,6 +80,7 @@ struct GuideSheet: View {
         .frame(width: 500)
         .frame(minHeight: 360, alignment: .top)
         .onAppear { typing = true }
+        .onDisappear { finding?.cancel() }
     }
 
     // MARK: the questions
@@ -194,8 +197,12 @@ struct GuideSheet: View {
         count = number
         step = .finding
         let page = model.find
-        Task {
-            guard await page.run([wish.seed], count: number) else {
+        finding = Task {
+            // Asked apart from this: with the guide closed, the picks still come to the Find
+            // page, and nothing starts to play over what's on by then (2026-12-24).
+            let found = await Task { await page.run([wish.seed], count: number) }.value
+            guard !Task.isCancelled else { return }
+            guard found else {
                 step = .failed(page.problem ?? "Find is busy with another search. Try again in a moment.")
                 return
             }
@@ -206,9 +213,10 @@ struct GuideSheet: View {
             }
             if download {
                 do {
-                    step = .confirm(try await model.plan(downloading: picks))
+                    let batch = try await model.plan(downloading: picks)
+                    if !Task.isCancelled { step = .confirm(batch) }
                 } catch {
-                    step = .failed(error.localizedDescription)
+                    if !Task.isCancelled { step = .failed(error.localizedDescription) }
                 }
             } else {
                 // A play queue for now: nothing is saved. The picks stay on the Find page.

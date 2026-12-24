@@ -136,6 +136,9 @@ final class AppModel {
     /// Every one found since the app opened, by its id: from Up Next or the player it's
     /// downloaded under the names it was shown by here.
     @ObservationIgnored private var uploadsFound: [String: SearchResult] = [:]
+    /// The songs searches found since the app opened, by id, to be handed back when one is
+    /// downloaded from the player too (`SearchResult.candidate`).
+    @ObservationIgnored private var songsFound: [String: SearchResult] = [:]
     private(set) var youtubeSearching = false
     /// The words and the place of the search on the page (or on its way), whatever has been typed
     /// in the box since; and which asking is the newest: an answer to an older one is dropped.
@@ -165,6 +168,8 @@ final class AppModel {
     private(set) var videoFor: [String: String] = [:]
     private(set) var findingVideoFor = Set<String>()
     private(set) var noVideoFor: [String: String] = [:]
+    /// Why the looking for a song's video failed: it can be tried again, unlike one with none.
+    private(set) var videoProblems: [String: String] = [:]
     @ObservationIgnored private var watchingDailyLimit = false
     /// What Download Automatically last started from.
     @ObservationIgnored private var lastAuto: [DiscoverSeed]?
@@ -2291,12 +2296,12 @@ final class AppModel {
         artistBrowser.findAlbum = { [weak self] id in
             try await Self.ask(self, "artist.album", ["browse_id": id], as: ArtistAlbum.self)
         }
-        importing.read = { [weak self] what in
+        importing.read = { [weak self] what, token in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
-            return try await self.readImport(what)
+            return try await self.readImport(what, token)
         }
         importing.list = { [weak self] place in try await self?.importPlaylists(from: place) ?? [] }
-        importing.find = { [weak self] tracks in try await self?.findImported(tracks) ?? [] }
+        importing.find = { [weak self] tracks, token in try await self?.findImported(tracks, token) ?? [] }
         importing.download = { [weak self] name, owned, songs, coming in
             guard let self else { throw RPCError(code: 0, message: "The engine isn't running.") }
             return try await self.downloadImport(
@@ -2621,12 +2626,13 @@ final class AppModel {
                     }
                     if method == "import.progress" {
                         let done = params["done"] as? Int ?? 0
-                        if params["token"] as? String == ImportRequest.readingToken {
+                        let token = params["token"] as? String ?? ""
+                        if token.hasPrefix(ImportRequest.readingToken) {
                             let total = params["of"] as? Int ?? 0
-                            Task { @MainActor in self?.importing.reading(done: done, of: total) }
+                            Task { @MainActor in self?.importing.reading(token, done: done, of: total) }
                             return
                         }
-                        Task { @MainActor in self?.importing.progress(done: done) }
+                        Task { @MainActor in self?.importing.progress(token, done: done) }
                         return
                     }
                     if method == "discover.progress" {
@@ -2848,6 +2854,8 @@ final class AppModel {
         guard phase == .ready else { return }
         if Bench.isOn { Bench.say("BENCH internet: back") }
         internetBack += 1
+        lyricsTiming.internetIsBack()
+        askForLyricsAgain()
         for list in media.lists { list.internetIsBack() }
         Task { await media.load(self) }
         carryOnKeeps()
@@ -5068,16 +5076,17 @@ final class AppModel {
     /// Keep a video that isn't music (gaming, news, sports, learning, a podcast) in Media
     /// in the Downloads folder: its largest picture up to `height`. It goes through the
     /// same paced queue as a song, counts as one of the day's downloads, and shows in
-    /// Downloads while it's on its way. Nothing of it goes into the library.
-    func keepVideo(_ video: SearchResult, height: Int = 1080) {
+    /// Downloads while it's on its way. Nothing of it goes into the library. `saysWhy`: one
+    /// that can't be started is said in a box, since the page it's asked from doesn't say it.
+    func keepVideo(_ video: SearchResult, height: Int = 1080, saysWhy: Bool = true) {
         var wanted: [String: Any] = [
             "video_id": video.videoId, "title": video.title,
-            "height": PendingDownload.keptHeight(upTo: height),
+            "height": height,
         ]
         if let channel = video.artists.first { wanted["channel"] = channel }
         if let length = video.durationS { wanted["duration_s"] = length }
         if let picture = video.thumbnail { wanted["thumbnail"] = picture }
-        startDownload(video.videoId, ["media": [wanted]])
+        startDownload(video.videoId, ["media": [wanted]], saysWhy: saysWhy)
     }
 
     /// Whether this video was played as itself (from a channel or a search of videos),
@@ -5526,6 +5535,7 @@ final class AppModel {
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
         (libraryWarnings, lyricsSearch) = ([], nil)
         (pending, starting, startProblems) = ([], [], [:])
+        (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
         (sharing, sharingNote, pairingCode, justPaired, rebuilt) = (nil, nil, nil, nil, nil)
@@ -5632,6 +5642,7 @@ final class AppModel {
             guard stillThisOne() else { return }
             phase = .ready
             tellListening()  // what was held while there was no engine to tell (`stopEngine`)
+            askForLyricsAgain()
             Task { await giveRecordsCopy() }  // taken when the records were read
             // A paired video app's watching: what devices sent while the app was shut is
             // taken before the first page shows (Home's Continue Watching), and the engine is
@@ -6326,7 +6337,11 @@ final class AppModel {
         if let index = listening.playlists.firstIndex(where: { $0.id == playlist.id }) {
             listening.playlists[index].trackIds = ids
         }
-        playlistCall("playlist.set_tracks", ["playlist_id": playlist.id, "track_ids": ids])
+        // With the list it was changed from: a song the engine has put in it since (an import's,
+        // a phone's), which isn't in this copy yet, stays in it.
+        playlistCall(
+            "playlist.set_tracks",
+            ["playlist_id": playlist.id, "track_ids": ids, "was": playlist.trackIds])
     }
 
     private func playlistCall(_ method: String, _ params: [String: Any]) {
@@ -6400,6 +6415,7 @@ final class AppModel {
                     ["query": query, "limit": limit], as: SearchAnswer.self)
                 guard youtubeAsked.isNewest(mine) else { return }
                 youtubeResults = found.results
+                for song in found.results { songsFound[song.videoId] = song }
                 if !onSoundCloud { findUploads(for: query, among: found.results) }
                 youtubeKidsNote = found.kidsNote
                 youtubeLimit = limit
@@ -6427,10 +6443,13 @@ final class AppModel {
         else { return }
         youtubeUploadsFor = query
         Task {
-            guard let found = try? await connection.call(
-                "search.uploads", ["query": query], as: SearchAnswer.self),
-                youtubeUploadsFor == query
-            else { return }
+            let found = try? await connection.call(
+                "search.uploads", ["query": query], as: SearchAnswer.self)
+            guard youtubeUploadsFor == query else { return }
+            guard let found else {  // not asked, then: the same words searched for again ask
+                youtubeUploadsFor = ""
+                return
+            }
             let released = Set(youtubeResults.map(\.videoId))
             youtubeUploads = found.results.filter { !released.contains($0.videoId) }
             for upload in youtubeUploads { uploadsFound[upload.videoId] = upload }
@@ -6556,7 +6575,10 @@ final class AppModel {
     }
 
     /// Download one song into the library. Only ever called by the owner's click.
-    func download(_ result: SearchResult) { downloadSong(result.videoId) }
+    func download(_ result: SearchResult) {
+        if result.candidate != nil { songsFound[result.videoId] = result }
+        downloadSong(result.videoId)
+    }
 
     // MARK: Play Options, switched on a page for now
 
@@ -6697,9 +6719,9 @@ final class AppModel {
 
     /// Download one of Discover's picks. The engine is handed the pick back as it gave
     /// it, so it doesn't look the song up a second time.
-    func download(_ pick: DiscoverPick) {
+    func download(_ pick: DiscoverPick, saysWhy: Bool = false) {
         startDownload(
-            pick.videoId, ["video_ids": [pick.videoId], "candidates": [pick.candidate]])
+            pick.videoId, ["video_ids": [pick.videoId], "candidates": [pick.candidate]], saysWhy: saysWhy)
     }
 
     /// Whether a pick could still be downloaded: not in the library, not on its way.
@@ -6810,11 +6832,14 @@ final class AppModel {
 
     /// Read a playlist from where it lives: a YouTube or YouTube Music link, or one of
     /// the signed-in Spotify account's playlists.
-    private func readImport(_ what: ImportRequest) async throws -> ImportedPlaylist {
+    private func readImport(
+        _ what: ImportRequest, _ token: String = ImportRequest.readingToken
+    ) async throws -> ImportedPlaylist {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
-        return try await connection.call("import.playlist", what.params, as: ImportedPlaylist.self)
+        return try await connection.call(
+            "import.playlist", what.params(token: token), as: ImportedPlaylist.self)
     }
 
     /// The playlists the owner has in one place: the signed-in Spotify account, the Music
@@ -7085,12 +7110,12 @@ final class AppModel {
     }
 
     /// Which of these songs the owner has, and what the rest are on YouTube Music.
-    private func findImported(_ tracks: [ImportTrack]) async throws -> [ImportFound] {
+    private func findImported(_ tracks: [ImportTrack], _ token: String) async throws -> [ImportFound] {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
         return try await connection.call(
-            "import.find", ["tracks": tracks.map(\.params), "token": "import"],
+            "import.find", ["tracks": tracks.map(\.params), "token": token],
             as: ImportFindAnswer.self
         ).found
     }
@@ -7121,8 +7146,10 @@ final class AppModel {
         if !adding.isEmpty {
             let answer = try await connection.call(
                 "playlist.set_tracks",
-                ["playlist_id": playlist.id, "track_ids": playlist.trackIds + adding],
-                as: PlaylistsAnswer.self)
+                [
+                    "playlist_id": playlist.id, "track_ids": playlist.trackIds + adding,
+                    "was": playlist.trackIds,
+                ], as: PlaylistsAnswer.self)
             listening.playlists = answer.playlists
         }
         let wanted = songs.filter {
@@ -7251,10 +7278,15 @@ final class AppModel {
     }
 
     /// Download a YouTube Music song (by its id) into the library.
-    /// A fan's mashup goes with the names it was found by, wherever Download was pressed.
+    /// A fan's mashup goes with the names it was found by, wherever Download was pressed, and a
+    /// song that was found goes as it was found, so it isn't looked up again.
     func downloadSong(_ videoId: String) {
         var options: [String: Any] = ["video_ids": [videoId]]
-        if let upload = uploadsFound[videoId] { options["candidates"] = [UploadSearch.candidate(upload)] }
+        if let upload = uploadsFound[videoId] {
+            options["candidates"] = [UploadSearch.candidate(upload)]
+        } else if let song = songsFound[videoId]?.candidate {
+            options["candidates"] = [song]
+        }
         startDownload(videoId, options)
     }
 
@@ -7280,34 +7312,54 @@ final class AppModel {
     }
 
     /// Queue a download and return at once: it then shows at the top of Discover →
-    /// Downloads until it arrives.
-    private func startDownload(_ videoId: String, _ options: [String: Any]) {
+    /// Downloads until it arrives. One that can't even be queued isn't in Downloads, so its
+    /// button says why (`downloadState`), or, asked from a page with none, a box (`saysWhy`).
+    private func startDownload(_ videoId: String, _ options: [String: Any], saysWhy: Bool = false) {
         guard downloadState(of: videoId) != .working, let connection = engine?.connection
         else { return }
         suggestAgain([videoId])
         starting.insert(videoId)
         startProblems[videoId] = nil
+        let ended = pending.filter { $0.videoId == videoId && !$0.isActive }
         Task {
             do {
-                // An earlier try that ended badly leaves the list: this one takes its place.
-                for old in pending where old.videoId == videoId && !old.isActive {
-                    _ = try? await connection.call(
-                        "queue.dismiss", ["job_id": old.jobId], as: DownloadsAnswer.self)
+                let again = options["video_ids"] == nil ? false : try await triedAgain(ended, connection)
+                if !again {
+                    let plan = try await connection.call(
+                        "plan.create", ["kind": "download", "options": options], as: PlanAnswer.self)
+                    guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
+                    _ = try await connection.call(
+                        "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
+                    // An earlier try that ended badly leaves the list, now that this one has
+                    // taken its place: before, one that couldn't be queued was lost with it.
+                    for old in ended {
+                        _ = try? await connection.call(
+                            "queue.dismiss", ["job_id": old.jobId], as: DownloadsAnswer.self)
+                    }
                 }
-                let plan = try await connection.call(
-                    "plan.create", ["kind": "download", "options": options], as: PlanAnswer.self)
-                guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
-                _ = try await connection.call(
-                    "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
             } catch {
                 startProblems[videoId] = error.localizedDescription
-                // What went wrong in full, never which song: Try Again's own words are short,
-                // and only its tooltip has them (2026-12-21: six tries left nothing to go by).
+                if saysWhy { notice = error.localizedDescription }
+                // What went wrong in full, never which song (2026-12-21: six tries left
+                // nothing to go by).
                 Self.downloadLog.error("a download wasn't started: \(String(describing: error), privacy: .public)")
             }
             await refreshDownloads()
             starting.remove(videoId)
             watchDownloads()
+        }
+    }
+
+    /// A song whose earlier try ended badly is tried again from that one's own job, as Downloads'
+    /// Try Again does, so it still goes into the playlist it was for. False with none, or when
+    /// it has left the list meanwhile.
+    private func triedAgain(_ ended: [PendingDownload], _ connection: RPCConnection) async throws -> Bool {
+        guard let old = ended.first(where: { !$0.video }) else { return false }
+        do {
+            _ = try await connection.call("queue.retry", ["job_id": old.jobId], as: DownloadsAnswer.self)
+            return true
+        } catch let error as RPCError where error.code == RPCError.notFound {
+            return false
         }
     }
 
@@ -7434,6 +7486,7 @@ final class AppModel {
         if findingVideoFor.contains(track.id) { return .working("Finding the video…") }
         if let why = noVideoFor[track.id] { return .unavailable(why) }
         let showing = player.current?.id == track.id ? player.video?.source.videoId : nil
+        if showing == nil, let why = videoProblems[track.id] { return .failed(why) }
         guard let videoId = showing ?? videoFor[track.id] else { return .ready }
         if everything.videoIDs.contains(videoId) { return .saved }
         switch downloadState(of: videoId) {
@@ -7445,17 +7498,19 @@ final class AppModel {
 
     /// Download Video on the player page. The video showing is saved at the size showing
     /// (or at its sharpest, if Settings → Downloads says so: `saveVideo`); otherwise the
-    /// song's official video is found first and saved at its sharpest, up to 1080p (the
-    /// most a saved video may be).
+    /// song's official video is found first and saved at its sharpest: the first size the
+    /// engine lists, which is never more than the 1080p a saved video may be. A size is always
+    /// the picture's own number of lines, as the engine gave it (800 for a wide film's 1080p).
     func downloadVideoOf(_ track: Track) {
         if let videoId = track.videoId, isOwnVideo(videoId) {
             // Not a song's video: it's kept in Downloads, at the size showing at most.
-            let showing = player.current?.id == track.id ? player.video?.quality.height : nil
+            let showing = player.current?.id == track.id ? player.video : nil
+            let size = Player.alwaysBestDownload ? showing?.source.qualities.first : showing?.quality
             keepVideo(
                 SearchResult(
                     videoId: videoId, title: track.title, artists: track.artist.map { [$0] } ?? [],
                     durationS: track.durationS, thumbnail: track.artUrl),
-                height: Player.alwaysBestDownload ? 1080 : showing ?? 1080)
+                height: size?.height ?? 1080, saysWhy: false)
             return
         }
         if player.current?.id == track.id, let showing = player.video {
@@ -7464,6 +7519,7 @@ final class AppModel {
         }
         guard let findVideo = player.findVideo, !findingVideoFor.contains(track.id) else { return }
         findingVideoFor.insert(track.id)
+        videoProblems[track.id] = nil
         Task {
             defer { findingVideoFor.remove(track.id) }
             do {
@@ -7472,24 +7528,22 @@ final class AppModel {
                     return
                 }
                 videoFor[track.id] = found.videoId
-                let quality = found.qualities.first { $0.height <= 1080 } ?? found.qualities.last
-                guard let quality else { return }
+                let quality = found.qualities[0]
                 startDownload(
                     found.videoId,
                     ["videos": [["video_id": found.videoId, "height": quality.height, "fps": quality.fps]]])
             } catch {
-                noVideoFor[track.id] = error.localizedDescription
+                videoProblems[track.id] = error.localizedDescription
             }
         }
     }
 
     /// Save the video that's playing into the library, whole, at the picture size
     /// that's showing; or, if Settings → Downloads says always the highest quality, at
-    /// its sharpest (up to 1080p, the most a saved video may be) whatever is showing.
+    /// its sharpest whatever is showing.
     /// It lands in Downloads, like a downloaded song.
     func saveVideo(_ showing: ShowingVideo) {
-        let sharpest = showing.source.qualities.first { $0.height <= 1080 }
-        let quality = Player.alwaysBestDownload ? sharpest ?? showing.quality : showing.quality
+        let quality = Player.alwaysBestDownload ? showing.source.qualities[0] : showing.quality
         let wanted: [String: Any] = [
             "video_id": showing.source.videoId, "height": quality.height, "fps": quality.fps,
         ]
@@ -7734,18 +7788,25 @@ final class AppModel {
     /// the Edit Details sheet. Nothing is saved until the owner saves the sheet.
     func findLyrics(
         title: String, artist: String, album: String, for track: Track
-    ) async -> (text: String, timed: Bool, source: String?)? {
-        guard let connection = engine?.connection else { return nil }
+    ) async -> LyricsAsked {
+        guard let connection = engine?.connection else { return .couldntBeAsked }
         var asked: [String: Any] = ["title": title]
         if !artist.isEmpty { asked["artist"] = artist }
         if !album.isEmpty { asked["album"] = album }
         if let length = track.durationS { asked["duration_s"] = length }
         if let videoId = track.sourceId { asked["video_id"] = videoId }
         guard let found = try? await connection.call("lyrics.find", asked, as: FoundLyrics.self)
-        else { return nil }
-        if let synced = found.synced, !synced.isEmpty { return (synced, true, found.source) }
-        if let plain = found.plain, !plain.isEmpty { return (plain, false, found.source) }
-        return nil
+        else { return .couldntBeAsked }
+        if let synced = found.synced, !synced.isEmpty { return .found(synced, timed: true, source: found.source) }
+        if let plain = found.plain, !plain.isEmpty { return .found(plain, timed: false, source: found.source) }
+        return found.complete == false ? .couldntBeAsked : .none
+    }
+
+    /// What came of looking for a song's lyrics: there being none is told from not knowing.
+    enum LyricsAsked {
+        case found(String, timed: Bool, source: String?)
+        case none
+        case couldntBeAsked
     }
 
     func saveEdit(
@@ -7830,11 +7891,13 @@ final class AppModel {
                 "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
             batches.append(batch.batchId)
         }
-        // Each is a file moved: they're over almost as soon as they're asked for.
+        // Each is a file moved: they're over almost as soon as they're asked for, unless a
+        // download is under way, which the queue finishes first. Waited for as long as it takes:
+        // one still in the queue after a minute was said not to have worked, and then went.
         var failed: String?
         for batch in batches {
             var jobs: [JobsAnswer.Job] = []
-            for _ in 0..<200 {
+            while true {
                 jobs = try await connection.call("queue.jobs", ["batch_id": batch], as: JobsAnswer.self).jobs
                 if jobs.allSatisfy(\.isOver) { break }
                 try await Task.sleep(for: .milliseconds(300))
@@ -7883,6 +7946,11 @@ final class AppModel {
 
     // MARK: lyrics
 
+    /// The internet or the engine is back: the lyrics that couldn't be looked up are.
+    private func askForLyricsAgain() {
+        if lyrics.state == .couldntBeAsked { showLyrics(for: player.current) }
+    }
+
     private func showLyrics(for track: Track?) {
         (lyrics.videoTiming, timingOf) = (.none, nil)
         if lyrics.trackPath != track?.path { lyricsNote = nil }
@@ -7893,15 +7961,18 @@ final class AppModel {
         // Looked up for now and never saved: a song played from YouTube Music, and a
         // saved video (which keeps no lyrics of its own).
         let lookUpId = track.videoId ?? (track.isVideo ? track.sourceId : nil)
-        guard let connection = engine?.connection, track.mayHaveLyrics,
-            !(track.videoId.map(apartVideos.contains) ?? false)
-        else {
+        guard track.mayHaveLyrics, !(track.videoId.map(apartVideos.contains) ?? false) else {
             lyrics.show(.missing, for: track.path)
+            return
+        }
+        guard let connection = engine?.connection else {
+            lyrics.show(.couldntBeAsked, for: track.path)
             return
         }
         lyrics.show(.loading, for: track.path)
         Task {
             var found: TrackLyrics?
+            var couldntBeAsked = false
             if track.isVideo, let asked = videoLyricsRequest(for: track, full: false) {
                 // A saved video: lyrics already timed to it (by Karaoke, earlier), if any.
                 found = try? await connection.call(
@@ -7913,9 +7984,11 @@ final class AppModel {
                 if let album = track.album { asked["album"] = album }
                 if let length = track.durationS { asked["duration_s"] = length }
                 found = try? await connection.call("lyrics.find", asked, as: TrackLyrics.self)
+                couldntBeAsked = found?.couldntBeAsked ?? true
             } else if found == nil {
                 found = try? await connection.call(
                     "library.lyrics", ["path": track.path], as: TrackLyrics.self)
+                couldntBeAsked = found == nil
             }
             // The song changed meanwhile, or lyrics timed to its video are already up.
             guard lyrics.trackPath == track.path, lyrics.forVideo == nil else { return }
@@ -7929,7 +8002,7 @@ final class AppModel {
             } else if let plain = found?.plain, !plain.isEmpty {
                 lyrics.show(.plain(plain), for: track.path)
             } else {
-                lyrics.show(.missing, for: track.path)
+                lyrics.show(couldntBeAsked ? .couldntBeAsked : .missing, for: track.path)
             }
         }
     }
@@ -8009,7 +8082,7 @@ final class AppModel {
     func timeLyricsByItself() {
         guard let what = untimedLyrics, let track = player.current else { return }
         lyricsTiming.noteTried(what)
-        if player.video != nil || track.isVideo { return karaoke(byItself: true) }
+        if player.video != nil || track.isVideo { return karaoke(byItself: what) }
         guard let connection = engine?.connection else { return }
         var asked: [String: Any] = ["title": track.title]
         if let videoId = track.videoId {
@@ -8023,6 +8096,7 @@ final class AppModel {
         (lyrics.videoTiming, timingOf) = (.working, nil)
         Task {
             let found = try? await connection.call("lyrics.time", asked, as: TrackLyrics.self)
+            if found == nil { lyricsTiming.noteFailed(what) }  // that says nothing of the song
             await refreshQueueStatus()  // lining two sounds up counts as a download
             let lines = found?.synced.map(LRC.parse) ?? []
             // Kept for the next time it's played: they're not saved in the library.
@@ -8039,7 +8113,9 @@ final class AppModel {
     /// The Karaoke button: line the lyrics up with the video that's playing, whatever it
     /// takes. The engine reads the video's sound and its captions from YouTube (once:
     /// the answer is kept, so the same video is in time by itself from then on).
-    func karaoke(byItself: Bool = false) {
+    /// `byItself`: what's being timed with no click (`timeLyricsByItself`).
+    func karaoke(byItself what: String? = nil) {
+        let byItself = what != nil
         guard let track = player.current, let connection = engine?.connection,
             lyrics.videoTiming != .working,
             var asked = videoLyricsRequest(for: track, showing: player.video, full: true)
@@ -8051,6 +8127,7 @@ final class AppModel {
         Task {
             let found = try? await connection.call(
                 "lyrics.for_video", asked.params, as: TrackLyrics.self)
+            if found == nil, let what { lyricsTiming.noteFailed(what) }
             // Fetching the video's sound counted as a download: the counter shows it.
             await refreshQueueStatus()
             guard let track = player.stillOn(track),
@@ -8059,8 +8136,11 @@ final class AppModel {
             let lines = found?.synced.map(LRC.parse) ?? []
             guard !lines.isEmpty else {
                 // With nobody having asked, and no words on the screen, there's nothing to say.
-                lyrics.videoTiming = byItself && !lyrics.hasLyrics ? .none : .failed
-                if !byItself { lyricsNote = found?.note }  // why, when the engine says
+                // Nor when nothing could be asked: it's tried again by itself.
+                lyrics.videoTiming = byItself && (!lyrics.hasLyrics || found == nil) ? .none : .failed
+                if !byItself {  // why, when the engine says
+                    lyricsNote = found == nil ? Self.lyricsNotAsked : found?.note
+                }
                 return
             }
             lyrics.show(
@@ -8083,39 +8163,45 @@ final class AppModel {
         lyricsNote = nil
         Task {
             defer { if lyrics.videoTiming == .working { lyrics.videoTiming = .none } }
-            let found = await findLyrics(
+            let asked = await findLyrics(
                 title: track.title, artist: track.artist ?? track.albumArtist ?? "",
                 album: track.album ?? "", for: track)
             guard let track = player.stillOn(track) else { return }
-            guard let found else {
-                lyricsNote = "No lyrics were found for this song."
+            guard case .found(let text, let timed, _) = asked else {
+                if case .none = asked {
+                    lyricsNote = "No lyrics were found for this song."
+                } else {
+                    lyricsNote = Self.lyricsNotAsked
+                }
                 return
             }
-            if !found.timed, lyrics.hasLyrics {
+            if !timed, lyrics.hasLyrics {
                 lyricsNote = "Only the plain lyrics it has already were found; nothing timed."
                 return
             }
             let ownSong = track.trackId != nil && track.videoId == nil && !track.isVideo
             if ownSong {
                 do {
-                    try await saveEdit(of: track, changes: [:], lyrics: found.text, coverFile: nil)
-                    lyricsNote = found.timed
+                    try await saveEdit(of: track, changes: [:], lyrics: text, coverFile: nil)
+                    lyricsNote = timed
                         ? "Timed lyrics found and saved with the song."
                         : "Lyrics found and saved with the song (not timed)."
                 } catch {
                     lyricsNote = error.localizedDescription
                 }
             } else {
-                let lines = found.timed ? LRC.parse(found.text) : []
+                let lines = timed ? LRC.parse(text) : []
                 if !lines.isEmpty {
                     lyrics.show(.synced(lines), for: track.path)
                     lyrics.follow(player.clock.time)
                 } else {
-                    lyrics.show(.plain(found.text), for: track.path)
+                    lyrics.show(.plain(text), for: track.path)
                 }
             }
         }
     }
+
+    static let lyricsNotAsked = "The lyrics couldn't be looked up just now. Try again in a moment."
 
     /// What's been tried by itself while the app has been open.
     private var lyricsTiming = LyricsTiming()
@@ -8366,6 +8452,7 @@ private struct FoundLyrics: Decodable {
     let synced: String?
     let plain: String?
     let source: String?
+    let complete: Bool?
 }
 
 private struct Hello: Decodable {
@@ -8382,6 +8469,8 @@ final class LyricsModel {
         case synced([LyricLine])
         case plain(String)
         case missing
+        /// Nobody could be asked (the internet is away, the engine is starting): it isn't known.
+        case couldntBeAsked
     }
 
     private(set) var state: State = .nothingPlaying

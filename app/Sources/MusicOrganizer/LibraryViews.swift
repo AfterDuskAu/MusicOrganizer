@@ -134,6 +134,8 @@ struct SongList: View {
     @State private var inDownloads = 0
     @State private var ready = false
     @State private var selection = Set<Int>()
+    /// The whole list the selection's places are in, before any search (`PickedSongs`).
+    @State private var listed: [Track] = []
     @State private var sortOrder: [KeyPathComparator<TrackRow>] = []
     /// Which columns show, and in what order: the owner's choice, kept for every list.
     @AppStorage("songColumns") private var columns = TableColumnCustomization<TrackRow>()
@@ -210,7 +212,7 @@ struct SongList: View {
         let (members, most) = (key.members, key.most)
         let elsewhere = source == .all && !search.isEmpty && model.keepDownloadsSeparate ? downloaded : []
         let worked = await Task.detached(priority: .userInitiated) {
-            () -> (rows: [TrackRow], total: Int, missing: Int, inDownloads: Int) in
+            () -> (rows: [TrackRow], listed: [Track], total: Int, missing: Int, inDownloads: Int) in
             // A playlist's lines keep their places in it; every other list has no gaps.
             var lines: [(place: Int, track: Track)] = []
             let tracks: [Track] =
@@ -242,11 +244,17 @@ struct SongList: View {
             var missing = 0
             if case .playlist = source { missing = members.count - lines.count }
             return (
-                sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), lines.count, missing,
+                sortOrder.isEmpty ? rows : rows.sorted(using: sortOrder), tracks, lines.count, missing,
                 everything.filter(elsewhere, search).count
             )
         }.value
         guard !Task.isCancelled else { return }
+        // What's picked stays the songs that were picked. A playlist's own changes set it.
+        if case .playlist = source {} else {
+            let picked = PickedSongs.following(selection, from: listed, to: worked.listed)
+            if selection != picked { selection = picked }
+            listed = worked.listed
+        }
         // Only what's different is set: a list shown again with the same songs in it
         // would otherwise have its table go through every row again.
         if rows != worked.rows { rows = worked.rows }

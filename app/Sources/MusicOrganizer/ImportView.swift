@@ -576,6 +576,7 @@ struct ImportView: View {
                 } else {
                     Text("Reading the playlist…")
                 }
+                Button("Stop") { page.stop() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let why):
@@ -636,6 +637,10 @@ struct ImportView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if page.phase == .finding {
+                Button("Stop") { page.stop() }
+                    .help("Stop looking. What's been found so far is kept.")
+            }
             if page.phase == .ready, counts.waiting > 0 {
                 Button("Carry On") { page.carryOn() }
                     .help("Look for the \(counts.waiting) songs that haven't been looked for yet")
