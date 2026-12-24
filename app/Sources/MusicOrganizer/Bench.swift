@@ -145,6 +145,7 @@ import os
 ///   by name, and the names kept only for a mark; `undo`, `redo`: the Edit menu's
 /// - `paste=<kind>:<id>:<name>+…`, `pastelist=…`: these titles marked watched, or put on the
 ///   Watchlist, as a pasted list's are
+/// - `pastetext=<line>|<line>…`: these lines put in Paste a List's Mark as Watched box
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)

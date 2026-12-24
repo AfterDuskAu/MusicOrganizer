@@ -1404,6 +1404,10 @@ struct MainView: View {
                     let missed = await model.markWatched(pasted: items, told: { _ in })
                     Bench.say("BENCH paste: \(items.count) titles, not read \(missed)")
                 }
+            } else if step.name.hasPrefix("pastetext=") {
+                // Words put in the Mark as Watched box, as pasting them does: `pastetext=One|Two`.
+                model.pasting.watched.typed = step.name.dropFirst("pastetext=".count)
+                    .split(separator: "|").joined(separator: "\n")
             } else if step.name == "watchedpage" {
                 // The Watchlist's Watched, by name, and the names kept only for a mark: whether each
                 // is left out of Recommended and on the calendar.
