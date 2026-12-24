@@ -106,6 +106,7 @@ from musicorg.config import (
     save_torrent_upload,
     song_quality,
     torrent_upload,
+    when_put_aside,
     youtube_sign_in,
 )
 from musicorg.errors import (
@@ -837,6 +838,7 @@ class Server:
         self.stopping.set()
         if self.on_stopping is not None:
             self.on_stopping()
+        when_put_aside(None)
         spotify.cancel_sign_in()  # stop listening for a sign-in nobody finished
         self._stop_sharing()  # first of all: nothing is shared once the app has gone
         self._awake.stop()
@@ -1059,6 +1061,7 @@ class Server:
         client = need(params, "client", str)
         client_version = want(params, "client_version", str, "")
         self.greeted = True
+        when_put_aside(lambda said: self.writer.notify("settings.put_aside", said))
         log.info("serve: hello from %s %s", client, client_version)
         return {
             "engine_version": __version__,

@@ -5501,3 +5501,12 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
 - A film with many faults in it can no longer hold the converter up for good.
 - Quitting while a film is being copied into Movies leaves no hidden half of it there.
 - A way to play that names a file its torrent hasn't got plays the film that's chosen in its place.
+
+2026-12-25. **A settings file that can't be read is never written over** (the engine). The owner's plugins,
+sign-ins (with the TMDB key), paired devices, and what the devices say they have, are each kept in a
+file of their own.
+- One that couldn't be read for a moment was taken for an empty one, and the next change saved over all
+  of it. Now nothing is changed, and what was asked says so: "Try again in a moment."
+- A damaged one is put aside by another name in the same folder and a new one is begun. The engine
+  tells the app once, in words for the owner (`settings.put_aside`).
+- Two sign-ins saved at the same moment are both kept.

@@ -2040,7 +2040,11 @@ def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
     been started again). One that can't be written is only logged: a sync, or the owner's
     own delete, never fails for it."""
     global _places
-    known = _places_known()
+    try:
+        known = _places_known()
+    except ConfigError as exc:
+        log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
+        return
     new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
     if not new and _places is not None and not _places[2]:
         return

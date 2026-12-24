@@ -1595,6 +1595,42 @@ def test_a_film_that_cant_be_kept_is_kept_for_another_try(
     assert list(uploads().iterdir()) == []
 
 
+def test_paired_devices_that_cant_be_read_just_now_arent_told_theyre_unpaired(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-24: every device was refused as one that was never paired."""
+    key = paired(share)
+    real = Path.read_text
+
+    def fails(self: Path, *args: Any, **more: Any) -> str:
+        if self.name == config.DEVICES_FILE_NAME:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real(self, *args, **more)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", fails)
+        with pytest.raises((OSError, http.client.HTTPException)):  # dropped, to try again
+            ask(share, "/sync/v1/library", key=key)
+    assert ask(share, "/sync/v1/library", key=key)[0] == 200
+
+
+def test_a_film_goes_to_the_trash_though_where_it_was_cant_be_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner's own delete never fails for the file that remembers it (2026-12-24)."""
+    film = keep(movies(), "A Film (2020).mp4", FILM)
+    config.save_device_films([], places=["a place"])
+    kept_as = config.device_films_path().read_bytes()
+
+    def fails(*_: Any, **more: Any) -> str:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", fails)
+        sharing.film_left(film)
+    assert config.device_films_path().read_bytes() == kept_as
+
+
 def test_a_film_needs_room_on_the_computer(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:
