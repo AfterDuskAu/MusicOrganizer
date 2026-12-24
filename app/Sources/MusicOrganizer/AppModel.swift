@@ -1491,7 +1491,14 @@ final class AppModel {
             let answer = try? await ask("watching.sent", [:], as: Sent.self), !answer.sent.isEmpty
         else { return }
         var awayChanged = false  // a profile that isn't open: its watching is given again too
+        var taken: [String] = []  // let go of in the engine: what was added up (`WatchSync.isTaken`)
         for one in answer.sent {
+            let openWhenLooked = profiles.currentId
+            defer {
+                if WatchSync.isTaken(for: one.profile, openWhenLooked: openWhenLooked, openNow: profiles.currentId) {
+                    taken.append(one.id)
+                }
+            }
             if one.profile == profiles.currentId {
                 // Added up off the main thread (2026-11-14: about 30 ms of work with the
                 // owner's records, and a paired video app's sync brings one whenever another
@@ -1585,7 +1592,7 @@ final class AppModel {
                 }
             }
         }
-        _ = try? await ask("watching.done", ["ids": answer.sent.map(\.id)], as: Empty.self)
+        if !taken.isEmpty { _ = try? await ask("watching.done", ["ids": taken], as: Empty.self) }
         // The open profile's goes only if it has changed (`recordsLook`); the rest only when one of
         // them has (2026-12-23: until then every one was read and written out at every sync).
         await giveWatching(all: awayChanged)

@@ -255,6 +255,17 @@ public enum WatchSync {
         return hearts != heartsBefore || thumbsDown != downBefore
     }
 
+    /// Whether a device's sending may be let go of (`watching.done`) once it's been looked at: yes
+    /// when it was added up for its profile (the open one, still open once it was added up; one put
+    /// away; or one no longer on this Mac, which nothing will add it up for). No when its profile was
+    /// the open one and was switched away from while it was being added up off the main thread: it
+    /// waits with the engine, and the next look (every engine's start, a switch's included) adds it
+    /// to that profile's put-away records. Until 2026-12-24 (found by a code read) it was let go of
+    /// too, and lost until the device sent its watching again.
+    public static func isTaken(for profile: String, openWhenLooked: String, openNow: String) -> Bool {
+        !(profile == openWhenLooked && profile != openNow)
+    }
+
     /// The removals from Home's rows the other side sent, added to these (2026-12-12): one not
     /// here is kept, and of two for one title and row the later; nothing is taken away. A row
     /// this app doesn't know, or a time it can't read, is left alone. Each side works out for

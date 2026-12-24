@@ -3263,3 +3263,19 @@ final class RoundsTests: XCTestCase {
         XCTAssertEqual(Array(seen.shown.prefix(3)), [1, 3, 5])
     }
 }
+
+/// A device's sending is let go of in the engine only once it's been added up for its profile.
+final class SentWatchingTests: XCTestCase {
+    func testASendingIsTakenUnlessItsProfileWasSwitchedFromWhileItWasAddedUp() {
+        // The open profile's, still open once added up: taken.
+        XCTAssertTrue(WatchSync.isTaken(for: "a", openWhenLooked: "a", openNow: "a"))
+        // A put-away profile's, added to its records: taken, whatever was opened meanwhile.
+        XCTAssertTrue(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "a"))
+        XCTAssertTrue(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "c"))
+        // The open profile's, switched from while it was being added up: skipped, so it waits for
+        // the next look, which adds it to that profile's put-away records (2026-12-24).
+        XCTAssertFalse(WatchSync.isTaken(for: "a", openWhenLooked: "a", openNow: "b"))
+        // One whose profile was opened while it was looked at as put away: it was added there.
+        XCTAssertTrue(WatchSync.isTaken(for: "b", openWhenLooked: "a", openNow: "b"))
+    }
+}
