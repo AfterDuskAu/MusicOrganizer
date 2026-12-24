@@ -117,6 +117,7 @@ import re
 import secrets
 import select
 import socket
+import socketserver
 import stat
 import threading
 import time
@@ -289,6 +290,7 @@ UPLOAD_KEEP_S = 2 * 24 * 3600  # what has arrived waits this long after its last
 # (state.json, the index) still need room to be saved (`tools.room_for`).
 ROOM_TO_SPARE = tools.ROOM_TO_SPARE
 KEEP_CHECK_S = 30.0  # while a film is copied into the Movies folder: still syncing, this often
+KEEP_STOP_S = 4.0  # how long that copy is given to stop, and clear up, when sharing is
 _UPLOAD_ID = re.compile(r"u-[0-9a-f]{24}")
 _CONTENT_RANGE = re.compile(r"bytes (?P<first>\d{1,15})-(?P<last>\d{1,15})/(?P<size>\d{1,15})")
 NOT_SHARED = "This computer isn't sharing its films just now: that's switched on in its Settings."
@@ -2040,7 +2042,11 @@ def _note_places(places: Iterable[tuple[tuple[str, ...], str]]) -> None:
     been started again). One that can't be written is only logged: a sync, or the owner's
     own delete, never fails for it."""
     global _places
-    known = _places_known()
+    try:
+        known = _places_known()
+    except ConfigError as exc:
+        log.warning("sharing: where a film was couldn't be remembered: %s", exc.message)
+        return
     new = [key for key in dict.fromkeys(_place_key(*place) for place in places) if key not in known]
     if not new and _places is not None and not _places[2]:
         return
@@ -2395,6 +2401,9 @@ class Share:
         self._film_files: dict[str, SharedFile] = {}  # the films list's, by id
         self._films_built_at: float | None = None
         self._uploading: set[str] = set()  # uploads a request is working on right now
+        self._keep_lock = threading.Lock()  # one film is copied into the Movies folder at a time
+        self._keeps: list[threading.Thread] = []  # those being copied, or waiting to be
+        self._sent_here: set[tuple[Path, str]] = set()  # the films devices sent, since it began
         self._remembered: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._turned_away_at: float | None = None
         self._awake_until = 0.0  # a paired device asked for something: awake until then
@@ -2428,7 +2437,9 @@ class Share:
 
     def stop(self) -> None:
         """Stop listening, at once: a file on its way to a phone is cut off too, and a
-        computer kept awake for a syncing device may sleep again."""
+        computer kept awake for a syncing device may sleep again. A film being copied into
+        the Movies folder stops there and takes what it had copied away with it (2026-12-24);
+        what a device sent of it stays, for the next try."""
         with self._lock:
             listener, self._http = self._http, None
             self._code = None
@@ -2443,6 +2454,9 @@ class Share:
             return
         listener.shutdown()
         listener.server_close()
+        until = time.monotonic() + KEEP_STOP_S
+        for worker in list(self._keeps):
+            worker.join(max(0.0, until - time.monotonic()))
         log.info("sharing: switched off")
 
     def status(self) -> dict[str, Any]:
@@ -3036,11 +3050,20 @@ class Share:
         outcome: list[str | None] = []
 
         def keep() -> None:
+            folder = movies.joinpath(*note["folder"])
+            place = (folder, note["name"].casefold())
             try:
-                fileops.keep_media(
-                    part, movies.joinpath(*note["folder"]), f"{note['name']}.{note['type']}",
-                    cache=cache, allowed=[movies], forbidden=[self.lib.root],
-                )  # fmt: skip
+                with self._keep_lock:
+                    # The same film may have come from another device while this one was
+                    # arriving (2026-12-24: it was kept twice). A file of its name that no
+                    # device sent isn't taken for it: this one goes beside it.
+                    if place not in self._sent_here or not _named_already(folder, note["name"]):
+                        fileops.keep_media(
+                            part, folder, f"{note['name']}.{note['type']}",
+                            cache=cache, allowed=[movies], forbidden=[self.lib.root],
+                            should_stop=lambda: not self.listening,
+                        )  # fmt: skip
+                    self._sent_here.add(place)
             except (MusicOrgError, ValueError, OSError) as exc:
                 log.warning("sharing: a film sent from a device couldn't be kept: %s",
                             getattr(exc, "message", None) or exc)  # fmt: skip
@@ -3050,6 +3073,7 @@ class Share:
 
         # Copying a big film takes a while: the device is syncing all that time.
         worker = threading.Thread(target=keep, name="sharing-keep", daemon=True)
+        self._keeps = [one for one in self._keeps if one.is_alive()] + [worker]
         worker.start()
         while worker.is_alive():
             worker.join(KEEP_CHECK_S)
@@ -3171,6 +3195,13 @@ class _Listener(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], share: Share) -> None:
         super().__init__(address, _Handler)
         self.share = share
+
+    def server_bind(self) -> None:
+        """Without looking up this computer's name, which the server's own class does and
+        nothing here uses (2026-12-24): at home that asks the network, for as long as nobody
+        answers, and everything else the app asked waited behind the switch."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "", self.server_address[1]
 
     def verify_request(self, request: Any, client_address: Any) -> bool:
         """Only a caller at home is answered. Anyone else is dropped without a word."""

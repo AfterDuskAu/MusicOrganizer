@@ -59,11 +59,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -75,6 +76,11 @@ from musicorg.errors import ReplayMissError, UserError
 log = logging.getLogger(__name__)
 
 TIMEOUT_S = 8
+# One that took too long is given only this long for the next few minutes (2026-12-24): one
+# plugin that was down added eight seconds to every title's page.
+SLOW_TIMEOUT_S = 2
+SLOW_FOR_S = 300.0
+STARTING_AGAIN_S = 300.0  # one of the app's own that couldn't be read is asked again after this
 REPLAY_ENV = "MUSICORG_REPLAY_DIR"
 MANIFEST = "/manifest.json"
 INFO_HASH = re.compile(r"[0-9a-fA-F]{40}")
@@ -113,22 +119,27 @@ def _http(url: str) -> Any:
     import requests
 
     host = urlsplit(url).hostname or "the add-on"
+    slow = time.monotonic() < _slow_until.get(host, 0.0)
+    timeout = SLOW_TIMEOUT_S if slow else TIMEOUT_S
     # Named for what it is: some add-ons turn away a program that doesn't say
     # (Anime Kitsu answered 403 to the library's own name, 2026-10-08).
     headers = {"User-Agent": USER_AGENT}
     costs.count(costs.QUESTIONS)
     try:
         try:
-            response = _session().get(url, timeout=TIMEOUT_S, headers=headers)
+            response = _session().get(url, timeout=timeout, headers=headers)
         except requests.exceptions.ConnectionError as exc:
             if isinstance(exc, requests.exceptions.Timeout):
                 raise
             # A connection kept open that the add-on has since closed: asked once more, afresh.
-            response = _session().get(url, timeout=TIMEOUT_S, headers=headers)
+            response = _session().get(url, timeout=timeout, headers=headers)
     except requests.exceptions.Timeout:
+        if not slow:  # (not made longer by the short time not being enough: it's asked in full
+            _slow_until[host] = time.monotonic() + SLOW_FOR_S  # again once these have passed)
         raise AddonError(f"{host} took too long to answer.") from None
     except requests.exceptions.RequestException:
         raise AddonError(f"{host} couldn't be reached.") from None
+    _slow_until.pop(host, None)
     if response.status_code != 200:
         raise AddonError(f"{host} answered with an error (HTTP {response.status_code}).")
     try:
@@ -137,6 +148,7 @@ def _http(url: str) -> Any:
         raise AddonError(f"{host} gave an answer that can't be read.") from None
 
 
+_slow_until: dict[str, float] = {}  # the hosts that took too long, and until when that counts
 _kept_lock = threading.Lock()
 _kept_session: Any = None
 
@@ -170,22 +182,28 @@ def _session() -> Any:
 ADDONS_AT_ONCE = 16
 
 
-def _at_once(addons: list[Any], ask: Callable[[Any], Any]) -> list[Any]:
+def _at_once(
+    addons: list[Any], ask: Callable[[Any], Any], heard: Callable[[int, Any], None] | None = None
+) -> list[Any]:
     """`ask` of each at once, the answers in the list's order, never the order they came in:
     an add-on's AddonError is its answer; anything else wrong (replay mode's miss) is raised,
-    as it was when they were asked in turn."""
+    as it was when they were asked in turn. `heard` is given each as it comes: its place in
+    the list, and the answer; all of them before this returns."""
 
-    def one(addon: Any) -> Any:
+    def one(place: int, addon: Any) -> Any:
         try:
-            return ask(addon)
+            answer = ask(addon)
         except AddonError as exc:
-            return exc
+            answer = exc
+        if heard is not None:
+            heard(place, answer)
+        return answer
 
     if len(addons) <= 1:
-        return [one(addon) for addon in addons]
+        return [one(place, addon) for place, addon in enumerate(addons)]
     at_once = min(len(addons), ADDONS_AT_ONCE)
     with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="addons") as pool:
-        return list(pool.map(one, addons))
+        return list(pool.map(one, range(len(addons)), addons))
 
 
 # ---- the manifest ------------------------------------------------------------------------
@@ -711,9 +729,11 @@ def _year(meta: dict[str, Any]) -> str | None:
 
 def _rating(value: Any) -> float | None:
     try:
-        return float(value) if value not in (None, "", "N/A") else None
-    except (TypeError, ValueError):
+        rating = float(value) if value not in (None, "", "N/A") else None
+    except (TypeError, ValueError, OverflowError):
         return None
+    # ("NaN" is a number to Python, and can't be written in an answer: the app couldn't read it.)
+    return rating if rating is not None and math.isfinite(rating) else None
 
 
 def _item(meta: Any, kind: str) -> dict[str, Any] | None:
@@ -866,27 +886,44 @@ def _stream(raw: Any) -> dict[str, Any] | None:
     return None
 
 
-def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, Any]:
+def streams(
+    addons: list[dict[str, Any]],
+    kind: str,
+    item_id: str,
+    heard: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
     """Every way to play one film, from every add-on that offers streams for it:
     `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}]}`.
     An add-on that fails is named in `problems` and the rest still answer. They're asked at
     once (2026-12-23: in turn, the wait was every add-on's time added up, eight seconds more
     for each one that was down), and answer in the owner's order, never the order they came
-    in, which the next episode's rule and the three of a quality go by."""
+    in, which the next episode's rule and the three of a quality go by.
+
+    `heard` (2026-12-24) is given each add-on's part of that as it comes, from the thread that
+    asked it: `{place, of, source, problem}`, its place among the ones asked, from 0, how many
+    those are, and what `sources` or `problems` will have of it (both None: it has nothing)."""
     asked = [addon for addon in addons if supports(addon, "stream", kind, item_id)]
-    answers = _at_once(
-        asked, lambda addon: _http(build_url(addon["base"], "stream", kind, item_id))
-    )
-    sources, problems = [], []
-    for addon, raw in zip(asked, answers, strict=True):
+    parts: list[dict[str, Any]] = [{} for _ in asked]
+
+    def answered(place: int, raw: Any) -> None:
+        addon, source, problem = asked[place], None, None
         if isinstance(raw, AddonError):
-            problems.append({"addon": addon["name"], "message": raw.message})
-            continue
-        given = raw.get("streams") if isinstance(raw, dict) else None
-        found = [s for s in (_stream(one) for one in given or []) if s is not None]
-        if found:
-            sources.append({"addon_id": addon["id"], "addon": addon["name"], "streams": found})
-    return {"sources": sources, "problems": problems}
+            problem = {"addon": addon["name"], "message": raw.message}
+        else:
+            given = raw.get("streams") if isinstance(raw, dict) else None
+            given = given if isinstance(given, list) else []
+            found = [s for s in (_stream(one) for one in given) if s is not None]
+            if found:
+                source = {"addon_id": addon["id"], "addon": addon["name"], "streams": found}
+        parts[place] = {"source": source, "problem": problem}
+        if heard is not None:
+            heard({"place": place, "of": len(asked), **parts[place]})
+
+    _at_once(asked, lambda a: _http(build_url(a["base"], "stream", kind, item_id)), answered)
+    return {
+        "sources": [part["source"] for part in parts if part["source"] is not None],
+        "problems": [part["problem"] for part in parts if part["problem"] is not None],
+    }
 
 
 # ---- the owner's list of add-ons ---------------------------------------------------------
@@ -894,8 +931,8 @@ def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, 
 
 def listed() -> list[dict[str, Any]]:
     """The owner's add-ons, in their order. The first time, the app's own few are
-    fetched and kept; one of those that can't be reached is left out for now and tried
-    again next time, until a list has been saved."""
+    fetched and kept; one of those that can't be reached is left out for now, and tried
+    again a few minutes later (`_with_new_ones`)."""
 
     return _shown(_everything())
 
@@ -908,6 +945,10 @@ def set_for_child(on: bool) -> None:
     add-on for adults only isn't in the list at all, so nothing can be asked of it."""
     global _for_child
     _for_child = on
+
+
+def for_child() -> bool:
+    return _for_child
 
 
 def is_adult(addon: dict[str, Any]) -> bool:
@@ -926,40 +967,70 @@ def _everything() -> list[dict[str, Any]]:
     saved = config.load_addons()
     if saved is not None:
         return _with_new_ones(saved)
-    found = []
-    for address in STARTING:
-        try:
-            found.append(load(address))
-        except AddonError as exc:
-            log.warning("A starting add-on couldn't be read: %s", exc.message)
-    if len(found) == len(STARTING):
-        config.save_addons(found, offered=list(STARTING))
+    # Those that answered are kept (2026-12-24: with one of them down nothing was, and every
+    # list, search and title's page read all of them again first). None did: the computer is
+    # offline, most likely, and they're asked again next time.
+    found = _starting(STARTING)
+    return _put_in(found, offered=list(found)) if found else []
+
+
+# When each of the app's own add-ons couldn't be read, by the list it was for.
+_starting_missed: dict[tuple[str, str], float] = {}
+
+
+def _starting(addresses: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """These of the app's own add-ons, read at once: the ones that answered, by address."""
+    from musicorg import config
+
+    asked = list(addresses)
+    found = {}
+    for address, answer in zip(asked, _at_once(asked, load), strict=True):
+        if isinstance(answer, AddonError):
+            log.warning("A starting add-on couldn't be read: %s", answer.message)
+            _starting_missed[(str(config.addons_path()), address)] = time.monotonic()
+        else:
+            found[address] = answer
     return found
+
+
+def _put_in(fresh: dict[str, dict[str, Any]], *, offered: Iterable[str]) -> list[dict[str, Any]]:
+    """Put these add-ons, just read, by address, at the end of the owner's list **as it is
+    now** (2026-12-24: reading them can take seconds, and what the owner removed or moved
+    meanwhile came back), and keep it. `offered`: the app's own that it has been given."""
+    from musicorg import config
+
+    current = config.load_addons() or []
+    have = {base_of(one["address"]) for one in current if isinstance(one.get("address"), str)}
+    current += [one for address, one in fresh.items() if base_of(address) not in have]
+    given = config.addons_offered() or []
+    config.save_addons(current, offered=list(dict.fromkeys([*given, *offered])))
+    return current
 
 
 def _with_new_ones(saved: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The owner's kept list, with any starting add-on this version brings that their
     list has never been given put at the end, once. One they removed stays removed; one
-    that can't be reached now is tried again next time."""
+    that can't be reached now is tried again, every few minutes at most."""
     from musicorg import config
 
     offered = config.addons_offered()
     if offered is None:
         offered = list(FIRST_STARTING)
     new = [address for address in STARTING if address not in offered]
-    if not new:
-        return saved
     have = {base_of(one["address"]) for one in saved if isinstance(one.get("address"), str)}
-    for address in new:
-        if base_of(address) not in have:
-            try:
-                saved = [*saved, load(address)]
-            except AddonError as exc:
-                log.warning("A new starting add-on couldn't be read: %s", exc.message)
-                continue
-        offered = [*offered, address]
-    config.save_addons(saved, offered=offered)
-    return saved
+    there = [address for address in new if base_of(address) in have]
+    now, kept_in = time.monotonic(), str(config.addons_path())
+    due = [
+        address for address in new
+        if address not in there
+        and now - _starting_missed.get((kept_in, address), -math.inf) >= STARTING_AGAIN_S
+    ]  # fmt: skip
+    if not there and not due:
+        return saved
+    found = _starting(due)
+    if not there and not found:
+        return saved
+    return _put_in(found, offered=[*offered, *there, *found])
 
 
 def add(text: str) -> list[dict[str, Any]]:
@@ -1065,16 +1136,12 @@ def reorder(addon_ids: list[str]) -> list[dict[str, Any]]:
 def restore() -> list[dict[str, Any]]:
     """Put back whichever of the app's own starting add-ons isn't in the owner's list,
     after the ones that are. One that can't be reached says so."""
-    from musicorg import config
-
     current = _everything()
     have = {base_of(one["address"]) for one in current}
     missing = [address for address in STARTING if base_of(manifest_address(address)) not in have]
     if not missing:
         return _shown(current)
-    current = current + [load(address) for address in missing]
-    config.save_addons(current)
-    return _shown(current)
+    return _shown(_put_in({address: load(address) for address in missing}, offered=missing))
 
 
 def named(addon_id: str) -> dict[str, Any]:

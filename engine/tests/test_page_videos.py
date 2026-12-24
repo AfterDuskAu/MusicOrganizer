@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from conftest import LOOPBACK
-from test_fetch import Page, Site, cache, film, left_in_cache, movies, serve
+from test_fetch import GONE, Page, Site, cache, film, in_parts, left_in_cache, movies, serve
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
 from musicorg import config, fetch, rpc, tools, youtube
@@ -312,6 +312,37 @@ def test_a_page_download_stopped_leaves_what_came_for_next_time(
     time.sleep(0.2)
     assert (began[0] / "video.mp4.part").read_bytes() == b"some of it"
     assert not videos_folder().exists() or not any(videos_folder().iterdir())
+
+
+def test_a_page_video_with_a_part_that_never_comes_isnt_kept(
+    site: tuple[Site, str], tmp_path: Path
+) -> None:
+    """2026-12-24: yt-dlp leaves such a part out unless it's told not to, and a video with a
+    hole in it was kept as done."""
+    served, address = site
+    served.folder = in_parts(tmp_path)
+    served.pages["/parts.html"] = Page(
+        ONE.replace("big.mp4", "film.m3u8").replace("small.mp4", "film.m3u8").encode(),
+        "text/html", None,
+    )  # fmt: skip
+    served.pages["/film5.ts"] = GONE
+    fetching = fetcher()
+    page = address + "/parts.html"
+    which = fetching.keep_page(page, None, "best", "A Clip", to_videos=True)["id"]
+    ended = waited(fetching, which)
+    assert ended["kept_path"] is None
+    assert ended["keep_error"] == (
+        f"Not all of the video came from {LOOPBACK}, so it wasn't kept. Press Download to "
+        "carry on from there."
+    )
+    assert not videos_folder().exists() or list(videos_folder().iterdir()) == []
+    # The part is there again: Download asks for that one and what came after it.
+    del served.pages["/film5.ts"]
+    served.asked.clear()
+    fetching.keep_page(page, None, "best", "A Clip", to_videos=True)
+    assert Path(waited(fetching, which)["kept_path"]).is_file()
+    asked = [str(one["path"]) for one in served.asked]
+    assert "/film5.ts" in asked and "/film2.ts" not in asked
 
 
 def test_a_page_download_with_no_room_says_so(monkeypatch: pytest.MonkeyPatch) -> None:

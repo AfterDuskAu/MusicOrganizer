@@ -11,8 +11,19 @@ from typing import Any
 import pytest
 from conftest import AudioFixtures
 
-from musicorg import config, fileops, library, listening, naming, pipeline, scan, tags, transfer
-from musicorg.errors import FileOperationError, OutsideLibraryError, UserError
+from musicorg import (
+    addons,
+    config,
+    fileops,
+    library,
+    listening,
+    naming,
+    pipeline,
+    scan,
+    tags,
+    transfer,
+)
+from musicorg.errors import FileOperationError, MusicOrgError, OutsideLibraryError, UserError
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -129,6 +140,46 @@ def test_no_sign_in_is_ever_in_an_export(
     assert not any("accounts" in name or "devices" in name for name in files_in(folder))
 
 
+def test_a_childs_export_never_names_an_add_on_for_adults(
+    lib: Library, filled: dict[str, Any], tmp_path: Path
+) -> None:
+    made = [
+        {"id": f"a.{name}", "name": name, "version": "1", "types": ["movie"], "adult": adult,
+         "address": f"https://x.invalid/{path}manifest.json"}
+        for name, adult, path in (("Films", False, ""), ("Grown", True, ""), ("Own", False, "k/"),
+                                  ("Grown Own", True, "k/"))
+    ]  # fmt: skip
+    config.save_addons(made, offered=[])
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    addons.set_for_child(True)
+    try:
+        assert transfer.contents(lib)["parts"]["settings"] == {
+            "addons": 1, "addons_left_out": ["Own"],
+        }  # fmt: skip
+        said = transfer.export_profile(lib, drive, parts=["settings"], profile="K")
+    finally:
+        addons.set_for_child(False)
+    written = "".join(p.read_text() for p in Path(said["folder"]).rglob("*") if p.is_file())
+    assert "Films" in written and "Grown" not in written
+    assert transfer.contents(lib)["parts"]["settings"]["addons"] == 2  # anyone else's: as ever
+
+
+def test_an_import_stopped_as_a_film_is_copied_leaves_nothing_behind(
+    exported: Path, tmp_path: Path, app_home: Path
+) -> None:
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    other = another_library(tmp_path)
+    try:
+        with pytest.raises(MusicOrgError, match="was stopped"):
+            transfer.import_profile(other, exported, parts=["movies"], should_stop=lambda: True)
+    finally:
+        other.close()
+    assert files_in(folders["movies"]) == []
+
+
 def test_an_export_is_never_made_inside_the_library_or_a_missing_folder(
     lib: Library, filled: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -203,7 +254,14 @@ def test_an_import_brings_an_export_into_another_library(
         assert would["films"] == {"brought": 3, "already": 0} and would["records"] == "taken"
         assert files_in(other.paths.music) == []  # a dry run writes nothing
 
-        said = transfer.import_profile(other, exported, parts=transfer.PARTS)
+        ticks: list[tuple[int, int, str]] = []
+        said = transfer.import_profile(
+            other, exported, parts=transfer.PARTS, tick=lambda *now: ticks.append(now)
+        )
+        # The films are told of as they come too (2026-12-24: the last song's name stood there).
+        assert ticks[-3:] == [
+            (0, 3, "A Film (2020).mp4"), (1, 3, "A Show S01E01.mkv"), (2, 3, "A Talk.mp4"),
+        ]  # fmt: skip
         assert files_in(other.paths.music) == [
             "Band/Tunes (2020)/01 One.m4a", "Band/Tunes (2020)/02 Two.m4a",
             "Band/Tunes (2020)/cover.jpg",

@@ -40,7 +40,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from musicorg import config, fileops, listening, naming, scan, state, tags
+from musicorg import addons, config, fileops, listening, naming, scan, state, tags
 from musicorg.errors import MusicOrgError, UserError
 from musicorg.index import open_index
 from musicorg.library import Library
@@ -137,12 +137,13 @@ def contents(lib: Library) -> dict[str, Any]:
 def _addons_to_export() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The owner's add-ons, in two lots: the ones whose address is the add-on's plain one
     (exported), and the ones set up their own way, whose address carries that set-up and
-    may hold a key (left out, and named)."""
+    may hold a key (left out, and named). In a child's profile, one for adults only is in
+    neither: that profile is never told of it (2026-12-24)."""
     plain: list[dict[str, Any]] = []
     own: list[dict[str, Any]] = []
     for one in config.load_addons() or []:
         address = one.get("address")
-        if not isinstance(address, str):
+        if not isinstance(address, str) or (addons.for_child() and addons.is_adult(one)):
             continue
         parts = urlsplit(address)
         is_plain = parts.path.strip("/") == "manifest.json" and not parts.query
@@ -263,8 +264,10 @@ def import_profile(
     parts: Iterable[str],
     dry_run: bool = False,
     tick: Tick | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Bring an export into the open library, or (`dry_run`) only say what would come.
+    `should_stop` is asked as each film is copied (the engine is stopping).
     The export is read and never changed. See the module's own words for the rules."""
     wanted = _parts(parts)
     folder = Path(folder).expanduser().absolute()
@@ -291,7 +294,9 @@ def import_profile(
         kept += [(p, rel, folders["movies"]) for p, rel in _videos_only(films)]
     if "videos" in wanted:
         kept += [(p, rel, folders["media"]) for p, rel in _videos_only(_files(folder / "Videos"))]
-    result["films"] = _keep(lib, folder, kept, folders, dry_run=dry_run)
+    result["films"] = _keep(
+        lib, folder, kept, folders, dry_run=dry_run, tick=tick, should_stop=should_stop
+    )
     if "records" in wanted:
         result["records"] = _take_records(lib, folder, dry_run=dry_run)
     if "settings" in wanted:
@@ -346,22 +351,25 @@ def _keep(
     folders: dict[str, Path],
     *,
     dry_run: bool,
+    tick: Tick | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Films and videos back into the folders kept ones go in. One that's there already
     (the same name and size) is left."""
-    brought = already = 0
+    todo: list[tuple[Path, Path]] = []
     for path, rel, root in files:
         target = root / Path(*rel.parts)
-        if target.is_file() and target.stat().st_size == path.stat().st_size:
-            already += 1
-            continue
-        brought += 1
-        if not dry_run:
-            fileops.keep_media(
-                path, target.parent, target.name, cache=export,
-                allowed=[folders["movies"], folders["media"]], forbidden=[lib.root],
-            )  # fmt: skip
-    return {"brought": brought, "already": already}
+        if not (target.is_file() and target.stat().st_size == path.stat().st_size):
+            todo.append((path, target))
+    for done, (path, target) in enumerate(() if dry_run else todo):
+        if tick is not None:  # (2026-12-24: the last song's name stood there all the while)
+            tick(done, len(todo), path.name)
+        fileops.keep_media(
+            path, target.parent, target.name, cache=export,
+            allowed=[folders["movies"], folders["media"]], forbidden=[lib.root],
+            should_stop=should_stop,
+        )  # fmt: skip
+    return {"brought": len(todo), "already": len(files) - len(todo)}
 
 
 def _read_json(path: Path) -> Any:

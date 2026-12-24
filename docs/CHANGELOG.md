@@ -5544,3 +5544,48 @@ library on an external drive too. New steps: `playall=`, `resume=`, `nextepisode
   that fits, the page opens to choose, as before. What's on this Mac still comes first, an episode that follows
   by itself is as it was, and there's none of it in the Finder kept apart. The privacy policy says that a
   torrent's trackers are asked at such a click too.
+
+2026-12-25. **Downloads of films, looked through and put right** (the engine).
+- A film watched again while it was downloading no longer stops for good when the download finishes: its
+  torrent is left when the player is shut. And the next episode from the same torrent is really
+  downloaded, where it was said to be here already, as the first one's file.
+- A film that comes in parts (from a plugin's address, or a web page) is never kept with a part missing.
+  Each part is asked for ten times over, and then the download says that not all of it came. One whose
+  site stops sending ends after three minutes, where it could stay at its percentage for ever and keep
+  the Mac awake.
+- Stop works while a film is being converted. Pressing Download again straight after Stop waits for the
+  one just stopped.
+- A film with many faults in it can no longer hold the converter up for good.
+- Quitting while a film is being copied into Movies leaves no hidden half of it there.
+- A way to play that names a file its torrent hasn't got plays the film that's chosen in its place.
+
+2026-12-25. **A settings file that can't be read is never written over** (the engine). The owner's plugins,
+sign-ins (with the TMDB key), paired devices, and what the devices say they have, are each kept in a
+file of their own.
+- One that couldn't be read for a moment was taken for an empty one, and the next change saved over all
+  of it. Now nothing is changed, and what was asked says so: "Try again in a moment."
+- A damaged one is put aside by another name in the same folder and a new one is begun. The engine
+  tells the app once, in words for the owner (`settings.put_aside`).
+- Two sign-ins saved at the same moment are both kept.
+
+2026-12-25. **Smaller faults of plugins, sharing and the export** (the engine), from the same look through.
+- Half an emoji in a plugin's words, or a rating that isn't a number, no longer leaves the page waiting
+  for ever.
+- Changing the Movies or Videos folder in Settings reaches every kind of download at once.
+- A video saved from the browser window no longer holds up everything else the app asks.
+- Switching sharing on doesn't look up this computer's name on the network any more, which could take
+  many seconds with everything else waiting.
+- The same film sent by two devices at once is kept once. Switching sharing off, or quitting, as one is
+  copied leaves no hidden half of it.
+- With one of the app's own starting plugins down, the others are kept at once and it's tried again every
+  few minutes. A plugin removed or moved while another is being read stays as the owner left it.
+- In a child's profile an export neither names nor holds a plugin for adults only, and the engine
+  refuses a download for the 18+ folder.
+- An import says which film it's copying, and quitting in the middle of one leaves no half of it.
+
+2026-12-25. **Ways to play as each plugin answers** (the engine's half). `addon.streams` asked with a `token`
+tells what each plugin gave the moment it answers or fails (`addon.answered`), with its place in the
+owner's order, so a page can fill as they come. The request's own answer is as it was, and an app that
+gives no token hears nothing new.
+- A plugin that took too long is given two seconds, not eight, for the next five minutes: one that was
+  down added eight seconds to every title's page.
