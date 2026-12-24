@@ -297,7 +297,7 @@ public enum ProfileSettings {
 
     public static func belongsToProfile(_ key: String) -> Bool {
         if key == "profiles" || key.hasPrefix("profiles.unreadable") || key == "libraryRoot" || key == "pendingShares"
-            || key == profilesToForgetKey
+            || key == profilesToForgetKey || key == PluginAnswers.key
             || key == AppLook.key || key == MenuBarSync.addedByKey || key.hasPrefix("profileSettings.")
         {
             return false

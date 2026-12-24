@@ -102,6 +102,10 @@ class AddonError(UserError):
     """An add-on said no, gave something unreadable, or couldn't be reached. The
     message is for the owner."""
 
+    # It did answer, if only to say no (an HTTP 4xx, as an add-on that hasn't what was
+    # asked for gives): it's there, and hasn't gone quiet.
+    answered = False
+
 
 # ---- the only place the network is reached -----------------------------------------------
 
@@ -130,7 +134,9 @@ def _http(url: str) -> Any:
     except requests.exceptions.RequestException:
         raise AddonError(f"{host} couldn't be reached.") from None
     if response.status_code != 200:
-        raise AddonError(f"{host} answered with an error (HTTP {response.status_code}).")
+        refused = AddonError(f"{host} answered with an error (HTTP {response.status_code}).")
+        refused.answered = 400 <= response.status_code < 500
+        raise refused
     try:
         return response.json()
     except ValueError:
@@ -186,6 +192,12 @@ def _at_once(addons: list[Any], ask: Callable[[Any], Any]) -> list[Any]:
     at_once = min(len(addons), ADDONS_AT_ONCE)
     with ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="addons") as pool:
         return list(pool.map(one, addons))
+
+
+def _who_answered(asked: list[tuple[dict[str, Any], bool]]) -> list[dict[str, Any]]:
+    """Each add-on asked and whether it answered (2026-12-25), for the app to name one that
+    has gone quiet."""
+    return [{"addon_id": addon["id"], "answered": answered} for addon, answered in asked]
 
 
 # ---- the manifest ------------------------------------------------------------------------
@@ -602,8 +614,8 @@ SEARCH_PAGES = 3  # of one add-on's answer to a search, when it has pages
 
 def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any]:
     """Everything of one kind that these add-ons find for some words: `{items: [Item],
-    problems: [{addon, message}]}` (the owner, 2026-10-13: a search "searches the whole
-    database", whichever list is showing, and brings "all the Avengers").
+    problems: [{addon, message}], asked: [{addon_id, answered}]}` (the owner, 2026-10-13: a
+    search "searches the whole database", whichever list is showing, and brings "all the Avengers").
 
     Until then a search asked only the list that was chosen, and only a list that takes
     a search had a search box at all. Here every add-on is asked, of the first of its
@@ -682,14 +694,16 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
             return pages, wide, exc
         return pages, wide, None
 
+    heard: list[tuple[dict[str, Any], bool]] = []
     for (addon, _), (pages, wide, failed) in zip(asked, _at_once(asked, ask), strict=True):
+        heard.append((addon, failed is None or failed.answered or bool(pages)))
         for page in pages:
             take(page, only_alike=False)
         take(wide, only_alike=True)
         if failed is not None:
             named_as = str(addon.get("name") or "An add-on")
             problems.append({"addon": named_as, "message": failed.message})
-    return {"items": items, "problems": problems}
+    return {"items": items, "problems": problems, "asked": _who_answered(heard)}
 
 
 def _text(value: Any) -> str | None:
@@ -868,7 +882,8 @@ def _stream(raw: Any) -> dict[str, Any] | None:
 
 def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, Any]:
     """Every way to play one film, from every add-on that offers streams for it:
-    `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}]}`.
+    `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}],
+    asked: [{addon_id, answered}]}`.
     An add-on that fails is named in `problems` and the rest still answer. They're asked at
     once (2026-12-23: in turn, the wait was every add-on's time added up, eight seconds more
     for each one that was down), and answer in the owner's order, never the order they came
@@ -877,8 +892,9 @@ def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, 
     answers = _at_once(
         asked, lambda addon: _http(build_url(addon["base"], "stream", kind, item_id))
     )
-    sources, problems = [], []
+    sources, problems, heard = [], [], []
     for addon, raw in zip(asked, answers, strict=True):
+        heard.append((addon, not isinstance(raw, AddonError) or raw.answered))
         if isinstance(raw, AddonError):
             problems.append({"addon": addon["name"], "message": raw.message})
             continue
@@ -886,7 +902,7 @@ def streams(addons: list[dict[str, Any]], kind: str, item_id: str) -> dict[str, 
         found = [s for s in (_stream(one) for one in given or []) if s is not None]
         if found:
             sources.append({"addon_id": addon["id"], "addon": addon["name"], "streams": found})
-    return {"sources": sources, "problems": problems}
+    return {"sources": sources, "problems": problems, "asked": _who_answered(heard)}
 
 
 # ---- the owner's list of add-ons ---------------------------------------------------------

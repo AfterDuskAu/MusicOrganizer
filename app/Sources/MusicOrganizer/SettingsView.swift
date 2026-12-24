@@ -1771,6 +1771,11 @@ private struct AddonSettings: View {
                 if !addon.offers.isEmpty {
                     Text(addon.offers).font(.callout).foregroundStyle(.secondary)
                 }
+                if !addon.isAdult, let since = model.pluginAnswers.quietSince(addon.id) {
+                    Text(PluginAnswers.line(since: since))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
+                }
                 Text(addon.address)
                     .font(.caption)
                     .foregroundStyle(.tertiary)

@@ -119,9 +119,10 @@ public struct MediaItem: Codable, Identifiable, Hashable, Sendable {
 
 /// What every plugin found for some words (the engine's `addon.search`, 2026-10-13):
 /// each title once, and the plugins that couldn't be asked.
-public struct MediaSearchAnswer: Decodable, Sendable {
+public struct MediaSearchAnswer: Decodable, Sendable, SaysWhoAnswered {
     public let items: [MediaItem]
     public let problems: [StreamsAnswer.Problem]
+    public let asked: [PluginAsked]?
 }
 
 public struct CatalogAnswer: Decodable, Sendable {
@@ -280,7 +281,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
     }
 }
 
-public struct StreamsAnswer: Decodable, Sendable {
+public struct StreamsAnswer: Decodable, Sendable, SaysWhoAnswered {
     public struct Source: Decodable, Identifiable, Sendable {
         public let addonId: String
         public let addon: String
@@ -295,10 +296,12 @@ public struct StreamsAnswer: Decodable, Sendable {
 
     public let sources: [Source]
     public let problems: [Problem]
+    public let asked: [PluginAsked]?
 
-    public init(sources: [Source], problems: [Problem]) {
+    public init(sources: [Source], problems: [Problem], asked: [PluginAsked]? = nil) {
         self.sources = sources
         self.problems = problems
+        self.asked = asked
     }
 
     /// No way to play it, and some of the plugins couldn't be asked: it isn't that nobody has it

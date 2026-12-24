@@ -3152,7 +3152,27 @@ final class AppModel {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
-        return try await connection.call(method, params, as: type)
+        let answer = try await connection.call(method, params, as: type)
+        if let said = (answer as? SaysWhoAnswered)?.asked {
+            heard(said)
+        } else if method == "addon.catalog", let id = params["addon_id"] as? String {
+            heard([PluginAsked(addonId: id, answered: true)])
+        }
+        return answer
+    }
+
+    /// When each plugin last answered (Settings → Plugins names one gone quiet: 2026-12-25).
+    private(set) var pluginAnswers = PluginAnswers.saved()
+
+    private func heard(_ asked: [PluginAsked]) {
+        guard media.loaded else { return }
+        let ids = Set(media.addons.filter { !$0.isAdult }.map(\.id))
+        var answers = pluginAnswers
+        answers.keep(only: ids)
+        answers.heard(asked.filter { ids.contains($0.addonId) }, at: Date())
+        guard answers != pluginAnswers else { return }
+        pluginAnswers = answers
+        saver.save(PluginAnswers.key) { [answers] in answers.save() }
     }
 
     // MARK: channels' pictures

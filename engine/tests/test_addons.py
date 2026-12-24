@@ -278,7 +278,8 @@ def test_an_answer_in_another_shape_isnt_read(
     other = {"torrents": [{"hash": "ab" * 20, "quality": "1080p", "size": "1.4 GB",
                            "seeds": 12, "peers": 3}]}  # fmt: skip
     monkeypatch.setattr(addons, "_http", lambda url: other)
-    assert addons.streams([films], "movie", "tt0012349") == {"sources": [], "problems": []}
+    found = addons.streams([films], "movie", "tt0012349")
+    assert (found["sources"], found["problems"]) == ([], [])
     assert addons._stream(other["torrents"][0]) is None
 
 
@@ -571,7 +572,7 @@ def searchable(name: str, base: str, *, pages: bool = False) -> dict[str, Any]:
     if pages:
         extra.append({"name": "skip", "required": False, "options": []})
     return {
-        "name": name, "base": base, "types": ["movie"],
+        "id": f"org.{name.lower()}", "name": name, "base": base, "types": ["movie"],
         "resources": [{"name": "catalog", "types": ["movie"], "id_prefixes": []}],
         "catalogs": [
             # A list that must be asked by genre can't be searched, and isn't asked.
@@ -627,7 +628,9 @@ def test_a_search_asks_every_add_on_and_puts_the_answers_together(
         addons.search(owned, "movie", "   ")
     # Nothing that offers this kind: nothing is asked, and nothing is found.
     seen.clear()
-    assert addons.search(owned, "series", "avengers") == {"items": [], "problems": []}
+    assert addons.search(owned, "series", "avengers") == {
+        "items": [], "problems": [], "asked": [],
+    }  # fmt: skip
     assert seen == []
 
 
@@ -700,6 +703,49 @@ def test_every_add_on_is_asked_at_once_and_answers_in_the_owners_order(
         {"addon": "Three", "message": "three.invalid couldn't be reached."}
     ]
     assert most[0] == 4 and took < 1.8, took  # one after another: 2.7 s
+
+
+def test_an_answer_says_who_was_asked_and_who_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-25: for the app to name an add-on that has gone quiet. One that hasn't what was
+    asked for, and says so with an HTTP 404, has answered; one that's down hasn't."""
+    import requests
+
+    class Answer:
+        def __init__(self, status: int, body: Any = None) -> None:
+            self.status_code, self.body = status, body
+
+        def json(self) -> Any:
+            if self.body is None:
+                raise ValueError("not JSON")
+            return self.body
+
+    class Session:
+        def get(self, url: str, **_: Any) -> Answer:
+            host = url[8:].split(".")[0]
+            if host == "down":
+                raise requests.exceptions.ConnectionError()
+            if host == "slow":
+                raise requests.exceptions.ReadTimeout()
+            if host == "hasnt":
+                return Answer(404)
+            if host == "broken":
+                return Answer(503)
+            if host == "parked":
+                return Answer(200)  # a web page, not an answer
+            return Answer(200, {"streams": [], "metas": []})
+
+    monkeypatch.delenv(addons.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(addons, "_session", Session)
+    names = ("Fine", "Hasnt", "Down", "Slow", "Broken", "Parked")
+    heard = {"org.fine": True, "org.hasnt": True, "org.down": False, "org.slow": False,
+             "org.broken": False, "org.parked": False}  # fmt: skip
+    mine = [streaming(name, f"https://{name.lower()}.invalid") for name in names]
+    asked = addons.streams(mine, "movie", "tt0012349")["asked"]
+    assert {one["addon_id"]: one["answered"] for one in asked} == heard
+    owned = [searchable(name, f"https://{name.lower()}.invalid") for name in names]
+    asked = addons.search(owned, "movie", "avengers")["asked"]
+    assert [one["answered"] for one in asked] == list(heard.values())
+    assert [one["addon_id"] for one in asked] == [addon["id"] for addon in owned]
 
 
 def test_a_search_asks_every_add_on_at_once(monkeypatch: pytest.MonkeyPatch) -> None:

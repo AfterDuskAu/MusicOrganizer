@@ -5523,3 +5523,10 @@ out. Not for the specials, or a season with only one episode out.
 nothing. Each opens its Finder's list of that genre now, over the page, and Back returns to it. It's the list
 chosen in that Finder if it has the genre, else the first that has; the Finder itself stays at the list and
 genre it was left at. One no list has is plain words, and so are they all on a page from the Finder kept apart.
+
+2026-12-25. **A plugin gone quiet is named** under it in Settings → Plugins: "Hasn't answered since 3 December"
+(`PluginAnswers` in the Kit). Until now the pages only went without it. It's named after a week without an
+answer, and only the times another plugin did answer count, so a home without internet names none. Never for a
+plugin for adults only. Kept in the app's own settings on this Mac.
+  - Engine: `addon.streams` and `addon.search` say who was asked and who answered (`asked`). Saying it
+    hasn't what was asked for (an HTTP 4xx) is an answer.
