@@ -93,6 +93,14 @@ READ_S = 30  # ...and to send the next of the film, before it counts as cut off
 PART_BYTES = 8 * 1024 * 1024
 TRY_WAITS_S = (2, 5, 15, 30, 60)  # a cut-off fetch is asked again after these, then given up
 PROBE_S = 60  # how long ffprobe is given to read a playlist's length
+# A playlist's film (2026-12-24, `_Parts`): each of its parts is asked for this many times more
+# than ffmpeg asks of itself (five) when it doesn't come; ffmpeg is stopped when nothing at all
+# has come of it for this long; and what was joined must be this much of the playlist's length
+# (not nearer: some playlists give their parts' lengths in whole seconds).
+PART_TRIES = 5
+PLAYLIST_QUIET_S = 180.0
+LEAST_OF_IT = 0.9
+COPYING_STOP_S = 4.0  # how long a copy into the Movies folder is given to stop, and clear up
 RATE_S = 5.0  # how fast it's arriving is reckoned over this long
 FINISHED_KEPT = 50  # fetches that ended are remembered this many, for the app to ask about
 # Addresses that go only through `youtube` and its one gate (rule 8): never fetched here.
@@ -225,6 +233,7 @@ class _Fetch:
     sent_at: float = field(default_factory=time.monotonic)
     received: bool = False
     no_room: bool = False
+    copying: bool = False  # it's going into its folder now: Stop lets it finish
     ended: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
     process: subprocess.Popen[str] | None = None
@@ -289,6 +298,57 @@ class _Reading:
             raise OSError(f"the connection was cut off ({type(exc).__name__})") from None
 
 
+class _Parts:
+    """What ffmpeg says as it joins a playlist's parts, heard as it says it (2026-12-24).
+
+    A part that doesn't come, or is cut short, ffmpeg leaves out: it says so, goes on to the
+    next, and ends as if all were well. So a film was kept with a hole in it, or without its
+    end, and called done. Its progress can't tell: with a part of the middle missing it still
+    reaches the film's whole length (tried that day with ffmpeg 9.0).
+
+    A playlist of several sizes has a playlist for each, and ffmpeg reads a little of every one
+    before it chooses: a part missing from one it doesn't use is no matter. (A part whose
+    connection breaks off with an error, not an end, isn't said at all, and can't be told.)"""
+
+    _LOST = re.compile(r"Segment \d+ of playlist (\d+) failed too many times, skipping")
+    _ASKED = re.compile(r"HLS request for url .*, playlist (\d+)$")
+    _PROBLEM = re.compile(r"\[(?:error|fatal)\] (.+)$")
+
+    def __init__(self) -> None:
+        self.alive_at = time.monotonic()  # when it last said or wrote anything
+        self.finishing = False  # it has them all, and is putting the file's index first
+        self.stalled = False  # it was stopped for getting nothing (`Fetcher._watch`)
+        self.problem = "no details"
+        self._chosen = False  # it has chosen its picture and sound
+        self._cut = False
+        self._lost: set[str] = set()  # the playlists with a part missing
+        self._used: set[str] = set()  # the playlists read from once it had chosen
+
+    def hear(self, line: str) -> None:
+        self.alive_at = time.monotonic()
+        lost, asked = self._LOST.search(line), self._ASKED.search(line)
+        if lost is not None:
+            self._lost.add(lost[1])
+        elif asked is not None and self._chosen:
+            self._used.add(asked[1])
+        elif "Stream mapping:" in line:
+            self._chosen = True
+        elif "Stream ends prematurely" in line:
+            self._cut = True
+        elif "Starting second pass" in line:
+            self.finishing = True
+        problem = self._PROBLEM.search(line)
+        if problem is not None:
+            self.problem = _without_addresses(problem[1])
+
+    def missing(self, *, ended: bool = False) -> bool:
+        """Whether a part of the film never came, or not all of it. `ended`: ffmpeg has
+        finished, so a film short enough to be read whole before it chose is judged too."""
+        return self._cut or bool(
+            self._lost & self._used or (ended and not self._used and self._lost)
+        )
+
+
 @dataclass
 class _Answer:
     """What one answer from the address turned out to be (`Fetcher._answered`)."""
@@ -318,6 +378,7 @@ class Fetcher:
         self.videos = videos  # where a video from a page may go instead (`keep_page`)
         self._forbidden = forbidden  # inside these nothing is ever kept: the open library
         self._jobs: dict[str, _Fetch] = {}
+        self._let_be: dict[str, _Fetch] = {}  # stopped by the owner, by id (`_run`)
         self._lock = threading.Lock()
         self._stopping = threading.Event()
         self._swept = 0.0
@@ -522,6 +583,8 @@ class Fetcher:
             self._keep(job, source)
         except _Stopped:
             log.info("fetch: a video from the browser window was stopped")
+            if not self._stopping.is_set():
+                self._let_go(job)  # it can't be carried on without the window (`stop`)
         except MusicOrgError as exc:
             job.keep_error = exc.message
             log.warning("fetch: a video from the browser window couldn't be kept: %s", exc.message)
@@ -589,15 +652,20 @@ class Fetcher:
     def stop(self, which: str) -> None:
         """The owner has changed their mind. What arrived stays in the cache for two
         days, so Download pressed again carries on from there; nothing in the Movies
-        folder is touched. One that's being written there just now is finished."""
+        folder is touched. One that's being converted is stopped too (2026-12-24: that can
+        take an hour, and the film turned up at the end of it); one that's being written
+        there just now is finished."""
         job = self._find(which)
-        if job is None or job.ended or job.state == COMPLETE:
+        if job is None:
             return
-        job.stop.set()
+        with self._lock:
+            if job.ended or job.copying:
+                return
+            job.stop.set()
+            self._jobs.pop(job.id, None)
+            self._let_be[job.id] = job
         if job.process is not None and job.process.poll() is None:
             job.process.kill()
-        with self._lock:
-            self._jobs.pop(job.id, None)
         if job.browser and not job.received:
             # The window's pieces can't be carried on without the window: let go of them.
             job.ended = True
@@ -617,12 +685,18 @@ class Fetcher:
 
     def stop_all(self) -> None:
         """The engine is stopping: every fetch stops at once, and what arrived of each is
-        noted, so it carries on when the app asks again."""
+        noted, so it carries on when the app asks again. One being copied into its folder
+        stops there, and takes what it had copied away with it (2026-12-24: quit in the
+        middle, a hidden file as big as the film stayed)."""
         self._stopping.set()
-        for job in list(self._jobs.values()):
+        jobs = list(self._jobs.values())
+        for job in jobs:
             job.stop.set()
             if job.process is not None and job.process.poll() is None:
                 job.process.kill()
+        until = time.monotonic() + COPYING_STOP_S
+        while any(job.copying and not job.ended for job in jobs) and time.monotonic() < until:
+            time.sleep(0.05)
 
     def sweep(self) -> int:
         """Delete what has sat unused in `fetched/` for two days; what's in use stays."""
@@ -675,6 +749,11 @@ class Fetcher:
 
     def _run(self, job: _Fetch) -> None:
         host = urlsplit(job.url).hostname or "the plugin"
+        # The same one, stopped a moment ago, may still be putting its files down.
+        with self._lock:
+            before = self._let_be.pop(job.id, None)
+        while before is not None and not before.ended and self._going_on(job):
+            time.sleep(0.05)
         try:
             fileops.make_cached_folder(self.folder, cache=self.cache)
             self.sweep()
@@ -916,7 +995,8 @@ class Fetcher:
     def _fetch_playlist(self, job: _Fetch, host: str) -> Path:
         """A playlist of parts (HLS): its length read first (a live stream has none, and
         is refused), then ffmpeg joins its picture and sound into one file in the cache,
-        copying them and changing neither. Where that file is."""
+        copying them and changing neither. Where that file is. FetchError, with nothing
+        kept, when a part of it never came (`_Parts`), or nothing more of it does."""
         job.state, job.size = FINDING, None
         length = _playlist_length(job.url)
         if length is None:
@@ -935,10 +1015,14 @@ class Fetcher:
             )
         target = self._files(job)[".hls.mp4"]
         # ffmpeg writes this one file, in the cache's `fetched/` folder (CLAUDE.md rule 3).
+        # It's told to say all it does (`verbose`), which is how a part it left out is heard.
+        # No time limit on its reading (`-rw_timeout`): it leaves out the rest of a part that
+        # ran into one, and doesn't say so. `_watch` stops it instead.
         command = [
-            str(tools.require("ffmpeg")), "-nostdin", "-y", "-v", "error",
+            str(tools.require("ffmpeg")), "-nostdin", "-y", "-hide_banner", "-v", "level+verbose",
             "-protocol_whitelist", PLAYLIST_PROTOCOLS, "-user_agent", USER_AGENT,
-            "-f", "hls", "-i", job.url, "-c", "copy", "-movflags", "+faststart",
+            "-f", "hls", "-seg_max_retry", str(PART_TRIES), "-i", job.url,
+            "-c", "copy", "-movflags", "+faststart",
             "-progress", "pipe:1", "-nostats", "-f", "mp4", str(target),
         ]  # fmt: skip
         if not self._going_on(job):
@@ -952,31 +1036,64 @@ class Fetcher:
             raise FetchError(f"The downloader couldn't be started: {exc}") from exc
         job.process = process
         job.state = FETCHING
-        assert process.stdout is not None and process.stderr is not None
+        assert process.stdout is not None
+        parts, over = _Parts(), threading.Event()
+        said = convert.Said(process, parts.hear)
+        threading.Thread(target=self._watch, args=(process, parts, over), daemon=True).start()
+        given_up = missing = False
         try:
             for line in process.stdout:
                 key, _, value = line.strip().partition("=")
                 if key == "out_time_us" and value.isdigit():
                     job.done_s = int(value) / 1_000_000
                 if key == "total_size" and value.isdigit():
+                    if int(value) > job.have:
+                        parts.alive_at = time.monotonic()
                     job.heard(int(value))
-                if not self._going_on(job):
+                if key == "progress":  # the last line of what it says twice a second
+                    # A part never came: the rest isn't fetched for nothing. (Heard at two
+                    # looks: its words and its progress come by different ways.)
+                    given_up, missing = missing and parts.missing(), parts.missing()
+                if given_up or not self._going_on(job):
                     process.kill()
                     break
-            said = process.stderr.read()
             code = process.wait()
         finally:
+            over.set()
             if process.poll() is None:
                 process.kill()
                 process.wait()
+        said.last()  # (all of its words heard)
         if not self._going_on(job):
             raise _Stopped
-        if code != 0:
-            detail = _without_addresses((said.strip().splitlines() or ["no details"])[-1])
-            raise FetchError(f"{host}'s film couldn't be downloaded: {detail}")
+        problem = None
+        if parts.stalled:
+            problem = f"{host} stopped sending the film. Press Download to try again."
+        elif code != 0 and not given_up:
+            problem = f"{host}'s film couldn't be downloaded: {parts.problem}"
+        elif parts.missing(ended=True) or 0 < job.done_s < length * LEAST_OF_IT:
+            problem = (
+                f"Not all of the film came from {host}, so it wasn't kept. Press Download to "
+                "try again."
+            )
+        if problem is not None:
+            fileops.forget_cached(target, cache=self.cache)  # it starts again from the beginning
+            raise FetchError(problem)
         job.done_s = length
         job.heard(target.stat().st_size)
         return target
+
+    def _watch(self, process: subprocess.Popen[str], parts: _Parts, over: threading.Event) -> None:
+        """Stop ffmpeg when nothing has come of a playlist's film for `PLAYLIST_QUIET_S`
+        (2026-12-24): it waits without end for a part that has stopped coming (the Wi-Fi
+        changed, the computer slept), and the computer was kept awake for it."""
+        while not over.wait(min(PLAYLIST_QUIET_S / 4, 5.0)):
+            if parts.finishing:
+                return  # (putting the index first says nothing for minutes, on a slow disk)
+            if time.monotonic() - parts.alive_at > PLAYLIST_QUIET_S:
+                parts.stalled = True
+                process.kill()
+                return
 
     def _keep(self, job: _Fetch, source: Path) -> None:
         """A film that has all arrived: checked, converted if that was asked for and it
@@ -1024,19 +1141,32 @@ class Fetcher:
                     kept_from, ending = made, convert.ENDING
             except MusicOrgError as exc:
                 if not self._going_on(job):
+                    self._half_made(made)
                     raise _Stopped from None
                 job.keep_note = f"It was left as it arrived: {exc.message}"
                 log.warning("fetch: a downloaded film wasn't converted: %s", exc.message)
                 kept_from = source
             job.converting = None
-        saved = fileops.keep_media(
-            kept_from,
-            root.joinpath(*job.folder),
-            f"{job.name}{ending}",
-            cache=self.folder,
-            allowed=[r for r in (self.movies, self.videos) if r is not None],
-            forbidden=self._forbidden(),
-        )
+        with self._lock:  # (from here on it's finished: `stop`)
+            job.copying = self._going_on(job)
+        if not job.copying:
+            self._half_made(made)
+            raise _Stopped
+        try:
+            saved = fileops.keep_media(
+                kept_from,
+                root.joinpath(*job.folder),
+                f"{job.name}{ending}",
+                cache=self.folder,
+                allowed=[r for r in (self.movies, self.videos) if r is not None],
+                forbidden=self._forbidden(),
+                should_stop=self._stopping.is_set,
+            )
+        except MusicOrgError:
+            if self._stopping.is_set():
+                self._half_made(made)
+                raise _Stopped from None
+            raise
         job.kept_path = str(saved)
         log.info("fetch: a downloaded %s was kept in the %s folder",
                  "video" if job.page is not None else "film",
@@ -1048,6 +1178,11 @@ class Fetcher:
             self._write_note(job, kept=str(saved))
         except MusicOrgError:
             pass
+
+    def _half_made(self, made: Path | None) -> None:
+        """A converted copy that isn't wanted any more: what arrived stays, it doesn't."""
+        if made is not None:
+            fileops.forget_cached(made, cache=self.cache)
 
     def _let_go(self, job: _Fetch) -> None:
         """What arrived of a film, out of the cache: it's kept, or it's no film."""
