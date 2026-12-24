@@ -172,6 +172,7 @@ SLOW_METHODS = frozenset(
      "page.videos",  # reads a web page (2026-10-17)
      "media.move",  # to another drive, a film is copied
      "profile.contents", "profile.import",  # walk the library; a dry run reads every tag
+     "library.set_aside",  # walks `_Replaced/` (2026-12-25)
      # TMDB (2026-11-05): a question for each title asked about, four at a time.
      "tmdb.connect", "tmdb.facts", "tmdb.catalog", "tmdb.details", "tmdb.person", "tmdb.imdb",
      "tmdb.calendar",
@@ -579,6 +580,7 @@ class Server:
             "library.open": self.library_open,
             "library.status": self.library_status,
             "library.removed": self.library_removed,
+            "library.set_aside": self.library_set_aside,
             "library.put_back": self.library_put_back,
             "library.tracks": self.library_tracks,
             "library.rebuild": self.library_rebuild,
@@ -1155,6 +1157,10 @@ class Server:
     def library_removed(self, params: dict[str, Any]) -> dict[str, Any]:
         """The downloads deleted from the library whose files were kept: a log."""
         return {"removed": pipeline.removed(self._library())}
+
+    def library_set_aside(self, params: dict[str, Any]) -> dict[str, Any]:
+        """How much room the files in `_Replaced/` take: asked for when Settings is opened."""
+        return status.set_aside(self._library().paths)
 
     def library_put_back(self, params: dict[str, Any]) -> dict[str, Any]:
         """One of them put back in the library: that batch undone, here and now (it's a

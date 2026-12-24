@@ -863,6 +863,18 @@ def test_plans_queue_and_journal(opened: rpc.Server, tmp_path: Path, samples: di
     assert not (lib.paths.music / "Band" / "Unsorted" / "Rare.mp3").exists()
 
 
+def test_the_room_songs_set_aside_take(opened: rpc.Server) -> None:
+    """2026-12-25: said in the app's Settings. It walks the folder, so nothing waits behind it."""
+    assert result(opened, "library.set_aside") == {"files": 0, "bytes": 0}
+    replaced = opened._library().paths.replaced
+    (replaced / "2026-12-01" / "Band").mkdir(parents=True)
+    (replaced / "2026-12-01" / "Band" / "1 Song.mp3").write_bytes(b"x" * 3000)
+    (replaced / "2026-12-01" / "Band" / "1 Song.lrc").write_bytes(b"x" * 20)
+    (replaced / "2026-12-01" / ".DS_Store").write_bytes(b"x" * 500)
+    assert result(opened, "library.set_aside") == {"files": 2, "bytes": 3020}
+    assert "library.set_aside" in rpc.SLOW_METHODS
+
+
 def test_search(opened: rpc.Server) -> None:
     found = result(opened, "search.ytmusic", query="alessia cara here", limit=3)["results"]
     assert 1 <= len(found) <= 3

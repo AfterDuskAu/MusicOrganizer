@@ -88,6 +88,8 @@ final class AppModel {
     /// What could lose the library's files, in sentences (Settings → Downloads): asked for once an
     /// opening, after the first page shows, and whenever Settings is opened (`askWarnings`).
     private(set) var libraryWarnings: [String] = []
+    /// The room the songs set aside in the library's `_Replaced` folder take, asked with those.
+    private(set) var setAsideRoom: SetAside?
     private(set) var root: URL?
     private(set) var engineVersion: String?
     private(set) var listening = Listening.empty
@@ -3336,7 +3338,7 @@ final class AppModel {
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
         forgetTransfer()
-        (libraryWarnings, lyricsSearch, coverSearch) = ([], nil, nil)  // and so were these
+        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)  // and so were these
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 
@@ -6060,7 +6062,7 @@ final class AppModel {
         episodeToChoose = nil
         (library, everything, downloaded, videos, newestSongs) = (.empty, .empty, [], [], [])
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
-        (libraryWarnings, lyricsSearch, coverSearch) = ([], nil, nil)
+        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)
         (pending, starting, startProblems) = ([], [], [:])
         (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
@@ -6257,9 +6259,14 @@ final class AppModel {
         }
     }
 
-    /// Settings has been opened: the warnings as they are now.
+    /// Settings has been opened: the warnings as they are now, and the room songs set aside take.
     func askWarnings() {
-        if phase == .ready { readStatus(warnings: true) }
+        guard phase == .ready, let connection = engine?.connection else { return }
+        readStatus(warnings: true)
+        Task {
+            let found = try? await connection.call("library.set_aside", as: SetAside.self)
+            if let found, engine?.connection === connection, found != setAsideRoom { setAsideRoom = found }
+        }
     }
 
     /// One reading, and if it fails the next after the first of `waits`, on its own: whoever asked

@@ -5865,3 +5865,6 @@ plugin for adults only. Kept in the app's own settings on this Mac.
   - **Songs dragged onto a playlist in the sidebar** go at its end, from any list, as Add to Playlist puts them (it
     asks first about ones already there). The playlist they'd go in is marked while they're over it. Known by the
     file each row carries already, or the ids a line of the Downloads page does; only the playlist changes.
+  - **How much room songs set aside take** is said in Settings → Downloads, under the library's folder: the old
+    copies a better one replaced and the downloads deleted but kept, all in `_Replaced` (`library.set_aside`).
+    Only said: nothing clears it, and there's no line with nothing in it.

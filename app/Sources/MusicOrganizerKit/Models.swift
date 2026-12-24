@@ -456,6 +456,20 @@ public struct RemovedAnswer: Decodable, Sendable {
     public let removed: [RemovedSong]
 }
 
+/// `library.set_aside`: how much room the files kept in the library's `_Replaced` folder take
+/// (Settings → Downloads, 2026-12-25). Only said: nothing clears it but the owner, by hand.
+public struct SetAside: Decodable, Equatable, Sendable {
+    public let files: Int
+    public let bytes: Int64
+
+    /// "3.2 GB, 1,204 files"; nil with none, when there's nothing to say.
+    public var words: String? {
+        guard files > 0 else { return nil }
+        let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "\(size), \(files.formatted()) \(files == 1 ? "file" : "files")"
+    }
+}
+
 public struct JobsAnswer: Decodable, Sendable {
     public struct Job: Decodable, Sendable {
         public let state: String

@@ -194,6 +194,17 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertNil(moved.batch)
     }
 
+    /// The room songs set aside take (2026-12-25): more bytes than a small number holds, and
+    /// nothing said with none.
+    func testTheRoomSongsSetAsideTakeIsSaid() throws {
+        func said(_ answer: String) throws -> String? {
+            try JSONDecoder().decode(SetAside.self, from: Data(answer.utf8)).words
+        }
+        XCTAssertEqual(try said(#"{"files": 1204, "bytes": 5200000000}"#), "5.2 GB, \(1204.formatted()) files")
+        XCTAssertEqual(try said(#"{"files": 1, "bytes": 4000000}"#), "4 MB, 1 file")
+        XCTAssertNil(try said(#"{"files": 0, "bytes": 0}"#))
+    }
+
     /// Edit → Undo after Edit Details (2026-12-25): said only when the song isn't as it was, and
     /// offered again only when trying again can help.
     func testAnEditTakenBackSaysOnlyWhatWentWrong() {

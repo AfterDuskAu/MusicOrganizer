@@ -908,6 +908,12 @@ private struct DownloadSettings: View {
                 SideNote(
                     "This profile's library. Songs are kept in its Music folder by artist and "
                         + "album, and music videos in Music/Videos.")
+                if let room = model.setAsideRoom?.words {
+                    LabeledContent("Songs set aside", value: room)
+                    SideNote(
+                        "Old copies a better one replaced, and downloads you deleted but kept, are in "
+                            + "the library's _Replaced folder. Bear Media never clears it.")
+                }
                 if let rebuilding = model.rebuilding {
                     IndexRebuildLine(rebuilding: rebuilding)
                 } else {
