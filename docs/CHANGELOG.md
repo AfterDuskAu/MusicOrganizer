@@ -5933,3 +5933,8 @@ card's menu does. It went on offering Mark Season 1 as Watched, which did nothin
 2026-12-25. **Settings stays where it was after Update the Downloader** and Go Back to the One Before. The engine
 starts again and every page is made anew, and Settings came back at the top of Downloads, with the
 downloader's own row far out of sight.
+
+2026-12-25. **A short film carries on from where it was left, up to nine tenths of it.** Its last minute and a half
+was taken for its end as well, so a film under fifteen minutes left there was in Continue Watching, part watched,
+and opened at its beginning. Nine tenths is the owner's own mark, and now the only one. When the player shuts
+itself at a film's end, and when it opens a stream again that stopped part way, are as they were.

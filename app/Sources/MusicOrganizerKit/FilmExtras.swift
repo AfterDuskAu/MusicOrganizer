@@ -130,8 +130,6 @@ public struct FilmPositions: Equatable, Sendable {
     public static let most = 300
     /// Nearer the start than this, a film just starts again.
     public static let startS = 20.0
-    /// Nearer the end than this (the credits), it's finished and starts again.
-    public static let endS = 90.0
 
     public private(set) var places: [String: Place]
 
@@ -159,10 +157,12 @@ public struct FilmPositions: Equatable, Sendable {
         return left.seconds
     }
 
-    /// Whether a film at `seconds` of `length` is over: in its last minute and a half, or past nine
-    /// tenths of it (`Finished.mark`). It starts again next time.
+    /// Whether a film at `seconds` of `length` has been watched: nine tenths of it (`Finished.mark`, the
+    /// owner's), and nothing else. It starts again next time. (Until 2026-12-25 its last minute and a half
+    /// too, so one under fifteen minutes left there was shown part watched and started again.) When the
+    /// player shuts itself at a film's end is the player's own reckoning (`FilmPlayer.look`), not this.
     public static func isOver(_ seconds: Double, of length: Double) -> Bool {
-        length > 0 && (seconds > length - endS || seconds >= length * Finished.mark)
+        length > 0 && seconds / length >= Finished.mark  // reckoned as `WatchHistory.Entry.progress` is
     }
 
     /// Whether a film has moved since its place was last noted. One that hasn't isn't noted again
@@ -190,8 +190,7 @@ public struct FilmPositions: Equatable, Sendable {
     }
 
     /// The film was at `seconds` of `length` when it was last looked at. One that's
-    /// hardly begun, or has been watched (in its last minute and a half, or past nine
-    /// tenths of it: `Finished.mark`), is forgotten, and starts again next time.
+    /// hardly begun, or has been watched (`isOver`), is forgotten, and starts again next time.
     public mutating func watched(
         _ key: String, to seconds: Double, of length: Double, subtitlesLater: Double = 0, now: Date = Date()
     ) {

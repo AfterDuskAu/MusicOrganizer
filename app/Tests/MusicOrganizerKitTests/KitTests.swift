@@ -3159,7 +3159,8 @@ final class FilmExtrasTests: XCTestCase {
         let own = FilmPositions.Place(seconds: 3000, at: early)
         XCTAssertNil(FilmPositions.start(own: own, history: entry(5900, 6000, later).place))
         XCTAssertNil(FilmPositions.start(own: own, history: entry(5500, 6000, later).place))  // past nine tenths
-        XCTAssertNil(FilmPositions.start(own: own, history: entry(520, 600, later).place))  // its last 90 seconds
+        // Under nine tenths of a short film, though in its last minute and a half: part way (2026-12-25).
+        XCTAssertEqual(FilmPositions.start(own: own, history: entry(520, 600, later).place), 520)
         XCTAssertNil(FilmPositions.start(own: nil, history: entry(5900, 6000, later).place))
         // Watched again here since, part way: there.
         let again = FilmPositions.Place(seconds: 1200, at: later.addingTimeInterval(60))
@@ -3169,6 +3170,35 @@ final class FilmExtrasTests: XCTestCase {
         XCTAssertEqual(FilmPositions.start(own: own, history: entry(10, 6000, later).place), 3000)
         // Paused here while it was finished there: played on, it isn't sent back to its beginning.
         XCTAssertNil(FilmPositions.elsewhere(entry(5900, 6000, later), playedTo: 3000, pausedAt: early))
+    }
+
+    func testAFilmOfAnyLengthIsWatchedAtNineTenthsAndNotBefore() {
+        // 2026-12-25: the last minute and a half was taken for the end too, so a film under fifteen
+        // minutes left there was in Continue Watching, part watched, and opened at its beginning.
+        // (minutes, left under nine tenths of it, left at nine tenths or past it), in seconds
+        let films: [(minutes: Double, partWay: [Double], over: [Double])] = [
+            (5, [200, 211, 269], [270, 295]), (14, [740, 751, 755], [756, 800]), (90, [4800, 4859], [4860, 5350]),
+        ]
+        let at = Date(timeIntervalSince1970: 1_000_000)
+        for film in films {
+            let length = film.minutes * 60
+            for (seconds, isOver) in film.partWay.map({ ($0, false) }) + film.over.map({ ($0, true) }) {
+                let which = "\(seconds) s of \(film.minutes) minutes"
+                var places = FilmPositions()
+                places.watched("a", to: seconds, of: length, now: at)
+                XCTAssertEqual(places.place(of: "a"), isOver ? nil : seconds, which)
+                let entry = WatchHistory.Entry(
+                    id: "tt1", kind: .movie, name: "A Film", seconds: seconds, length: length, at: at)
+                XCTAssertEqual(entry.place?.seconds, isOver ? 0 : seconds, which)
+                XCTAssertEqual(
+                    FilmPositions.start(own: places.placed("a"), history: entry.place), isOver ? nil : seconds, which)
+                // What the rows and the tick say of it is what opening it does.
+                XCTAssertEqual(entry.isUnfinished, !isOver, which)
+                var parts = PartWatched()
+                parts.noted("tt1", at: seconds, of: length, now: at)
+                XCTAssertEqual(parts.progress(of: "tt1") == nil, isOver, which)
+            }
+        }
     }
 
     func testAnEntrysPlaceIsWhereItWasLeftOrItsBeginning() {
