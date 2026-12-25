@@ -5926,3 +5926,6 @@ its edge, they went nowhere.
 the window as a hand does, and `letgo` drops them; `menu=<row>|<item>` chooses from a song's menu; `fill=`
 types in a sheet's box; `gaps` writes out the silence between two songs by the player's own clock (0.19 s,
 fifteen times of sixteen, on made-up songs put out of the Mac's memory first); `undo` says the Edit menu's words.
+
+2026-12-25. **A season that's been watched offers Mark Season 1 as Not Watched** in an episode's menu, as a
+card's menu does. It went on offering Mark Season 1 as Watched, which did nothing.

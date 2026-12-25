@@ -208,6 +208,28 @@ public struct MediaDetails: Decodable, Sendable {
         return out.count > 1 ? out : []
     }
 
+    /// What an episode's menu offers for its whole season: marking it watched, or, once every episode
+    /// of it that's out has been, marking it not watched, as a card's menu does (2026-12-25: it went
+    /// on offering Mark Season 2 as Watched, which did nothing).
+    public struct SeasonMarking: Equatable, Sendable {
+        public let ids: [String]
+        /// What they'd be marked.
+        public let watched: Bool
+        public let words: String
+    }
+
+    public func marking(season: Int, finished: Finished, by now: String = Video.now()) -> SeasonMarking? {
+        let out = markable(season: season, by: now)
+        guard !out.isEmpty else { return nil }
+        let name = Self.seasonName(season)
+        guard out.allSatisfy({ finished.contains($0.id) }) else {
+            return SeasonMarking(ids: out.map(\.id), watched: true, words: "Mark \(name) as Watched")
+        }
+        // Every one that has been, one marked before its day too: nothing of the season stays watched.
+        let seen = episodes(in: season).map(\.id).filter(finished.contains)
+        return SeasonMarking(ids: seen, watched: false, words: "Mark \(name) as Not Watched")
+    }
+
     public static func seasonName(_ season: Int) -> String {
         season == 0 ? "Specials" : "Season \(season)"
     }

@@ -3014,8 +3014,8 @@ private struct WatchlistMenuItems: View {
     }
 }
 
-/// Mark Season 2 as Watched, in an episode's menu (2026-12-25): every episode of its season that's
-/// out. A view of its own, so which those are is worked out when the menu opens, not with every row.
+/// Mark Season 2 as Watched, or as Not Watched, in an episode's menu (2026-12-25): every episode of
+/// its season that's out (`MediaDetails.marking`). A view of its own, so which those are is worked out when the menu opens, not with every row.
 private struct SeasonMark: View {
     let film: MediaItem
     let details: MediaDetails
@@ -3023,11 +3023,8 @@ private struct SeasonMark: View {
     let model: AppModel
 
     var body: some View {
-        let episodes = details.markable(season: season)
-        if !episodes.isEmpty {
-            Button("Mark \(MediaDetails.seasonName(season)) as Watched") {
-                model.markWatched(episodes.map(\.id), true, of: film)
-            }
+        if let marking = details.marking(season: season, finished: model.finished) {
+            Button(marking.words) { model.markWatched(marking.ids, marking.watched, of: film) }
         }
     }
 }

@@ -3232,6 +3232,18 @@ final class SeriesTests: XCTestCase {
         XCTAssertTrue(series.markable(season: 1, by: "2026-10-01T10:59:00Z").isEmpty)
         XCTAssertTrue(series.markable(season: 2, by: "2026-10-02").isEmpty)
         XCTAssertTrue(series.markable(season: 0, by: "2026-10-02").isEmpty)
+        // With all of it watched it's Not Watched that's offered, as on a card (2026-12-25).
+        func offered(_ watched: [String], by now: String = "2026-10-02") -> MediaDetails.SeasonMarking? {
+            series.marking(
+                season: 1, finished: Finished(Dictionary(uniqueKeysWithValues: watched.map { ($0, Date()) })), by: now)
+        }
+        XCTAssertEqual(offered([])?.words, "Mark Season 1 as Watched")
+        XCTAssertEqual(offered(["tt1:1:1"])?.watched, true)
+        XCTAssertEqual(offered(["tt1:1:1"])?.ids, ["tt1:1:1", "tt1:1:2"])
+        XCTAssertEqual(offered(["tt1:1:1", "tt1:1:2"])?.words, "Mark Season 1 as Not Watched")
+        XCTAssertEqual(offered(["tt1:1:1", "tt1:1:2"])?.watched, false)
+        XCTAssertEqual(offered(["tt1:1:1", "tt1:1:2"])?.ids, ["tt1:1:1", "tt1:1:2"])
+        XCTAssertNil(offered([], by: "2026-10-01T10:59:00Z"))
         XCTAssertEqual(first[1].name(in: series.name), "East of Eden S01E02")
         XCTAssertEqual(first[1].overview, "What happens")
         XCTAssertEqual(first[1].day, "2026-10-01")
