@@ -523,6 +523,7 @@ class Server:
         self.stopping = threading.Event()
         # Told to stop, or the read loop is over: a SIGTERM changes nothing now (`_heed_sigterm`).
         self.leaving = False
+        self._shut = False  # `shutdown` has begun: once is enough
         # Called as stopping begins: `serve` makes sure the engine is gone in the end.
         self.on_stopping: Callable[[], None] | None = None
         self._busy_lock = threading.Lock()
@@ -731,8 +732,11 @@ class Server:
         threading.Thread(target=self._sweep_every_hour, daemon=True, name="caches").start()
         threading.Thread(target=self._care_for_index, daemon=True, name="index-care").start()
         try:
-            for raw in iter(self.reader.readline, b""):
-                if self.stopping.is_set():
+            # Looked at before each wait too: Python throws away a Stop raised while it's
+            # tidying an object away.
+            while not self.stopping.is_set():
+                raw = self.reader.readline()
+                if not raw or self.stopping.is_set():
                     break
                 self.handle_line(raw)
             self.leaving = True
@@ -873,8 +877,9 @@ class Server:
 
     def shutdown(self) -> None:
         """Stop taking work, give the queue's job 10 s, release the lock."""
-        if self.stopping.is_set() and self.lib is None:
+        if self._shut:
             return
+        self._shut = True
         if self.on_stopping is not None:
             self.on_stopping()  # `SHUTDOWN_LIMIT_S` is counted from here, for all of it
         if not self.stopping.is_set():

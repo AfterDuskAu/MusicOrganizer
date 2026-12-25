@@ -5951,6 +5951,8 @@ already the films newly allowed stayed away, on General and on Watchlisted.
     `test_sigterm_shuts_down_cleanly` fail now and then. The loop's own thread is told again until it has heard.
   - A second one while it was already stopping (the Mac shutting down tells every program, the engine whose app has just
     closed it too) cut the stopping short, the last of the watching unsaved. It changes nothing now.
+  - Told to stop with no library open, it stops its films, its conversion and its sharing too, and keeps their records; it
+    left at once before, all of that skipped.
 
 2026-12-26. **When the library can't be opened, the app says your devices can't sync until it can** (only where syncing is
 on). Settings, where Sync says how it is, can't be reached then.

@@ -1131,8 +1131,9 @@ def test_a_sigterm_that_doesnt_wake_the_loop_is_heard(root: Path) -> None:
         "    time.sleep(1)\n"
         "    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)\n"
         "def then_told(self, params):\n"
+        "    done = opened(self, params)\n"
         "    threading.Thread(target=later, daemon=True).start()\n"
-        "    return opened(self, params)\n"
+        "    return done\n"
         "rpc.Server.library_open = then_told\n"
         "raise SystemExit(rpc.serve())\n"
     )
@@ -1150,8 +1151,9 @@ def test_a_second_sigterm_doesnt_cut_the_stopping_short(root: Path) -> None:
         "    time.sleep(1)\n"
         "    os.kill(os.getpid(), signal.SIGTERM)\n"
         "def then_told(self, params):\n"
+        "    done = opened(self, params)\n"
         "    threading.Thread(target=later, daemon=True).start()\n"
-        "    return opened(self, params)\n"
+        "    return done\n"
         "def told_again(self):\n"
         "    os.kill(os.getpid(), signal.SIGTERM)\n"
         "    time.sleep(0.5)\n"
@@ -1160,6 +1162,31 @@ def test_a_second_sigterm_doesnt_cut_the_stopping_short(root: Path) -> None:
         "raise SystemExit(rpc.serve())\n"
     )
     assert serve_told(root, script) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM from the parent")
+def test_a_sigterm_with_no_library_open_stops_everything_too() -> None:
+    # Films, a conversion and sharing's records don't need a library: until 2026-12-26 none
+    # of them was stopped or kept when it had none open.
+    script = (
+        "import sys\n"
+        "from musicorg import rpc\n"
+        "rpc.Server._stop_films = lambda self: print('films stopped', file=sys.stderr)\n"
+        "raise SystemExit(rpc.serve())\n"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=dict(os.environ),
+    )  # fmt: skip
+    try:
+        send(process, "engine.hello", client="pytest")
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(30) == 0
+        assert process.stderr is not None
+        assert b"films stopped" in process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
 
 
 def test_serve_leaves_in_the_end_whatever_wont_stop(root: Path) -> None:
@@ -1740,6 +1767,9 @@ def test_the_caches_are_cleared_every_hour_sparing_what_is_in_use(
     class Player:  # the films open now, as `torrents.Player.sweep` spares them
         def sweep(self) -> int:
             return torrents.sweep(cache, skip=["Playing Film"])
+
+        def stop(self) -> None:
+            pass
 
     server._films = Player()  # type: ignore[assignment]
     server.sweep_caches()
