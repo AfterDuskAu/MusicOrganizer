@@ -1525,14 +1525,11 @@ struct MainView: View {
             } else if step.name == "undo" || step.name == "redo" {
                 // Edit → Undo, or Redo, in the app's window.
                 let undo = (NSApp.windows.first(where: \.canBecomeMain))?.undoManager
-                // What the app's own Edit menu says of it, as when it's opened.
-                let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first { menu in
-                    menu.items.contains { $0.keyEquivalent == "z" }
-                }
-                edit?.update()
-                let words = edit?.items.filter { $0.keyEquivalent.lowercased() == "z" }
-                    .map { "\($0.title)\($0.isEnabled ? "" : " (grey)")" } ?? []
-                Bench.say("BENCH \(step.name): the menu says \(words.joined(separator: ", "))")
+                // What the Edit menu says of it (asked of the window's own undoing: the menu itself is
+                // grey while another app is in front).
+                let words = step.name == "undo" ? undo?.undoMenuItemTitle : undo?.redoMenuItemTitle
+                let can = step.name == "undo" ? undo?.canUndo : undo?.canRedo
+                Bench.say("BENCH \(step.name): \(words ?? "none")\(can == true ? "" : ", nothing to take back")")
                 if step.name == "undo" { undo?.undo() } else { undo?.redo() }
                 Bench.say("BENCH \(step.name): next is \(undo?.undoMenuItemTitle ?? "none"), \(undo?.redoMenuItemTitle ?? "none")")
             } else if step.name.hasPrefix("recentremove=") {
