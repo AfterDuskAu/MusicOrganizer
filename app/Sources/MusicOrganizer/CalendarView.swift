@@ -37,6 +37,7 @@ struct CalendarView: View {
         let today = model.dayNow  // moved on when the day changes (2026-12-23)
         let films = general ? [:] : watchlistFilmDays
         let shown = general ? generalDays : episodes
+        let titles = ratedTitles
         VStack(spacing: 0) {
             if model.tmdbHasKey {
                 Picker("Show", selection: $shows) {
@@ -90,10 +91,7 @@ struct CalendarView: View {
         // taken off (2026-11-17): it isn't on the calendar while it has one.
         .task(id: "\(model.seriesRead)|\(model.thumbsDown.ids.count)") { await layOut() }
         .task(id: "\(monthKey)|\(general)|\(model.dayNow)") { if general { await readReleases() } }
-        .onChange(of: model.titles.again) {
-            let shown = general ? (releases[monthKey] ?? []).map(\.item) : model.watchlist.items.filter { filmDays[$0.id] != nil }
-            model.titles.look(shown, model.titleRules(language: OriginalLanguage.all), languageToo: false, model: model)
-        }
+        .task(id: model.askingRatings(titles)) { model.lookAtRatings(of: titles) }
         .task(id: "\(general)|\(model.dayNow)|\(model.tmdbHasKey)|\(model.watchlist.items.count)") {
             if !general, model.tmdbHasKey { await readFilmDays() }
         }
@@ -187,6 +185,13 @@ struct CalendarView: View {
         return CalendarEntry.byDay(CalendarEntry.filmDays(films, days: filmDays))
     }
 
+    /// The titles shown by their ratings, in a child's profile kept to some: a month's releases, or the
+    /// Watchlist's films with a day. Looked up as either changes, a rating ticked later or a key added
+    /// too: until 2026-12-25 only once the page had read something, so allowed films were left out.
+    private var ratedTitles: [MediaItem] {
+        general ? (releases[monthKey] ?? []).map(\.item) : model.watchlist.items.filter { filmDays[$0.id] != nil }
+    }
+
     /// Asks TMDB, through the engine, for the days of the Watchlist's films of this year and next
     /// (and those with no year) that haven't been asked about today. An engine from before says
     /// nothing of days, and nothing is shown; a question that fails is asked again the next time the
@@ -211,8 +216,6 @@ struct CalendarView: View {
                 filmDaysAsked.insert(one.id)
             }
         }
-        let rules = model.titleRules(language: OriginalLanguage.all)
-        model.titles.look(wanted, rules, languageToo: false, model: model)
     }
 
     /// A month's releases, kept for the day they were read on (asked again once the day changes);
@@ -231,8 +234,6 @@ struct CalendarView: View {
             // Said, or no longer said, only of the month on show (2026-12-24: a slow month's answer
             // was put on the next).
             if key == monthKey { releasesProblem = nil }
-            let rules = model.titleRules(language: OriginalLanguage.all)
-            model.titles.look(found.map(\.item), rules, languageToo: false, model: model)
         } catch {
             if key == monthKey { releasesProblem = error.localizedDescription }
         }

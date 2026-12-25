@@ -5938,3 +5938,8 @@ downloader's own row far out of sight.
 was taken for its end as well, so a film under fifteen minutes left there was in Continue Watching, part watched,
 and opened at its beginning. Nine tenths is the owner's own mark, and now the only one. When the player shuts
 itself at a film's end, and when it opens a stream again that stopped part way, are as they were.
+
+2026-12-25. **In a child's profile kept to some ratings, the calendar looks again when a rating is ticked.** It
+asked how its films are rated only just after reading a month, or the Watchlist's days, so with those read
+already the films newly allowed stayed away, on General and on Watchlisted.
+  - A series' page looks through its season once, not twice, for Play All and Download Season.

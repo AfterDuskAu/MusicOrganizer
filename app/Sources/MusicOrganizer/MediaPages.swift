@@ -1717,8 +1717,11 @@ struct MovieView: View {
                     .fixedSize()
                     // Not in the Finder kept apart, and not while only what's on this Mac shows.
                     if !apart, !offline {
-                        playAllButton(details, season: showing)
-                        seasonDownload(details, season: showing)
+                        // By the moment each comes out (2026-12-23); looked through once for the two.
+                        let today = MediaDetails.Video.now()
+                        let out = details.episodes(in: showing).filter { $0.isOut(by: today) }
+                        playAllButton(out, season: showing)
+                        seasonDownload(out, season: showing, today: today)
                     }
                 }
                 .confirmationDialog(
@@ -1856,9 +1859,7 @@ struct MovieView: View {
     /// showing that's out and isn't on this Mac or on its way, each by the next-episode
     /// rule, in the quality chosen once.
     @ViewBuilder
-    private func seasonDownload(_ details: MediaDetails, season: Int) -> some View {
-        let today = MediaDetails.Video.now()  // by the moment each comes out (2026-12-23)
-        let out = details.episodes(in: season).filter { $0.isOut(by: today) }
+    private func seasonDownload(_ out: [MediaDetails.Video], season: Int, today: String) -> some View {
         let wanted = SeasonDownload.wanted(out, of: film, here: here, coming: model.keepsComing, today: today)
         if let finding = model.seasonFinding[AppModel.seasonKey(film, season)] {
             HStack(spacing: 8) {
@@ -1899,9 +1900,7 @@ struct MovieView: View {
     /// can select the quality you want, just like download all"): from the first episode out of
     /// the season showing, on through the series, in a quality chosen once (`AppModel.playAll`).
     @ViewBuilder
-    private func playAllButton(_ details: MediaDetails, season: Int) -> some View {
-        let today = MediaDetails.Video.now()  // by the moment each comes out (2026-12-23)
-        let out = details.episodes(in: season).filter { $0.isOut(by: today) }
+    private func playAllButton(_ out: [MediaDetails.Video], season: Int) -> some View {
         if askingPlayAll {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
