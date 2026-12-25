@@ -215,6 +215,7 @@ struct PersonView: View {
     var body: some View {
         let rules = model.titleRules(language: OriginalLanguage.all)
         let titles = model.titles
+        let credits = (person?.credits ?? []).map(\.item)
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 BackButton(help: "Back to the film", action: back)
@@ -234,10 +235,9 @@ struct PersonView: View {
                 }
                 if let problem { TryAgainNote(problem: problem, alignment: .leading) { tries += 1 } }
                 if let person {
-                    let items = person.credits.map(\.item)
                     let shown = person.credits.filter { titles.shows($0.item, rules, languageToo: false) }
                     Text("Films and Series").font(.title3.weight(.semibold)).heading()
-                    if titles.isWaiting(items, rules, languageToo: false) {
+                    if titles.isWaiting(credits, rules, languageToo: false) {
                         ProgressView().controlSize(.small)
                     } else if shown.isEmpty {
                         Text(
@@ -269,15 +269,13 @@ struct PersonView: View {
         .keepsItsPlace()
         // Over the film's own page, which is drawn on black.
         .background { Color.black }
-        .onChange(of: titles.again) {
-            titles.look((person?.credits ?? []).map(\.item), rules, languageToo: false, model: model)
-        }
+        // Asked as the person comes, again when TMDB can be asked again, and when a child's rating is
+        // ticked while the page waits out of sight.
+        .task(id: model.askingRatings(credits)) { model.lookAtRatings(of: credits) }
         .task(id: "\(cast.personId)|\(tries)") {
             problem = nil
             do {
-                let found = try await model.ask("tmdb.person", ["person_id": cast.personId], as: TMDBPerson.self)
-                person = found
-                titles.look(found.credits.map(\.item), rules, languageToo: false, model: model)
+                person = try await model.ask("tmdb.person", ["person_id": cast.personId], as: TMDBPerson.self)
             } catch {
                 problem = error.localizedDescription
             }

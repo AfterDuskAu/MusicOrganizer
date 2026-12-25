@@ -1100,6 +1100,68 @@ def test_sigterm_shuts_down_cleanly(root: Path) -> None:
         pass
 
 
+def serve_told(root: Path, script: str) -> int:
+    """`serve` run by a script of its own, its library opened and its stdin left open: how
+    it leaves, and that it let go of the library's lock."""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, env=dict(os.environ),
+    )  # fmt: skip
+    try:
+        send(process, "engine.hello", client="pytest")
+        assert send(process, "library.open", root=str(root))["result"] == {"status": "open"}
+        left = process.wait(30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+    with library.open(root, write=True, command="pytest"):
+        pass
+    return left
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM from the parent")
+def test_a_sigterm_that_doesnt_wake_the_loop_is_heard(root: Path) -> None:
+    # It may come as the loop goes back to waiting, or to another thread of the engine's:
+    # here another thread's, so the loop is never woken by it (one stop in a hundred).
+    script = (
+        "import signal, threading, time\n"
+        "from musicorg import rpc\n"
+        "opened = rpc.Server.library_open\n"
+        "def later():\n"
+        "    time.sleep(1)\n"
+        "    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)\n"
+        "def then_told(self, params):\n"
+        "    threading.Thread(target=later, daemon=True).start()\n"
+        "    return opened(self, params)\n"
+        "rpc.Server.library_open = then_told\n"
+        "raise SystemExit(rpc.serve())\n"
+    )
+    assert serve_told(root, script) == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM from the parent")
+def test_a_second_sigterm_doesnt_cut_the_stopping_short(root: Path) -> None:
+    # macOS going off tells every program to stop, the engine whose app has closed it too.
+    script = (
+        "import os, signal, threading, time\n"
+        "from musicorg import rpc\n"
+        "opened, films = rpc.Server.library_open, rpc.Server._stop_films\n"
+        "def later():\n"
+        "    time.sleep(1)\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "def then_told(self, params):\n"
+        "    threading.Thread(target=later, daemon=True).start()\n"
+        "    return opened(self, params)\n"
+        "def told_again(self):\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    time.sleep(0.5)\n"
+        "    films(self)\n"
+        "rpc.Server.library_open, rpc.Server._stop_films = then_told, told_again\n"
+        "raise SystemExit(rpc.serve())\n"
+    )
+    assert serve_told(root, script) == 0
+
+
 def test_serve_leaves_in_the_end_whatever_wont_stop(root: Path) -> None:
     # The owner, 2026-10-17: an engine took nearly five minutes to stop after the app had
     # quit, and the app opened again found the library taken. A part of stopping that

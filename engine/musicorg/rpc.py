@@ -521,6 +521,8 @@ class Server:
         self.lib: library.Library | None = None
         self.greeted = False
         self.stopping = threading.Event()
+        # Told to stop, or the read loop is over: a SIGTERM changes nothing now (`_heed_sigterm`).
+        self.leaving = False
         # Called as stopping begins: `serve` makes sure the engine is gone in the end.
         self.on_stopping: Callable[[], None] | None = None
         self._busy_lock = threading.Lock()
@@ -733,9 +735,11 @@ class Server:
                 if self.stopping.is_set():
                     break
                 self.handle_line(raw)
+            self.leaving = True
         except Stop:
             log.info("serve: stopping (SIGTERM)")
         finally:
+            self.leaving = True
             self.shutdown()
         return 0
 
@@ -3413,12 +3417,7 @@ def serve() -> int:
     reader = sys.stdin.buffer
     server = Server(reader, Writer(proto))
     if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
-
-        def on_term(signum: int, frame: Any) -> None:
-            server.stopping.set()
-            raise Stop  # interrupts the read loop, which then shuts down cleanly
-
-        signal.signal(signal.SIGTERM, on_term)
+        _heed_sigterm(server)
     server.on_stopping = lambda: _leave_after(SHUTDOWN_LIMIT_S)
     log.info("serve: started (engine %s)", __version__)
     # deno, which every song from the music service needs, is looked for now, in the
@@ -3427,6 +3426,44 @@ def serve() -> int:
     if not os.environ.get(youtube.REPLAY_ENV):
         tools.warm_up()
     return server.run()
+
+
+def _heed_sigterm(server: Server) -> None:
+    """SIGTERM ends the read loop, which then shuts down cleanly; once it's over, another
+    one changes nothing: it cut the shutting down short, the library's lock and the last
+    of the watching with it (found 2026-12-26; macOS going off tells every program, the
+    engine whose app has just closed it too).
+
+    One that comes just as the loop goes back to waiting for the app, or that the system
+    hands to another thread, doesn't wake it: Python acts on it when the loop next does
+    something, which with a quiet app was never. So the loop's own thread is told again
+    until it has heard."""
+
+    def on_term(signum: int, frame: Any) -> None:
+        if server.leaving:
+            return
+        server.leaving = True
+        server.stopping.set()
+        raise Stop
+
+    if not hasattr(signal, "pthread_kill"):  # Windows, which sends no such signal
+        signal.signal(signal.SIGTERM, on_term)
+        return
+    heard, came = os.pipe()  # Python's own handler writes there the moment a signal comes
+    os.set_blocking(came, False)
+    signal.set_wakeup_fd(came, warn_on_full_buffer=False)
+    signal.signal(signal.SIGTERM, on_term)
+    loop = threading.get_ident()
+
+    def tell_again() -> None:
+        while os.read(heard, 1) != bytes([signal.SIGTERM]):
+            pass
+        while not server.leaving:
+            time.sleep(0.2)
+            if not server.leaving:
+                signal.pthread_kill(loop, signal.SIGTERM)
+
+    threading.Thread(target=tell_again, daemon=True, name="sigterm").start()
 
 
 def _leave_after(seconds: float) -> None:

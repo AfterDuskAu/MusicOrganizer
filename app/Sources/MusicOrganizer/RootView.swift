@@ -103,7 +103,12 @@ struct RootView: View {
                 // MUSICORG_BENCH starting with `rebuild`: pressed, as `makelibrary` is above.
                 .task { if Bench.steps.first?.name == "rebuild" { model.rebuildIndex() } }
             } else {
-                Message(symbol: "exclamationmark.triangle", title: "Something's not right", text: message) {
+                // Settings, where Sync says how it is, can't be reached from here.
+                let syncs = UserDefaults.standard.bool(forKey: AppModel.sharingKey)
+                Message(
+                    symbol: "exclamationmark.triangle", title: "Something's not right",
+                    text: message + (syncs ? "\n\nUntil this is put right, your devices can't sync with this Mac." : "")
+                ) {
                     Button("Try Again") { model.retry() }
                         .buttonStyle(.borderedProminent)
                     // Another folder was chosen, and it won't open: back to the one that did.

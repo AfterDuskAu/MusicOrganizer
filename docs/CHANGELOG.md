@@ -5942,4 +5942,15 @@ itself at a film's end, and when it opens a stream again that stopped part way, 
 2026-12-25. **In a child's profile kept to some ratings, the calendar looks again when a rating is ticked.** It
 asked how its films are rated only just after reading a month, or the Watchlist's days, so with those read
 already the films newly allowed stayed away, on General and on Watchlisted.
+  - So does an actor's page, left open while a rating is ticked in Settings (2026-12-26).
   - A series' page looks through its season once, not twice, for Play All and Download Season.
+
+2026-12-26. **The engine heeds being told to stop every time, and only once.**
+  - A SIGTERM that came just as the engine went back to waiting for the app, or that macOS handed to another of its
+    threads, wasn't acted on until the app next said something: about one stop in a hundred, and what made
+    `test_sigterm_shuts_down_cleanly` fail now and then. The loop's own thread is told again until it has heard.
+  - A second one while it was already stopping (the Mac shutting down tells every program, the engine whose app has just
+    closed it too) cut the stopping short, the last of the watching unsaved. It changes nothing now.
+
+2026-12-26. **When the library can't be opened, the app says your devices can't sync until it can** (only where syncing is
+on). Settings, where Sync says how it is, can't be reached then.
