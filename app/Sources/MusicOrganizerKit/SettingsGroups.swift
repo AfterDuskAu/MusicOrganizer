@@ -1,3 +1,5 @@
+import Foundation
+
 /// The Settings page's groups, in the owner's order (2026-10-12): Profile, Player, Plugins,
 /// Sync and General. The page is one long page made of their parts; the groups are named down
 /// its left.
@@ -48,6 +50,36 @@ public struct SettingsGroup: Identifiable, Equatable, Sendable {
     public static func of(_ id: String) -> String? {
         all.first { $0.id == id || $0.parts.contains { $0.id == id } }?.id
     }
+}
+
+/// Where on the Settings page the owner is: the part most of the window shows, and how far down it.
+/// Update the Downloader starts the engine again, and every page is made anew then: Settings came back
+/// at the top of Downloads, with the downloader's own row far out of sight (2026-12-25).
+public struct SettingsSpot: Equatable, Sendable {
+    public let part: String
+    /// The point of the part, down its height, that's as far down the window: what scrolling to a part
+    /// goes by, so it needs no knowing how tall the parts above are, which aren't made until they're
+    /// scrolled to. Past 1 with the part's end above the window's.
+    public let share: CGFloat
+
+    /// `spans`: where each part that's been made starts and ends, from the window's top. Nil with none
+    /// in sight. (A part exactly as tall as the window has every such point alike, wherever it is.)
+    public init?(spans: [String: ClosedRange<CGFloat>], room: CGFloat) {
+        guard room > 0 else { return nil }
+        var best: (part: String, span: ClosedRange<CGFloat>, shown: CGFloat)?
+        for part in SettingsGroup.all.flatMap(\.parts) {
+            guard let span = spans[part.id] else { continue }
+            let shown = min(span.upperBound, room) - max(span.lowerBound, 0)
+            let height = span.upperBound - span.lowerBound
+            if shown > max(best?.shown ?? 0, 0), abs(room - height) >= 1 { best = (part.id, span, shown) }
+        }
+        guard let (part, span, _) = best else { return nil }
+        self.part = part
+        share = span.lowerBound / (room - (span.upperBound - span.lowerBound))
+    }
+
+    /// The same place, give or take a line.
+    public func isNear(_ other: SettingsSpot) -> Bool { part == other.part && abs(share - other.share) < 0.01 }
 }
 
 /// What a card of Paste a List is doing, as the card says it and, since 2026-12-24, the closed row

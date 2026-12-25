@@ -4,6 +4,37 @@ import XCTest
 
 /// The Settings page's groups, and the one row Paste a List takes at the bottom of it.
 final class SettingsGroupsTests: XCTestCase {
+    /// Settings made anew goes back to where it was (2026-12-25): the part is put so that the same
+    /// point of it is at the same point of the window, however far down that was.
+    func testWhereSettingsWasIsFoundAgain() throws {
+        func top(of spot: SettingsSpot, height: CGFloat, room: CGFloat) -> CGFloat {
+            spot.share * room - spot.share * height  // where scrolling to that point puts the part
+        }
+        // Part way down Downloads.
+        let middle = try XCTUnwrap(SettingsSpot(spans: ["downloads": -900...1400, "plugins": -1700 ... -1600], room: 650))
+        XCTAssertEqual(middle.part, "downloads")
+        XCTAssertEqual(top(of: middle, height: 2300, room: 650), -900, accuracy: 0.01)
+        // Past its end, with the next group in sight under it.
+        let end = try XCTUnwrap(SettingsSpot(spans: ["downloads": -1800...500, "sharing": 560...1400], room: 650))
+        XCTAssertEqual(end.part, "downloads")
+        XCTAssertEqual(top(of: end, height: 2300, room: 650), -1800, accuracy: 0.01)
+        // A short part, part way down.
+        let short = try XCTUnwrap(SettingsSpot(spans: ["tmdb": 120...420, "downloads": 480...2780], room: 650))
+        XCTAssertEqual(short.part, "tmdb")
+        XCTAssertEqual(top(of: short, height: 300, room: 650), 120, accuracy: 0.01)
+        // There again, give or take a line; not at the top of the part.
+        func at(_ top: CGFloat) -> SettingsSpot? { SettingsSpot(spans: ["downloads": top...(top + 2300)], room: 650) }
+        XCTAssertTrue(try XCTUnwrap(at(-1795)).isNear(end))
+        XCTAssertTrue(try XCTUnwrap(at(-905)).isNear(middle))
+        XCTAssertFalse(try XCTUnwrap(at(-1650)).isNear(middle))
+        XCTAssertFalse(try XCTUnwrap(at(38)).isNear(end))
+        XCTAssertFalse(short.isNear(end))
+        // One as tall as the window can't say where it is; its neighbour does.
+        XCTAssertEqual(SettingsSpot(spans: ["tmdb": -100...550, "downloads": 610...2910], room: 650)?.part, "downloads")
+        XCTAssertNil(SettingsSpot(spans: [:], room: 650))
+        XCTAssertNil(SettingsSpot(spans: ["tmdb": 0...300], room: 0))
+    }
+
     /// The owner, 2026-12-24: the big boxes "should be at the bottom, and not taking up so much
     /// space right at the top".
     func testPasteAListIsTheLastThingInSettings() throws {

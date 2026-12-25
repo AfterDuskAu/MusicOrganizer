@@ -33,6 +33,17 @@ final class DownloaderUpdate {
     /// The question that's showing.
     var asking: Downloader.Change?
 
+    /// Where the Settings page is, while it's the page showing.
+    @ObservationIgnored var settingsAt: SettingsSpot?
+    /// Where it was as the engine was stopped, for the page that's made anew after.
+    @ObservationIgnored fileprivate var settingsWas: SettingsSpot?
+
+    /// Where a Settings page being made goes back to, once.
+    func comeBack() -> SettingsSpot? {
+        defer { settingsWas = nil }
+        return settingsWas
+    }
+
     func heard(version: String?, before: String?) {
         (self.version, self.before) = (version, before)
     }
@@ -87,6 +98,7 @@ extension AppModel {
         if Downloader.isInUse(version, heard: downloader.version) { return true }
         downloader.stage = .starting
         downloader.heard(version: nil, before: nil)
+        downloader.settingsWas = downloader.settingsAt
         await startAfresh()
         while true {
             switch Downloader.start(heard: downloader.version, starting: phase == .starting) {

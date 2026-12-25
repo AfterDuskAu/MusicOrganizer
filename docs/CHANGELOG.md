@@ -5929,3 +5929,7 @@ fifteen times of sixteen, on made-up songs put out of the Mac's memory first); `
 
 2026-12-25. **A season that's been watched offers Mark Season 1 as Not Watched** in an episode's menu, as a
 card's menu does. It went on offering Mark Season 1 as Watched, which did nothing.
+
+2026-12-25. **Settings stays where it was after Update the Downloader** and Go Back to the One Before. The engine
+starts again and every page is made anew, and Settings came back at the top of Downloads, with the
+downloader's own row far out of sight.

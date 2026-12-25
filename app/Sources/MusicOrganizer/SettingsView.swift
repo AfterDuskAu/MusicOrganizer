@@ -52,7 +52,8 @@ struct SettingsView: View {
                                     .scrollDisabled(true)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .id(part.id)
-                                    .background { SettingsSpan(id: part.id) }
+                                    // Known by a name of its own too: the part's leads to its heading.
+                                    .background { SettingsSpan(id: part.id).id(SettingsPlace.itself(part.id)) }
                             }
                         }
                         footer.background { SettingsSpan(id: SettingsPlace.end) }
@@ -71,6 +72,8 @@ struct SettingsView: View {
                     }
                 }
                 .onPreferenceChange(SettingsSpans.self) { spans in
+                    place.spot = SettingsSpot(spans: spans, room: place.height)
+                    if isActive, model.phase == .ready { model.downloader.settingsAt = place.spot }
                     // The group whose heading or part lies across a line a little way
                     // down the page (or, between two, the next one down). Only what's
                     // near the part in sight is known: the rest of the page isn't made
@@ -92,10 +95,19 @@ struct SettingsView: View {
                     if place.group != now { place.group = now }
                 }
             }
-            .onChange(of: tab, initial: true) { go(to: SettingsGroup.anchor(for: tab), on: page) }
+            .onChange(of: tab, initial: true) {
+                // Made anew by Update the Downloader: where it was, and not the top of its part. (The
+                // page before it is made once more as it's taken down, before the app is ready.)
+                if model.phase == .ready, let spot = model.downloader.comeBack() {
+                    goBack(to: spot, on: page)
+                } else {
+                    go(to: SettingsGroup.anchor(for: tab), on: page)
+                }
+            }
         }
         // Come back to, the page asks again what its parts ask when they first appear.
         .onChange(of: isActive) { _, now in
+            model.downloader.settingsAt = now ? place.spot : nil
             guard now else { return }
             model.loadSharing()
             model.loadSettings()
@@ -112,6 +124,28 @@ struct SettingsView: View {
         Task {
             try? await Task.sleep(for: .milliseconds(120))
             page.scrollTo(key, anchor: .top)
+        }
+    }
+
+    /// Back to where a page before this one was: again until it's there and stays, since a page
+    /// that's just been made is given its room, and its parts their heights, over its first second.
+    private func goBack(to spot: SettingsSpot, on page: ScrollViewProxy) {
+        Task {
+            var there = 0
+            for _ in 0..<15 where there < 3 {
+                if place.spot?.isNear(spot) == true {
+                    there += 1
+                } else {
+                    there = 0
+                    // Its heading first: a part is only there to go to once it's been in sight.
+                    if place.spot?.part == spot.part {
+                        page.scrollTo(SettingsPlace.itself(spot.part), anchor: UnitPoint(x: 0.5, y: spot.share))
+                    } else {
+                        page.scrollTo(spot.part, anchor: .top)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(120))
+            }
         }
     }
 
@@ -170,8 +204,11 @@ private final class SettingsPlace {
     var group = "profile"
     /// How tall the room the page scrolls in is.
     @ObservationIgnored var height: CGFloat = 0
+    /// How far down the page it is, for coming back to it (`DownloaderUpdate.comeBack`).
+    @ObservationIgnored var spot: SettingsSpot?
     /// What the versions under everything are known by, among the page's parts.
     static let end = "end"
+    static func itself(_ part: String) -> String { "\(part) itself" }
 }
 
 /// Where on the page each heading and part that's been made is, top to bottom.
