@@ -575,7 +575,7 @@ def test_not_a_bot_pauses_the_whole_queue_and_survives_a_restart(
     clock.t = resume_at
     done = run(lib, clock)
     assert done.stopped == "empty"
-    assert [v for v, _ in yt.downloads] == [vid(1), vid(2), vid(3)]
+    assert [v for v, _ in yt.downloads] == [vid(1), vid(3), vid(2)]  # another one first
     # After a pause the pace starts gently again (quiet start).
     times = [t for _, t in yt.downloads[1:]]
     assert (times[1] - times[0]).total_seconds() == 20
@@ -629,9 +629,9 @@ def signs_in(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def test_turned_away_the_waits_grow_and_a_song_that_comes_starts_them_again(
     lib: Library, clock: FakeClock, yt: FakeYouTube
 ) -> None:
-    enqueue(lib, 3)
-    yt.errors[vid(1)] = [BOT] * 4
-    yt.errors[vid(2)] = [BOT]
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT] * 3
+    yt.errors[vid(2)] = [BOT] * 2
     waits = []
     for _ in range(5):
         result = run(lib, clock)
@@ -640,9 +640,196 @@ def test_turned_away_the_waits_grow_and_a_song_that_comes_starts_them_again(
         asked = len(yt.formats)
         assert run(lib, clock).stopped == "paused_by_youtube" and len(yt.formats) == asked
         clock.t = result.resume_at
-    assert waits == [1, 3, 6, 6, 1]  # the first song came after the fourth
+        if len(waits) == 4:  # one that comes, before the fifth
+            enqueue(lib, 1, first=3)
+    assert waits == [1, 3, 6, 6, 1]
     assert run(lib, clock).stopped == "empty"
-    assert [job["attempts"] for job in jobs(lib).values()] == [1, 1, 1]  # not the songs' fault
+    assert [v for v, _ in yt.downloads] == [vid(3), vid(2), vid(1)]
+
+
+def test_the_song_turned_away_goes_behind_the_others(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """27 Dec 2026: one song was asked for at the end of every pause, on three days running,
+    and turned away each time, with four behind it that were never asked for."""
+    _, (one, two, *_) = enqueue(lib, 4)
+    yt.errors[vid(1)] = [BOT] * 2
+    yt.errors[vid(2)] = [BOT]
+    first = run(lib, clock).resume_at
+    assert first is not None and jobs(lib)[one]["last_error"] == queue.ASKED_AFTER_THE_OTHERS
+    clock.t = first
+    second = run(lib, clock).resume_at  # the second song, turned away as well
+    assert second is not None and second - first == timedelta(hours=3)
+    assert jobs(lib)[two]["state"] == "queued" and yt.downloads == []
+    clock.t = second
+    # The two that were never asked for, then the one turned away longest ago.
+    third = run(lib, clock).resume_at
+    assert third is not None and yt.errors[vid(1)] == []
+    assert [v for v, _ in yt.downloads] == [vid(3), vid(4)]
+    assert jobs(lib)[one]["attempts"] == 1  # others had come since: counted now
+    assert jobs(lib)[two]["attempts"] == 0
+    # One the owner adds meanwhile is before both of them.
+    enqueue(lib, 1, first=5)
+    clock.t = third
+    assert run(lib, clock).stopped == "empty"
+    assert [v for v, _ in yt.downloads][2:] == [vid(5), vid(2), vid(1)]
+
+
+def test_a_song_turned_away_isnt_put_behind_the_whole_library(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """The library's own replacements go after what the owner asked for. One of those turned
+    away waits for one of them to come, not for all."""
+    kinds = {**KINDS, "download": Kind(download_job, network=True)}
+    enqueue(lib, 1, kind="download")
+    enqueue(lib, 5, first=11)
+    yt.errors[vid(1)] = [BOT]
+    first = run(lib, clock, kinds=kinds).resume_at
+    assert first is not None and yt.downloads == []
+    clock.t = first
+    assert run(lib, clock, kinds=kinds).stopped == "empty"
+    assert [v for v, _ in yt.downloads][:3] == [vid(11), vid(1), vid(12)]
+
+
+def test_songs_never_given_dont_hold_up_the_librarys_own_work(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Of three always turned away one is asked for after each that comes, not all three."""
+    kinds = {**KINDS, "download": Kind(download_job, network=True)}
+    enqueue(lib, 3, kind="download")
+    enqueue(lib, 30, first=11)
+    for n in (1, 2, 3):
+        yt.errors[vid(n)] = [BOT] * 50
+    rests = 0
+    while (result := run(lib, clock, kinds=kinds)).stopped != "empty":
+        assert result.resume_at is not None
+        rests, clock.t = rests + 1, result.resume_at
+        came = len(yt.downloads)
+        assert came == 30 or came >= rests - 3, "something else is asked for after a rest"
+    assert rests == 3 + 3 * queue.MAX_ATTEMPTS and len(yt.downloads) == 30
+    assert [jobs(lib)[n]["state"] for n in (1, 2, 3)] == ["failed"] * 3
+
+
+def test_a_song_refused_two_ways_isnt_the_next_asked_for(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Of the ones turned away, the queue asks for one that wasn't also refused just now."""
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT, REFUSED]
+    yt.errors[vid(2)] = [BOT]
+    for _ in range(2):  # 1, then 2
+        until = run(lib, clock).resume_at
+        assert until is not None
+        clock.t = until
+    enqueue(lib, 1, first=3)
+    yt.errors[vid(3)] = [REFUSED]
+    # 3 is refused, then 1: the queue rests half an hour, and 2 is next, both the others ready.
+    until = run(lib, clock).resume_at
+    assert until is not None and yt.errors[vid(1)] == yt.errors[vid(3)] == []
+    clock.t = until
+    assert run(lib, clock).stopped == "empty"
+    assert next(v for v, _ in yt.downloads) == vid(2)
+
+
+def test_a_songs_own_arrival_isnt_another_coming(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Turned away, then here but failing on something else, then turned away again: nothing
+    else has come, so that isn't counted against it."""
+    fails = [True]
+
+    def falls_over(ctx: queue.JobContext) -> Outcome:
+        ctx.download(ctx.payload["video_id"])
+        if fails:
+            fails.clear()
+            yt.errors[vid(1)] = [BOT]
+            raise MusicOrgError("The tags couldn't be written.")
+        return Outcome.done()
+
+    kinds = {"replace": Kind(falls_over, network=True)}
+    enqueue(lib, 1)
+    yt.errors[vid(1)] = [BOT]
+    first = run(lib, clock, kinds=kinds).resume_at
+    assert first is not None
+    clock.t = first
+    second = run(lib, clock, kinds=kinds).resume_at
+    assert second is not None and second - clock.t == timedelta(hours=1)
+    assert jobs(lib)[1]["attempts"] == 1  # the tags' failure, and no more
+
+
+def test_refused_with_the_sign_in_given_a_song_goes_behind_too(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str]
+) -> None:
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT] * 20
+    until = run(lib, clock).resume_at
+    assert until is not None and yt.signed_in == [None, "safari"]
+    for n in range(queue.MAX_ATTEMPTS):
+        clock.t = until
+        until = run(lib, clock).resume_at  # another comes, and this one is turned away again
+        assert until is not None and len(yt.downloads) == n + 1
+        enqueue(lib, 1, first=3 + n)
+    assert jobs(lib)[1]["state"] == "failed"
+    assert jobs(lib)[1]["last_error"] == queue.ONLY_THIS_ONE_SIGNED_IN
+
+
+def test_a_sign_in_that_cant_be_read_doesnt_ask_for_the_same_song_again(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    def lost(ydl: Any, browser: str) -> None:
+        raise SignInError("Safari isn't signed in to YouTube.")
+
+    monkeypatch.setattr(youtube, "_require_sign_in", lost)
+    enqueue(lib, 3)
+    yt.errors[vid(1)] = [BOT] * 20
+    first = run(lib, clock).resume_at
+    assert first is not None and yt.downloads == []
+    clock.t = first
+    again = run(lib, clock).resume_at
+    assert [v for v, _ in yt.downloads] == [vid(2), vid(3)]
+    # It's counted as any refusal is, others having come: it isn't asked for for ever.
+    for n in range(1, queue.MAX_ATTEMPTS):
+        assert again is not None and jobs(lib)[1]["attempts"] == n
+        clock.t = again
+        enqueue(lib, 1, first=3 + n)
+        again = run(lib, clock).resume_at
+    assert jobs(lib)[1]["state"] == "failed"
+
+
+def test_a_sign_in_checked_gives_the_song_turned_away_its_place_back(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 3)
+    yt.errors[vid(1)] = [BOT]
+    assert run(lib, clock).stopped == "paused_by_youtube"
+    assert queue.answer_with_sign_in(lib.paths, "safari") is True
+    assert run(lib, clock).stopped == "empty"
+    assert [v for v, _ in yt.downloads] == [vid(1), vid(2), vid(3)]
+
+
+def test_only_one_song_turned_away_while_others_come_is_set_aside(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """One the service never gives without a sign-in would be asked for ever, and pause every
+    song added after it."""
+    _, (one,) = enqueue(lib, 1)
+    yt.errors[vid(1)] = [BOT] * 20
+    for _ in range(4):  # nothing else comes: it may be this computer, so it isn't counted
+        result = run(lib, clock)
+        assert result.stopped == "paused_by_youtube" and result.resume_at is not None
+        clock.t = result.resume_at
+    assert jobs(lib)[one]["attempts"] == 0
+    for n in range(queue.MAX_ATTEMPTS):
+        assert jobs(lib)[one]["state"] == "queued" and jobs(lib)[one]["attempts"] == n
+        enqueue(lib, 1, first=2 + n)
+        result = run(lib, clock)
+        assert result.stopped == "paused_by_youtube" and result.resume_at is not None
+        assert result.resume_at - clock.t == timedelta(hours=1)
+        clock.t = result.resume_at
+    assert jobs(lib)[one]["state"] == "failed"
+    assert jobs(lib)[one]["last_error"] == queue.ONLY_THIS_ONE_TURNED_AWAY
+    assert run(lib, clock).stopped == "empty"
 
 
 def test_a_wait_is_never_longer_than_the_setting(
@@ -706,6 +893,11 @@ def test_too_many_requests_isnt_answered_with_a_sign_in(
     assert yt.signed_in == [None] and signs_in == []
     reason = queue.status(lib.paths, now=clock.t)["reason"]
     assert reason == youtube.DOWNLOADS_SLOWED and queue.SIGN_IN_WOULD_HELP not in reason
+    # Nor is it this song's own trouble: it keeps its place, and says what the pause says.
+    assert jobs(lib)[1]["last_error"] == reason
+    clock.t += timedelta(hours=1)
+    assert run(lib, clock).stopped == "empty"
+    assert [v for v, _ in yt.downloads] == [vid(1), vid(2)]
 
 
 def test_a_sign_in_that_cant_be_read_pauses_and_says_why(
@@ -833,7 +1025,8 @@ def test_try_now_makes_one_try_in_a_pause_and_goes_back_to_it(
     counted; a song that comes brings the rest."""
     enqueue(lib, 2)
     assert queue.try_now(lib.paths, now=clock.t) is False  # nothing to try: no pause
-    yt.errors[vid(1)] = [BOT, BOT]
+    yt.errors[vid(1)] = [BOT]
+    yt.errors[vid(2)] = [BOT]  # what the try asks for: another song than the one refused
     until = run(lib, clock).resume_at
     assert until is not None and until - clock.t == timedelta(hours=1)
     clock.t += timedelta(minutes=4)

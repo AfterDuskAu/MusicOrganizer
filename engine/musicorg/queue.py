@@ -31,6 +31,14 @@ one queue, it survives quitting, and it goes slowly:
   "try to improve the download aspect as much as possible"). One download asks at the end
   of a wait and no more. A pause is never retried in a tight loop and never worked around.
   The next session starts with the quiet-start pace again.
+- **The song it was refused for goes behind the others** (2026-12-27): what asks at the end
+  of the wait is a different one, if there is one. The same song asked each time, and on
+  the owner's list it was turned away on three days running, with four behind it that were
+  never asked for; others had come within a minute of a refusal. It's behind everything
+  until something has come, then behind the others of its sort (a song asked for never
+  waits for the whole 256 swap), the one turned away longest ago first. Turned away again
+  though another has come since, it's this song's own trouble and the try is counted, so
+  it ends `failed` after five, as a job of any kind does (`TURNED_AWAY`).
 - **"Sign in to confirm you're not a bot", with a sign-in set up** (2026-12-26, the owner,
   whose downloads had stood still over it: "Build the sign-in"): it's answered with the
   owner's own YouTube sign-in, read from their browser (Settings → Downloads), instead of
@@ -202,6 +210,21 @@ YOUTUBE_REFUSALS = "youtube_refusals"  # pauses in a row by YouTube's refusal (`
 TRIED_IN_PAUSE_UNTIL = "tried_in_pause_until"
 YOUTUBE_REFUSED_AT = "youtube_refused_at"
 BETWEEN_TRIES = timedelta(minutes=10)
+# JSON {job: whether a download has come since}: the jobs YouTube turned this computer away at,
+# the one longest ago first (2026-12-27: `_note_turned_away`).
+TURNED_AWAY = "turned_away"
+ASKED_AFTER_THE_OTHERS = (
+    "The service wanted to know who's asking when this one's turn came, so it's asked for "
+    "again after the others."
+)
+ONLY_THIS_ONE_TURNED_AWAY = (
+    "The service wants to know who's asking each time this one's turn comes, though others "
+    "have come through. It may come with a sign-in (Settings → Downloads), or another day."
+)
+ONLY_THIS_ONE_SIGNED_IN = (
+    "The service wants to know who's asking each time this one's turn comes, even with your "
+    "sign-in, though others have come through. It may come another day."
+)
 HELD_UNTIL = "held_until"  # downloads held by the queue itself until then (2026-12-23)
 HELD_REASON = "held_reason"  # and why, in the owner's words
 SAME_FAILURES = "same_failures"  # JSON {"sign", "who": [...]}: the songs failing alike, in a row
@@ -361,7 +384,7 @@ class JobContext:
             )
             meter.finished()
             if not youtube.is_soundcloud(video_id):
-                self._runner.answered()
+                self._runner.answered(self.job["id"])
             return found
         except MusicOrgError as exc:
             self._not_a_download(exc, counted)
@@ -405,7 +428,7 @@ class JobContext:
                 progress=meter,
             )
             meter.finished()
-            self._runner.answered()
+            self._runner.answered(self.job["id"])
             return found
         except MusicOrgError as exc:
             self._not_a_download(exc, counted)
@@ -634,7 +657,8 @@ class _Runner:
     def _next(
         self, now: datetime, held: Sequence[str], *, here: bool = False
     ) -> dict[str, Any] | None:
-        return self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held, here=here)
+        last, behind = self._refused_jobs()
+        return self.store.next_ready(_iso(now), last=last, held=held, here=here, behind=behind)
 
     def _run_job(self, job: dict[str, Any], kind: Kind) -> None:
         now = self.clock.now()
@@ -681,11 +705,19 @@ class _Runner:
             if self._answer_with_sign_in(exc):
                 self._requeue(job, attempts=job["attempts"], error=ASKED_AGAIN_SIGNED_IN)
                 return
-            self._requeue(job, attempts=job["attempts"], error=exc.message)
+            if _asked_who(exc):
+                no_sign_in = getattr(exc, "wants_sign_in", False)
+                self._behind_the_others(
+                    job, attempts, ASKED_AFTER_THE_OTHERS,
+                    ONLY_THIS_ONE_TURNED_AWAY if no_sign_in else ONLY_THIS_ONE_SIGNED_IN,
+                )  # fmt: skip
+            else:
+                self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise self._turned_away(exc) from exc
         except SignInError as exc:
             if job["kind"] not in SIGN_IN_KINDS and browser is not None:
-                self._requeue(job, attempts=job["attempts"], error=exc.message)
+                # It was turned away, which is why it was asked for signed in.
+                self._behind_the_others(job, attempts, exc.message, exc.message)
                 raise self._turned_away(exc) from exc
             if job["kind"] not in SIGN_IN_KINDS:
                 self._retry(job, attempts, exc.message)
@@ -1192,20 +1224,68 @@ class _Runner:
             self.store.set_meta(NETWORK_FAILURES, json.dumps(failed))
         return len(failed), again
 
-    def _refused_jobs(self) -> list[int]:
-        """The jobs whose downloads were refused in a row: the queue picks another
-        first, so what's tried next is a different download."""
-        return [job for job in self._network_failures().values() if job is not None]
+    def _behind_the_others(
+        self, job: dict[str, Any], attempts: int, error: str, at_last: str
+    ) -> None:
+        """A job YouTube turned this computer away at goes back to the queue behind the
+        others, its attempt not counted unless another has come since the last time; the
+        fifth counted ends it, saying `at_last`."""
+        if not self._note_turned_away(job["id"]):
+            self._requeue(job, attempts=job["attempts"], error=error)
+        elif attempts < MAX_ATTEMPTS:
+            self._requeue(job, attempts=attempts, error=error)
+        else:
+            self._end(job, "failed", error=at_last)
+
+    def _refused_jobs(self) -> tuple[list[int], list[int]]:
+        """The jobs behind every other, so what's tried next is a different download: those
+        refused in a row, and those YouTube turned this computer away at, until something
+        comes. And the jobs behind the others of their sort: those it turned away, once
+        something has come. (One turned away again puts them all behind every other again:
+        thirty never given would hold up the library's own work by themselves.)"""
+        failed = [job for job in self._network_failures().values() if job is not None]
+        away = [job for job in self._turned_away_at() if job not in failed]
+        if self.store.meta(YOUTUBE_REFUSALS) is not None:  # nothing has come since the last
+            return [*away, *failed], []
+        return failed, away
+
+    def _turned_away_at(self) -> dict[int, bool]:
+        """The jobs YouTube turned this computer away at, the one longest ago first, each
+        with whether a download has come since."""
+        try:
+            noted = json.loads(self.store.meta(TURNED_AWAY) or "{}")
+        except ValueError:
+            return {}
+        if not isinstance(noted, dict):
+            return {}
+        return {int(job): came is True for job, came in noted.items() if job.isdecimal()}
+
+    def _note_turned_away(self, job_id: int) -> bool:
+        """Put this job behind the others. Whether it was turned away before and a download
+        has come since: then it's this song that's asked about, not this computer."""
+        noted = self._turned_away_at()
+        others_came = noted.pop(job_id, False)
+        for job in [*noted]:
+            row = self.store.job(job)
+            if row is None or row["state"] != "queued":
+                del noted[job]  # it came, or the owner took it off the list
+        self.store.set_meta(TURNED_AWAY, json.dumps({**noted, job_id: False}))
+        return others_came
 
     def _network_ok(self) -> None:
         if self.store.meta(NETWORK_FAILURES) is not None:
             self.store.set_meta(NETWORK_FAILURES, None)
 
-    def answered(self) -> None:
-        """YouTube gave a download: its next refusal waits an hour again (`REFUSED_WAITS`)."""
+    def answered(self, job_id: int) -> None:
+        """YouTube gave a download, this job's: its next refusal waits an hour again
+        (`REFUSED_WAITS`), and for the jobs it turned away, another has come."""
         for noted in (YOUTUBE_REFUSALS, TRIED_IN_PAUSE_UNTIL):
             if self.store.meta(noted) is not None:
                 self.store.set_meta(noted, None)
+        away = self._turned_away_at()
+        if job_id in away or not all(away.values()):
+            others = {job: True for job in away if job != job_id}
+            self.store.set_meta(TURNED_AWAY, json.dumps(others) if others else None)
 
     # -- results --
 
@@ -1235,6 +1315,14 @@ class _Runner:
             f"next can start at {_clock(resume_at)}; run `musicorg queue run` again then.",
             resume_at=resume_at,
         )
+
+
+def _asked_who(exc: YouTubeBlockedError) -> bool:
+    """Whether YouTube was asked and wanted to know who we are, a sign-in given or not: some
+    songs meet that while others come. (Told to slow down, any song would be.)"""
+    if not isinstance(exc, YouTubeRefusedError) or not exc.sent:
+        return False
+    return exc.wants_sign_in or exc.message == youtube.DOWNLOADS_REFUSED_SIGNED_IN
 
 
 class _DownloadHold(Exception):
@@ -1561,6 +1649,7 @@ def answer_with_sign_in(paths: LibraryPaths, browser: str) -> bool:
         store.set_meta(YOUTUBE_PAUSE_REASON, None)
         store.set_meta(YOUTUBE_REFUSALS, None)
         store.set_meta(TRIED_IN_PAUSE_UNTIL, None)
+        store.set_meta(TURNED_AWAY, None)  # each has its own place again: this is what it wanted
         store.set_meta(SIGNED_IN_UNTIL, _iso(datetime.now(UTC) + SIGNED_IN_FOR))
     log.info("The YouTube pause is over: the sign-in it asked for was checked")
     return True

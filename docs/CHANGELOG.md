@@ -6023,3 +6023,14 @@ the last second, as the arrows do (`FilmSkip`).
 390 kB a time for a thousand songs, which take three or four days. It's told only what has changed (`queue.downloads`'s
 `mark` and `seen`; `DownloadsSince` in the Kit): how far the one under way has got, or the list again when a song starts,
 arrives or fails. While all of it waits (the service's rest, the day's limit, Pause) it asks every five seconds.
+
+2026-12-27. **A song the service turns away goes behind the others.** Asked who's asking, the queue rests and then asks for
+one download: the same one each time. On the owner's list that was one song, turned away on three days running, with four
+behind it that were never asked for, though others had come within a minute of a refusal. Now a different one is asked for
+at the end of each rest (and by Try Now), as many requests as before and no more; the ones turned away are asked for
+again after the others, the one longest ago first, and before the 256 swap's songs once one of those has come. Turned
+away again though another has come since, it's that song's own trouble: the try is counted, and at the fifth it ends as
+not downloaded, saying a sign-in may bring it (`TURNED_AWAY` in `queue`). The same while the sign-in set up can't be
+read; and a sign-in just checked gives each its place back. Told that it's too many requests (HTTP 429), nothing
+changes: any song would be. Checked with a thousand pretend songs, thirty of them always turned away: the queue used to
+stop for good at the first of them.
