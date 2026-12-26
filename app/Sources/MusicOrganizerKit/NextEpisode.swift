@@ -79,7 +79,9 @@ public enum NextEpisode {
 
     /// The episode to carry on with, from Home (Continue Watching or New Episodes, 2026-10-18):
     /// the one after the episode last played (`last`) when it isn't watched yet, else the
-    /// first of the new ones (`fresh`, in order) not watched yet. Nil when there's neither.
+    /// first of the new ones (`fresh`, in order) not watched yet, else the first not watched after
+    /// `last` (2026-12-26: the next one marked watched by hand, in a series off the Watchlist,
+    /// which has no new ones, left nothing to carry on with). Nil when there's none of these.
     public static func toWatch(
         after last: String?, in videos: [MediaDetails.Video], fresh: [String], finished: Finished,
         today: String? = nil
@@ -87,8 +89,14 @@ public enum NextEpisode {
         if let last, let next = after(last, in: videos, today: today), !finished.contains(next.id) {
             return next
         }
-        let first = fresh.first { !finished.contains($0) }
-        return first.flatMap { id in videos.first { $0.id == id } }
+        if let new = fresh.first(where: { !finished.contains($0) }), let it = videos.first(where: { $0.id == new }) {
+            return it
+        }
+        guard let last else { return nil }
+        // Out by the rule "+N" goes by: one listed with no date, among others that have one, isn't.
+        let left = SeriesProgress.out(in: videos, now: today.flatMap { Released.date($0) } ?? Date())
+            .filter { $0.id != last && !finished.contains($0.id) }
+        return after(last, in: videos.filter { $0.id == last } + left, today: today)
     }
 
     /// The episode a click on a series in Home carries on with (2026-10-18): the one last

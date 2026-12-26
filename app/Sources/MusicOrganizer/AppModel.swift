@@ -513,7 +513,9 @@ final class AppModel {
     /// page wait on `recordsChanged`, as it would on the records themselves.
     private func worked<T>(_ key: String, _ make: () -> T) -> T {
         _ = recordsChanged
-        if let kept = workedOut[key] as? T { return kept }
+        // Looked for first, then read: read at once, a question not asked yet would be taken as
+        // answered with nothing whenever nothing is one of its answers (2026-12-26; none is today).
+        if let one = workedOut[key], let kept = one as? T { return kept }
         let made = make()
         workedOut[key] = made
         return made

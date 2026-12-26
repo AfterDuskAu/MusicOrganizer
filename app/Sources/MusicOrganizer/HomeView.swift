@@ -450,7 +450,9 @@ private struct HomeRow: View {
                         } label: {
                             MediaCard(item: item, marks: marks[item.id] ?? CardMarks())
                                 .overlay(alignment: .top) {
-                                    if entry.isUnfinished {
+                                    // None once it's been marked watched: the card kept its
+                                    // bar under the green check (2026-12-26).
+                                    if entry.isPartWay(finished: model.finished) {
                                         ProgressView(value: entry.progress).levelTint()
                                             .tint(.accentColor)
                                             .padding(.horizontal, 6)
@@ -463,7 +465,11 @@ private struct HomeRow: View {
                                 }
                         }
                         .buttonStyle(.plain)
-                        .help(entry.detail ?? item.name)
+                        // A series between episodes: its name, not the episode already watched
+                        // (2026-12-26); a click plays the one to carry on with.
+                        .help(
+                            section.kind == "continue" && entry.isBetweenEpisodes(finished: model.finished)
+                                ? item.name : entry.detail ?? item.name)
                         .contextMenu {
                             Button("Open Its Page") { model.open(item) }
                             if section.kind == "continue" {

@@ -5956,3 +5956,11 @@ already the films newly allowed stayed away, on General and on Watchlisted.
 
 2026-12-26. **When the library can't be opened, the app says your devices can't sync until it can** (only where syncing is
 on). Settings, where Sync says how it is, can't be reached then.
+
+2026-12-26. **A card in Continue Watching or Recently Watched loses its bar once it's marked watched.** It kept it, under
+the green check, since the bar went by where the film was left and not by what's watched. And a series between episodes
+in Continue Watching says its name when the pointer rests on it, no longer the episode that's been watched.
+
+2026-12-26. **A series carried on with after its next episode was marked watched by hand plays the first one not watched.**
+Off the Watchlist, where a series has no new episodes by the records, there was nothing to carry on with, and a click on
+its card opened its page.

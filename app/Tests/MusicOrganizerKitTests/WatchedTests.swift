@@ -444,6 +444,17 @@ final class WatchedTests: XCTestCase {
             "s:1:4")
         // Nothing to carry on with.
         XCTAssertNil(NextEpisode.toWatch(after: "s:1:4", in: all, fresh: [], finished: done, today: today))
+        // The next one marked watched by hand, with none new by the records (a series off the
+        // Watchlist): the first not watched after them, never one that isn't out (2026-12-26).
+        XCTAssertEqual(NextEpisode.toWatch(after: "s:1:1", in: all, fresh: [], finished: done, today: today)?.id, "s:1:4")
+        XCTAssertNil(NextEpisode.toWatch(after: "s:1:1", in: all, fresh: [], finished: done, today: "2020-01-01"))
+        var every = done
+        every.mark("s:1:4", watched: true)
+        XCTAssertNil(NextEpisode.toWatch(after: "s:1:1", in: all, fresh: [], finished: every, today: today))
+        // Nor one listed ahead with no date.
+        let ahead = try JSONDecoder().decode(
+            [MediaDetails.Video].self, from: Data(#"[{"id":"s:3:1","title":"TBA","season":3,"episode":1}]"#.utf8))
+        XCTAssertNil(NextEpisode.toWatch(after: "s:1:1", in: all + ahead, fresh: [], finished: every, today: today))
         // A click on Home carries on with the one last played when it isn't watched (the
         // next one, started by itself and left before it was begun), else as above.
         var none = Finished()
