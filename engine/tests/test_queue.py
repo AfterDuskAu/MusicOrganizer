@@ -36,7 +36,7 @@ from musicorg.errors import (
     UserError,
     YouTubeRefusedError,
 )
-from musicorg.index import open_queue
+from musicorg.index import QueueStore, open_queue
 from musicorg.library import Library
 from musicorg.queue import Kind, Outcome
 from musicorg.youtube import RateLimiter
@@ -1520,6 +1520,71 @@ def test_in_a_pause_a_rest_or_a_hold_only_what_asks_nothing_goes_on(
             store.set_meta(until, None)
     assert run(lib, clock, kinds=kinds).stopped == "empty"
     assert jobs(lib)[details]["state"] == "done" and len(yt.downloads) == 1
+
+
+def test_the_app_is_told_only_what_changed_of_a_long_list(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-26: a thousand songs take days, and all of their list went to the app every
+    second of them."""
+    enqueue(lib, 3, kind="download")
+    first = queue.downloads_since(lib.paths, None)
+    assert first["downloads"] == queue.downloads(lib.paths) and len(first["downloads"]) == 3
+    mark = first["mark"]
+    same = {"downloads": None, "mark": mark, "under_way": []}
+    assert queue.downloads_since(lib.paths, mark) == same
+    assert queue.downloads_since(lib.paths, "another list's")["downloads"] == first["downloads"]
+
+    # Whatever changes of a job makes it another list, in the same second too.
+    ids = sorted(d["job_id"] for d in first["downloads"])
+    now = "2026-12-26T00:00:00Z"  # the same second for every change
+
+    def changed() -> str:
+        nonlocal mark
+        found = queue.downloads_since(lib.paths, mark)
+        assert found["downloads"] == queue.downloads(lib.paths) and found["mark"] != mark
+        mark = found["mark"]
+        return mark
+
+    with open_queue(lib.paths, write=True) as store:
+        store.update_job(ids[0], now, state="running")
+    changed()
+    # How far the one under way has got is said, and doesn't make it another.
+    monkeypatch.setattr(queue, "progress_of", lambda job_id: 0.42)
+    assert queue.downloads_since(lib.paths, mark) == {
+        "downloads": None, "mark": mark, "under_way": [{"job_id": ids[0], "progress": 0.42}],
+    }  # fmt: skip
+    with open_queue(lib.paths, write=True) as store:
+        store.update_job(ids[0], now, state="failed", last_error="It didn't come.")
+    changed()
+    with open_queue(lib.paths, write=True) as store:
+        store.update_job(ids[0], now, state="failed", last_error="It still didn't.")
+    changed()
+    enqueue(lib, 1, kind="download")
+    changed()
+    enqueue(lib, 1, kind="lyrics")  # not one of the owner's downloads
+    assert queue.downloads_since(lib.paths, mark)["downloads"] is None
+    queue.dismiss_waiting(lib)
+    changed()
+
+    # One that starts between the look at the list and the list itself: the mark is of what
+    # was given, so it isn't taken for the list as it was once the song is queued again.
+    enqueue(lib, 1, kind="download")
+    was = queue.downloads_since(lib.paths, None)
+    (job,) = (d["job_id"] for d in was["downloads"] if d["state"] == "queued")
+    look = QueueStore.standing
+
+    def starts_after_the_look(store: QueueStore, *args: Any) -> Any:
+        found = look(store, *args)
+        with open_queue(lib.paths, write=True) as other:
+            other.update_job(job, now, state="running")
+        return found
+
+    with monkeypatch.context() as m:
+        m.setattr(QueueStore, "standing", starts_after_the_look)
+        found = queue.downloads_since(lib.paths, None)
+    assert [d["state"] for d in found["downloads"] if d["job_id"] == job] == ["running"]
+    assert found["mark"] != was["mark"]
 
 
 def test_what_the_computer_is_kept_awake_for_through_a_wait(

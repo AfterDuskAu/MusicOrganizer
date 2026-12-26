@@ -685,6 +685,14 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
         self.progress = progress
     }
 
+    /// The same download with this much of it arrived.
+    public func at(_ progress: Double?) -> PendingDownload {
+        PendingDownload(
+            jobId: jobId, state: state, reason: reason, message: message, videoId: videoId, title: title,
+            artists: artists, video: video, height: height, fps: fps, thumbnail: thumbnail,
+            progress: progress, kept: kept)
+    }
+
     public var id: Int { jobId }
     /// Still to come: waiting its turn, or downloading now.
     public var isActive: Bool { state == "queued" || state == "running" }
@@ -722,6 +730,37 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
 
 public struct DownloadsAnswer: Decodable, Sendable {
     public let downloads: [PendingDownload]
+}
+
+/// `queue.downloads`, asked every second or so while something's on its way: the whole list when it
+/// has changed since `mark` was given, and otherwise only how far the one under way has got
+/// (2026-12-26: a list of a thousand songs takes days, and all of it came every second of them).
+public struct DownloadsSince: Decodable, Sendable {
+    public struct UnderWay: Decodable, Equatable, Sendable {
+        public let jobId: Int
+        public let progress: Double?
+    }
+
+    public let downloads: [PendingDownload]?
+    public let mark: String?
+    public let underWay: [UnderWay]?
+
+    /// The list as it is now, `last` being the one that `mark` was given with.
+    public func now(_ last: [PendingDownload]) -> [PendingDownload] {
+        if let downloads { return downloads }
+        guard let underWay, !underWay.isEmpty else { return last }
+        let got = Dictionary(underWay.map { ($0.jobId, $0.progress) }, uniquingKeysWith: { _, new in new })
+        return last.map { download in
+            guard let progress = got[download.jobId], progress != download.progress else { return download }
+            return download.at(progress)
+        }
+    }
+
+    /// How long until it's asked for again: a second while a song is on its way, and five while they're
+    /// all waiting for the service, a full drive, tomorrow or the owner's Resume.
+    public static func askAgainS(_ pending: [PendingDownload], heldUp: Bool) -> Int {
+        heldUp && !pending.contains(where: \.isRunning) ? 5 : 1
+    }
 }
 
 /// `queue.status`: how the download queue is doing, and how much of the daily limit

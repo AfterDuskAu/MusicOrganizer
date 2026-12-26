@@ -193,7 +193,12 @@ final class AppModel {
     private(set) var youtubeKidsNote: String?
     /// The owner's downloads that haven't arrived: waiting, downloading, or ended without
     /// the song. The engine's own list, so it's still right after the app restarts.
-    private(set) var pending: [PendingDownload] = []
+    private(set) var pending: [PendingDownload] = [] {
+        // Put in place by anything else, it isn't the list the mark was given with.
+        didSet { pendingMark = nil }
+    }
+    /// The engine's word for `pending` as it is (`DownloadsSince`).
+    @ObservationIgnored private var pendingMark: String?
     /// Asked for a moment ago: the engine's list doesn't have them yet (by video id).
     private(set) var starting = Set<String>()
     /// Downloads that couldn't even be queued, and why (by video id).
@@ -7965,11 +7970,23 @@ final class AppModel {
     /// Ask the engine which downloads haven't arrived. One that was on its way and is
     /// off the list has arrived: the library is read again, and it shows as a song.
     func refreshDownloads() async {
-        guard let connection = engine?.connection,
-            let found = try? await connection.call("queue.downloads", as: DownloadsAnswer.self)
+        guard let connection = engine?.connection else { return }
+        let seen = pendingMark
+        guard
+            let answer = try? await connection.call(
+                "queue.downloads", seen.map { ["seen": $0] } ?? [:], as: DownloadsSince.self)
         else { return }
+        // Only how far it's got, and the list was put in place by something else meanwhile (one taken
+        // off it): it's asked for whole in a moment.
+        if answer.downloads == nil, pendingMark != seen { return }
+        let found = answer.now(pending)
+        if answer.downloads == nil {
+            if pending != found { pending = found }
+            pendingMark = answer.mark
+            return
+        }
         let onTheirWay = Set(pending.filter(\.isActive).map(\.jobId))
-        let here = Set(found.downloads.map(\.jobId))
+        let here = Set(found.map(\.jobId))
         // A video on its way to Downloads that's off the list has arrived there: Videos →
         // Movies lists it. (Nothing is said in a box: `notice` is the app's "That didn't
         // work" alert, and this did.)
@@ -7979,20 +7996,26 @@ final class AppModel {
         // A download counts towards the daily limit as it starts: the counter is asked
         // for again whenever a different one is downloading, or the list got shorter.
         let before = (pending.filter(\.isRunning).map(\.jobId), pending.count)
-        if pending != found.downloads { pending = found.downloads }
+        if pending != found { pending = found }
+        pendingMark = answer.mark  // (at once: something else may put a list in place in what follows)
         if before != (pending.filter(\.isRunning).map(\.jobId), pending.count) {
             await refreshQueueStatus()
         }
-        if !onTheirWay.subtracting(found.downloads.map(\.jobId)).isEmpty { await reload() }
+        if !onTheirWay.subtracting(here).isEmpty { await reload() }
     }
 
-    /// Keep asking, once a second, while anything is on its way.
+    /// Keep asking, once a second, while anything is on its way (every five while all of it waits).
     func watchDownloads() {
         guard !watchingDownloads, pending.contains(where: \.isActive) else { return }
         watchingDownloads = true
         Task {
             while pending.contains(where: \.isActive) {
-                try? await Task.sleep(for: .seconds(1))
+                // Looked at each second, so Resume or Try Now ends the longer wait at once.
+                var waited = 0
+                repeat {
+                    try? await Task.sleep(for: .seconds(1))
+                    waited += 1
+                } while waited < DownloadsSince.askAgainS(pending, heldUp: downloadsHoldUp != nil)
                 await refreshDownloads()
             }
             watchingDownloads = false

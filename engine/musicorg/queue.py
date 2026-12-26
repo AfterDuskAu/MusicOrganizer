@@ -70,6 +70,7 @@ through `ctx.download()`, which applies the pace and the daily cap.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -1589,6 +1590,29 @@ def downloads(paths: LibraryPaths) -> list[dict[str, Any]]:
     with open_queue(paths, write=False) as store:
         jobs = store.jobs(kind="download", states=UNFINISHED)
     return [_download_row(job) for job in reversed(jobs)]
+
+
+def downloads_since(paths: LibraryPaths, seen: str | None) -> dict[str, Any]:
+    """`downloads`, for the app to ask for every second or so: with `mark`, a word for the list
+    as it is, and given that word back (`seen`) while nothing on the list has changed, only
+    how far the one under way has got. (2026-12-26: a thousand songs take days, and all of
+    their 390 kB went to the app every second of them.) Needs no lock."""
+
+    def mark_of(rows: list[tuple[int, str, Any, Any]]) -> str:
+        said = json.dumps([str(paths.root), rows]).encode()
+        return hashlib.blake2b(said, digest_size=12).hexdigest()
+
+    with open_queue(paths, write=False) as store:
+        standing = store.standing("download", UNFINISHED)
+        if seen is not None and mark_of(standing) == seen:
+            under_way = [{"job_id": job_id, "progress": progress_of(job_id)}
+                         for job_id, state, _, _ in standing if state == "running"]  # fmt: skip
+            return {"downloads": None, "mark": seen, "under_way": under_way}
+        jobs = store.jobs(kind="download", states=UNFINISHED)
+    # The mark is of the rows given, not of the look before them: a job could change between.
+    given = [(job["id"], job["state"], job["reason"], job["last_error"]) for job in jobs]
+    return {"downloads": [_download_row(job) for job in reversed(jobs)], "mark": mark_of(given),
+            "under_way": []}  # fmt: skip
 
 
 def _download_row(job: dict[str, Any]) -> dict[str, Any]:

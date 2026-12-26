@@ -3539,5 +3539,38 @@ final class UnseenCopyTests: XCTestCase {
         XCTAssertFalse(UnseenCopy.isScratch("/private/tmp/x", realHome: ""))
         XCTAssertFalse(UnseenCopy.realHome.isEmpty)
     }
-}
 
+    /// 2026-12-26: a list of a thousand songs takes days, and all of it came to the app every second.
+    func testOnlyWhatChangedOfTheDownloadsIsTold() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func answer(_ json: String) throws -> DownloadsSince {
+            try decoder.decode(DownloadsSince.self, from: Data(json.utf8))
+        }
+        let last = [
+            PendingDownload(jobId: 2, state: "queued", title: "Second"),
+            PendingDownload(
+                jobId: 1, state: "running", videoId: "v", title: "First", artists: ["Band"], video: true,
+                height: 720, fps: 30, thumbnail: "t", progress: 0.1, kept: true),
+        ]
+        let same = try answer(#"{"downloads": null, "mark": "m", "under_way": [{"job_id": 1, "progress": 0.5}]}"#)
+        XCTAssertEqual(same.mark, "m")
+        let now = same.now(last)
+        XCTAssertEqual(now[0], last[0])
+        XCTAssertEqual(
+            now[1],
+            PendingDownload(
+                jobId: 1, state: "running", videoId: "v", title: "First", artists: ["Band"], video: true,
+                height: 720, fps: 30, thumbnail: "t", progress: 0.5, kept: true))
+        XCTAssertEqual(try answer(#"{"downloads": null, "mark": "m", "under_way": []}"#).now(last), last)
+        XCTAssertEqual(try answer(#"{"downloads": [], "mark": "n", "under_way": []}"#).now(last), [])
+        // An engine from before it: the whole list, and no mark.
+        let old = try answer(#"{"downloads": []}"#)
+        XCTAssertNil(old.mark)
+        XCTAssertEqual(old.now(last), [])
+
+        XCTAssertEqual(DownloadsSince.askAgainS(last, heldUp: false), 1)
+        XCTAssertEqual(DownloadsSince.askAgainS(last, heldUp: true), 1)  // one is on its way
+        XCTAssertEqual(DownloadsSince.askAgainS([last[0]], heldUp: true), 5)
+    }
+}

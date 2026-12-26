@@ -6018,3 +6018,8 @@ the last second, as the arrows do (`FilmSkip`).
     Downloads page", not "Discover Downloads".
   - A click in the sidebar with nothing open over that page no longer draws about twenty cards of the other pages again:
     each page kept reads what's open over it, and an empty trail was emptied at every click.
+
+2026-12-26. **A long list of downloads costs next to nothing while it waits.** The app asked for all of it every second:
+390 kB a time for a thousand songs, which take three or four days. It's told only what has changed (`queue.downloads`'s
+`mark` and `seen`; `DownloadsSince` in the Kit): how far the one under way has got, or the list again when a song starts,
+arrives or fails. While all of it waits (the service's rest, the day's limit, Pause) it asks every five seconds.

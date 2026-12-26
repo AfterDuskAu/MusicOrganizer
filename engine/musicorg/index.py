@@ -1246,6 +1246,18 @@ class QueueStore:
         )
         return (rows[0]["at"] or None) if rows else None
 
+    def standing(self, kind: str, states: Sequence[str]) -> list[tuple[int, str, Any, Any]]:
+        """Each job of a kind in one of `states`: its id, its state, and why (`reason`,
+        `last_error`). All that can change of a job once it's queued, without reading what
+        each is made of (`queue.downloads_since`)."""
+        marks = ", ".join("?" for _ in states)
+        rows = self._rows(
+            f"SELECT id, state, reason, last_error FROM jobs WHERE state IN ({marks}) "
+            "AND kind = ? ORDER BY id",
+            (*states, kind),
+        )
+        return [(row["id"], row["state"], row["reason"], row["last_error"]) for row in rows]
+
     def count_queued(self, kinds: Sequence[str]) -> int:
         """How many jobs of these kinds are queued."""
         if not kinds:

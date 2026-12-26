@@ -2960,7 +2960,7 @@ class Server:
         return {**found, "folder": folder}
 
     def queue_downloads(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"downloads": queue.downloads(self._library().paths)}
+        return queue.downloads_since(self._library().paths, want(params, "seen", str, None))
 
     def queue_dismiss(self, params: dict[str, Any]) -> dict[str, Any]:
         lib = self._library()

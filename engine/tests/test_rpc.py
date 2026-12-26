@@ -1367,7 +1367,12 @@ def test_stream_jobs_and_the_new_plan_kinds(
     assert result(opened, "youtube.video", title="Work Out", artist="J. Cole") == {"found": False}
     assert code(opened, "youtube.video", title="Work Out") == rpc.INVALID_PARAMS
     assert result(opened, "queue.jobs", batch_id="b_nothing") == {"jobs": []}
-    assert result(opened, "queue.downloads") == {"downloads": []}
+    found = result(opened, "queue.downloads")
+    assert (found["downloads"], found["under_way"]) == ([], [])
+    # Given its mark back, with nothing changed since: only that.
+    again = result(opened, "queue.downloads", seen=found["mark"])
+    assert again == {"downloads": None, "mark": found["mark"], "under_way": []}
+    assert code(opened, "queue.downloads", seen=5) == rpc.INVALID_PARAMS
     assert code(opened, "queue.dismiss", job_id=12345) == rpc.NOT_FOUND
     assert code(opened, "queue.dismiss") == rpc.INVALID_PARAMS
     # Every download still waiting, at once: with none waiting there's nothing to do.
