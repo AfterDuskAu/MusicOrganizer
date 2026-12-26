@@ -5989,6 +5989,9 @@ as possible").
   - While downloads rest because the service wants to know who's asking, the Downloads page has Try Now: the next one is
     asked for at once. If it comes, the rest follow; turned away again, they rest until the same time as before, so a try
     costs nothing. One in ten minutes (`queue.try_now`). It isn't there after "too many requests", which only time ends.
+  - The Mac is kept awake through a rest or a wait of up to three hours while something is waiting, as it is while the
+    queue downloads. One that sleeps when it's left idle slept through it, and the list stood still until somebody came
+    back. Not through the six-hour rest, nor most of a day at the daily limit.
   - "40 downloads on the way · about an hour to go": reckoned from the pace and the day's limit (`time_left_s`).
 
 2026-12-26. **Turned away, downloads try again after an hour, then three, then six**, and from an hour again once a song

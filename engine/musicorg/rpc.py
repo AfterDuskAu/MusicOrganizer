@@ -40,7 +40,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
@@ -139,6 +139,11 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 # this often, and never sooner than the least wait after it stopped.
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
+# The longest such wait the computer is kept awake through (2026-12-26): the service's first
+# two rests and any hold or retry, not its six hours nor most of a day at the daily limit. And
+# how often it's looked whether anything still waits.
+AWAKE_THROUGH = timedelta(hours=3, minutes=1)
+AWAKE_LOOK_S = 300.0
 
 
 def _wall_now() -> datetime:
@@ -1068,7 +1073,10 @@ class Server:
         retry that isn't due yet): start it again then, by itself, so downloads asked
         for at night carry on without anyone clicking. Only the newest wait counts. The
         clock is looked at every little while rather than slept through, so a computer
-        that was asleep at the time starts the queue when it wakes."""
+        that was asleep at the time starts the queue when it wakes. Through a wait of up to
+        three hours it's kept awake, as while the queue downloads (2026-12-26: a Mac that
+        sleeps when it's left idle slept through a rest of an hour, and the list stood
+        still until somebody came back): for as long as something waits."""
         with self._queue_lock:
             self._resume_wait += 1
             mine = self._resume_wait
@@ -1082,16 +1090,49 @@ class Server:
             longest = (queue.DAY + queue.CLOCK_SLACK).total_seconds()
         until = time.monotonic() + min(max(0.0, (when - _wall_now()).total_seconds()), longest)
 
-        def wait() -> None:
-            self.stopping.wait(RESUME_LEAST_S)  # never straight round again
+        short = when - _wall_now() <= AWAKE_THROUGH
+
+        def came(still: Callable[[], bool] | None = None) -> bool | None:
+            """Wait for the time: True when it has come, False when this wait is over for
+            another reason, and None when `still`, asked now and then, says no."""
+            looked = time.monotonic()
             while not self.stopping.is_set() and self._resume_wait == mine:
                 left = min((when - _wall_now()).total_seconds(), until - time.monotonic())
                 if left <= 0:
-                    self.start_queue()
-                    return
+                    return True
+                if still is not None and time.monotonic() - looked >= AWAKE_LOOK_S:
+                    looked = time.monotonic()
+                    if not still():
+                        return None
                 self.stopping.wait(min(left, RESUME_CHECK_S))
+            return False
+
+        def wait() -> None:
+            over = None
+            keep = short and self._work_waits()
+            with tools.keep_awake() if keep else nullcontext():
+                self.stopping.wait(RESUME_LEAST_S)  # never straight round again
+                if keep:
+                    over = came(self._work_waits)
+            if over is None:
+                over = came()
+            if over:
+                self.start_queue()
 
         threading.Thread(target=wait, name="queue-resume", daemon=True).start()
+
+    def _work_waits(self) -> bool:
+        """Whether anything is queued that will go on by itself: not cancelled meanwhile, nor
+        paused by the owner."""
+        lib = self.lib
+        if lib is None:
+            return False
+        try:
+            found = queue.status(lib.paths)
+        except Exception as exc:  # said by whatever else reads it
+            log.info("Whether anything waits in the queue wasn't found out: %s", exc)
+            return False
+        return found["queued"] > 0 and found["state"] != "paused"
 
     def _queue_state(self) -> None:
         if self.lib is None:

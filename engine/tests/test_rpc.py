@@ -6,6 +6,7 @@ write to."""
 from __future__ import annotations
 
 import ast
+import contextlib
 import io
 import json
 import os
@@ -1508,6 +1509,58 @@ def test_a_queue_stopped_until_a_time_starts_again_then(
     for thread in waits:
         thread.join(10)
     assert not any(thread.is_alive() for thread in waits)
+
+
+def test_the_computer_is_kept_awake_through_a_short_wait_while_something_waits(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-26: a Mac that sleeps after an idle minute slept through the service's rest, and
+    the downloads stood still until somebody came back."""
+    kept: list[str] = []
+
+    @contextlib.contextmanager
+    def awake() -> Iterator[None]:
+        kept.append("awake")
+        yield
+        kept.append("let go")
+
+    monkeypatch.setattr(tools, "keep_awake", awake)
+    monkeypatch.setattr(rpc, "RESUME_LEAST_S", 0.0)
+    monkeypatch.setattr(rpc, "RESUME_CHECK_S", 0.01)
+    monkeypatch.setattr(rpc, "AWAKE_LOOK_S", 0.0)
+    started = threading.Event()
+    monkeypatch.setattr(opened, "start_queue", started.set)
+    waiting = {"queued": 3, "state": "paused_by_youtube"}
+    monkeypatch.setattr(queue, "status", lambda paths: dict(waiting))
+
+    def reached(wanted: list[str]) -> bool:
+        until = time.monotonic() + 10
+        while kept != wanted and time.monotonic() < until:
+            time.sleep(0.01)
+        return kept == wanted
+
+    def waits() -> list[threading.Thread]:
+        return [t for t in threading.enumerate() if t.name == "queue-resume"]
+
+    opened._resume_queue_at(datetime.now(UTC) + timedelta(seconds=0.3))
+    assert reached(["awake"]) and not started.is_set()
+    assert started.wait(10) and reached(["awake", "let go"])
+
+    # Cancelled meanwhile, or paused by the owner: let go at once, and it's still looked at then.
+    for change in ({"queued": 0}, {"state": "paused"}):
+        kept.clear()
+        waiting.update(queued=3, state="paused_by_youtube")
+        opened._resume_queue_at(datetime.now(UTC) + timedelta(hours=1))
+        assert reached(["awake"])
+        waiting.update(change)
+        assert reached(["awake", "let go"]) and waits()
+
+    # Not through a long one (the daily limit, the service's six hours).
+    kept.clear()
+    waiting.update(queued=3, state="paused_by_youtube")
+    opened._resume_queue_at(datetime.now(UTC) + timedelta(hours=6))
+    time.sleep(0.1)
+    assert kept == []
 
 
 def test_a_clock_put_back_doesnt_hold_the_queue_longer(
