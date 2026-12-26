@@ -40,6 +40,7 @@ import os
 ///   (with the unseen copy, which is never in front, that's a click on an app behind
 ///   another; it works the pages' own lines and buttons, but a song list's rows don't
 ///   answer a made-up press at all, in front or not); with a sheet up, a spot of the sheet's
+/// - `help=<x>x<y>`: the words that show when the pointer rests at this spot, written out
 /// - `rightclick=<x>x<y>[|<item>]`: the right-click menu at this spot, written out without being shown,
 ///   and that item of it chosen
 /// - `double=<x>x<y>`: a double click at this spot, as one by hand arrives (a film's double
@@ -190,6 +191,9 @@ import os
 /// - `stremio=read`, `stremio=import`: what Stremio on this Mac remembers read (only read)
 ///   and written out; then put in the profile in use, and what that profile then has written
 ///   out (only ever with a scratch profile)
+/// - `skip=<seconds>[@<presses>][|<how>]`: the open film moved that far, once or more in a row, and how
+///   far it really went and how long until it played on, written out. By its button (the standard),
+///   `key` (an arrow), `bar`, or mpv's own word (`skip=-10@2|relative+exact`)
 /// - `film`: whether a film is open and playing, where it has got to and how loud, written out
 /// - `state`: the page showing, the song rows picked and whether the app is in front, written out
 /// - `hide`, `show`: the app hidden, and brought back
@@ -633,6 +637,21 @@ enum Bench {
             // With a sheet up, the spot is the sheet's own.
             guard spot.count == 2, let window = window?.attachedSheet ?? window else { return true }
             click(at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            return true
+        }
+        if name.hasPrefix("help=") {
+            // The words that show when the pointer rests at this spot, as macOS keeps them for VoiceOver too.
+            let spot = name.dropFirst(5).split(separator: "x").compactMap { Double($0) }
+            guard spot.count == 2, let window, let content = window.contentView else { return true }
+            let place = window.convertPoint(toScreen: NSPoint(x: spot[0], y: window.frame.height - spot[1]))
+            var found: [String] = []
+            var one = content.accessibilityHitTest(place) as? NSAccessibilityProtocol
+            while let now = one, found.count < 12 {
+                let help = now.accessibilityHelp() ?? "", label = now.accessibilityLabel() ?? ""
+                if !help.isEmpty || !label.isEmpty { found.append("“\(help)” on “\(label.prefix(80))”") }
+                one = now.accessibilityParent() as? NSAccessibilityProtocol
+            }
+            say("BENCH help: \(Int(spot[0]))x\(Int(spot[1])) \(found.isEmpty ? "nothing" : found.joined(separator: ", in "))")
             return true
         }
         if name.hasPrefix("fill=") {

@@ -50,6 +50,28 @@ final class PlayerKeysTests: XCTestCase {
         XCTAssertNil(PlayerKey.playPause.place(from: 5, length: 600))
     }
 
+    // MARK: the film player's skip buttons
+
+    func testASkipButtonGoesByKeyframesUntilTheLastMinute() {
+        XCTAssertEqual(FilmSkip.move(30, from: 100, length: 6000), .by(30))
+        XCTAssertEqual(FilmSkip.move(-10, from: 100, length: 6000), .by(-10))
+        XCTAssertEqual(FilmSkip.move(30, from: 5910, length: 6000), .by(30))
+        // Its length isn't known yet.
+        XCTAssertEqual(FilmSkip.move(30, from: 5, length: 0), .by(30))
+    }
+
+    func testForwardNearTheEndGoesToThePlaceAndNeverPastTheLastSecond() {
+        // 2026-12-26: past the last keyframe the film stood still, neither ended nor playing.
+        XCTAssertEqual(FilmSkip.move(30, from: 5925, length: 6000), .to(5955))
+        XCTAssertEqual(FilmSkip.move(30, from: 5985, length: 6000), .to(5999))
+        XCTAssertEqual(FilmSkip.move(30, from: 20, length: 90), .to(50))
+        // In its last second, or on its last picture (the next episode on its way): it stays there.
+        XCTAssertNil(FilmSkip.move(30, from: 5999.2, length: 6000))
+        XCTAssertNil(FilmSkip.move(30, from: 6000, length: 6000))
+        // Back from there is by keyframes, as anywhere.
+        XCTAssertEqual(FilmSkip.move(-10, from: 6000, length: 6000), .by(-10))
+    }
+
     // MARK: whose the arrows are
 
     private func place(_ change: (inout ArrowKeys.Place) -> Void) -> ArrowKeys.Place {
