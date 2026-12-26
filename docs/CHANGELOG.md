@@ -5972,6 +5972,7 @@ the last second, as the arrows do (`FilmSkip`).
   - **How far the skip buttons go was measured, and left as it is.** On a made-up film with a keyframe every 10 seconds,
     a press of 10 went 10 to 19 seconds, and two went 25 to 35. To the very place costs 0.1 to 0.25 s more in a 1080p
     file and 0.8 s in a 4K one; from a web address a place not read yet waits for the film from the keyframe before it:
-    4.6 to 7.6 s, not about one, on a line one and a half times the film's speed. (The arrows and the bar have always gone to the very place.)
+    4.6 to 7.6 s, not about one, on a line one and a half times the film's speed.
+    (The arrows and the bar have always gone to the very place.)
   - For whoever looks at the app: `skip=` moves the open film and writes out how far it went and how long until it
-    played on, and `help=` the words that show under the pointer.
+    played on.
