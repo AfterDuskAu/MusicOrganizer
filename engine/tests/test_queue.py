@@ -1522,6 +1522,35 @@ def test_in_a_pause_a_rest_or_a_hold_only_what_asks_nothing_goes_on(
     assert jobs(lib)[details]["state"] == "done" and len(yt.downloads) == 1
 
 
+def test_what_the_computer_is_kept_awake_for_through_a_wait(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-26: for what goes on by itself after it. Not through the queue's own holds: one
+    for a full drive follows another every ten minutes, and the computer never slept again."""
+    assert not queue.goes_on_after_a_wait(lib.paths)
+    enqueue(lib, 1, kind="swap")
+    assert queue.goes_on_after_a_wait(lib.paths)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.SIGN_IN_PROBLEM, "Brave isn't signed in.")
+    assert not queue.goes_on_after_a_wait(lib.paths)
+    enqueue(lib, 1)
+    assert queue.goes_on_after_a_wait(lib.paths)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, _iso_in(hours=1))
+    assert queue.goes_on_after_a_wait(lib.paths)
+    queue.pause(lib.paths)
+    assert not queue.goes_on_after_a_wait(lib.paths)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.PAUSED, None)
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, None)
+        store.set_meta(queue.HELD_UNTIL, _iso_in(minutes=10))
+    assert not queue.goes_on_after_a_wait(lib.paths)
+
+
+def _iso_in(**how: int) -> str:
+    return (datetime.now(UTC) + timedelta(**how)).isoformat()
+
+
 def test_downloads_paused_by_the_owner_hold_up_nothing_else(
     lib: Library, clock: FakeClock, yt: FakeYouTube
 ) -> None:

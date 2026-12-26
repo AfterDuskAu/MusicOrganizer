@@ -70,9 +70,9 @@ struct DownloadsByGenre: View {
                     model.keepDownloadsSeparate
                         ? "Downloaded songs and videos stay here, apart from your main library. To "
                             + "move some in, pick them (⌘-click or Shift-click for several), then "
-                            + "drag them onto Library in the sidebar, or right-click → Move to Library."
-                        : "Downloaded songs are also in your main library, and videos under "
-                            + "Library → Videos (Settings → Plugins → Downloads)."
+                            + "drag them onto Songs in the sidebar, or right-click → Move to Library."
+                        : "Downloaded songs are also in your main library, and videos in "
+                            + "Music Videos (Settings → Plugins → Downloads)."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)

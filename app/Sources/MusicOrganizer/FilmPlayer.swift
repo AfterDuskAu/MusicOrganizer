@@ -507,10 +507,13 @@ final class FilmPlayer {
 
     /// A skip button's (`FilmSkip`): by keyframes, but to the very place in the film's last minute.
     func skip(_ seconds: Double) {
-        guard let move = FilmSkip.move(seconds, from: time, length: duration) else { return }
+        // Pressed again before the clock has moved: on from where the last press goes (2026-12-26: three
+        // quick ones a hundred seconds from the end were each judged from there).
+        let from = seconds > 0 ? max(time, skipping?.to ?? time) : time
+        guard let move = FilmSkip.move(seconds, from: from, length: duration) else { return }
         if case .to(let place) = move { return seek(to: place) }
         peeking = false
-        skipping = Skipping(from: time, to: time + seconds)
+        skipping = Skipping(from: time, to: from + seconds)
         if paused { pausedAt = Date() }
         command(["seek", String(seconds), "relative"])
     }

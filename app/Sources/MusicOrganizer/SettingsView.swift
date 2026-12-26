@@ -859,16 +859,15 @@ private struct DownloadSettings: View {
             DownloadSignInSection()
             Section {
                 Picker("Songs and videos you download go to", selection: $model.keepDownloadsSeparate) {
-                    Text("Discover Downloads").tag(true)
+                    Text("The Downloads page").tag(true)
                     Text("All Library").tag(false)
                 }
                 .pickerStyle(.radioGroup)
                 SideNote(
-                    "Discover Downloads keeps what you download apart from your main library, under "
-                        + "Discover → Downloads, so you can sort it later. All Library also shows "
-                        + "the songs in Songs, Artists, Recently Added and the rest, and the videos "
-                        + "under Library → Videos. You can switch at any time; no file is moved "
-                        + "either way.")
+                    "The Downloads page keeps what you download apart from your main library, so "
+                        + "you can sort it later. All Library also shows the "
+                        + "songs in Songs, Artists, Recently Added and the rest, and the videos in "
+                        + "Music Videos. You can switch at any time; no file is moved either way.")
             }
             Section("Movies and Videos") {
                 Toggle(
@@ -1374,14 +1373,13 @@ private struct AccountSettings: View {
             account("Deezer", symbol: "link", state: "No sign-in needed") {
                 SideNote(
                     "A public Deezer playlist or album is read from its link, with nothing to "
-                        + "sign in to: Discover → Import Playlists → Deezer.")
+                        + "sign in to: Import Playlists → Deezer.")
             }
             account("Amazon Music", symbol: "doc", state: "From a file") {
                 SideNote(
                     "Amazon Music can't be read directly and has no export of its own. Save a "
                         + "playlist as a CSV or text file with a service such as TuneMyMusic or "
-                        + "Soundiiz, then choose the file under Discover → Import Playlists → "
-                        + "Amazon Music.")
+                        + "Soundiiz, then choose the file under Import Playlists → A File.")
             }
             account("Last.fm", symbol: "waveform", state: lastfmState) { lastfm }
         }
@@ -1417,8 +1415,8 @@ private struct AccountSettings: View {
             } label: {
                 Text("Set up" + (status?.user.map { " for \($0)" } ?? ""))
                 Text(
-                    "Your most played there is a starting point under Discover → Find (My "
-                        + "Last.fm), and your lists are under Discover → Import Playlists → Last.fm.")
+                    "Your most played there is a starting point under Music Finder → Find, "
+                        + "and your lists are under Import Playlists → Last.fm.")
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -1499,7 +1497,7 @@ private struct AccountSettings: View {
                 Button("Sign Out") { model.signOutOfSpotify() }
             } label: {
                 Text("Signed in" + (status?.name.map { " as \($0)" } ?? ""))
-                Text("Your playlists are under Discover → Import Playlists → Spotify.")
+                Text("Your playlists are under Import Playlists → Spotify.")
             }
         } else {
             VStack(alignment: .leading, spacing: 8) {

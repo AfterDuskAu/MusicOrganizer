@@ -1530,8 +1530,9 @@ def test_the_computer_is_kept_awake_through_a_short_wait_while_something_waits(
     monkeypatch.setattr(rpc, "AWAKE_LOOK_S", 0.0)
     started = threading.Event()
     monkeypatch.setattr(opened, "start_queue", started.set)
-    waiting = {"queued": 3, "state": "paused_by_youtube"}
-    monkeypatch.setattr(queue, "status", lambda paths: dict(waiting))
+    monkeypatch.setattr(rpc, "AWAKE_OVERLAP_S", 5.0)
+    waiting = [True]
+    monkeypatch.setattr(queue, "goes_on_after_a_wait", lambda paths: waiting[0])
 
     def reached(wanted: list[str]) -> bool:
         until = time.monotonic() + 10
@@ -1542,25 +1543,50 @@ def test_the_computer_is_kept_awake_through_a_short_wait_while_something_waits(
     def waits() -> list[threading.Thread]:
         return [t for t in threading.enumerate() if t.name == "queue-resume"]
 
+    # The computer is the wait's before the run that ended lets go of it, and until the next
+    # run has it.
     opened._resume_queue_at(datetime.now(UTC) + timedelta(seconds=0.3))
-    assert reached(["awake"]) and not started.is_set()
-    assert started.wait(10) and reached(["awake", "let go"])
+    assert kept == ["awake"]
+    assert started.wait(10) and kept == ["awake"]
+    assert reached(["awake", "let go"])
 
-    # Cancelled meanwhile, or paused by the owner: let go at once, and it's still looked at then.
-    for change in ({"queued": 0}, {"state": "paused"}):
-        kept.clear()
-        waiting.update(queued=3, state="paused_by_youtube")
-        opened._resume_queue_at(datetime.now(UTC) + timedelta(hours=1))
-        assert reached(["awake"])
-        waiting.update(change)
-        assert reached(["awake", "let go"]) and waits()
+    # Nothing to go on with any more: let go at once, and it's still looked at then.
+    kept.clear()
+    opened._resume_queue_at(datetime.now(UTC) + timedelta(hours=1))
+    assert kept == ["awake"]
+    waiting[0] = False
+    assert reached(["awake", "let go"]) and waits()
 
     # Not through a long one (the daily limit, the service's six hours).
     kept.clear()
-    waiting.update(queued=3, state="paused_by_youtube")
+    waiting[0] = True
     opened._resume_queue_at(datetime.now(UTC) + timedelta(hours=6))
     time.sleep(0.1)
     assert kept == []
+
+
+def test_the_queues_run_keeps_the_computer_awake_till_the_wait_has_it(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept: list[str] = []
+
+    @contextlib.contextmanager
+    def awake() -> Iterator[None]:
+        kept.append("awake")
+        yield
+        kept.append("let go")
+
+    monkeypatch.setattr(tools, "keep_awake", awake)
+    monkeypatch.setattr(queue, "goes_on_after_a_wait", lambda paths: True)
+    resting = queue.RunResult(
+        "paused_by_youtube", "resting", datetime.now(UTC) + timedelta(hours=1)
+    )
+    monkeypatch.setattr(queue, "run", lambda *args, **how: resting)
+    opened.start_queue()
+    until = time.monotonic() + 10
+    while len(kept) < 3 and time.monotonic() < until:
+        time.sleep(0.01)
+    assert kept == ["awake", "awake", "let go"]  # the run, the wait, and then the run lets go
 
 
 def test_a_clock_put_back_doesnt_hold_the_queue_longer(

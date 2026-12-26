@@ -153,7 +153,7 @@ struct GuideSheet: View {
                         dismiss()
                     }
                     .keyboardShortcut(.defaultAction)
-                    Text("They'll show up under Discover → Downloads as they arrive.")
+                    Text("They'll show up on the Downloads page as they arrive.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }

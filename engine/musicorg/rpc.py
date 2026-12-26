@@ -140,10 +140,11 @@ PROGRESS_INTERVAL_S = 0.25  # at most 4 job.progress a second per job
 RESUME_CHECK_S = 30.0
 RESUME_LEAST_S = 60.0
 # The longest such wait the computer is kept awake through (2026-12-26): the service's first
-# two rests and any hold or retry, not its six hours nor most of a day at the daily limit. And
-# how often it's looked whether anything still waits.
+# two rests and a retry, not its six hours nor most of a day at the daily limit. How often it's
+# looked whether anything still waits; and the longest a run and a wait both have the computer.
 AWAKE_THROUGH = timedelta(hours=3, minutes=1)
 AWAKE_LOOK_S = 300.0
+AWAKE_OVERLAP_S = 5.0
 
 
 def _wall_now() -> datetime:
@@ -1001,37 +1002,40 @@ class Server:
                                                            "tracks_changed": 1})  # fmt: skip
 
             def target() -> None:
-                while True:
-                    self._queue_wake.clear()  # whatever's come so far, this run will see
-                    self._worker_problem = None  # running again (its stops still counted)
-                    try:
-                        # Inside: a queue file that can't be read stops the worker as any
-                        # problem does, saying so (2026-12-23: it ended the thread unsaid).
-                        self._queue_state()
-                        result = queue.run(lib, should_stop=self._queue_should_stop,
-                                           ended=ended, wake=self._queue_wake)  # fmt: skip
-                    except Exception as exc:
-                        log.error("The queue worker stopped: %s", exc, exc_info=exc)
-                        self._worker_stopped(exc)
-                    else:
-                        self._worker_stops, self._worker_problem = 0, None
-                        done = result.counts.get("done", 0)
-                        if done:
-                            changed = {"tracks_added": 0, "tracks_changed": done}
-                            self.writer.notify("library.changed", changed)
-                        if result.resume_at is not None:
-                            self._resume_queue_at(result.resume_at)
-                    try:
-                        self._queue_state()
-                    except Exception as exc:  # said at the next start: never ends the thread
-                        log.error("Couldn't say how the queue stands: %s", exc)
-                    with self._queue_lock:
-                        # Work given since the run looked last: round again. Else this
-                        # thread takes no more (a `start_queue` from now on makes another).
-                        if not self._queue_wake.is_set() or self.stopping.is_set():
-                            if self._queue_thread is threading.current_thread():
-                                self._queue_thread = None
-                            return
+                # Awake until a wait that follows the run has the computer itself: let go of
+                # between the two, one idle past its time could fall asleep there (2026-12-26).
+                with tools.keep_awake():
+                    while True:
+                        self._queue_wake.clear()  # whatever's come so far, this run will see
+                        self._worker_problem = None  # running again (its stops still counted)
+                        try:
+                            # Inside: a queue file that can't be read stops the worker as any
+                            # problem does, saying so (2026-12-23: it ended the thread unsaid).
+                            self._queue_state()
+                            result = queue.run(lib, should_stop=self._queue_should_stop,
+                                               ended=ended, wake=self._queue_wake)  # fmt: skip
+                        except Exception as exc:
+                            log.error("The queue worker stopped: %s", exc, exc_info=exc)
+                            self._worker_stopped(exc)
+                        else:
+                            self._worker_stops, self._worker_problem = 0, None
+                            done = result.counts.get("done", 0)
+                            if done:
+                                changed = {"tracks_added": 0, "tracks_changed": done}
+                                self.writer.notify("library.changed", changed)
+                            if result.resume_at is not None:
+                                self._resume_queue_at(result.resume_at)
+                        try:
+                            self._queue_state()
+                        except Exception as exc:  # said at the next start: never ends the thread
+                            log.error("Couldn't say how the queue stands: %s", exc)
+                        with self._queue_lock:
+                            # Work given since the run looked last: round again. Else this
+                            # thread takes no more (a `start_queue` from now on makes another).
+                            if not self._queue_wake.is_set() or self.stopping.is_set():
+                                if self._queue_thread is threading.current_thread():
+                                    self._queue_thread = None
+                                return
 
             self._queue_thread = threading.Thread(target=target, name="queue", daemon=True)
             self._queue_thread.start()
@@ -1107,32 +1111,35 @@ class Server:
                 self.stopping.wait(min(left, RESUME_CHECK_S))
             return False
 
+        taken = threading.Event()  # the computer is this wait's now, or may sleep
+
         def wait() -> None:
             over = None
             keep = short and self._work_waits()
             with tools.keep_awake() if keep else nullcontext():
+                taken.set()
                 self.stopping.wait(RESUME_LEAST_S)  # never straight round again
                 if keep:
                     over = came(self._work_waits)
-            if over is None:
-                over = came()
-            if over:
+                    if over:
+                        self.start_queue()
+                        self.stopping.wait(AWAKE_OVERLAP_S)  # until the run has the computer
+            if over is None and came():
                 self.start_queue()
 
         threading.Thread(target=wait, name="queue-resume", daemon=True).start()
+        taken.wait(AWAKE_OVERLAP_S)
 
     def _work_waits(self) -> bool:
-        """Whether anything is queued that will go on by itself: not cancelled meanwhile, nor
-        paused by the owner."""
+        """Whether anything is queued that will go on by itself (`goes_on_after_a_wait`)."""
         lib = self.lib
         if lib is None:
             return False
         try:
-            found = queue.status(lib.paths)
+            return queue.goes_on_after_a_wait(lib.paths)
         except Exception as exc:  # said by whatever else reads it
             log.info("Whether anything waits in the queue wasn't found out: %s", exc)
             return False
-        return found["queued"] > 0 and found["state"] != "paused"
 
     def _queue_state(self) -> None:
         if self.lib is None:

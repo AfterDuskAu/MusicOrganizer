@@ -154,3 +154,13 @@ public struct Askings: Equatable, Sendable {
 
     public var isAsking: Bool { asking != nil }
 }
+
+/// What a page says in place of a list it hasn't got: why the plugins' lists couldn't be read, that
+/// they're being read, or, once they are, that none of them has what the page is for.
+public enum PluginLists {
+    public static func said(loaded: Bool, trouble: String?, of what: String?) -> String {
+        if let trouble { return trouble }
+        guard loaded, let what else { return "Loading…" }
+        return "None of your plugins lists \(what). Add one that does in Settings → Plugins."
+    }
+}

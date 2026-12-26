@@ -141,7 +141,7 @@ struct FindView: View {
                     .help(
                         "Finds this many songs from the starting points above and downloads "
                             + "every one, with nothing more to click. Leave the app open and "
-                            + "they'll be in Discover → Downloads when you're back.")
+                            + "they'll be on the Downloads page when you're back.")
                     if page.hasAsked {
                         Button("Different Songs", systemImage: "arrow.triangle.2.circlepath") {
                             page.again(different: true)

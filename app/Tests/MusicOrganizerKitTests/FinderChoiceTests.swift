@@ -178,4 +178,16 @@ final class FinderChoiceTests: XCTestCase {
             CatalogAnswer.self, from: Data(#"{"items": [], "more": false, "next_skip": 3, "reading": null}"#.utf8))
         XCTAssertNil(one.reading)
     }
+
+    /// 2026-12-26: with the plugin that lists channels taken out, Video Finder's Explore said
+    /// "Loading…" for good, and Home's Recommended Channels "Finding channels…".
+    func testAPageWhoseListNoPluginHasSaysSo() {
+        XCTAssertEqual(PluginLists.said(loaded: false, trouble: nil, of: "channels"), "Loading…")
+        XCTAssertEqual(PluginLists.said(loaded: false, trouble: "No internet.", of: "channels"), "No internet.")
+        XCTAssertEqual(
+            PluginLists.said(loaded: true, trouble: nil, of: "channels"),
+            "None of your plugins lists channels. Add one that does in Settings → Plugins.")
+        // A page that can't tell what's missing (a genre's list) goes on as it did.
+        XCTAssertEqual(PluginLists.said(loaded: true, trouble: nil, of: nil), "Loading…")
+    }
 }

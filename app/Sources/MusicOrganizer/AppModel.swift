@@ -412,7 +412,9 @@ final class AppModel {
     /// row is a way to the page itself, as a Finder's was before.
     func clickedInSidebar(_ entry: SidebarItem) {
         clicks(on: entry).count += 1
-        trail.clear(entry)
+        // Only when something's open over it: every page kept reads the trail, so clearing an
+        // empty one drew about twenty cards out of sight again at every click (2026-12-26).
+        if trail.isCovered(entry) { trail.clear(entry) }
         artistCameFrom = nil
     }
 
@@ -424,7 +426,7 @@ final class AppModel {
 
     /// Another page shown, as itself (Home's View More): nothing left open over it.
     func show(_ page: SidebarItem) {
-        trail.clear(page)
+        if trail.isCovered(page) { trail.clear(page) }
         goTo = page
     }
 

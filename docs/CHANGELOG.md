@@ -5991,7 +5991,8 @@ as possible").
     costs nothing. One in ten minutes (`queue.try_now`). It isn't there after "too many requests", which only time ends.
   - The Mac is kept awake through a rest or a wait of up to three hours while something is waiting, as it is while the
     queue downloads. One that sleeps when it's left idle slept through it, and the list stood still until somebody came
-    back. Not through the six-hour rest, nor most of a day at the daily limit.
+    back. Not through the six-hour rest, nor most of a day at the daily limit, nor while the drive is full or songs
+    keep failing the same way: those waits follow one another until something changes.
   - "40 downloads on the way · about an hour to go": reckoned from the pace and the day's limit (`time_left_s`).
 
 2026-12-26. **Turned away, downloads try again after an hour, then three, then six**, and from an hour again once a song
@@ -6008,3 +6009,12 @@ the last second, as the arrows do (`FilmSkip`).
     (The arrows and the bar have always gone to the very place.)
   - For whoever looks at the app: `skip=` moves the open film and writes out how far it went and how long until it
     played on.
+
+2026-12-26. **Three small things found by looking at every page:**
+  - With no plugin that lists channels, Video Finder's Explore said "Loading…" for good, and Home's Recommended Channels
+    "Finding channels…". Both say what's missing and where to add it (`PluginLists`).
+  - Sentences in Settings, Downloads, Find and the guide named places the sidebar hasn't had since October ("Discover →
+    Downloads", "Library → Videos"). They name the pages as they are now, and the choice of where downloads go says "The
+    Downloads page", not "Discover Downloads".
+  - A click in the sidebar with nothing open over that page no longer draws about twenty cards of the other pages again:
+    each page kept reads what's open over it, and an empty trail was emptied at every click.

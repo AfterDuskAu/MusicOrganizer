@@ -1921,7 +1921,7 @@ struct MainView: View {
     /// What a batch of downloads will take, said before the owner agrees to it.
     private static func batchNote(_ batch: AppModel.BatchDownload) -> String {
         var note = "It takes \(roughTime(minutes: batch.minutes)), paced so the service doesn't refuse "
-            + "this Mac. The songs show up under Discover → Downloads as they arrive."
+            + "this Mac. The songs show up on the Downloads page as they arrive."
         if batch.days > 1 {
             note += " Your daily limit spreads them over \(batch.days) days."
         }
@@ -1982,7 +1982,7 @@ struct PageView: View {
             SongList(
                 source: .videos, title: "Videos",
                 empty: model.keepDownloadsSeparate
-                    ? "Saved videos are under Discover → Downloads. Settings → Plugins → Downloads "
+                    ? "Saved videos are on the Downloads page. Settings → Plugins → Downloads "
                         + "(All Library) lists them here instead."
                     : "Videos you save show up here. Play a song, click its cover in the bar "
                         + "below, switch to Video, and click Download Video.",

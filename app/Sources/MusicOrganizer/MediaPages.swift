@@ -386,7 +386,7 @@ struct VideoExploreView: View {
                         model, addon: source.addon, catalog: source.catalog, genre: section.genre)
                 }
             } else {
-                PluginsNote()
+                PluginsNote(of: "channels")
             }
         }
         .task(id: model.phase) { await media.load(model) }
@@ -397,11 +397,15 @@ struct VideoExploreView: View {
 /// Again (2026-12-23: with no internet as the app opened, there was nothing to press). When the
 /// internet is back they're read by themselves (`AppModel.internetBack`).
 struct PluginsNote: View {
+    /// What the page would list: said once the plugins are read and none of them has it
+    /// (2026-12-26: with the channels' plugin taken out, Explore said "Loading…" for good).
+    var of: String?
     @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(spacing: 8) {
-            Text(model.media.problem ?? "Loading…").foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(PluginLists.said(loaded: model.media.loaded, trouble: model.media.problem, of: of))
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
             if model.media.problem != nil {
                 Button("Try Again") { Task { await model.media.load(model) } }
             }
@@ -1215,7 +1219,7 @@ struct MovieFinderView: View {
                             })
                 }
             } else {
-                PluginsNote()
+                PluginsNote(of: Self.plural(kind))
             }
         }
         // Never wider than the room it's given, whatever is in it: what doesn't fit is

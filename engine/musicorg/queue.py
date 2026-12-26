@@ -1411,6 +1411,22 @@ def status(
     return result
 
 
+def goes_on_after_a_wait(paths: LibraryPaths) -> bool:
+    """Whether anything queued goes on by itself when the service's rest, or the wait for a
+    retry, is over: what the computer is kept awake for meanwhile (2026-12-26). Not in the
+    owner's pause, not for the swap's songs while they wait for its sign-in, and not in a hold
+    of the queue's own (no room on the drive, songs failing the same way): those follow one
+    another until something changes, and the computer would never have slept again."""
+    found = status(paths)
+    if found["state"] in ("paused", "held"):
+        return False
+    waiting = int(found["queued"])
+    if found["sign_in_problem"] and waiting:
+        with open_queue(paths, write=False) as store:
+            waiting -= store.count_queued(SIGN_IN_KINDS)
+    return waiting > 0
+
+
 def pause(paths: LibraryPaths) -> dict[str, Any]:
     """Pause the downloads after the one under way, until `resume`; what else is queued goes
     on (2026-12-25: until then everything waited). Needs no lock."""

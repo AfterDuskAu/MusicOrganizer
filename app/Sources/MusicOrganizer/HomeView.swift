@@ -247,7 +247,18 @@ private struct HomeRow: View {
             let followed = Set(model.followedChannels.map(\.channelId))
             let found = list.items.compactMap(ChannelRef.init(item:)).filter { !followed.contains($0.channelId) }
             if found.isEmpty {
-                note(list.problem ?? "Finding channels…")
+                // No plugin lists channels, or every one of them is followed (2026-12-26: either
+                // said "Finding channels…" for good).
+                let looksOn = list.more && list.items.count < EmptyRow.mostLookedThrough
+                note(
+                    source == nil
+                        ? PluginLists.said(loaded: model.media.loaded, trouble: model.media.problem, of: "channels")
+                        : list.problem ?? (list.items.isEmpty || list.working || looksOn
+                            ? "Finding channels…" : "You follow every channel your plugin lists."))
+                    // Every one so far is followed: the next of the list.
+                    .task(id: list.items.count) {
+                        if looksOn, !list.items.isEmpty, list.problem == nil { await load(adding: true) }
+                    }
             } else {
                 PagedCards(
                     items: found, width: 112, height: 176, canLoadMore: list.more,
