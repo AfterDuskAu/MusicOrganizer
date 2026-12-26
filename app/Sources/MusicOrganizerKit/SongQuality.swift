@@ -27,37 +27,17 @@ public enum SongQuality {
             return "New songs come at 128 kbps AAC, the music service's standard quality."
         }
         guard signIn?.signedIn == true else {
-            return "Until Premium is signed in below, new songs still come at 128 kbps."
+            return "Until an account with Premium is signed in above, new songs still come at 128 kbps."
+        }
+        if signIn?.works == false {
+            return "Until the sign-in above works again, new songs come at 128 kbps."
         }
         if signIn?.premium == false {
-            return "Premium wasn't found when the sign-in was last checked, so new songs come at "
-                + "128 kbps until it is. Check again once you've signed in with your Premium account."
+            return "Premium wasn't found on the account signed in above, so new songs come at 128 "
+                + "kbps. With one that has it, sign in there and check again."
         }
         return "New songs come at 256 kbps AAC where the music service has it, and at 128 "
             + "where it doesn't. Songs you already have stay as they are until you swap them."
-    }
-
-    /// The sign-in's state, for the Accounts row and Settings → Downloads.
-    public static func state(_ signIn: AccountStatus.MusicService?) -> String {
-        guard let signIn else { return "" }
-        guard signIn.signedIn, let browser = signIn.browserName else { return "Not signed in" }
-        switch signIn.premium {
-        case true: return "Premium, from \(browser)"
-        case false: return "Premium not found, from \(browser)"
-        default: return "Signed in, from \(browser)"
-        }
-    }
-
-    /// When Premium was last found, with `day` saying a date as the app does.
-    public static func checked(
-        _ signIn: AccountStatus.MusicService?, day: (Date) -> String
-    ) -> String? {
-        guard signIn?.signedIn == true, let when = engineDate(signIn?.checkedAt) else { return nil }
-        switch signIn?.premium {
-        case true: return "Premium found \(day(when))"
-        case false: return "Checked \(day(when)): Premium not found"
-        default: return nil
-        }
     }
 
     /// What the swap will do, said before it starts.

@@ -1210,6 +1210,17 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(one.hasPrefix("1 song is on the way. It takes about a minute"))
     }
 
+    func testHowManyAreOnTheWayAndHowLongThatIs() {
+        XCTAssertEqual(QueueStatus().onTheWay(3), "3 downloads on the way")
+        XCTAssertEqual(QueueStatus(timeLeftS: 60).onTheWay(1), "1 download on the way")
+        XCTAssertEqual(
+            QueueStatus(timeLeftS: 480).onTheWay(5), "5 downloads on the way · about 8 minutes to go")
+        XCTAssertTrue(
+            QueueStatus(timeLeftS: 3 * 86400 + 6 * 3600).onTheWay(1000).hasSuffix("about 3½ days to go"))
+        XCTAssertEqual(roughTime(minutes: 47 * 60), "about 47 hours")
+        XCTAssertEqual(roughTime(minutes: 48 * 60), "about 2 days")
+    }
+
     func testWhyWaitingDownloadsAreNotMoving() {
         let clock: (Date) -> String = { _ in "3:10 pm" }
         XCTAssertNil(QueueStatus(state: "running", queued: 40, running: 1).holdUp(clock: clock))
@@ -1236,6 +1247,11 @@ final class SongVideoTests: XCTestCase {
                 .holdUp(clock: clock),
             "Three songs failed alike. Downloads carry on by themselves from 3:10 pm.")
         XCTAssertTrue(held.canResume)
+        // Try Now: only while it wants to know who's asking, which one more song may pass.
+        XCTAssertFalse(refused.canTryNow)
+        XCTAssertFalse(held.canTryNow)
+        XCTAssertTrue(
+            QueueStatus(state: "paused_by_youtube", signInNote: "Set one up.").canTryNow)
         XCTAssertTrue(QueueStatus(state: "paused").canResume)
         XCTAssertFalse(refused.canResume)
         XCTAssertFalse(limit.canResume)

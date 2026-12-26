@@ -32,6 +32,7 @@ from musicorg import browse, fingerprint, heard, lyrics, queue, rpc, tags, video
 from musicorg.errors import (
     DailyLimitError,
     LibraryIndexError,
+    SignInError,
     YouTubeError,
     YouTubePausedError,
 )
@@ -375,6 +376,15 @@ def test_a_service_slowing_us_down_stops_it(
 
     monkeypatch.setattr(youtube, "sources", paused)
     with pytest.raises(YouTubePausedError):
+        listen(lib, MADE, service)
+
+    # Nor is a sign-in that can't be read taken for a song nothing is heard in (2026-12-26): a
+    # whole batch of lyrics ended "done" with none.
+    def lost(video_id: str) -> youtube.VideoSources:
+        raise SignInError("Safari isn't signed in to YouTube.")
+
+    monkeypatch.setattr(youtube, "sources", lost)
+    with pytest.raises(SignInError):
         listen(lib, MADE, service)
 
 

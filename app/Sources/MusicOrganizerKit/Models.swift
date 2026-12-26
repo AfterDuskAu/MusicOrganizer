@@ -729,6 +729,9 @@ public struct DownloadsAnswer: Decodable, Sendable {
 public struct QueueStatus: Decodable, Equatable, Sendable {
     public let state: String
     public let reason: String?
+    /// Resting because the service wants to know who's asking, which a sign-in answers
+    /// (2026-12-26): what to do about it, in a sentence. Nil for any other wait.
+    public let signInNote: String?
     /// When a pause by YouTube ends.
     public let resumeAt: String?
     public let queued: Int
@@ -738,19 +741,34 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     public let dailyCap: Int
     /// When the next download may start, while the daily limit is reached.
     public let dailyResumeAt: String?
+    /// About how long what's waiting takes at the pace and the limit set, in seconds
+    /// (2026-12-26). Nil with nothing waiting, or while something holds it up.
+    public let timeLeftS: Int?
 
     public init(
-        state: String = "idle", reason: String? = nil, resumeAt: String? = nil, queued: Int = 0,
-        running: Int = 0, dailyCount: Int = 0, dailyCap: Int = 250, dailyResumeAt: String? = nil
+        state: String = "idle", reason: String? = nil, signInNote: String? = nil,
+        resumeAt: String? = nil, queued: Int = 0,
+        running: Int = 0, dailyCount: Int = 0, dailyCap: Int = 250, dailyResumeAt: String? = nil,
+        timeLeftS: Int? = nil
     ) {
         self.state = state
         self.reason = reason
+        self.signInNote = signInNote
         self.resumeAt = resumeAt
         self.queued = queued
         self.running = running
         self.dailyCount = dailyCount
         self.dailyCap = dailyCap
         self.dailyResumeAt = dailyResumeAt
+        self.timeLeftS = timeLeftS
+    }
+
+    /// How many are on the way, and about how long that is: "40 downloads on the way · about an
+    /// hour to go". The time only with several: one is here in a moment.
+    public func onTheWay(_ active: Int) -> String {
+        let said = "\(active.formatted()) \(active == 1 ? "download" : "downloads") on the way"
+        guard active > 1, let timeLeftS else { return said }
+        return "\(said) · \(roughTime(minutes: Int((Double(timeLeftS) / 60).rounded()))) to go"
     }
 
     /// Why downloads that are waiting aren't moving, and when they will: the daily
@@ -759,6 +777,10 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     public func holdUp(clock: (Date) -> String) -> String? {
         if state == "paused_by_youtube" {
             let until = engineDate(resumeAt).map { " until \(clock($0))" } ?? " for a few hours"
+            if let signInNote {
+                return "The service wants to check this Mac isn't a bot, so downloads are resting"
+                    + "\(until), then one tries again. \(signInNote)"
+            }
             return "The service is slowing this Mac down, so downloads are resting\(until). "
                 + "They carry on by themselves after that."
         }
@@ -774,8 +796,12 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     }
 
     /// Held by the queue itself, or paused by hand: Resume lets the downloads go on. (Not while
-    /// the service refuses this Mac: going on would only make it refuse for longer.)
+    /// the service refuses this Mac: Try Now asks for one then.)
     public var canResume: Bool { state == "held" || state == "paused" }
+
+    /// Resting because the service wants to know who's asking (2026-12-26): one download may be
+    /// asked for now, by a click. It often comes; turned away again, the rest is as it was.
+    public var canTryNow: Bool { state == "paused_by_youtube" && signInNote != nil }
 
     /// Paused by hand (2026-12-25): said, with Resume, whether anything is waiting or not.
     public var isPaused: Bool { state == "paused" }

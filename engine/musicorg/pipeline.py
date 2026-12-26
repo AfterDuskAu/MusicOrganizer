@@ -124,7 +124,7 @@ BYTES_PER_SECOND = 16_000  # format 140 is about 128 kbps
 # Roughly what a video's picture takes, by height, for a plan's size estimate (measured on
 # one official video, 2026-10-01; a video that's a still picture takes far less).
 VIDEO_KBPS = {144: 100, 240: 190, 360: 370, 480: 580, 720: 1030, 1080: 3200}
-WORK_S_PER_DOWNLOAD = 10  # download, check, fingerprint, tag: a rough figure for estimates
+WORK_S_PER_DOWNLOAD = queue.WORK_S_PER_DOWNLOAD
 WORK_S_PER_ADOPT = 2
 WORK_S_PER_DETAILS = 4  # an adopt with official details: a copy plus an album lookup
 DONE_STATES = ("superseded", "adopted")
@@ -4128,13 +4128,13 @@ def _premium_for_swap(error: type[UserError]) -> dict[str, Any]:
     sign_in = youtube_sign_in()
     if sign_in is None:
         raise error(
-            "Sign in to YouTube Music Premium first: Settings → Downloads → Song Quality. "
+            "Sign in to YouTube Music Premium first: Settings → Downloads → Sign-In for Downloads. "
             "The swap downloads your songs again at 256 kbps, which only Premium gives."
         )
     if sign_in.get("premium") is not True:
         raise error(
             "Premium wasn't found on your sign-in when it was last checked. Sign in with "
-            "your Premium account and check again in Settings → Downloads → Song Quality: "
+            "your Premium account and check again in Settings → Downloads → Sign-In for Downloads: "
             "the swap downloads your songs again at 256 kbps, which only Premium gives."
         )
     return sign_in

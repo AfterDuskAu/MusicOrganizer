@@ -24,9 +24,22 @@ one queue, it survives quitting, and it goes slowly:
   it's retried; it used to use up all three by itself, and stopped everything for an
   evening over one song. A download that comes through starts the count again.
 - **YouTube refusing us** ("confirm you're not a bot", HTTP 429) pauses the whole queue
-  for 6 hours at once (`paused_by_youtube`, as the rest and the pause above are too). A
-  pause is never retried in a tight loop and never worked around. The next session
-  starts with the quiet-start pace again.
+  at once (`paused_by_youtube`, as the rest and the pause above are too): for an hour the
+  first time, three the second, and 6 from then on, until a song comes, which starts the
+  waits again (`REFUSED_WAITS`). It was 6 hours every time until 2026-12-26: a try made
+  eleven minutes into one had brought three songs, and eight songs took days (the owner:
+  "try to improve the download aspect as much as possible"). One download asks at the end
+  of a wait and no more. A pause is never retried in a tight loop and never worked around.
+  The next session starts with the quiet-start pace again.
+- **"Sign in to confirm you're not a bot", with a sign-in set up** (2026-12-26, the owner,
+  whose downloads had stood still over it: "Build the sign-in"): it's answered with the
+  owner's own YouTube sign-in, read from their browser (Settings → Downloads), instead of
+  pausing. The same song is asked for again after the usual gap, signed in, and so is
+  every one after it for six hours; then one is asked for without it again, so the
+  account is used only while the service wants it. Turned away signed in as well, or the
+  sign-in can't be read: the pause above, saying so. HTTP 429 always pauses: that's asking
+  too much, which no sign-in answers. A sign-in checked in Settings while such a pause is
+  on ends it (`answer_with_sign_in`).
 - **One video's problem is only that job's:** age-restricted, private, removed or
   region-blocked → `needs_review` with `video_unavailable`, and the queue carries on.
   ("Sign in to confirm your age" is one video; "confirm you're not a bot" is us.)
@@ -44,7 +57,8 @@ one queue, it survives quitting, and it goes slowly:
   copied in during the pause between two downloads.
 - `queue pause` / `resume` flip a flag in queue.sqlite without the library lock; `queue
   run` checks it between jobs. The owner's pause is on downloads: what else is queued goes
-  on, as at the daily limit (2026-12-25). A YouTube pause isn't lifted by `resume`.
+  on, as at the daily limit (2026-12-25). A YouTube pause isn't lifted by `resume`; the
+  owner's Try Now makes one try in the middle of one (`try_now`, 2026-12-26).
 - On start, jobs left `running` by a crash go back to `queued`, and their staging
   folders are discarded.
 
@@ -58,12 +72,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import shutil
 import signal
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -72,7 +87,7 @@ from pathlib import Path
 from typing import Any
 
 from musicorg import fileops, tools, youtube
-from musicorg.config import Config, load_download_times, save_download_times
+from musicorg.config import Config, load_download_times, save_download_times, youtube_sign_in
 from musicorg.errors import (
     ConfigError,
     DailyLimitError,
@@ -106,6 +121,9 @@ AFTER_REFUSAL = timedelta(minutes=1)  # and the queue moves on to another after 
 NETWORK_FAILURES_TO_REST = 2  # different downloads in a row: the queue rests,
 REST = timedelta(minutes=30)  # this long,
 NETWORK_FAILURES_TO_PAUSE = 3  # and at the third it pauses (`youtube_pause_hours`)
+# YouTube turning this computer away ("not a bot", HTTP 429): the hours the queue pauses, by
+# how often in a row with no song between; never more than `youtube_pause_hours`.
+REFUSED_WAITS = (1, 3)
 RETRY_WAIT_LIMIT = timedelta(minutes=30)  # `queue run` waits for a retry this soon; else stops
 # The internet can't be reached (2026-12-23): the job waits this long, its attempt not counted,
 # and the queue's next download as long. Nothing is paused or counted as a refusal.
@@ -144,6 +162,10 @@ PAUSED = "paused"  # "1" while the owner has paused the downloads
 # sign-in that checks out again lifts it (`lift_sign_in_hold`), and so does a resume.
 SIGN_IN_PROBLEM = "sign_in_problem"
 SIGN_IN_KINDS = ("swap",)
+# How long what's waiting takes (`_time_left`): what a download takes beside its pause (the
+# download, its check, its tags), roughly; and a list longer than this isn't reckoned to its end.
+WORK_S_PER_DOWNLOAD = 10
+MOST_RECKONED = 20_000
 # Songs the swap asked for in a row that weren't offered at 256 kbps. yt-dlp can't say
 # for sure whether YouTube sees Premium on an account (it looks for YouTube Premium's
 # logo, which YouTube Music Premium alone doesn't have), so this is how a sign-in that
@@ -154,10 +176,31 @@ SWAP_MISSES_TO_HOLD = 5
 NOT_AT_256 = (
     f"{SWAP_MISSES_TO_HOLD} songs in a row weren't offered at 256 kbps, so the swap is "
     "waiting: the account signed in may not have Premium any more. Check the sign-in in "
-    "Settings → Downloads → Song Quality, and the swap carries on once it's found."
+    "Settings → Downloads → Sign-In for Downloads, and the swap carries on once it's found."
 )
+# Until when the downloads are made with the owner's YouTube sign-in, because the service
+# asked for one (2026-12-26: `_Runner._sign_in`).
+SIGNED_IN_UNTIL = "signed_in_until"
+SIGNED_IN_FOR = timedelta(hours=6)  # then one download asks without it again
+SIGN_IN_WOULD_HELP = "With a sign-in set up in Settings → Downloads, they'd go on without waiting."
+ASKED_AGAIN_SIGNED_IN = "The service asked for a sign-in, so this is asked for again with yours."
+SIGN_IN_WASNT_ENOUGH = (
+    "The service still asked with your sign-in given. Another browser's may do, or it lifts by "
+    "itself with time."
+)
+SIGN_IN_NEEDS_CHECKING = (
+    "The sign-in set up in Settings → Downloads couldn't be used when it was last checked: check "
+    "it again, or choose another browser."
+)
+SIGN_IN_GIVEN = "sign_in_given"  # the browser whose sign-in was given when YouTube still refused
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
 YOUTUBE_PAUSE_REASON = "youtube_pause_reason"
+YOUTUBE_REFUSALS = "youtube_refusals"  # pauses in a row by YouTube's refusal (`REFUSED_WAITS`)
+# The owner's Try Now (2026-12-26: `try_now`): until when the pause it lifted was on, when it
+# was made, and how long after a refusal or another try one may be.
+TRIED_IN_PAUSE_UNTIL = "tried_in_pause_until"
+YOUTUBE_REFUSED_AT = "youtube_refused_at"
+BETWEEN_TRIES = timedelta(minutes=10)
 HELD_UNTIL = "held_until"  # downloads held by the queue itself until then (2026-12-23)
 HELD_REASON = "held_reason"  # and why, in the owner's words
 SAME_FAILURES = "same_failures"  # JSON {"sign", "who": [...]}: the songs failing alike, in a row
@@ -280,7 +323,7 @@ class JobContext:
         self.batch = batch
         self.job = job
         self.downloaded = 0
-        self.refused: YouTubeBlockedError | None = None
+        self.refused: YouTubeBlockedError | None = None  # (or the sign-in that couldn't be read)
 
     @property
     def payload(self) -> dict[str, Any]:
@@ -290,7 +333,7 @@ class JobContext:
         """A song that's here is kept without its lyrics or cover, which couldn't be asked
         for (2026-12-24: a finished download was thrown away over them). If that was
         YouTube refusing us, the queue still pauses for it, once the job has ended."""
-        if isinstance(exc, YouTubeRefusedError | YouTubePausedError):
+        if isinstance(exc, YouTubeRefusedError | YouTubePausedError | SignInError):
             self.refused = exc
 
     def staging(self) -> Path:
@@ -316,15 +359,24 @@ class JobContext:
                 video_id, self.staging(), progress=meter, premium=premium
             )
             meter.finished()
+            if not youtube.is_soundcloud(video_id):
+                self._runner.answered()
             return found
-        except (SignInError, OfflineError):
-            # The sign-in is read before anything is fetched, and with no internet nothing
-            # was (2026-12-23: offline for hours, each minute's try used one of the day's).
-            self._runner.uncount_download(counted)
-            self.downloaded -= 1
+        except MusicOrgError as exc:
+            self._not_a_download(exc, counted)
             raise
         finally:
             self._runner.downloaded()
+
+    def _not_a_download(self, exc: MusicOrgError, counted: Any) -> None:
+        """Take a download that fetched nothing out of the day's count: the sign-in is read
+        before anything is fetched, with no internet nothing was (2026-12-23: offline for
+        hours, each minute's try used one of the day's), and nor was anything when YouTube
+        only asked who we are (2026-12-26). Told that it's too many requests, it's counted."""
+        asked = exc.message in (youtube.DOWNLOADS_REFUSED, youtube.DOWNLOADS_REFUSED_SIGNED_IN)
+        if asked or isinstance(exc, SignInError | OfflineError):
+            self._runner.uncount_download(counted)
+            self.downloaded -= 1
 
     def download_video(
         self,
@@ -352,10 +404,10 @@ class JobContext:
                 progress=meter,
             )
             meter.finished()
+            self._runner.answered()
             return found
-        except OfflineError:
-            self._runner.uncount_download(counted)  # nothing was fetched
-            self.downloaded -= 1
+        except MusicOrgError as exc:
+            self._not_a_download(exc, counted)
             raise
         finally:
             self._runner.downloaded()
@@ -603,9 +655,10 @@ class _Runner:
         self.store.update_job(job["id"], _iso(now), state="running", attempts=attempts)
         self.report(f"Job {job['id']} ({job['kind']}): started, attempt {attempts}.")
         ctx = JobContext(self, batch, job)
+        browser = self._sign_in()
         try:
             try:
-                with youtube.own_requests():
+                with youtube.own_requests(sign_in=browser):
                     outcome = kind.handler(ctx)
             except Exception as exc:
                 if not isinstance(exc, OfflineError):
@@ -624,9 +677,15 @@ class _Runner:
         except OfflineError as exc:
             self._offline(job, attempts, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
+            if self._answer_with_sign_in(exc):
+                self._requeue(job, attempts=job["attempts"], error=ASKED_AGAIN_SIGNED_IN)
+                return
             self._requeue(job, attempts=job["attempts"], error=exc.message)
-            raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
+            raise self._turned_away(exc) from exc
         except SignInError as exc:
+            if job["kind"] not in SIGN_IN_KINDS and browser is not None:
+                self._requeue(job, attempts=job["attempts"], error=exc.message)
+                raise self._turned_away(exc) from exc
             if job["kind"] not in SIGN_IN_KINDS:
                 self._retry(job, attempts, exc.message)
                 return
@@ -681,8 +740,50 @@ class _Runner:
                     self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
                     raise _SignInHold(NOT_AT_256)
             self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
-            if ctx.refused is not None:
-                raise _YouTubePause(self.pause_for_youtube(ctx.refused.message))
+            if ctx.refused is not None and not self._answer_with_sign_in(ctx.refused):
+                raise self._turned_away(ctx.refused)
+
+    # -- the owner's sign-in, when the service asks for one (2026-12-26) --
+
+    def _sign_in(self) -> str | None:
+        """The browser this job's requests are signed in from, or None: only while the
+        service has asked for a sign-in in the last six hours, and the owner has one set
+        up. Over, taken away, or dated by a clock that was ahead, it's cleared."""
+        until = _parse(self.store.meta(SIGNED_IN_UNTIL))
+        if until is None:
+            return None
+        left, browser = until - self.clock.now(), sign_in_browser()
+        if browser is None or not timedelta(0) < left <= SIGNED_IN_FOR + CLOCK_SLACK:
+            self.store.set_meta(SIGNED_IN_UNTIL, None)
+            return None
+        return browser
+
+    def _turned_away(self, exc: YouTubeBlockedError) -> _YouTubePause:
+        """The pause YouTube's refusal begins, its reason saying what would help: a sign-in,
+        or why the one there couldn't be read (with which it wanted the owner signed in)."""
+        said = exc.message
+        if isinstance(exc, SignInError):
+            self.store.set_meta(SIGNED_IN_UNTIL, None)
+            said = f"{youtube.DOWNLOADS_REFUSED} {exc.message}"
+        elif getattr(exc, "wants_sign_in", False):
+            said = f"{exc.message} {SIGN_IN_WOULD_HELP}"
+        elif exc.message == youtube.DOWNLOADS_REFUSED_SIGNED_IN:
+            self.store.set_meta(SIGN_IN_GIVEN, sign_in_browser())
+        return _YouTubePause(self.refused_by_youtube(said))
+
+    def _answer_with_sign_in(self, exc: YouTubeBlockedError) -> bool:
+        """The service asked for a sign-in and the owner has one set up: used from now on,
+        and nothing pauses. False when it asked for nothing of the kind, there's none, or
+        it was given already (`YouTubeRefusedError.wants_sign_in`)."""
+        browser = sign_in_browser() if getattr(exc, "wants_sign_in", False) else None
+        if browser is None:
+            return False
+        until = self.clock.now() + SIGNED_IN_FOR
+        self.store.set_meta(SIGNED_IN_UNTIL, _iso(until))
+        name = youtube.browser_name(browser)
+        log.info("YouTube asked for a sign-in: downloads use %s's until %s", name, _iso(until))
+        self.report(f"The service asked for a sign-in: downloads go on with the one from {name}.")
+        return True
 
     def _clock_was_ahead(self, now: datetime, retry: datetime) -> None:
         """Jobs to retry later than any wait the queue gives were dated by a clock that was
@@ -1025,8 +1126,31 @@ class _Runner:
         log.warning("Downloads held until %s: %s", _iso(until), reason)
         return until
 
-    def pause_for_youtube(self, reason: str) -> datetime:
-        until = self.clock.now() + timedelta(hours=self.throttle["youtube_pause_hours"])
+    def refused_by_youtube(self, reason: str) -> datetime:
+        """The pause when YouTube turns this computer away, longer each time in a row. A try
+        the owner made in the middle of one (`try_now`) goes back to it, and isn't counted."""
+        now, back = self.clock.now(), _parse(self.store.meta(TRIED_IN_PAUSE_UNTIL))
+        self.store.set_meta(YOUTUBE_REFUSED_AT, _iso(now))
+        self.store.set_meta(TRIED_IN_PAUSE_UNTIL, None)
+        if back is not None and timedelta(0) < back - now <= timedelta(
+            hours=self.throttle["youtube_pause_hours"]
+        ):
+            return self.pause_for_youtube(reason, until=back)
+        said = self.store.meta(YOUTUBE_REFUSALS) or ""
+        before = int(said) if said.isdecimal() else 0
+        self.store.set_meta(YOUTUBE_REFUSALS, str(before + 1))
+        return self.pause_for_youtube(
+            reason, REFUSED_WAITS[before] if before < len(REFUSED_WAITS) else None
+        )
+
+    def pause_for_youtube(
+        self, reason: str, hours: int | None = None, *, until: datetime | None = None
+    ) -> datetime:
+        longest = self.throttle["youtube_pause_hours"]
+        if until is None:
+            until = self.clock.now() + timedelta(
+                hours=longest if hours is None else min(hours, longest)
+            )
         self.store.set_meta(YOUTUBE_PAUSED_UNTIL, _iso(until))
         self.store.set_meta(YOUTUBE_PAUSE_REASON, reason)
         self.store.set_meta(NETWORK_FAILURES, None)
@@ -1075,6 +1199,12 @@ class _Runner:
     def _network_ok(self) -> None:
         if self.store.meta(NETWORK_FAILURES) is not None:
             self.store.set_meta(NETWORK_FAILURES, None)
+
+    def answered(self) -> None:
+        """YouTube gave a download: its next refusal waits an hour again (`REFUSED_WAITS`)."""
+        for noted in (YOUTUBE_REFUSALS, TRIED_IN_PAUSE_UNTIL):
+            if self.store.meta(noted) is not None:
+                self.store.set_meta(noted, None)
 
     # -- results --
 
@@ -1234,6 +1364,9 @@ def status(
         sign_in = store.meta(SIGN_IN_PROBLEM) if store.count_queued(SIGN_IN_KINDS) else None
         until = _parse(store.meta(YOUTUBE_PAUSED_UNTIL))
         reason = store.meta(YOUTUBE_PAUSE_REASON)
+        # (The songs asked for only: they go before the library's own work, the 256 swap's.)
+        waiting = store.count_queued(("download",))
+        first_try = _parse(store.first_try_at("download"))
         held_until = _parse(store.meta(HELD_UNTIL))
         held_reason = store.meta(HELD_REASON)
         recent = recent_downloads(store, now, only_shown=True)
@@ -1265,11 +1398,16 @@ def status(
         "resume_at": _iso(until) if (youtube_paused or held) and until else None,
         # Why the 256 swap's songs are waiting, while there are some (2026-12-07).
         "sign_in_problem": sign_in,
+        "sign_in_note": _sign_in_note(reason or "") if youtube_paused else None,
     }
     for name in JOB_STATES:
         result[name] = counts.get(name, 0)
     result.update(daily_count=daily, daily_cap=cap)
     result["daily_resume_at"] = _iso(daily_resume) if daily_resume else None
+    # About how long what's waiting takes (2026-12-26), while nothing holds it up.
+    going = state in ("running", "idle") and waiting > 0 and cap > 0
+    start = max(now, first_try) if first_try else now  # each may be waiting for its next try
+    result["time_left_s"] = _time_left(waiting, recent, throttle, now, start) if going else None
     return result
 
 
@@ -1293,6 +1431,58 @@ def resume(paths: LibraryPaths) -> dict[str, Any]:
     return status(paths)
 
 
+def try_now(paths: LibraryPaths, *, now: datetime | None = None) -> bool:
+    """The owner's Try Now, in a pause that's on because YouTube wants to know who's asking
+    (`sign_in_note`; 2026-12-26: a try made eleven minutes into one had brought three songs).
+    The next download is asked for: if it comes the rest follow, and if it's turned away the
+    pause is on again until the same time as before, so a try costs nothing. One in ten
+    minutes, and none sooner after a refusal: it's a click, not a loop. False when no such
+    pause is on. Needs no lock; the caller starts the queue."""
+    now = now or datetime.now(UTC)
+    with open_queue(paths, write=True) as store:
+        until = _parse(store.meta(YOUTUBE_PAUSED_UNTIL))
+        why = store.meta(YOUTUBE_PAUSE_REASON) or ""
+        if until is None or until <= now or _sign_in_note(why) is None:
+            return False
+        last = _parse(store.meta(YOUTUBE_REFUSED_AT))
+        if last is not None and timedelta(0) <= now - last < BETWEEN_TRIES:
+            left = math.ceil((BETWEEN_TRIES - (now - last)).total_seconds() / 60)
+            raise UserError(
+                "YouTube turned this Mac away less than ten minutes ago, and asking again so "
+                f"soon is no use. Try again in {left} minute{'s' if left > 1 else ''}."
+            )
+        store.set_meta(TRIED_IN_PAUSE_UNTIL, _iso(until))
+        store.set_meta(YOUTUBE_PAUSED_UNTIL, None)
+        store.set_meta(YOUTUBE_PAUSE_REASON, None)
+    log.info("The YouTube pause until %s is tried by the owner", _iso(until))
+    return True
+
+
+def _time_left(
+    waiting: int, recent: list[datetime], throttle: dict[str, int], now: datetime, start: datetime
+) -> int:
+    """About how many seconds until the last of the `waiting` downloads is here, the first
+    asked for at `start`, at the pace and the day's limit set: each a pause after the one
+    before (the slower one for the first few, as a session begins with it), and none while
+    the 24 hours before it have the limit in them.
+    To the minute, or from an hour and a half to the half hour: so it's the same each time
+    it's asked, and the app draws nothing again for it."""
+    t, at, times = throttle, start, deque(recent)
+    cap, quiet = t["daily_cap"], t["quiet_start_downloads"]
+    each = WORK_S_PER_DOWNLOAD + (t["pause_min_s"] + t["pause_max_s"]) / 2
+    slower = WORK_S_PER_DOWNLOAD + (t["quiet_start_min_s"] + t["quiet_start_max_s"]) / 2
+    for n in range(min(waiting, MOST_RECKONED)):
+        at += timedelta(seconds=slower if n < quiet else each)
+        while times and at - times[0] >= DAY:
+            times.popleft()
+        if len(times) >= cap > 0:
+            at = max(at, times[len(times) - cap] + DAY)
+        times.append(at)
+    left = (at - now).total_seconds()
+    step = 60 if left < 90 * 60 else 30 * 60
+    return round(left / step) * step
+
+
 def lift_sign_in_hold(paths: LibraryPaths) -> bool:
     """The Premium sign-in checked out again: the swap's songs may go on. Whether any are
     waiting, for the caller to start the queue."""
@@ -1300,6 +1490,63 @@ def lift_sign_in_hold(paths: LibraryPaths) -> bool:
         store.set_meta(SIGN_IN_PROBLEM, None)
         store.set_meta(SWAP_MISSES, None)
         return store.count_queued(SIGN_IN_KINDS) > 0
+
+
+def sign_in_browser() -> str | None:
+    """The browser the owner's YouTube sign-in is read from, if one is set up (Settings →
+    Downloads) and its last check could use it. A settings file that can't be read is no
+    sign-in, and is said elsewhere."""
+    try:
+        found = youtube_sign_in()
+    except (ConfigError, OSError) as exc:
+        log.warning("Couldn't see whether a YouTube sign-in is set up: %s", exc)
+        return None
+    if found is None or found.get("works") is False:
+        return None
+    browser = str(found["browser"])
+    return browser if browser in youtube.PREMIUM_BROWSERS else None
+
+
+def _sign_in_note(reason: str) -> str | None:
+    """What there is to do about a pause that's on because YouTube wants to know who's asking
+    (2026-12-26), or None for any other. One from before that has no such words of its own."""
+    if reason.startswith(youtube.DOWNLOADS_REFUSED_SIGNED_IN):
+        return SIGN_IN_WASNT_ENOUGH
+    if not reason.startswith(youtube.DOWNLOADS_REFUSED):
+        return None
+    said = reason[len(youtube.DOWNLOADS_REFUSED) :].strip() or SIGN_IN_WOULD_HELP
+    if said == SIGN_IN_WOULD_HELP and _sign_in_failed():
+        return SIGN_IN_NEEDS_CHECKING
+    return said
+
+
+def _sign_in_failed() -> bool:
+    """Whether there's a sign-in set up that its last check couldn't use."""
+    try:
+        return (youtube_sign_in() or {}).get("works") is False
+    except (ConfigError, OSError):
+        return False
+
+
+def answer_with_sign_in(paths: LibraryPaths, browser: str) -> bool:
+    """The owner's sign-in in `browser` was just checked, and YouTube answered it: a pause
+    that's on because it wanted one is over, and the downloads go on signed in. So is one
+    that came with another browser's given. Whether one was on, for the caller to start the
+    queue."""
+    ends = (youtube.DOWNLOADS_REFUSED,)
+    with open_queue(paths, write=True) as store:
+        if store.meta(SIGN_IN_GIVEN) != browser:
+            ends += (youtube.DOWNLOADS_REFUSED_SIGNED_IN,)
+        reason = store.meta(YOUTUBE_PAUSE_REASON) or ""
+        if store.meta(YOUTUBE_PAUSED_UNTIL) is None or not reason.startswith(ends):
+            return False
+        store.set_meta(YOUTUBE_PAUSED_UNTIL, None)
+        store.set_meta(YOUTUBE_PAUSE_REASON, None)
+        store.set_meta(YOUTUBE_REFUSALS, None)
+        store.set_meta(TRIED_IN_PAUSE_UNTIL, None)
+        store.set_meta(SIGNED_IN_UNTIL, _iso(datetime.now(UTC) + SIGNED_IN_FOR))
+    log.info("The YouTube pause is over: the sign-in it asked for was checked")
+    return True
 
 
 def add_jobs(lib: Library, jobs: list[dict[str, Any]]) -> list[int]:

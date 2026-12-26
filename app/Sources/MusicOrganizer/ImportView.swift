@@ -150,12 +150,12 @@ struct ImportView: View {
             caption(
                 "A playlist by its link has to be Public or Unlisted. Your own playlists and "
                     + "Liked Music are read with your sign-in from "
-                    + "\(account.browserName ?? "your browser"), as your downloads are.")
+                    + "\(account.browserName ?? "your browser").")
         } else {
             caption(
                 "The playlist has to be Public or Unlisted: nothing is signed in to. Your own "
                     + "playlists and Liked Music can be read once your sign-in is set up in "
-                    + "Settings → Downloads (Song Quality).")
+                    + "Settings → Downloads.")
         }
     }
 

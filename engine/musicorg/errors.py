@@ -115,7 +115,17 @@ class DailyLimitError(UserError):
 class YouTubeRefusedError(YouTubeBlockedError):
     """YouTube refused us ("confirm you're not a bot", HTTP 429). A download: the whole queue
     pauses (step 09a). A look-up, to play a song: none is asked for in the next ten minutes
-    (`youtube._not_while_refused`). Never retried in a loop, and never worked around."""
+    (`youtube._not_while_refused`). Never retried in a loop, and never worked around.
+
+    `wants_sign_in`: it asked who we are ("Sign in to confirm you're not a bot") and we
+    weren't signed in. With a sign-in of the owner's set up, the queue answers with it
+    (2026-12-26, the owner: "Build the sign-in") instead of pausing. `sent` False: nothing was
+    asked, for a refusal of the last ten minutes."""
+
+    def __init__(self, message: str, *, wants_sign_in: bool = False, sent: bool = True) -> None:
+        super().__init__(message)
+        self.wants_sign_in = wants_sign_in
+        self.sent = sent
 
 
 class YouTubeError(UserError):
@@ -151,11 +161,13 @@ class FormatUnavailableError(DownloadError):
         self.reason = reason
 
 
-class SignInError(UserError):
-    """The YouTube Music Premium sign-in the 256 swap needs couldn't be used (2026-12-07):
-    the browser it's read from had no YouTube sign-in, its cookies couldn't be read, or
-    YouTube didn't see Premium on it. It's the whole queue's problem, not one song's, so
-    the queue pauses until the owner puts it right and resumes."""
+class SignInError(UserError, YouTubeBlockedError):
+    """The owner's YouTube sign-in couldn't be used (2026-12-07): the browser it's read
+    from had no YouTube sign-in, or its cookies couldn't be read; for the 256 swap, no
+    Premium on it either. It's never one song's problem: the swap waits until the owner
+    puts it right, and downloads the service asked a sign-in for pause (2026-12-26). So it's
+    a YouTubeBlockedError: what a job looks up on the way (a song's sound, to time its
+    lyrics) stops for it and tells the queue, and isn't taken for a song with nothing."""
 
 
 class VideoUnavailableError(DownloadError):

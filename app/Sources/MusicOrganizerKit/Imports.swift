@@ -396,9 +396,10 @@ public struct AccountStatus: Decodable, Equatable, Sendable {
         }
     }
 
-    /// The music service's Premium sign-in (2026-12-07), for 256 kbps songs: it stays in
-    /// the browser the owner signed in with, and the engine keeps only which browser that
-    /// is and what its last check found. Nothing of the sign-in itself is ever here.
+    /// The owner's sign-in to the music service (2026-12-07 for Premium's 256 kbps songs; any
+    /// account's since 2026-12-26: `DownloadSignIn`): it stays in the browser they signed in
+    /// with, and the engine keeps only which browser that is and what its last check found.
+    /// Nothing of the sign-in itself is ever here.
     public struct MusicService: Decodable, Equatable, Sendable {
         public struct Browser: Decodable, Equatable, Sendable, Identifiable {
             public let id: String
@@ -415,17 +416,20 @@ public struct AccountStatus: Decodable, Equatable, Sendable {
         public let browser: String?
         /// What the last check found: Premium, or nil when it couldn't tell.
         public let premium: Bool?
+        /// Whether the last check could use it at all. Nil from one made before 2026-12-26.
+        public let works: Bool?
         public let checkedAt: String?
         /// The browsers it can be read from, in the order to offer them.
         public let browsers: [Browser]
 
         public init(
             signedIn: Bool = false, browser: String? = nil, premium: Bool? = nil,
-            checkedAt: String? = nil, browsers: [Browser] = []
+            works: Bool? = nil, checkedAt: String? = nil, browsers: [Browser] = []
         ) {
             self.signedIn = signedIn
             self.browser = browser
             self.premium = premium
+            self.works = works
             self.checkedAt = checkedAt
             self.browsers = browsers
         }

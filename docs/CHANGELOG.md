@@ -5964,3 +5964,32 @@ in Continue Watching says its name when the pointer rests on it, no longer the e
 2026-12-26. **A series carried on with after its next episode was marked watched by hand plays the first one not watched.**
 Off the Watchlist, where a series has no new episodes by the records, there was nothing to carry on with, and a click on
 its card opened its page.
+
+2026-12-26. **Downloads can use your own sign-in when the service asks for one** (the owner: "Build the sign-in", after
+five songs waited more than a day behind "Sign in to confirm you're not a bot"). Settings → Downloads → Sign-In for
+Downloads: choose a browser that's signed in to the music service, with any account. It's the way in built for Premium
+on 7 December, opened to every account; that one still gets songs at 256 kbps, and the owner's own playlists are read
+with either.
+  - Downloads go without an account as before. When the service asks for a sign-in, the same song is asked for again
+    with the owner's after the usual gap, and so is every one after it for six hours; then one goes without it again.
+    So the account is used only while it's wanted: the service can limit one that's used to download a lot, and
+    Settings says so. The pace and the day's limit are the same signed in.
+  - The sign-in is read from the browser each time by yt-dlp, and nothing of it is copied, kept or logged. Only the
+    queue's own work uses it: never a song played or searched for, and never SoundCloud.
+  - Turned away signed in as well, told to slow down (HTTP 429), or with a sign-in that can't be read, downloads rest as
+    before, and say why. Checking a sign-in in Settings ends a rest that was waiting for one, and checking another
+    browser's ends one that came with a sign-in given. A sign-in the last check couldn't use isn't tried.
+  - A song the service only asked a sign-in for no longer counts towards the day's limit: nothing of it was fetched.
+  - A sign-in that can't be read stops a run of lyrics too, and keeps its songs waiting: it's never taken for songs
+    with nothing to hear in them.
+  - The Downloads page says when it's a sign-in the service wants, with a button to where it's set up.
+
+2026-12-26. **Downloads: Try Now, and how long the list takes** (the owner: "try to improve the download aspect as much
+as possible").
+  - While downloads rest because the service wants to know who's asking, the Downloads page has Try Now: the next one is
+    asked for at once. If it comes, the rest follow; turned away again, they rest until the same time as before, so a try
+    costs nothing. One in ten minutes (`queue.try_now`). It isn't there after "too many requests", which only time ends.
+  - "40 downloads on the way · about an hour to go": reckoned from the pace and the day's limit (`time_left_s`).
+
+2026-12-26. **Turned away, downloads try again after an hour, then three, then six**, and from an hour again once a song
+has come. It was six hours every time. On 25 December a try made eleven minutes into one of those brought three songs.

@@ -350,13 +350,15 @@ public enum ElsewhereLink: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// How long a batch of downloads will take, in words: "about 25 minutes", "about 2½ hours".
+/// How long a batch of downloads will take, in words: "about 25 minutes", "about 2½ hours", and
+/// from two days "about 3½ days" (2026-12-26: a list longer than the day's limit).
 public func roughTime(minutes: Int) -> String {
     if minutes < 1 { return "under a minute" }
     if minutes == 1 { return "about a minute" }
     if minutes < 90 { return "about \(minutes) minutes" }
-    let halves = Int((Double(minutes) / 30).rounded())  // to the nearest half hour
-    return "about \(halves / 2)\(halves % 2 == 1 ? "½" : "") hours"
+    let days = minutes >= 48 * 60
+    let halves = Int((Double(minutes) / (days ? 12 * 60 : 30)).rounded())  // to the nearest half
+    return "about \(halves / 2)\(halves % 2 == 1 ? "½" : "") \(days ? "days" : "hours")"
 }
 
 /// Songs under one genre, as Discover → Downloads lists them.

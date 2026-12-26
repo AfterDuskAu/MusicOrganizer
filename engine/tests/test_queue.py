@@ -18,19 +18,22 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yt_dlp
 
-from musicorg import config, fileops, library, queue, tools, youtube
-from musicorg.config import Config
+from musicorg import config, fileops, library, pipeline, queue, tools, youtube
+from musicorg.config import Config, save_account
 from musicorg.errors import (
     ConfigError,
     DailyLimitError,
     MusicOrgError,
     OfflineError,
+    SignInError,
+    UserError,
     YouTubeRefusedError,
 )
 from musicorg.index import open_queue
@@ -69,6 +72,7 @@ class FakeYouTube:
     errors: dict[str, list[str]] = field(default_factory=dict)
     downloads: list[tuple[str, datetime]] = field(default_factory=list)
     formats: list[str] = field(default_factory=list)
+    signed_in: list[str | None] = field(default_factory=list)  # the browser of each request
 
     def make(self, opts: dict[str, Any]) -> Any:
         fake = self
@@ -83,9 +87,12 @@ class FakeYouTube:
             def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
                 video_id = url.rsplit("v=", 1)[1]
                 fake.formats.append(opts["format"])
+                fake.signed_in.append(*opts.get("cookiesfrombrowser", (None,)))
                 pending = fake.errors.get(video_id)
                 if pending:
                     raise yt_dlp.utils.DownloadError(pending.pop(0))
+                if not download:
+                    return {"id": video_id, "formats": []}
                 fake.downloads.append((video_id, fake.clock.t))
                 path = Path(opts["paths"]["home"]) / f"{video_id}.m4a"
                 path.write_bytes(b"\0" * 100)
@@ -549,8 +556,9 @@ def test_not_a_bot_pauses_the_whole_queue_and_survives_a_restart(
     result = run(lib, clock)
     assert result.stopped == "paused_by_youtube"
     resume_at = result.resume_at
-    assert resume_at is not None and resume_at - clock.t == timedelta(hours=6)
+    assert resume_at is not None and resume_at - clock.t == timedelta(hours=1)
     assert "YouTube is slowing us down" in result.message
+    assert "With a sign-in set up in Settings → Downloads" in result.message
     state = jobs(lib)
     assert state[2]["state"] == "queued" and state[2]["attempts"] == 0  # not the job's fault
     assert state[3]["state"] == "queued"
@@ -585,7 +593,8 @@ def test_a_click_that_was_refused_doesnt_pause_the_queue(
 
     kinds = {"replace": Kind(times_a_song, network=True)}
     said = "ERROR: [youtube] x: Sign in to confirm you're not a bot."
-    monkeypatch.setattr(youtube, "_recent", {vid(1): (time.monotonic(), {"formats": []})})
+    monkeypatch.setattr(youtube, "_recent", {
+        (vid(1), None): (time.monotonic(), {"formats": []})})  # fmt: skip
     youtube._refused_now()
     enqueue(lib, 2)
     yt.errors[vid(2)] = [said]
@@ -593,7 +602,341 @@ def test_a_click_that_was_refused_doesnt_pause_the_queue(
     assert result.counts == {"done": 1} and result.stopped == "paused_by_youtube"
     assert yt.errors[vid(2)] == []  # asked, whatever the click was told
     status = queue.status(lib.paths, now=clock.t)
-    assert status["reason"] == youtube.DOWNLOADS_REFUSED
+    assert status["reason"] == f"{youtube.DOWNLOADS_REFUSED} {queue.SIGN_IN_WOULD_HELP}"
+    assert status["sign_in_note"] == queue.SIGN_IN_WOULD_HELP
+    with open_queue(lib.paths, write=True) as store:  # one from before 2026-12-26
+        store.set_meta(queue.YOUTUBE_PAUSE_REASON, youtube.DOWNLOADS_REFUSED)
+    status = queue.status(lib.paths, now=clock.t)
+    assert status["sign_in_note"] == queue.SIGN_IN_WOULD_HELP
+    clock.t += timedelta(hours=6)
+    assert queue.status(lib.paths, now=clock.t)["sign_in_note"] is None  # over
+
+
+# ---- the owner's sign-in, when YouTube asks for one (2026-12-26) -----------------------
+
+BOT = "ERROR: [youtube] x: Sign in to confirm you’re not a bot."
+
+
+@pytest.fixture
+def signs_in(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A sign-in read from Safari is set up; the list is each time it was looked for."""
+    save_account("youtube", {"browser": "safari", "premium": False, "works": True})
+    looked: list[str] = []
+    monkeypatch.setattr(youtube, "_require_sign_in", lambda ydl, browser: looked.append(browser))
+    return looked
+
+
+def test_turned_away_the_waits_grow_and_a_song_that_comes_starts_them_again(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 3)
+    yt.errors[vid(1)] = [BOT] * 4
+    yt.errors[vid(2)] = [BOT]
+    waits = []
+    for _ in range(5):
+        result = run(lib, clock)
+        assert result.stopped == "paused_by_youtube" and result.resume_at is not None
+        waits.append((result.resume_at - clock.t) // timedelta(hours=1))
+        asked = len(yt.formats)
+        assert run(lib, clock).stopped == "paused_by_youtube" and len(yt.formats) == asked
+        clock.t = result.resume_at
+    assert waits == [1, 3, 6, 6, 1]  # the first song came after the fourth
+    assert run(lib, clock).stopped == "empty"
+    assert [job["attempts"] for job in jobs(lib).values()] == [1, 1, 1]  # not the songs' fault
+
+
+def test_a_wait_is_never_longer_than_the_setting(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 1)
+    yt.errors[vid(1)] = [BOT] * 2
+    first = run(lib, clock, settings(youtube_pause_hours=2)).resume_at
+    assert first is not None and first - clock.t == timedelta(hours=1)
+    clock.t = first
+    second = run(lib, clock, settings(youtube_pause_hours=2)).resume_at
+    assert second is not None and second - clock.t == timedelta(hours=2)
+
+
+def test_asked_for_a_sign_in_the_queue_goes_on_with_the_owners(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str]
+) -> None:
+    enqueue(lib, 4)
+    yt.errors[vid(2)] = [BOT]
+    result = run(lib, clock)
+    assert result.stopped == "empty" and result.counts == {"done": 4}
+    # Asked for without it until YouTube wanted one, then every one with it, at the same pace.
+    assert yt.signed_in == [None, None, "safari", "safari", "safari"]
+    assert signs_in == ["safari"] * 3
+    assert [v for v, _ in yt.downloads] == [vid(1), vid(2), vid(3), vid(4)]
+    assert all(b - a >= timedelta(seconds=20) for (_, a), (_, b) in pairwise(yt.downloads))
+    assert jobs(lib)[2]["attempts"] == 1  # the one that was turned away isn't counted
+    assert queue.status(lib.paths, now=clock.t)["daily_count"] == 4  # nor in the day's
+
+    # Six hours on, one asks without it again: the account is used only while it's wanted.
+    clock.t += timedelta(hours=6)
+    enqueue(lib, 1, first=5)
+    assert run(lib, clock).stopped == "empty"
+    assert yt.signed_in[-1] is None
+
+
+def test_turned_away_signed_in_as_well_the_queue_pauses(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str]
+) -> None:
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT, BOT]
+    result = run(lib, clock)
+    assert result.stopped == "paused_by_youtube" and yt.signed_in == [None, "safari"]
+    status = queue.status(lib.paths, now=clock.t)
+    assert status["reason"] == youtube.DOWNLOADS_REFUSED_SIGNED_IN
+    assert status["sign_in_note"] == queue.SIGN_IN_WASNT_ENOUGH  # only waiting is left
+    assert status["daily_count"] == 0  # it only asked who's asking, both times
+    # Checking the sign-in again doesn't end that one, forgotten in between or not: it was
+    # given. Another browser's does.
+    assert queue.answer_with_sign_in(lib.paths, "safari") is False
+    assert queue.answer_with_sign_in(lib.paths, "firefox") is True
+    assert queue.status(lib.paths, now=clock.t)["state"] == "idle"
+
+
+def test_too_many_requests_isnt_answered_with_a_sign_in(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str]
+) -> None:
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = ["ERROR: [youtube] x: HTTP Error 429: Too Many Requests"]
+    assert run(lib, clock).stopped == "paused_by_youtube"
+    assert yt.signed_in == [None] and signs_in == []
+    reason = queue.status(lib.paths, now=clock.t)["reason"]
+    assert reason == youtube.DOWNLOADS_SLOWED and queue.SIGN_IN_WOULD_HELP not in reason
+
+
+def test_a_sign_in_that_cant_be_read_pauses_and_says_why(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    def lost(ydl: Any, browser: str) -> None:
+        raise SignInError("Safari isn't signed in to YouTube.")
+
+    monkeypatch.setattr(youtube, "_require_sign_in", lost)
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT]
+    result = run(lib, clock)
+    assert result.stopped == "paused_by_youtube" and yt.signed_in == [None]
+    status = queue.status(lib.paths, now=clock.t)
+    assert status["reason"] == f"{youtube.DOWNLOADS_REFUSED} Safari isn't signed in to YouTube."
+    assert status["sign_in_note"] == "Safari isn't signed in to YouTube."
+    assert [job["attempts"] for job in jobs(lib).values()] == [0, 0]
+    assert status["daily_count"] == 0  # nothing was fetched
+    # Put right and checked in Settings: the pause is over, and they go on signed in.
+    monkeypatch.setattr(youtube, "_require_sign_in", lambda ydl, browser: None)
+    assert queue.answer_with_sign_in(lib.paths, "safari") is True
+    with open_queue(lib.paths, write=True) as store:  # (this test's clock is in 2100)
+        store.set_meta(queue.SIGNED_IN_UNTIL, queue._iso(clock.t + timedelta(hours=1)))
+    assert run(lib, clock).stopped == "empty"
+    assert yt.signed_in == [None, "safari", "safari"]
+
+
+def test_a_pause_for_anything_else_isnt_ended_by_a_sign_in(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    assert queue.answer_with_sign_in(lib.paths, "safari") is False
+    enqueue(lib, 2)
+    yt.errors[vid(1)], yt.errors[vid(2)] = [REFUSED], [REFUSED]
+    assert run(lib, clock).stopped == "paused_by_youtube"  # the rest after two refusals
+    assert queue.answer_with_sign_in(lib.paths, "safari") is False
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+
+
+def test_a_look_up_in_a_job_is_signed_in_too_and_a_click_never_is(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr(youtube, "_recent", {})
+    seen: list[str | None] = []
+
+    def times_a_song(ctx: queue.JobContext) -> Outcome:
+        seen.append(youtube._sign_in_for(ctx.payload["video_id"]))
+        assert youtube._sign_in_for("sc:123") is None  # SoundCloud isn't who asked
+        youtube.sources(ctx.payload["video_id"])
+        return Outcome.done("timed")
+
+    enqueue(lib, 2)
+    yt.errors[vid(1)] = [BOT]
+    result = run(lib, clock, kinds={"replace": Kind(times_a_song, network=True)})
+    assert result.counts == {"done": 2} and seen == [None, "safari", "safari"]
+    assert yt.signed_in == [None, "safari", "safari"]
+    # The owner's own click a moment later isn't given what the account was: it asks itself.
+    assert youtube._sign_in_for(vid(1)) is None
+    monkeypatch.setattr(youtube, "_refused_at", None)  # (past the ten minutes a click waits)
+    youtube.sources(vid(2))
+    assert yt.signed_in[-1] is None and len(yt.signed_in) == 4
+
+
+def test_a_job_that_goes_without_what_it_looks_up_still_tells_of_a_lost_sign_in(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """A song that's here is kept without its cover; the sign-in that couldn't be read for it is
+    the next song's trouble too, and one asked for a moment ago is what's wanted."""
+
+    def without(ctx: queue.JobContext) -> Outcome:
+        ctx.went_without(SignInError("Safari isn't signed in to YouTube."))
+        return Outcome.done("kept")
+
+    enqueue(lib, 2)
+    result = run(lib, clock, kinds={"replace": Kind(without, network=True)})
+    assert result.counts == {"done": 1} and result.stopped == "paused_by_youtube"
+    status = queue.status(lib.paths, now=clock.t)
+    assert status["sign_in_note"] == "Safari isn't signed in to YouTube."
+
+
+def test_a_sign_in_the_last_check_couldnt_use_isnt_used(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, signs_in: list[str]
+) -> None:
+    save_account("youtube", {"browser": "safari", "premium": False, "works": False})
+    enqueue(lib, 1)
+    yt.errors[vid(1)] = [BOT]
+    assert run(lib, clock).stopped == "paused_by_youtube"
+    assert yt.signed_in == [None] and signs_in == []
+    assert queue.status(lib.paths, now=clock.t)["sign_in_note"] == queue.SIGN_IN_NEEDS_CHECKING
+    # One checked before 26 December, which said nothing of it, is.
+    save_account("youtube", {"browser": "safari", "premium": True})
+    assert queue.sign_in_browser() == "safari"
+
+
+def test_only_a_song_from_youtube_starts_its_waits_again(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked, real = [], youtube.download_audio
+
+    def download(video_id: str, dest: Path, **how: Any) -> tuple[Path, dict[str, Any]]:
+        asked.append(video_id)
+        if youtube.is_soundcloud(video_id):
+            return dest / "a.m4a", {"format_id": "http_mp3_1_0"}
+        return real(video_id, dest, **how)
+
+    monkeypatch.setattr(youtube, "download_audio", download)
+    b = fileops.open_batch(lib, "download")
+    queue.add_jobs(lib, [{"batch_id": b.batch_id, "plan_id": "p", "kind": "replace",
+                          "item_id": None, "payload": {"video_id": "sc:123"}}])  # fmt: skip
+    enqueue(lib, 1)
+    yt.errors[vid(1)] = [BOT]
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_REFUSALS, "1")  # an hour's wait, and nothing since
+    result = run(lib, clock)
+    assert asked == ["sc:123", vid(1)] and result.counts == {"done": 1}
+    assert result.resume_at is not None and result.resume_at - clock.t == timedelta(hours=3)
+
+
+def test_try_now_makes_one_try_in_a_pause_and_goes_back_to_it(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """The owner's Try Now: turned away again, the pause ends when it would have, and isn't
+    counted; a song that comes brings the rest."""
+    enqueue(lib, 2)
+    assert queue.try_now(lib.paths, now=clock.t) is False  # nothing to try: no pause
+    yt.errors[vid(1)] = [BOT, BOT]
+    until = run(lib, clock).resume_at
+    assert until is not None and until - clock.t == timedelta(hours=1)
+    clock.t += timedelta(minutes=4)
+    with pytest.raises(UserError, match="Try again in 6 minutes"):
+        queue.try_now(lib.paths, now=clock.t)
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+    clock.t += timedelta(minutes=7)
+    assert queue.try_now(lib.paths, now=clock.t) is True
+    assert queue.status(lib.paths, now=clock.t)["state"] == "idle"
+    assert run(lib, clock).resume_at == until and len(yt.signed_in) == 2
+    with pytest.raises(UserError, match="less than ten minutes"):
+        queue.try_now(lib.paths, now=clock.t)
+    clock.t += timedelta(minutes=15)
+    assert queue.try_now(lib.paths, now=clock.t) is True
+    assert run(lib, clock).counts == {"done": 2}
+    # The next refusal is the first in a row, and none of that is left over for it.
+    enqueue(lib, 1, first=5)
+    yt.errors[vid(5)] = [BOT]
+    began = run(lib, clock).resume_at
+    assert began is not None and began - clock.t == timedelta(hours=1)
+
+
+def test_try_now_isnt_for_a_pause_a_sign_in_wouldnt_end(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    enqueue(lib, 1)
+    yt.errors[vid(1)] = ["ERROR: [youtube] x: HTTP Error 429: Too Many Requests"]
+    run(lib, clock)
+    clock.t += timedelta(minutes=30)
+    assert queue.try_now(lib.paths, now=clock.t) is False
+    assert queue.status(lib.paths, now=clock.t)["state"] == "paused_by_youtube"
+
+
+def test_how_long_what_waits_takes(lib: Library, clock: FakeClock) -> None:
+    cfg = settings(pause_min_s=60, pause_max_s=120, quiet_start_min_s=60,
+                   quiet_start_max_s=120, daily_cap=250)  # fmt: skip
+    pace, now = cfg.throttle(), clock.t
+    assert queue._time_left(5, [], pace, now, now) == 8 * 60  # 90 s and the work, five times
+    # A thousand: 250 in seven hours, the last of them three days after.
+    assert queue._time_left(1000, [], pace, now, now) == 3 * 86400 + 7 * 3600
+    # Today's are counted: with 249 of them an hour old, one goes now and the next in 23 hours.
+    today = [now - timedelta(hours=1)] * 249
+    assert queue._time_left(1, today, pace, now, now) == 120
+    assert queue._time_left(2, today, pace, now, now) == 23 * 3600
+    # As much as the app said when they were asked for, at any pace.
+    standard = settings()
+    for many in (1, 20, 100):
+        left_s = queue._time_left(many, [], standard.throttle(), now, now)
+        assert abs(left_s / 60 - pipeline.estimate_minutes(many, 0, standard)) <= 1
+
+    def left() -> int | None:
+        return queue.status(lib.paths, now=now, config=cfg)["time_left_s"]
+
+    enqueue(lib, 40, kind="swap")  # the library's own work goes after, and isn't what's asked
+    assert left() is None
+    _, (one, other) = enqueue(lib, 2, kind="download")
+    assert left() == 180
+    # Both waiting for their next try: from when the first of them may be.
+    with open_queue(lib.paths, write=True) as store:
+        for job, minutes in ((one, 30), (other, 15)):
+            when = queue._iso(now + timedelta(minutes=minutes))
+            store.update_job(job, queue._iso(now), next_attempt_at=when)
+    assert left() == 15 * 60 + 180
+    queue.pause(lib.paths)
+    assert left() is None
+
+
+def test_told_to_slow_down_a_shared_look_up_isnt_taken_for_a_bot_check() -> None:
+    with youtube.own_requests():
+        assert youtube._refusal(False).message == youtube.DOWNLOADS_SLOWED
+        assert youtube._refusal(True).message == youtube.DOWNLOADS_REFUSED
+    assert youtube._refusal(True).message == youtube.PLAYING_REFUSED
+
+
+def test_the_queue_asks_for_itself_when_a_click_it_waited_for_was_held_back(
+    yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A click held back for a refusal of a moment ago asked nothing, so it's no answer for a
+    job that waited for the same video."""
+    monkeypatch.setattr(youtube, "_recent", {})
+    click = youtube._Asking()
+    click.error = youtube.YouTubeRefusedError(youtube.PLAYING_REFUSED, sent=False)
+    monkeypatch.setattr(youtube, "_under_way", {(vid(1), None): click})
+    monkeypatch.setattr(click.done, "wait", lambda: youtube._under_way.pop((vid(1), None)))
+    with youtube.own_requests():
+        assert youtube.sources(vid(1)) is not None
+    assert yt.signed_in == [None]
+    # One that was sent and refused is the job's refusal too.
+    click.error = youtube.YouTubeRefusedError(youtube.PLAYING_REFUSED, wants_sign_in=True)
+    youtube._under_way[vid(2), None] = click
+    monkeypatch.setattr(click.done, "wait", lambda: None)
+    with youtube.own_requests(), pytest.raises(youtube.YouTubeRefusedError) as told:
+        youtube.sources(vid(2))
+    assert told.value.wants_sign_in and len(yt.signed_in) == 1
+
+
+def test_the_log_never_has_the_owners_home_folder(caplog: pytest.LogCaptureFixture) -> None:
+    said = f'could not find firefox cookies database in "{Path.home()}/Library/Mozilla"'
+    with caplog.at_level("DEBUG"):
+        for tell in (youtube._YtDlpLog().error, youtube._YtDlpLog().warning,
+                     youtube._YtDlpLog().info, youtube._YtDlpLog().debug):  # fmt: skip
+            tell(said)
+    assert caplog.text.count("~/Library/Mozilla") == 4 and str(Path.home()) not in caplog.text
 
 
 REFUSED = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
@@ -1238,7 +1581,7 @@ def test_a_refusal_lets_nothing_that_asks_the_service_ahead_of_it(
     done: list[tuple[str, datetime]] = []
     result = run(lib, clock, kinds=noting(done, clock))
     assert result.stopped == "paused_by_youtube"
-    assert result.resume_at == START + timedelta(hours=6)
+    assert result.resume_at == START + timedelta(hours=1)
     assert [kind for kind, _ in done] == ["adopt", "adopt"] and yt.downloads == []
 
 
@@ -1344,7 +1687,7 @@ def test_a_song_kept_without_its_lyrics_still_pauses_the_queue_for_a_refusal(
     enqueue(lib, 2)
     result = run(lib, clock, kinds={"replace": Kind(refused_after, network=True)})
     assert result.stopped == "paused_by_youtube" and result.counts == {"done": 1}
-    assert result.resume_at == clock.t + timedelta(hours=6)
+    assert result.resume_at == clock.t + timedelta(hours=1)
 
     def offline_after(ctx: queue.JobContext) -> Outcome:
         ctx.went_without(OfflineError())

@@ -73,8 +73,7 @@ struct MenuBarMenu: View {
         Divider()
         Button("Open Bear Media") { open() }
         Button("Sync Settings…") {
-            UserDefaults.standard.set("sharing", forKey: SettingsView.tabKey)
-            model.goTo = .settings
+            model.openSettings(at: "sharing")
             open()
         }
         Divider()

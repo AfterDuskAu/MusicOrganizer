@@ -59,7 +59,7 @@ struct PendingDownloads: View {
                 if active > 0 || failed > 0 {
                     Text(
                         active > 0
-                            ? "\(active) \(active == 1 ? "download" : "downloads") on the way"
+                            ? (model.queueStatus ?? QueueStatus()).onTheWay(active)
                             : "\(failed) \(failed == 1 ? "download" : "downloads") didn't arrive"
                     )
                     .fontWeight(.medium)
@@ -70,6 +70,17 @@ struct PendingDownloads: View {
             }
             Spacer()
             UpdateDownloaderButton(beside: old)
+            // The service wants to know who's asking (2026-12-26): where that's answered.
+            if model.downloadsHoldUp != nil, model.queueStatus?.signInNote != nil {
+                Button("Sign-In Settings…") { model.openSettings(at: "downloads") }
+                .help("Choose the browser whose sign-in downloads may use, or check it again")
+            }
+            if model.downloadsHoldUp != nil, model.queueStatus?.canTryNow == true {
+                Button("Try Now") { model.tryDownloadNow() }
+                    .help(
+                        "Ask for the next one now. If it comes, the rest follow; if it's turned away, "
+                            + "they rest until the same time as before.")
+            }
             if model.downloadsHoldUp != nil, model.queueStatus?.canResume == true {
                 Button("Resume") { model.resumeDownloads() }
                     .help("Let the downloads go on now")

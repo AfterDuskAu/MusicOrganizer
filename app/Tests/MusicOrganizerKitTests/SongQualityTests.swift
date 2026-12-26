@@ -25,28 +25,74 @@ final class SongQualityTests: XCTestCase {
             """)
         let signIn = try XCTUnwrap(status.youtube)
         XCTAssertEqual(signIn.browserName, "Chrome")
-        XCTAssertEqual(SongQuality.state(signIn), "Premium, from Chrome")
-        XCTAssertEqual(SongQuality.checked(signIn, day: { _ in "7 Dec 2026" }), "Premium found 7 Dec 2026")
+        XCTAssertEqual(DownloadSignIn.state(signIn), "Signed in with Premium, from Chrome")
+        XCTAssertEqual(
+            DownloadSignIn.checked(signIn, day: { _ in "7 Dec 2026" }),
+            "Checked 7 Dec 2026: songs at 128 and 256 kbps")
+        XCTAssertNil(signIn.works)  // from a check before 26 December
 
         let older = try decode(AccountStatus.self, #"{"spotify": {"signed_in": false, "redirect_uri": ""}}"#)
         XCTAssertNil(older.youtube)
-        XCTAssertEqual(SongQuality.state(older.youtube), "")
+        XCTAssertEqual(DownloadSignIn.state(older.youtube), "")
         let none = AccountStatus.MusicService(browsers: [.init(id: "safari", name: "Safari")])
-        XCTAssertEqual(SongQuality.state(none), "Not signed in")
-        XCTAssertNil(SongQuality.checked(none, day: { _ in "x" }))
+        XCTAssertEqual(DownloadSignIn.state(none), "Not signed in")
+        XCTAssertNil(DownloadSignIn.checked(none, day: { _ in "x" }))
 
-        // Checked again, Premium wasn't found: said, and new songs come at 128.
-        let lost = try decode(
+        // An ordinary account (2026-12-26): signed in, and new songs come at 128.
+        let ordinary = try decode(
             AccountStatus.self,
             """
             {"spotify": {"signed_in": false, "redirect_uri": ""},
-             "youtube": {"signed_in": true, "browser": "chrome", "premium": false,
+             "youtube": {"signed_in": true, "browser": "chrome", "premium": false, "works": true,
                          "checked_at": "2026-12-07T10:00:00Z", \(browsers)}}
             """
         ).youtube
-        XCTAssertEqual(SongQuality.state(lost), "Premium not found, from Chrome")
-        XCTAssertEqual(SongQuality.checked(lost, day: { _ in "7 Dec 2026" }), "Checked 7 Dec 2026: Premium not found")
-        XCTAssertTrue(SongQuality.note(quality: "256", signIn: lost).hasPrefix("Premium wasn't found"))
+        XCTAssertEqual(DownloadSignIn.state(ordinary), "Signed in, from Chrome")
+        XCTAssertEqual(
+            DownloadSignIn.checked(ordinary, day: { _ in "7 Dec 2026" }),
+            "Checked 7 Dec 2026: songs at 128 kbps (no Premium)")
+        XCTAssertTrue(SongQuality.note(quality: "256", signIn: ordinary).hasPrefix("Premium wasn't found"))
+
+        // Checked again, the browser is signed out: said, and what to do.
+        let lost = AccountStatus.MusicService(
+            signedIn: true, browser: "chrome", premium: false, works: false,
+            checkedAt: "2026-12-07T10:00:00Z", browsers: [.init(id: "chrome", name: "Chrome")])
+        XCTAssertEqual(DownloadSignIn.state(lost), "Not working, from Chrome")
+        XCTAssertTrue(
+            DownloadSignIn.checked(lost, day: { _ in "7 Dec 2026" })?
+                .contains("downloads couldn't use it. See that Chrome is signed in") == true)
+        XCTAssertTrue(SongQuality.note(quality: "256", signIn: lost).hasPrefix("Until the sign-in above works"))
+        let before = AccountStatus.MusicService(
+            signedIn: true, browser: "chrome", premium: false, checkedAt: "2026-12-07T10:00:00Z")
+        XCTAssertEqual(
+            DownloadSignIn.checked(before, day: { _ in "7 Dec 2026" }), "Checked 7 Dec 2026: Premium not found")
+        for words in [DownloadSignIn.note, DownloadSignIn.howItsRead] {
+            XCTAssertFalse(words.contains("YouTube"))
+        }
+        XCTAssertTrue(DownloadSignIn.note.contains("can limit or close an account"))
+    }
+
+    /// 2026-12-26: downloads resting because the service wants a sign-in say so, and what helps;
+    /// any other rest says what it did.
+    func testDownloadsWaitingForASignInSaySo() throws {
+        let said = try decode(
+            QueueStatus.self,
+            """
+            {"state": "paused_by_youtube", "reason": "The service asked us to slow down",
+             "sign_in_note": "With a sign-in set up in Settings → Downloads, they'd go on without waiting.",
+             "resume_at": "2026-12-26T15:25:00Z", "queued": 5, "running": 0, "daily_count": 0,
+             "daily_cap": 250, "daily_resume_at": null}
+            """)
+        XCTAssertEqual(
+            said.holdUp { _ in "1:25 am" },
+            "The service wants to check this Mac isn't a bot, so downloads are resting until 1:25 am, "
+                + "then one tries again. With a sign-in set up in Settings → Downloads, they'd go on "
+                + "without waiting.")
+        XCTAssertFalse(said.canResume)
+        let plain = Wording.plain(answer: ["sign_in_note": "Safari isn't signed in to YouTube."])
+        XCTAssertEqual(
+            (plain as? [String: String])?["sign_in_note"],
+            "Safari isn't signed in to the music service.")
     }
 
     func testTheChoiceAndWhatItSays() throws {
@@ -62,7 +108,7 @@ final class SongQualityTests: XCTestCase {
 
         let signedIn = AccountStatus.MusicService(signedIn: true, browser: "safari", premium: true)
         XCTAssertTrue(SongQuality.note(quality: "128", signIn: signedIn).hasPrefix("New songs come at 128"))
-        XCTAssertTrue(SongQuality.note(quality: "256", signIn: nil).hasPrefix("Until Premium is signed in"))
+        XCTAssertTrue(SongQuality.note(quality: "256", signIn: nil).hasPrefix("Until an account with Premium"))
         XCTAssertTrue(SongQuality.note(quality: "256", signIn: signedIn).hasPrefix("New songs come at 256"))
     }
 
@@ -151,12 +197,14 @@ final class SongQualityTests: XCTestCase {
 
     func testTheEnginesSignInSentencesDontNameTheService() {
         let said = Wording.plain(
-            "Brave isn't signed in to YouTube. Open music.youtube.com in Brave, sign in with the "
-                + "account that has YouTube Music Premium, then check again in Settings → Downloads.")
+            "Brave isn't signed in to YouTube. Open music.youtube.com in Brave and sign in (for songs "
+                + "at 256 kbps, with the account that has YouTube Music Premium), then check again in "
+                + "Settings → Downloads.")
         XCTAssertEqual(
             said,
-            "Brave isn't signed in to the music service. Open the music service's website in Brave, "
-                + "sign in with the account that has Premium, then check again in Settings → Downloads.")
+            "Brave isn't signed in to the music service. Open the music service's website in Brave "
+                + "and sign in (for songs at 256 kbps, with the account that has Premium), then check "
+                + "again in Settings → Downloads.")
         XCTAssertEqual(
             Wording.plain("Bear Media couldn't read your YouTube sign-in from Safari (denied)."),
             "Bear Media couldn't read your sign-in from Safari (denied).")

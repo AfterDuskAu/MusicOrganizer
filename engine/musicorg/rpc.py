@@ -122,7 +122,6 @@ from musicorg.errors import (
     ToolMissingError,
     VideoUnavailableError,
     YouTubeBlockedError,
-    YouTubePausedError,
 )
 from musicorg.index import GaveWay, open_for_rebuild, open_index, open_queue
 
@@ -296,14 +295,15 @@ def _settings(config: Config) -> dict[str, Any]:
 
 
 def _youtube_account() -> dict[str, Any]:
-    """This profile's YouTube Music Premium sign-in, for `account.status` (2026-12-07):
-    the browser it's read from and what the last check found. Nothing of the sign-in
-    itself is kept, so there's nothing more to give."""
+    """This profile's YouTube sign-in, for `account.status` (2026-12-07, for Premium; any
+    account's since 2026-12-26): the browser it's read from and what the last check found.
+    Nothing of the sign-in itself is kept, so there's nothing more to give."""
     found = youtube_sign_in() or {}
     return {
         "signed_in": bool(found),
         "browser": found.get("browser"),
         "premium": found.get("premium") if isinstance(found.get("premium"), bool) else None,
+        "works": found.get("works") if isinstance(found.get("works"), bool) else None,
         "checked_at": found.get("checked_at"),
         "browsers": [{"id": b, "name": youtube.browser_name(b)} for b in youtube.PREMIUM_BROWSERS],
     }
@@ -368,7 +368,7 @@ def error_for(exc: BaseException) -> RpcError:
         return RpcError(TOOL_MISSING, exc.message, {"tool": getattr(exc, "tool", None)})
     if isinstance(exc, OfflineError):
         return RpcError(USER_ERROR, exc.message)  # the internet, not the service: no pause
-    if isinstance(exc, YouTubePausedError | YouTubeBlockedError):
+    if isinstance(exc, YouTubeBlockedError) and not isinstance(exc, SignInError):
         resume = getattr(exc, "resume_at", None)
         return RpcError(YOUTUBE_PAUSED, exc.message,
                         {"resume_at": resume.isoformat() if resume else None})  # fmt: skip
@@ -614,6 +614,7 @@ class Server:
             "queue.status": self.queue_status,
             "queue.pause": self.queue_pause,
             "queue.resume": self.queue_resume,
+            "queue.try_now": self.queue_try_now,
             "journal.batches": self.journal_batches,
             "journal.undo": self.journal_undo,
             "search.ytmusic": self.search_ytmusic,
@@ -1059,7 +1060,8 @@ class Server:
             return found
         reason, at = problem
         return {**found, "state": "held", "reason": reason,
-                "resume_at": queue._iso(at) if at is not None else None}  # fmt: skip
+                "resume_at": queue._iso(at) if at is not None else None,
+                "time_left_s": None}  # fmt: skip
 
     def _resume_queue_at(self, when: datetime) -> None:
         """The queue stopped until a known time (the daily limit, a pause by YouTube, a
@@ -1653,6 +1655,13 @@ class Server:
         self._worker_stops = 0  # the owner's word: five more tries if it stops again
         self.start_queue()
         return {"state": found["state"]}
+
+    def queue_try_now(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Ask for the next download in the middle of YouTube's pause (`queue.try_now`)."""
+        paths = self._library().paths
+        if queue.try_now(paths):
+            self.start_queue()
+        return {"state": queue.status(paths)["state"]}
 
     # -- the journal --
 
@@ -3129,9 +3138,9 @@ class Server:
         them. There's no password and no sign-in page: Last.fm answers about any public
         profile, but only to an app with a key.
 
-        Or (service `youtube`, 2026-12-07) the browser the owner's YouTube Music Premium
-        sign-in is read from, once a song of the library has been looked at with it at 256
-        kbps: only the browser's name is kept."""
+        Or (service `youtube`, 2026-12-07; any account's since 2026-12-26) the browser the
+        owner's YouTube sign-in is read from, once songs have been looked at with it: only
+        the browser's name is kept."""
         service = need(params, "service", str)
         if service == "youtube":
             return self._connect_youtube(need(params, "browser", str))
@@ -3141,32 +3150,26 @@ class Server:
         return self.account_status({})
 
     def _connect_youtube(self, browser: str) -> dict[str, Any]:
-        """Look at up to `PREMIUM_CHECK_SONGS` of the library's songs at 256 kbps with the
-        browser's sign-in, the owner's downloads first (YouTube Music's own tracks, which
-        it offers at 256 to Premium). One that can't be had is passed over. Premium is
-        found when a song is offered at 256, or yt-dlp says YouTube shows it on the
-        account (only ever a yes: it looks for YouTube Premium's logo, which YouTube
-        Music Premium alone hasn't). Found, the browser is kept and a swap waiting for
-        the sign-in carries on; not found, for the browser already chosen, that's kept
-        too, and new songs come at 128 until a check finds it again."""
-        with self._index() as index:
-            tracks = [
-                t
-                for t in index.library_tracks()
-                if isinstance(t.get("source_id"), str)
-                and youtube.VIDEO_ID.fullmatch(t["source_id"])
-                and not naming.is_video_path(str(t["rel_path"]))
-            ]
-        tracks.sort(key=lambda t: t.get("source") != "youtube_music")
-        songs = list(dict.fromkeys(str(t["source_id"]) for t in tracks))
+        """Look at up to `PREMIUM_CHECK_SONGS` songs with the browser's sign-in, the owner's
+        downloads first (YouTube Music's own tracks, which it offers at 256 kbps to
+        Premium), then any waiting in the queue. One that can't be had is passed over.
+
+        A sign-in that YouTube gives songs to is kept, whatever the account (2026-12-26:
+        until then only Premium's was): downloads use it when the service asks for one, a
+        pause it asked for one with is over, and the owner's playlists are read with it.
+        Whether it has Premium is kept with it: found when a song is offered at 256, or
+        yt-dlp says YouTube shows it on the account (only ever a yes: it looks for YouTube
+        Premium's logo, which YouTube Music Premium alone hasn't). With it, a swap waiting
+        for the sign-in carries on; without, new songs come at 128 kbps."""
+        songs = self._songs_to_check()
         if not songs:
             raise RpcError(
                 USER_ERROR,
                 "The check looks at one of your songs from YouTube Music, and this library "
-                "has none yet. Download a song first, then check again.",
+                "has none yet, nor any waiting. Download a song first, then check again.",
             )
         name = youtube.browser_name(browser)
-        looked, premium = 0, False
+        looked, works, premium = 0, False, False
         gone: VideoUnavailableError | None = None
         try:
             for video_id in songs[: PREMIUM_CHECK_SONGS * 2]:
@@ -3176,37 +3179,55 @@ class Server:
                     gone = exc  # this song can't be had: another is looked at
                     continue
                 looked += 1
+                works = works or found["offers_128"] or found["offers_256"]
                 if found["offers_256"] or found["premium"] is True:
                     premium = True
-                    break
-                if looked >= PREMIUM_CHECK_SONGS:
+                if (premium and works) or looked >= PREMIUM_CHECK_SONGS:
                     break
         except SignInError:
-            self._premium_not_found(browser)
+            self._sign_in_lost(browser)
             raise
         if looked == 0 and gone is not None:
             raise gone
-        if not premium:
-            self._premium_not_found(browser)
+        if not works:
+            self._sign_in_lost(browser)
             raise RpcError(
                 USER_ERROR,
-                f"{name} is signed in to YouTube, but none of the {looked} songs looked at "
-                f"was offered at 256 kbps, so YouTube Music Premium wasn't found on that "
-                f"account. Sign in to music.youtube.com in {name} with the Premium account "
-                "and check again.",
+                f"{name} is signed in to YouTube, but none of the {looked} songs looked at was "
+                "offered to that account in the format the library keeps, so downloads can't "
+                "use it. Try another account, or another browser.",
             )
-        save_account("youtube", {"browser": browser, "premium": True, "checked_at": _now()})
-        if queue.lift_sign_in_hold(self._library().paths):
-            self.start_queue()  # the swap was waiting for this
+        save_account("youtube", {"browser": browser, "premium": premium, "works": True,
+                                 "checked_at": _now()})  # fmt: skip
+        paths = self._library().paths
+        go_on = queue.answer_with_sign_in(paths, browser)
+        if premium and queue.lift_sign_in_hold(paths):
+            go_on = True  # the swap was waiting for this
+        if go_on:
+            self.start_queue()
         return self.account_status({})
 
+    def _songs_to_check(self) -> list[str]:
+        """Songs to look at a sign-in with: the library's, its YouTube Music tracks first,
+        then those waiting to download (a new library's first may be waiting for this)."""
+        with self._index() as index:
+            tracks = [t for t in index.library_tracks()
+                      if not naming.is_video_path(str(t["rel_path"]))]  # fmt: skip
+        tracks.sort(key=lambda t: t.get("source") != "youtube_music")
+        waiting = [d for d in queue.downloads(self._library().paths) if not d["kept"]]
+        found = [t.get("source_id") for t in tracks] + [d["video_id"] for d in waiting]
+        return list(dict.fromkeys(
+            one for one in found if isinstance(one, str) and youtube.VIDEO_ID.fullmatch(one)
+        ))  # fmt: skip
+
     @staticmethod
-    def _premium_not_found(browser: str) -> None:
-        """A check of the browser already chosen didn't find Premium: kept, so Settings
-        says so and new songs come at 128 until a check finds it."""
+    def _sign_in_lost(browser: str) -> None:
+        """A check of the browser already chosen found no sign-in that works: kept, so
+        Settings says so and new songs come at 128 until a check finds it again."""
         saved = youtube_sign_in()
         if saved is not None and saved.get("browser") == browser:
-            save_account("youtube", {"browser": browser, "premium": False, "checked_at": _now()})
+            save_account("youtube", {"browser": browser, "premium": False, "works": False,
+                                     "checked_at": _now()})  # fmt: skip
 
     def account_sign_in(self, params: dict[str, Any]) -> dict[str, Any]:
         """Start signing in to Spotify: the engine listens on this computer for

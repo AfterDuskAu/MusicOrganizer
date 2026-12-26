@@ -104,6 +104,10 @@ struct SettingsView: View {
                     go(to: SettingsGroup.anchor(for: tab), on: page)
                 }
             }
+            // The part it was sent to last, asked for again (2026-12-26): `tab` hasn't changed then.
+            .onChange(of: model.settingsAsked) {
+                go(to: SettingsGroup.anchor(for: tab), on: page)
+            }
         }
         // Come back to, the page asks again what its parts ask when they first appear.
         .onChange(of: isActive) { _, now in
@@ -851,6 +855,8 @@ private struct DownloadSettings: View {
         @Bindable var model = model
         let settings = model.engineSettings
         Form {
+            // First: it's where the Downloads page sends the owner (2026-12-26).
+            DownloadSignInSection()
             Section {
                 Picker("Songs and videos you download go to", selection: $model.keepDownloadsSeparate) {
                     Text("Discover Downloads").tag(true)
@@ -1356,12 +1362,13 @@ private struct AccountSettings: View {
         Section("Accounts for \(model.profiles.current.name)") {
             account(
                 "Music Service", symbol: "play.rectangle",
-                state: SongQuality.state(model.accounts?.youtube)
+                state: DownloadSignIn.state(model.accounts?.youtube)
             ) {
                 SideNote(
-                    "With the service's Premium, songs at 256 kbps: sign in under Downloads → "
-                        + "Song Quality. Private playlists, Liked Music and age-restricted songs "
-                        + "aren't built yet.")
+                    "For downloads when the service asks who's asking, your own playlists and "
+                        + "Liked Music, and with Premium, songs at 256 kbps: sign in under "
+                        + "Downloads → Sign-In for Downloads. Age-restricted songs aren't built "
+                        + "yet.")
             }
             account("Spotify", symbol: "music.note.list", state: spotifyState) { spotify }
             account("Deezer", symbol: "link", state: "No sign-in needed") {

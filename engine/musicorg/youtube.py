@@ -1206,8 +1206,9 @@ SOCKET_TIMEOUT_S = 30
 # What yt-dlp's error messages say, lower-cased, checked in this order.
 # "rate-limited" and "try again later": what yt-dlp says when YouTube holds back an
 # account or a session for up to an hour (yt-dlp 2026.09.27), more likely signed in.
+_BOT_CHECK = "not a bot"  # the one of these a sign-in answers
 _REFUSED = (
-    "not a bot", "http error 429", "too many requests", "rate-limited", "try again later",
+    _BOT_CHECK, "http error 429", "too many requests", "rate-limited", "try again later",
 )  # fmt: skip
 _UNAVAILABLE = (
     "confirm your age", "age-restricted", "age restricted", "inappropriate for some users",
@@ -1252,6 +1253,10 @@ def download_audio(
     `format_256_unavailable`). When the sign-in can't be read, a new song comes at 128
     kbps as it always did, without it, and the log says why; the 256 swap's download
     (`premium.only`) raises SignInError instead. A SoundCloud track ignores it.
+
+    Without `premium` nobody is signed in, unless the queue says to be
+    (`own_requests(sign_in=...)`, 2026-12-26): then it's the same format 140, at the same
+    address, with the owner's sign-in, and SignInError when that can't be read.
     """
     soundcloud = is_soundcloud(video_id)
     opts = download_options(Path(dest_dir), progress, deno=not soundcloud)
@@ -1337,11 +1342,15 @@ def _download(
     if not dest.is_dir() or STAGING_DIR not in dest.parts:
         raise ValueError(f"{dest} isn't a folder in _Staging (use fileops.stage_dir)")
     seen: dict[str, bool] = {}
+    browser = premium.browser if premium is not None else _sign_in_for(video_id)
+    if browser is not None:
+        opts = {**opts, "cookiesfrombrowser": (browser,)}
 
     def run() -> Any:
         with _make_ydl(opts) as ydl:
+            if browser is not None:
+                _require_sign_in(ydl, browser)
             if premium is not None:
-                _require_sign_in(ydl, premium.browser)
                 _watch_for_premium(ydl, seen)
             return ydl.extract_info(url, download=True)
 
@@ -1350,14 +1359,16 @@ def _download(
     except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError, SignInError):
         raise
     except Exception as exc:
-        problem = download_problem(video_id, exc)
+        problem = download_problem(video_id, exc, signed_in=browser is not None)
         if premium is not None and premium.only and isinstance(problem, FormatUnavailableError):
             problem = _not_at_256(video_id, seen.get("premium"))
         raise problem from exc
     if not isinstance(info, dict):
         raise DownloadError(f"The download of {video_id} gave an answer we can't read.")
-    if not is_soundcloud(video_id):
-        _answered()  # a song that came: a click to play needn't wait out the ten minutes
+    if not is_soundcloud(video_id) and browser is None:
+        # A song that came: a click to play needn't wait out the ten minutes. (Signed in, it
+        # says nothing of how someone who isn't is answered: 2026-12-26.)
+        _answered()
     # The file is named by the id alone (a SoundCloud track's number, without "sc:").
     return _downloaded_file(info, dest, video_id.removeprefix(SOUNDCLOUD_PREFIX)), info
 
@@ -1897,35 +1908,45 @@ def _look_up(video_id: str, *, first: bool = False) -> dict[str, Any]:
         **_base_options(deno=not soundcloud),
         "format": SOUNDCLOUD_PLAY if soundcloud else ORIGINAL_SOUND,
     }
+    browser = _sign_in_for(video_id)
+    if browser is not None:
+        opts["cookiesfrombrowser"] = (browser,)
 
     def run() -> Any:
         if not soundcloud:
             _not_while_refused()  # refused while this one waited for its turn
         with _make_ydl(opts) as ydl:
+            if browser is not None:
+                _require_sign_in(ydl, browser)
             return ydl.extract_info(url, download=False)
 
     try:
         info = limiter().call(run, first=first)
     except (
         YouTubePausedError, YouTubeRefusedError, OfflineError, ReplayMissError, ToolMissingError,
+        SignInError,
     ):  # fmt: skip
         raise
     except Exception as exc:
-        problem = download_problem(video_id, exc)
+        problem = download_problem(video_id, exc, signed_in=browser is not None)
         if isinstance(problem, YouTubeRefusedError):
-            _refused_now()
-            raise _refusal() from exc
+            if browser is None:
+                _refused_now()  # (signed in, it says nothing of how a click is answered)
+            if _queues_own():
+                raise problem from exc  # in the queue's words, and whether to sign in
+            raise _refusal(problem.wants_sign_in) from exc
         if not soundcloud and isinstance(problem, VideoUnavailableError | FormatUnavailableError):
-            _answered()
+            if browser is None:
+                _answered()
         raise problem from exc
     if not isinstance(info, dict):
         raise DownloadError(f"YouTube gave no address to play {video_id} from.")
-    if not soundcloud:
+    if not soundcloud and browser is None:
         _answered()
     with _recent_lock:
-        _recent[video_id] = (time.monotonic(), info)
-        for old_id in [k for k, (at, _) in _recent.items() if time.monotonic() - at > RECENT_S]:
-            del _recent[old_id]
+        _recent[video_id, browser] = (time.monotonic(), info)
+        for old in [k for k, (at, _) in _recent.items() if time.monotonic() - at > RECENT_S]:
+            del _recent[old]
     return info
 
 
@@ -1933,13 +1954,25 @@ def _look_up(video_id: str, *, first: bool = False) -> dict[str, Any]:
 # minutes (2026-12-23: the owner clicked four songs, each a fresh request, each refused):
 # the look-ups in them get the same answer at once, and nothing is sent. It's this internet
 # connection that's refused, whichever the video, so asking about the next one only asks
-# again. Never worked around (no other client, no sign-in, no trying in a loop). Not kept
-# from SoundCloud, nor from the queue, which has a rule of its own (`own_requests`).
+# again. Never worked around (no other client, no trying in a loop; the owner's own sign-in
+# answers it for downloads alone: 2026-12-26). Not kept from SoundCloud, nor from the queue,
+# which has a rule of its own (`own_requests`).
 REFUSED_FOR_S = 600.0
 _refused_at: float | None = None
 DOWNLOADS_REFUSED = (
     "YouTube asked us to slow down (it wants to check we're not a bot), so downloads "
     "are paused. They carry on by themselves later; nothing is lost."
+)
+# The service holding this computer back for asking too much (HTTP 429, or an account it
+# has rate-limited): no sign-in answers that, only waiting does.
+DOWNLOADS_SLOWED = (
+    "YouTube asked us to slow down, so downloads are paused. They carry on by themselves "
+    "later; nothing is lost."
+)
+# The check once more, with the owner's sign-in given (2026-12-26).
+DOWNLOADS_REFUSED_SIGNED_IN = (
+    "YouTube wanted to check we're not a bot even with your sign-in, so downloads are "
+    "paused. They carry on by themselves later; nothing is lost."
 )
 PLAYING_REFUSED = (
     "YouTube wants to check we're not a bot, so it isn't giving out songs to play just now. "
@@ -1950,22 +1983,39 @@ _own_requests = threading.local()
 
 
 @contextmanager
-def own_requests() -> Iterator[None]:
+def own_requests(sign_in: str | None = None) -> Iterator[None]:
     """Within this (a job of the queue), a look-up is asked for whatever a click was
     answered a moment ago, and a refusal is said in the queue's words: the queue pauses by
-    its own rule, which goes by what its own requests were told."""
-    before = getattr(_own_requests, "yes", False)
-    _own_requests.yes = True
+    its own rule, which goes by what its own requests were told.
+
+    `sign_in` (2026-12-26): the browser whose YouTube sign-in the job's downloads and
+    look-ups are made with, read by yt-dlp each time as Premium's is (`Premium`): the
+    service asked for it, and the owner has set one up. Only on this job's own thread, so
+    nothing the owner clicks meanwhile is signed in."""
+    before = getattr(_own_requests, "yes", False), getattr(_own_requests, "sign_in", None)
+    _own_requests.yes, _own_requests.sign_in = True, sign_in
     try:
         yield
     finally:
-        _own_requests.yes = before
+        _own_requests.yes, _own_requests.sign_in = before
 
 
-def _refusal() -> YouTubeRefusedError:
+def _queues_own() -> bool:
+    return bool(getattr(_own_requests, "yes", False))
+
+
+def _sign_in_for(video_id: str) -> str | None:
+    """The browser to sign in from for this video's request, when the queue has said to
+    (`own_requests`). Never for a SoundCloud track: it isn't YouTube that's asked."""
+    return None if is_soundcloud(video_id) else getattr(_own_requests, "sign_in", None)
+
+
+def _refusal(wants_sign_in: bool = False) -> YouTubeRefusedError:
     """YouTube refusing a look-up, in the words of whoever wanted it."""
-    queued = getattr(_own_requests, "yes", False)
-    return YouTubeRefusedError(DOWNLOADS_REFUSED if queued else PLAYING_REFUSED)
+    said = DOWNLOADS_REFUSED if wants_sign_in else DOWNLOADS_SLOWED
+    return YouTubeRefusedError(
+        said if _queues_own() else PLAYING_REFUSED, wants_sign_in=wants_sign_in
+    )
 
 
 def _refused_now() -> None:
@@ -1983,22 +2033,26 @@ def _answered() -> None:
 def _not_while_refused() -> None:
     """Raise the refusal of the last ten minutes again, if there was one."""
     at = _refused_at
-    if at is None or getattr(_own_requests, "yes", False):
+    if at is None or _queues_own():
         return
     if time.monotonic() - at < REFUSED_FOR_S:
-        raise _refusal()
+        raise YouTubeRefusedError(PLAYING_REFUSED, sent=False)
 
 
 RECENT_S = 300.0
-_recent: dict[str, tuple[float, dict[str, Any]]] = {}
+_recent: dict[tuple[str, str | None], tuple[float, dict[str, Any]]] = {}  # as `_under_way`
 _recent_lock = threading.Lock()
 
 
 def _looked_up_lately(video_id: str) -> dict[str, Any] | None:
-    """What YouTube said about a video in the last five minutes, if it was asked."""
+    """What YouTube said about a video in the last five minutes, if it was asked. What it
+    told the queue signed in is the queue's alone; the queue may use either."""
     with _recent_lock:
-        found = _recent.get(video_id)
-    return found[1] if found is not None and time.monotonic() - found[0] <= RECENT_S else None
+        both = _recent.get((video_id, _sign_in_for(video_id))), _recent.get((video_id, None))
+    for found in both:
+        if found is not None and time.monotonic() - found[0] <= RECENT_S:
+            return found[1]
+    return None
 
 
 class _Asking:
@@ -2010,7 +2064,9 @@ class _Asking:
         self.error: BaseException | None = None
 
 
-_under_way: dict[str, _Asking] = {}
+# By the video and the browser it's signed in from, if it is (`own_requests`): a click never
+# waits for the queue's signed-in answer, nor is told what became of the sign-in (2026-12-26).
+_under_way: dict[tuple[str, str | None], _Asking] = {}
 
 
 def _looked_up(video_id: str, *, fresh: bool = False, first: bool = False) -> dict[str, Any]:
@@ -2035,15 +2091,18 @@ def _looked_up(video_id: str, *, fresh: bool = False, first: bool = False) -> di
             return lately
     if not is_soundcloud(video_id):
         _not_while_refused()
+    wanted = video_id, _sign_in_for(video_id)
     with _recent_lock:
-        asking = _under_way.get(video_id)
+        asking = _under_way.get(wanted)
         mine = asking is None
         if asking is None:
-            asking = _under_way[video_id] = _Asking()
+            asking = _under_way[wanted] = _Asking()
     if not mine:
         asking.done.wait()
         if isinstance(asking.error, YouTubeRefusedError):
-            raise _refusal() from asking.error  # in this one's own words
+            if _queues_own() and not asking.error.sent:  # a click's, held back: ours isn't
+                return _looked_up(video_id, fresh=fresh, first=first)
+            raise _refusal(asking.error.wants_sign_in) from asking.error  # in this one's words
         if asking.error is not None:
             raise asking.error
         assert asking.info is not None
@@ -2056,7 +2115,7 @@ def _looked_up(video_id: str, *, fresh: bool = False, first: bool = False) -> di
         raise
     finally:
         with _recent_lock:
-            _under_way.pop(video_id, None)
+            _under_way.pop(wanted, None)
         asking.done.set()
 
 
@@ -2125,17 +2184,18 @@ def _music_address(video_id: str) -> str:
     return f"https://music.youtube.com/watch?v={video_id}"
 
 
-# ---- the YouTube Music Premium sign-in (2026-12-07) -------------------------------------
+# ---- the owner's YouTube sign-in (2026-12-07 for Premium; any account since 2026-12-26) --
 
 
 def premium_check(browser: str, video_id: str) -> dict[str, Any]:
-    """Whether `browser`'s YouTube sign-in gets songs at 256 kbps: yt-dlp reads the sign-in
-    and looks at one song's formats at its YouTube Music address. Nothing is downloaded or
-    written; it goes through the shared limiter (rule 8).
+    """Whether `browser`'s YouTube sign-in gets songs, and at 256 kbps: yt-dlp reads the
+    sign-in and looks at one song's formats at its YouTube Music address. Nothing is
+    downloaded or written; it goes through the shared limiter (rule 8).
 
     Returns `premium` (whether YouTube saw Premium on the account; None if yt-dlp didn't
-    say) and `offers_256` (whether that song was offered as format 141). Raises
-    SignInError when there's no sign-in to read in that browser."""
+    say), and whether that song was offered as format 141 (`offers_256`) and as format 140
+    (`offers_128`, 2026-12-26: what an ordinary account is for). Raises SignInError when
+    there's no sign-in to read in that browser."""
     if browser not in PREMIUM_BROWSERS:
         raise SignInError(
             f"{browser!r} isn't a browser Bear Media can read a sign-in from. Choose one of: "
@@ -2158,12 +2218,20 @@ def premium_check(browser: str, video_id: str) -> dict[str, Any]:
     except (YouTubePausedError, OfflineError, ReplayMissError, ToolMissingError, SignInError):
         raise
     except Exception as exc:
-        raise download_problem(video_id, exc) from exc
+        problem = download_problem(video_id, exc, signed_in=True)
+        if isinstance(problem, YouTubeRefusedError):
+            raise YouTubeRefusedError(
+                f"YouTube turned the sign-in from {browser_name(browser)} away just now: it "
+                "wants us to wait. Nothing was changed. Try again later."
+            ) from exc
+        raise problem from exc
     formats = (info or {}).get("formats") if isinstance(info, dict) else None
-    offers = any(
-        isinstance(f, dict) and str(f.get("format_id")) == PREMIUM_FORMAT for f in formats or []
-    )
-    return {"premium": seen.get("premium"), "offers_256": offers}
+    offered = [str(f.get("format_id")) for f in formats or [] if isinstance(f, dict)]
+    return {
+        "premium": seen.get("premium"),
+        "offers_256": PREMIUM_FORMAT in offered,
+        "offers_128": any(is_format_140(one) for one in offered),
+    }
 
 
 def _require_sign_in(ydl: Any, browser: str) -> None:
@@ -2204,9 +2272,9 @@ def _require_sign_in(ydl: Any, browser: str) -> None:
                 f'use "{name} Safe Storage" in your keychain, choose Always Allow.'
             )
         raise SignInError(
-            f"{name} isn't signed in to YouTube. Open music.youtube.com in {name}, sign in "
-            "with the account that has YouTube Music Premium, then check again in Settings "
-            f"→ Downloads.{keychain}"
+            f"{name} isn't signed in to YouTube. Open music.youtube.com in {name} and sign in "
+            "(for songs at 256 kbps, with the account that has YouTube Music Premium), then "
+            f"check again in Settings → Downloads.{keychain}"
         )
 
 
@@ -3346,8 +3414,9 @@ def fetch_captions(track: CaptionTrack) -> Any:
     return limiter().call(live)
 
 
-def download_problem(video_id: str, exc: BaseException) -> Exception:
-    """The engine's error for what yt-dlp raised, by its message."""
+def download_problem(video_id: str, exc: BaseException, *, signed_in: bool = False) -> Exception:
+    """The engine's error for what yt-dlp raised, by its message. `signed_in`: it was asked
+    with the owner's sign-in, so a check for one isn't answered by asking so again."""
     text = str(exc)
     low = text.lower()
     detail = _short_detail(text)
@@ -3356,7 +3425,11 @@ def download_problem(video_id: str, exc: BaseException) -> Exception:
     if is_soundcloud(video_id):
         return _soundcloud_problem(low, detail)
     if any(s in low for s in _REFUSED):
-        return YouTubeRefusedError(DOWNLOADS_REFUSED)
+        if _BOT_CHECK not in low:
+            return YouTubeRefusedError(DOWNLOADS_SLOWED)
+        if signed_in:
+            return YouTubeRefusedError(DOWNLOADS_REFUSED_SIGNED_IN)
+        return YouTubeRefusedError(DOWNLOADS_REFUSED, wants_sign_in=True)
     if any(s in low for s in _UNAVAILABLE):
         return VideoUnavailableError(_why_unavailable(low))
     if any(s in low for s in _FORMAT):
@@ -3414,8 +3487,8 @@ def try_downloader(folder: str) -> str:
 # people at a command line (flags, links to its FAQ). Checked in this order.
 _WHY_UNAVAILABLE = (
     (("confirm your age", "age-restricted", "age restricted", "inappropriate for some users"),
-     "It's age-restricted: YouTube only plays it to someone signed in as an adult, and "
-     "signing in to YouTube isn't built yet."),
+     "It's age-restricted: YouTube only plays it to someone signed in whose age it knows, "
+     "which Bear Media doesn't do for a song."),
     (("private video",), "It's a private video."),
     (("members-only", "members only", "join this channel"),
      "It's only for the channel's paying members."),
@@ -3467,19 +3540,20 @@ def glob_escape(text: str) -> str:
 
 
 class _YtDlpLog:
-    """yt-dlp's messages go to the engine's log, never to stdout."""
+    """yt-dlp's messages go to the engine's log, never to stdout, and never with the
+    owner's name: one about a browser's cookies names their home folder (2026-12-26)."""
 
     def debug(self, message: str) -> None:
-        log.debug("yt-dlp: %s", message)
+        log.debug("yt-dlp: %s", _without_home(message))
 
     def info(self, message: str) -> None:
-        log.debug("yt-dlp: %s", message)
+        log.debug("yt-dlp: %s", _without_home(message))
 
     def warning(self, message: str) -> None:
-        log.info("yt-dlp warning: %s", message)
+        log.info("yt-dlp warning: %s", _without_home(message))
 
     def error(self, message: str) -> None:
-        log.info("yt-dlp error: %s", message)  # raised to the caller as well
+        log.info("yt-dlp error: %s", _without_home(message))  # raised to the caller as well
 
 
 def _make_ydl(opts: dict[str, Any]) -> Any:

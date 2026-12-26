@@ -11,6 +11,7 @@ public enum Wording {
     /// The fields of an engine answer that hold a sentence for the owner.
     static let sentences: Set<String> = [
         "message", "note", "why", "kids_note", "reason", "keep_error", "keep_note",
+        "sign_in_note",
     ]
 
     /// One sentence in the app's words.

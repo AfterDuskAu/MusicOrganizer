@@ -378,6 +378,16 @@ final class AppModel {
     /// A page to open in the sidebar, asked for from somewhere else in the app (Artist
     /// Info on a song). The main view opens it and clears this.
     var goTo: SidebarItem?
+    /// How often a button has sent the owner to a part of Settings (`openSettings`).
+    private(set) var settingsAsked = 0
+
+    /// Settings, at one of its parts by its name (`SettingsGroup`). Counted, so the same part asked
+    /// for twice is gone to twice, wherever the page was scrolled to in between.
+    func openSettings(at part: String) {
+        UserDefaults.standard.set(part, forKey: SettingsView.tabKey)
+        settingsAsked += 1
+        goTo = .settings
+    }
     /// The page of the sidebar that's showing (the main view says): what a film's or a
     /// series' page is opened over.
     @ObservationIgnored var pageShowing: SidebarItem = .songs
@@ -8009,6 +8019,9 @@ final class AppModel {
 
     /// Downloads' Resume: the queue goes on, held by itself (`QueueStatus.canResume`) or paused.
     func resumeDownloads() { tellQueue("queue.resume") }
+
+    /// Downloads' Try Now (2026-12-26): one asked for in the middle of the service's rest.
+    func tryDownloadNow() { tellQueue("queue.try_now") }
 
     /// Downloads' Pause Downloads (2026-12-25), for a film night: the one arriving finishes, and
     /// the rest wait for Resume. Songs and videos only: a film from a torrent isn't the queue's.

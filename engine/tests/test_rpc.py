@@ -466,7 +466,7 @@ def test_a_worker_that_keeps_stopping_is_left_stopped_after_five(
     time.sleep(0.3)  # long enough for a sixth start, were there one
     assert len(calls) == 1 + rpc.WORKER_RESTARTS
     said = result(opened, "queue.status")
-    assert said["state"] == "held" and said["resume_at"] is None
+    assert said["state"] == "held" and said["resume_at"] is None and said["time_left_s"] is None
     assert "6 times in a row" in said["reason"] and "No space left" in said["reason"]
     result(opened, "queue.resume")  # the owner's word: it's tried again, and five more after
     until = time.monotonic() + 10
@@ -863,6 +863,16 @@ def test_plans_queue_and_journal(opened: rpc.Server, tmp_path: Path, samples: di
     assert result(opened, "queue.pause") == {"state": "paused"}
     assert result(opened, "queue.resume")["state"] in ("idle", "running")
     wait_queue(opened)
+
+    # Try Now, in the middle of YouTube's pause: over, and the queue goes on by itself.
+    with open_queue(lib.paths, write=True) as store:
+        until = datetime.now(UTC) + timedelta(hours=1)
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, until.isoformat())
+        store.set_meta(queue.YOUTUBE_PAUSE_REASON, youtube.DOWNLOADS_REFUSED)
+    assert result(opened, "queue.status")["state"] == "paused_by_youtube"
+    assert result(opened, "queue.try_now")["state"] in ("idle", "running")
+    wait_queue(opened)
+    assert result(opened, "queue.status")["state"] == "idle"
 
     batches = result(opened, "journal.batches", limit=5)["batches"]
     assert batch in [b["batch_id"] for b in batches]

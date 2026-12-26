@@ -1237,6 +1237,15 @@ class QueueStore:
         )
         return rows[0]["t"] if rows else None
 
+    def first_try_at(self, kind: str) -> str | None:
+        """When the first queued job of this kind may be tried; None when one may be now."""
+        rows = self._rows(
+            "SELECT MIN(COALESCE(next_attempt_at, '')) AS at FROM jobs "
+            "WHERE state = 'queued' AND kind = ?",
+            (kind,),
+        )
+        return (rows[0]["at"] or None) if rows else None
+
     def count_queued(self, kinds: Sequence[str]) -> int:
         """How many jobs of these kinds are queued."""
         if not kinds:

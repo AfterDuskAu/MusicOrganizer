@@ -1,25 +1,158 @@
 import MusicOrganizerKit
 import SwiftUI
 
-/// Settings → Downloads → Song Quality (the owner, 2026-12-07): songs at 128 or 256 kbps,
-/// the music service's Premium sign-in that 256 needs (read from a browser on this Mac
-/// each time a song downloads; nothing of it is copied), and Swap Songs to 256 kbps, a
-/// plan the engine makes and the queue carries out, over days, at the daily limit. The
-/// words are `SongQuality`'s, in the Kit. Its layout is mine, made of Settings' own
-/// pieces, until the owner draws it.
-struct SongQualitySection: View {
+/// Settings → Downloads → Sign-In for Downloads (the owner, 2026-12-26: "Build the sign-in"):
+/// the owner's own account with the music service, read from a browser on this Mac when the
+/// service asks who's downloading, and always for 256 kbps songs (with Premium) and their own
+/// playlists; nothing of it is copied. The words are `DownloadSignIn`'s, in the Kit. Its layout
+/// is mine, made of Settings' own pieces, until the owner draws it.
+struct DownloadSignInSection: View {
     @Environment(AppModel.self) private var model
     /// The browser chosen to check, before one is signed in.
     @State private var browser = ""
     @State private var checking = false
+    @State private var problem: String?
+    /// Forget asked while a swap is waiting: said what that means first.
+    @State private var forgetting = false
+
+    var body: some View {
+        let signIn = model.accounts?.youtube
+        Section("Sign-In for Downloads") {
+            // What the section does as it's shown, and its question, are the first row's: given
+            // to the Section, SwiftUI gives them to every row in it.
+            row(signIn)
+                .onAppear {
+                    model.loadAccounts()
+                    pickBrowser(signIn)
+                }
+                .onChange(of: signIn) { pickBrowser(signIn) }
+                .confirmationDialog(
+                    "Forget the sign-in?", isPresented: $forgetting, titleVisibility: .visible
+                ) {
+                    Button("Forget", role: .destructive) { forget() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(
+                        "A swap to 256 kbps is still going. Its songs wait, as they are, until "
+                            + "Premium is signed in again, and new songs come at 128 kbps.")
+                }
+            if signIn?.signedIn == false {
+                HStack {
+                    Button("Use This Browser") { check(browser) }
+                        .disabled(checking || browser.isEmpty)
+                    if checking {
+                        ProgressView().controlSize(.small)
+                        Text("Asking the music service…").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            // What a check just said, or else what downloads that are resting found of it.
+            if let problem = problem ?? (signIn?.signedIn == true ? model.queueStatus?.signInNote : nil) {
+                Text(problem)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            SideNote(DownloadSignIn.note)
+            SideNote(DownloadSignIn.howItsRead)
+        }
+    }
+
+    /// Who's signed in, or a browser to check.
+    @ViewBuilder
+    private func row(_ signIn: AccountStatus.MusicService?) -> some View {
+        if let signIn, signIn.signedIn {
+            LabeledContent {
+                HStack {
+                    if checking { ProgressView().controlSize(.small) }
+                    Button("Check Again") { check(signIn.browser ?? browser) }
+                        .disabled(checking)
+                    Button("Forget") { askToForget() }
+                        .disabled(checking)
+                }
+            } label: {
+                Text(DownloadSignIn.state(signIn))
+                if let line = DownloadSignIn.checked(signIn, day: Self.day) { Text(line) }
+            }
+        } else {
+            Picker("Browser signed in to the music service", selection: $browser) {
+                ForEach(signIn?.browsers ?? []) { choice in
+                    Text(choice.name).tag(choice.id)
+                }
+            }
+            .disabled(signIn == nil)
+        }
+    }
+
+    private static func day(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .omitted)
+    }
+
+    /// The browser to offer: the one signed in, else the first.
+    private func pickBrowser(_ signIn: AccountStatus.MusicService?) {
+        guard let signIn else { return }
+        if let chosen = signIn.browser {
+            browser = chosen
+        } else if browser.isEmpty || !signIn.browsers.contains(where: { $0.id == browser }) {
+            browser = signIn.browsers.first?.id ?? ""
+        }
+    }
+
+    /// The engine looks at a song or two with the browser's sign-in (it downloads nothing),
+    /// and keeps which browser it is if songs are offered to it. Downloads that were waiting
+    /// for a sign-in go on.
+    private func check(_ browser: String) {
+        guard let connection = model.engineConnection, !checking, !browser.isEmpty else { return }
+        (checking, problem) = (true, nil)
+        Task {
+            defer { checking = false }
+            do {
+                model.accountsChanged(
+                    try await connection.call(
+                        "account.connect", ["service": "youtube", "browser": browser],
+                        as: AccountStatus.self))
+            } catch {
+                problem = Wording.plain(error.localizedDescription)
+                model.loadAccounts()  // a check that found it no longer works is kept
+            }
+            await model.refreshQueueStatus()
+        }
+    }
+
+    /// Asked first when a swap would be left waiting for it.
+    private func askToForget() {
+        guard let connection = model.engineConnection else { return }
+        Task {
+            let swap = try? await connection.call("queue.tally", ["kind": "swap"], as: QueueTally.self)
+            if SongQuality.isSwapping(swap) { forgetting = true } else { forget() }
+        }
+    }
+
+    private func forget() {
+        guard let connection = model.engineConnection else { return }
+        problem = nil
+        Task {
+            if let found = try? await connection.call(
+                "account.sign_out", ["service": "youtube"], as: AccountStatus.self)
+            {
+                model.accountsChanged(found)
+            }
+        }
+    }
+}
+
+/// Settings → Downloads → Song Quality (the owner, 2026-12-07): songs at 128 or 256 kbps (with
+/// an account that has Premium signed in, above), and Swap Songs to 256 kbps, a plan the engine
+/// makes and the queue carries out, over days, at the daily limit. The words are
+/// `SongQuality`'s, in the Kit. Its layout is mine, made of Settings' own pieces, until the
+/// owner draws it.
+struct SongQualitySection: View {
+    @Environment(AppModel.self) private var model
     @State private var problem: String?
     @State private var planning = false
     /// A swap made and waiting for the owner's yes.
     @State private var plan: PlanAnswer?
     /// How far the newest swap has got.
     @State private var tally: QueueTally?
-    /// Forget asked while a swap is waiting: said what that means first.
-    @State private var forgetting = false
 
     var body: some View {
         let signIn = model.accounts?.youtube
@@ -37,11 +170,8 @@ struct SongQualitySection: View {
             }
             .pickerStyle(.radioGroup)
             .disabled(model.engineSettings?.songQuality == nil)
-            .onAppear {
-                model.loadAccounts()
-                pickBrowser(signIn)
-            }
-            .onChange(of: signIn) { pickBrowser(signIn) }
+            // A check above may have found Premium: a swap waiting for it carries on.
+            .onChange(of: signIn) { Task { await countSwapped() } }
             .task {
                 // A swap takes days: how far it's got, often while it's going, else now
                 // and then (a swap started elsewhere, or by an older plan).
@@ -66,18 +196,7 @@ struct SongQualitySection: View {
             } message: { plan in
                 Text(SongQuality.swapWords(plan.summary))
             }
-            .confirmationDialog(
-                "Forget the Premium sign-in?", isPresented: $forgetting, titleVisibility: .visible
-            ) {
-                Button("Forget", role: .destructive) { forget() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(
-                    "A swap is still going. Its songs wait, as they are, until Premium is "
-                        + "signed in again, and new songs come at 128 kbps.")
-            }
             SideNote(SongQuality.note(quality: quality, signIn: signIn))
-            if let signIn { premium(signIn) }
             swapRow(signedIn: signIn?.signedIn == true && signIn?.premium != false)
             if let held = tally?.held, SongQuality.isSwapping(tally) {
                 Text(Wording.plain(held))
@@ -90,50 +209,6 @@ struct SongQualitySection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    /// Who's signed in, or a browser to check.
-    @ViewBuilder
-    private func premium(_ signIn: AccountStatus.MusicService) -> some View {
-        if signIn.signedIn {
-            LabeledContent {
-                HStack {
-                    if checking { ProgressView().controlSize(.small) }
-                    Button("Check Again") { check(signIn.browser ?? browser) }
-                        .disabled(checking)
-                    Button("Forget") {
-                        if SongQuality.isSwapping(tally) { forgetting = true } else { forget() }
-                    }
-                    .disabled(checking)
-                }
-            } label: {
-                Text(SongQuality.state(signIn))
-                if let line = SongQuality.checked(signIn, day: Self.day) { Text(line) }
-            }
-        } else {
-            Picker("Browser signed in to Premium", selection: $browser) {
-                ForEach(signIn.browsers) { choice in
-                    Text(choice.name).tag(choice.id)
-                }
-            }
-            HStack {
-                Button("Use This Browser") { check(browser) }
-                    .disabled(checking || browser.isEmpty)
-                if checking {
-                    ProgressView().controlSize(.small)
-                    Text("Asking the music service…").foregroundStyle(.secondary)
-                }
-            }
-        }
-        SideNote(
-            "Sign in to the music service with your Premium account in a browser on this Mac "
-                + "first. Bear Media reads that browser's sign-in each time a song downloads and "
-                + "keeps only which browser it is: nothing of the sign-in is copied, kept or "
-                + "shared. Brave, Chrome and the like ask once for your Mac's password to read "
-                + "it (their Safe Storage, in the Keychain): choose Always Allow, so a swap "
-                + "isn't held up by the question. Safari needs Full Disk Access for Bear Media "
-                + "(System Settings → Privacy & Security). If the sign-in stops working, new "
-                + "songs come at 128 kbps, and a swap waits here until it's checked again.")
     }
 
     private func swapRow(signedIn: Bool) -> some View {
@@ -155,20 +230,6 @@ struct SongQualitySection: View {
         }
     }
 
-    private static func day(_ date: Date) -> String {
-        date.formatted(date: .abbreviated, time: .omitted)
-    }
-
-    /// The browser to offer: the one signed in, else the first.
-    private func pickBrowser(_ signIn: AccountStatus.MusicService?) {
-        guard let signIn else { return }
-        if let chosen = signIn.browser {
-            browser = chosen
-        } else if browser.isEmpty || !signIn.browsers.contains(where: { $0.id == browser }) {
-            browser = signIn.browsers.first?.id ?? ""
-        }
-    }
-
     private func setQuality(_ quality: String) {
         guard let connection = model.engineConnection else { return }
         problem = nil
@@ -179,38 +240,6 @@ struct SongQualitySection: View {
                         "settings.set", ["song_quality": quality], as: EngineSettings.self))
             } catch {
                 problem = error.localizedDescription
-            }
-        }
-    }
-
-    /// The engine looks at one of the library's songs with the browser's sign-in (it
-    /// downloads nothing), and keeps the browser if Premium is there.
-    private func check(_ browser: String) {
-        guard let connection = model.engineConnection, !checking, !browser.isEmpty else { return }
-        (checking, problem) = (true, nil)
-        Task {
-            defer { checking = false }
-            do {
-                model.accountsChanged(
-                    try await connection.call(
-                        "account.connect", ["service": "youtube", "browser": browser],
-                        as: AccountStatus.self))
-            } catch {
-                problem = Wording.plain(error.localizedDescription)
-                model.loadAccounts()  // a check that didn't find Premium is kept
-            }
-            await countSwapped()  // a swap waiting for the sign-in carries on once it's found
-        }
-    }
-
-    private func forget() {
-        guard let connection = model.engineConnection else { return }
-        problem = nil
-        Task {
-            if let found = try? await connection.call(
-                "account.sign_out", ["service": "youtube"], as: AccountStatus.self)
-            {
-                model.accountsChanged(found)
             }
         }
     }

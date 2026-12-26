@@ -204,10 +204,11 @@ def test_youtube_holding_an_account_back_pauses_downloads() -> None:
 def test_the_sign_in_check_looks_at_one_song_and_downloads_nothing(
     ydl: Stand, lib: Library
 ) -> None:
-    assert youtube.premium_check("safari", "abcdefghijk") == {"premium": True, "offers_256": True}
+    assert youtube.premium_check("safari", "abcdefghijk") == {
+        "premium": True, "offers_256": True, "offers_128": True}  # fmt: skip
     ydl.use(premium=False)
     assert youtube.premium_check("safari", "abcdefghijk") == {
-        "premium": False, "offers_256": False}  # fmt: skip
+        "premium": False, "offers_256": False, "offers_128": True}  # fmt: skip
     with pytest.raises(SignInError, match="isn't a browser"):
         youtube.premium_check("netscape", "abcdefghijk")
     assert not list(lib.paths.staging.rglob("*.m4a"))
@@ -951,10 +952,11 @@ def test_the_setting_and_the_sign_in_over_rpc(
 
         def check(browser: str, video_id: str) -> dict[str, Any]:
             asked.append((browser, video_id))
-            return {"premium": browser == "safari", "offers_256": browser == "safari"}
+            return {"premium": browser == "safari", "offers_256": browser == "safari",
+                    "offers_128": browser == "safari"}  # fmt: skip
 
         monkeypatch.setattr(youtube, "premium_check", check)
-        with pytest.raises(rpc.RpcError, match="Premium wasn't found on that account"):
+        with pytest.raises(rpc.RpcError, match="was offered to that account"):
             srv.account_connect({"service": "youtube", "browser": "chrome"})
         assert srv.account_status({})["youtube"]["signed_in"] is False  # chrome isn't kept
         connected = srv.account_connect({"service": "youtube", "browser": "safari"})["youtube"]
@@ -962,14 +964,25 @@ def test_the_setting_and_the_sign_in_over_rpc(
             True, "safari", True)  # fmt: skip
         assert asked[-1] == ("safari", VIDEO)  # one of the library's own songs
 
-        # Checked again, Premium isn't found: that's kept, and new songs come at 128.
+        # An ordinary account (2026-12-26): kept for downloads, and new songs come at 128.
         monkeypatch.setattr(youtube, "premium_check", lambda b, v: {
-            "premium": None, "offers_256": False})  # fmt: skip
-        with pytest.raises(rpc.RpcError):
-            srv.account_connect({"service": "youtube", "browser": "safari"})
-        again = srv.account_status({})["youtube"]
-        assert (again["signed_in"], again["premium"]) == (True, False)
+            "premium": None, "offers_256": False, "offers_128": True})  # fmt: skip
+        again = srv.account_connect({"service": "youtube", "browser": "safari"})["youtube"]
+        assert (again["signed_in"], again["premium"], again["works"]) == (True, False, True)
         assert again["checked_at"] is not None and pipeline._song_premium() is None
+        assert queue.sign_in_browser() == "safari"
+
+        # Checked again, the browser is signed out: said, and kept as not working.
+        def signed_out(browser: str, video_id: str) -> dict[str, Any]:
+            raise SignInError("Safari isn't signed in to YouTube.")
+
+        monkeypatch.setattr(youtube, "premium_check", signed_out)
+        with pytest.raises(SignInError, match="isn't signed in"):
+            srv.account_connect({"service": "youtube", "browser": "safari"})
+        # The owner's to put right, and not the service holding everything up.
+        assert rpc.error_for(SignInError("x")).code == rpc.USER_ERROR
+        lost = srv.account_status({})["youtube"]
+        assert (lost["signed_in"], lost["works"], lost["premium"]) == (True, False, False)
         assert srv.account_sign_out({"service": "youtube"})["youtube"]["signed_in"] is False
     finally:
         srv.shutdown()
@@ -1012,7 +1025,7 @@ def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
         asked.append(video_id)
         if video_id == "song0000002":
             raise youtube.VideoUnavailableError("gone")
-        return {"premium": None, "offers_256": False}
+        return {"premium": None, "offers_256": False, "offers_128": False}
 
     monkeypatch.setattr(youtube, "premium_check", check)
     srv = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))  # type: ignore[arg-type]
@@ -1025,8 +1038,13 @@ def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
         # The downloads first; one that can't be had is passed over; three looked at.
         assert asked == ["song0000002", "song0000003", "song0000000", "song0000001"]
         asked.clear()
-        monkeypatch.setattr(youtube, "premium_check", lambda b, v: (
-            asked.append(v) or {"premium": True, "offers_256": False}))  # fmt: skip
+        monkeypatch.setattr(
+            youtube,
+            "premium_check",
+            lambda b, v: (
+                asked.append(v) or {"premium": True, "offers_256": False, "offers_128": True}
+            ),
+        )
         # A swap waiting for the sign-in carries on once it's found.
         with open_queue(lib.paths, write=True) as store:
             store.set_meta(queue.SIGN_IN_PROBLEM, "Brave isn't signed in.")
@@ -1041,6 +1059,53 @@ def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
         # Pause Downloads holds the swap too, and its line in Settings says so (2026-12-25).
         queue.pause(lib.paths)
         assert "Downloads are paused" in srv.queue_tally({"kind": "swap"})["held"]
+    finally:
+        srv.shutdown()
+
+
+def test_an_ordinary_sign_in_ends_the_pause_that_asked_for_one(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-26, a new library whose first songs are waiting: they're what's looked at."""
+    import io
+
+    b = fileops.open_batch(lib, "download")
+    waiting = {"action": "download", "params": {"video_id": VIDEO}}
+    queue.add_jobs(lib, [{"batch_id": b.batch_id, "plan_id": "p", "kind": "download",
+                          "item_id": None, "payload": {"ops": [waiting]}}])  # fmt: skip
+    ends = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, ends)
+        store.set_meta(queue.YOUTUBE_PAUSE_REASON, youtube.DOWNLOADS_REFUSED)
+    asked: list[str] = []
+    answers: list[Any] = [
+        youtube.YouTubeRefusedError("YouTube turned the sign-in from Safari away just now."),
+        {"premium": None, "offers_256": False, "offers_128": True},
+    ]
+
+    def check(browser: str, video_id: str) -> dict[str, Any]:
+        asked.append(video_id)
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(youtube, "premium_check", check)
+    srv = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))  # type: ignore[arg-type]
+    srv.lib = lib
+    started: list[bool] = []
+    monkeypatch.setattr(srv, "start_queue", lambda: started.append(True))
+    try:
+        with pytest.raises(youtube.YouTubeRefusedError):
+            srv.account_connect({"service": "youtube", "browser": "safari"})
+        assert srv.account_status({})["youtube"]["signed_in"] is False and started == []
+        assert queue.status(lib.paths)["state"] == "paused_by_youtube"
+        found = srv.account_connect({"service": "youtube", "browser": "safari"})["youtube"]
+        assert (found["premium"], found["works"]) == (False, True)
+        assert set(asked) == {VIDEO} and started == [True]
+        assert queue.status(lib.paths)["state"] == "idle"
+        with open_queue(lib.paths, write=False) as store:
+            assert store.meta(queue.SIGNED_IN_UNTIL) is not None
     finally:
         srv.shutdown()
 
