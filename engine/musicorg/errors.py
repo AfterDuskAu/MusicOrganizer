@@ -107,7 +107,12 @@ class DailyLimitError(UserError):
 
 class YouTubeRefusedError(YouTubeBlockedError):
     """YouTube refused a download from us ("confirm you're not a bot", HTTP 429). The whole
-    queue pauses (step 09a). Never retried in a loop, and never worked around."""
+    queue pauses (step 09a). Never retried in a loop, and never worked around.
+    `asked_who`: it wanted to know who we are, which some songs meet while others come."""
+
+    def __init__(self, message: str, *, asked_who: bool = False) -> None:
+        super().__init__(message)
+        self.asked_who = asked_who
 
 
 class YouTubeError(UserError):

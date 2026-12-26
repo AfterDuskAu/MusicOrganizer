@@ -1122,24 +1122,35 @@ class QueueStore:
         return [_job(row) for row in self._rows(sql + " ORDER BY id", params)]
 
     def next_ready(
-        self, now: str, last: Sequence[int] = (), held: Sequence[str] = ()
+        self,
+        now: str,
+        last: Sequence[int] = (),
+        held: Sequence[str] = (),
+        *,
+        behind: Sequence[int] = (),
     ) -> dict[str, Any] | None:
         """The next queued job whose retry time (if any) has come: the oldest of the
         kinds the owner asks for one at a time and waits on (`FIRST_KINDS`), then the
         oldest of the rest. So saving one song isn't stuck behind an hour-long run
         through the whole library. The jobs in `last` (downloads YouTube has just
-        refused) come after every other: the queue tries a different one first. Jobs of
-        the kinds in `held` wait (the 256 swap's, while its sign-in is a problem)."""
+        refused) come after every other, in that order: the queue tries a different one
+        first. The jobs in `behind` come after the others of their own sort, in that order
+        (refused too, but something has come since: a song asked for isn't put behind the
+        whole library's work). Jobs of the kinds in `held` wait (the 256 swap's, while its
+        sign-in is a problem)."""
         local = ", ".join("?" for _ in LOCAL_FIRST_KINDS)
         first = ", ".join("?" for _ in FIRST_KINDS)
         later = ", ".join("?" for _ in last) or "NULL"
+        placed = [*last, *behind]
+        places = " ".join(f"WHEN ? THEN {n}" for n in range(1, 1 + len(placed)))
+        place = f"CASE id {places} ELSE 0 END, " if placed else ""
         rows = self._rows(
             "SELECT * FROM jobs WHERE state = 'queued' "
             "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
             f"{_not_of(held)}"
             f"ORDER BY CASE WHEN kind IN ({local}) THEN 0 WHEN id IN ({later}) THEN 3 "
-            f"WHEN kind IN ({first}) THEN 1 ELSE 2 END, id LIMIT 1",
-            (now, *held, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS),
+            f"WHEN kind IN ({first}) THEN 1 ELSE 2 END, {place}id LIMIT 1",
+            (now, *held, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS, *placed),
         )
         return _job(rows[0]) if rows else None
 

@@ -4992,3 +4992,12 @@ past a child's profile unchecked; these are the edges:
   explicit (Spotify, Deezer, Apple Music, a YouTube Music playlist's own song): it took the
   explicit one and then said there was no clean version.
 
+2026-12-27. **A song the service turns away goes behind the others**, put on the owner's Mac ahead of the big update at
+their yes. Asked who's asking, the queue pauses for six hours and then asks for one download: the same one each time. On
+the owner's list that was one song, turned away on three days running, with four behind it that were never asked for,
+though others had come within a minute of a refusal. Now a different one is asked for at the end of each pause, as many
+requests as before and no more; the ones turned away are asked for again after the others, the one longest ago first, and
+before the 256 swap's songs once one of those has come. Turned away again though another has come since, it's that song's
+own trouble: the try is counted, and at the fifth it ends as not downloaded (`TURNED_AWAY` in `queue`). A song turned
+away before this was kept is known by what its job says, read once. Told that it's too many requests (HTTP 429), nothing
+changes: any song would be.

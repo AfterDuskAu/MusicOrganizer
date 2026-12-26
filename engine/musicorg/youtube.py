@@ -3223,6 +3223,12 @@ def fetch_captions(track: CaptionTrack) -> Any:
     return limiter().call(live)
 
 
+DOWNLOADS_REFUSED = (
+    "YouTube asked us to slow down (it wants to check we're not a bot), so downloads "
+    "are paused. They carry on by themselves later; nothing is lost."
+)
+
+
 def download_problem(video_id: str, exc: BaseException) -> Exception:
     """The engine's error for what yt-dlp raised, by its message."""
     text = str(exc)
@@ -3233,10 +3239,7 @@ def download_problem(video_id: str, exc: BaseException) -> Exception:
     if is_soundcloud(video_id):
         return _soundcloud_problem(low, detail)
     if any(s in low for s in _REFUSED):
-        return YouTubeRefusedError(
-            "YouTube asked us to slow down (it wants to check we're not a bot), so downloads "
-            "are paused. They carry on by themselves later; nothing is lost."
-        )
+        return YouTubeRefusedError(DOWNLOADS_REFUSED, asked_who="not a bot" in low)
     if any(s in low for s in _UNAVAILABLE):
         return VideoUnavailableError(_why_unavailable(low))
     if any(s in low for s in _FORMAT):

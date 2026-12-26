@@ -27,6 +27,14 @@ one queue, it survives quitting, and it goes slowly:
   for 6 hours at once (`paused_by_youtube`, as the rest and the pause above are too). A
   pause is never retried in a tight loop and never worked around. The next session
   starts with the quiet-start pace again.
+- **The song it was refused for goes behind the others** (2026-12-27): what asks at the end
+  of the pause is a different one, if there is one. The same song asked each time, and on
+  the owner's list it was turned away on three days running, with four behind it that were
+  never asked for; others had come within a minute of a refusal. It's behind everything
+  until something has come, then behind the others of its sort (a song asked for never
+  waits for the whole 256 swap), the one turned away longest ago first. Turned away again
+  though another has come since, it's this song's own trouble and the try is counted, so
+  it ends `failed` after five, as a job of any kind does (`TURNED_AWAY`).
 - **One video's problem is only that job's:** age-restricted, private, removed or
   region-blocked → `needs_review` with `video_unavailable`, and the queue carries on.
   ("Sign in to confirm your age" is one video; "confirm you're not a bot" is us.)
@@ -150,6 +158,13 @@ NOT_AT_256 = (
 )
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
 YOUTUBE_PAUSE_REASON = "youtube_pause_reason"
+# JSON {job: whether a download has come since}: the jobs YouTube turned this computer away at,
+# the one longest ago first (2026-12-27: `_note_turned_away`).
+TURNED_AWAY = "turned_away"
+ONLY_THIS_ONE_TURNED_AWAY = (
+    "The service wants to know who's asking each time this one's turn comes, though others "
+    "have come through. It may come another day."
+)
 HELD_UNTIL = "held_until"  # downloads held by the queue itself until then (2026-12-23)
 HELD_REASON = "held_reason"  # and why, in the owner's words
 SAME_FAILURES = "same_failures"  # JSON {"sign", "who": [...]}: the songs failing alike, in a row
@@ -300,6 +315,9 @@ class JobContext:
                 video_id, self.staging(), progress=meter, premium=premium
             )
             meter.finished()
+            if premium is None and not youtube.is_soundcloud(video_id):
+                # One given to the owner's sign-in says nothing of those asked for without it.
+                self._runner.answered(self.job["id"])
             return found
         except (SignInError, OfflineError):
             # The sign-in is read before anything is fetched, and with no internet nothing
@@ -336,6 +354,7 @@ class JobContext:
                 progress=meter,
             )
             meter.finished()
+            self._runner.answered(self.job["id"])
             return found
         except OfflineError:
             self._runner.uncount_download(counted)  # nothing was fetched
@@ -424,6 +443,7 @@ def run(
         runner.ended = ended or (lambda job, job_state: None)
         runner.wake = wake
         runner.requeue_interrupted()
+        runner.note_turned_away_before()
         _clean_old_staging(lib)
         return runner.loop(should_stop)
 
@@ -472,7 +492,8 @@ class _Runner:
                 self.wake.clear()  # what's come so far is chosen from now
             now = self.clock.now()
             held = SIGN_IN_KINDS if self.store.meta(SIGN_IN_PROBLEM) else ()
-            job = self.store.next_ready(_iso(now), last=self._refused_jobs(), held=held)
+            last, behind = self._refused_jobs()
+            job = self.store.next_ready(_iso(now), last=last, held=held, behind=behind)
             # A pause by YouTube stops what reaches YouTube. Work on files here goes on.
             if job is None or job["kind"] not in LOCAL_FIRST_KINDS:
                 until = self.youtube_pause()
@@ -553,7 +574,10 @@ class _Runner:
         except OfflineError as exc:
             self._offline(job, attempts, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
-            self._requeue(job, attempts=job["attempts"], error=exc.message)
+            if isinstance(exc, YouTubeRefusedError) and exc.asked_who:
+                self._behind_the_others(job, attempts, exc.message)
+            else:
+                self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _YouTubePause(self.pause_for_youtube(exc.message)) from exc
         except SignInError as exc:
             if job["kind"] not in SIGN_IN_KINDS:
@@ -974,10 +998,69 @@ class _Runner:
             self.store.set_meta(NETWORK_FAILURES, json.dumps(failed))
         return len(failed), again
 
-    def _refused_jobs(self) -> list[int]:
-        """The jobs whose downloads were refused in a row: the queue picks another
-        first, so what's tried next is a different download."""
-        return [job for job in self._network_failures().values() if job is not None]
+    def _behind_the_others(self, job: dict[str, Any], attempts: int, error: str) -> None:
+        """A job YouTube turned this computer away at goes back to the queue behind the
+        others, its attempt not counted unless another has come since the last time; the
+        fifth counted ends it."""
+        if not self._note_turned_away(job["id"]):
+            self._requeue(job, attempts=job["attempts"], error=error)
+        elif attempts < MAX_ATTEMPTS:
+            self._requeue(job, attempts=attempts, error=error)
+        else:
+            self._end(job, "failed", error=ONLY_THIS_ONE_TURNED_AWAY)
+
+    def _refused_jobs(self) -> tuple[list[int], list[int]]:
+        """The jobs behind every other, so what's tried next is a different download: those
+        refused in a row, and those YouTube turned this computer away at, until something
+        comes. And the jobs behind the others of their sort: those it turned away, once
+        something has come."""
+        failed = [job for job in self._network_failures().values() if job is not None]
+        noted = self._turned_away_at()
+        away = [job for job in noted if job not in failed]
+        if not all(noted.values()):  # nothing has come since the last
+            return [*away, *failed], []
+        return failed, away
+
+    def _turned_away_at(self) -> dict[int, bool]:
+        """The jobs YouTube turned this computer away at, the one longest ago first, each
+        with whether a download has come since."""
+        try:
+            noted = json.loads(self.store.meta(TURNED_AWAY) or "{}")
+        except ValueError:
+            return {}
+        if not isinstance(noted, dict):
+            return {}
+        return {int(job): came is True for job, came in noted.items() if job.isdecimal()}
+
+    def _note_turned_away(self, job_id: int) -> bool:
+        """Put this job behind the others. Whether it was turned away before and a download
+        has come since: then it's this song that's asked about, not this computer."""
+        noted = self._turned_away_at()
+        others_came = noted.pop(job_id, False)
+        for job in [*noted]:
+            row = self.store.job(job)
+            if row is None or row["state"] != "queued":
+                del noted[job]  # it came, or the owner took it off the list
+        self.store.set_meta(TURNED_AWAY, json.dumps({**noted, job_id: False}))
+        return others_came
+
+    def note_turned_away_before(self) -> None:
+        """The songs turned away before this was kept (2026-12-27) say so themselves, so the
+        first pause to end with it asks for another one too."""
+        if self.store.meta(TURNED_AWAY) is not None:
+            return
+        self.store.set_meta(TURNED_AWAY, "{}")  # once
+        for job in self.store.jobs(state="queued"):
+            if job["last_error"] == youtube.DOWNLOADS_REFUSED:
+                self._note_turned_away(job["id"])
+
+    def answered(self, job_id: int) -> None:
+        """YouTube gave a download asked for with no sign-in, this job's: for the jobs it
+        turned away, another has come."""
+        away = self._turned_away_at()
+        if job_id in away or not all(away.values()):
+            others = {job: True for job in away if job != job_id}
+            self.store.set_meta(TURNED_AWAY, json.dumps(others))
 
     def _network_ok(self) -> None:
         if self.store.meta(NETWORK_FAILURES) is not None:
