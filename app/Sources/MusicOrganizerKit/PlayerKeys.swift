@@ -53,6 +53,31 @@ public enum PlayerKey: Equatable, Sendable {
     }
 }
 
+/// How the film player's skip buttons (back 10 seconds, forward 30) move a film. They land on a keyframe, the
+/// nearest one the way they go, so they play on at once from a slow address too, and go some seconds further
+/// than they say.
+///
+/// **Not in a film's last minute, going forward** (2026-12-26): there may be no keyframe after the place, and
+/// the player takes that for the film's end, pauses itself, and then says it isn't there. So the film stood
+/// still, neither ended nor playing, until Play was pressed twice. There they go to the very place, and never
+/// past the last second, as the arrows do.
+public enum FilmSkip {
+    static let lastS = 60.0
+
+    /// What's asked of the player: a place in the film, or how far to go. Nil in its last second, going
+    /// forward: there's nowhere to go.
+    public enum Move: Equatable, Sendable {
+        case to(Double)
+        case by(Double)
+    }
+
+    /// `length`: nothing while it isn't known.
+    public static func move(_ seconds: Double, from now: Double, length: Double) -> Move? {
+        guard seconds > 0, length > 0, now + seconds > length - lastS else { return .by(seconds) }
+        return now >= length - 1 ? nil : .to(min(length - 1, now + seconds))
+    }
+}
+
 /// Whose the arrow keys are at any moment (the owner, the same evening: "Arrow keys
 /// function everywhere, on every video, song playing (skips, adjusts volume), on a
 /// homepage (allows for the user to switch through whats on the window)"). Until then

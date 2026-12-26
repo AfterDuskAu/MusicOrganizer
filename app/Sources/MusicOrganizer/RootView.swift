@@ -1162,6 +1162,15 @@ struct MainView: View {
                     let url = what.hasPrefix("http") ? URL(string: what) : URL(fileURLWithPath: what)
                     if let url { model.playFilm(url, title: "Check") }
                 }
+            } else if step.name.hasPrefix("skip=") {
+                // How far a skip really goes, and how long until the film plays on (`measureSkip`).
+                let asked = step.name.dropFirst("skip=".count).split(separator: "|", maxSplits: 1).map(String.init)
+                let moves = (asked.first ?? "").split(separator: "@").compactMap { Double($0) }
+                Bench.say(
+                    "BENCH skip: "
+                        + (await model.film.measureSkip(
+                            moves.first ?? 10, presses: moves.count > 1 ? Int(moves[1]) : 1,
+                            how: asked.count > 1 ? asked[1] : "button")))
             } else if step.name.hasPrefix("playwatched=") {
                 // The first film named by MUSICORG_BENCH_FILM played as Home's Continue
                 // Watching plays one: `playwatched=<seconds>@<minutes ago>` puts a made-up film

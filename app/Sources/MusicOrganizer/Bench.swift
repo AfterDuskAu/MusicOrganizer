@@ -190,6 +190,9 @@ import os
 /// - `stremio=read`, `stremio=import`: what Stremio on this Mac remembers read (only read)
 ///   and written out; then put in the profile in use, and what that profile then has written
 ///   out (only ever with a scratch profile)
+/// - `skip=<seconds>[@<presses>][|<how>]`: the open film moved that far, once or more in a row, and how
+///   far it really went and how long until it played on, written out. By its button (the standard),
+///   `key` (an arrow), `bar`, or mpv's own word (`skip=-10@2|relative+exact`)
 /// - `film`: whether a film is open and playing, where it has got to and how loud, written out
 /// - `state`: the page showing, the song rows picked and whether the app is in front, written out
 /// - `hide`, `show`: the app hidden, and brought back

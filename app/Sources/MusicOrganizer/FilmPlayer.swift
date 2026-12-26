@@ -505,11 +505,61 @@ final class FilmPlayer {
         command(["seek", String(seconds), "absolute"])
     }
 
+    /// A skip button's (`FilmSkip`): by keyframes, but to the very place in the film's last minute.
     func skip(_ seconds: Double) {
+        guard let move = FilmSkip.move(seconds, from: time, length: duration) else { return }
+        if case .to(let place) = move { return seek(to: place) }
         peeking = false
         skipping = Skipping(from: time, to: time + seconds)
         if paused { pausedAt = Date() }
         command(["seek", String(seconds), "relative"])
+    }
+
+    /// A developer's check (`Bench`'s `skip=`): the film moved this far, `presses` times a fifth of a
+    /// second apart, by `how`: `button`, `key` (an arrow), `bar`, or mpv's own word for it (`relative`,
+    /// `relative+exact`…). Where it went by the player's own clock, and how long until it played on.
+    func measureSkip(_ seconds: Double, presses: Int, how: String) async -> String {
+        func number(_ name: String) -> Double? {
+            var value = 0.0
+            guard let mpv, mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &value) >= 0 else { return nil }
+            return value
+        }
+        func flag(_ name: String) -> Bool {
+            var value: Int32 = 0
+            guard let mpv, mpv_get_property(mpv, name, MPV_FORMAT_FLAG, &value) >= 0 else { return false }
+            return value != 0
+        }
+        guard let from = number("time-pos"), presses > 0 else { return "no film is playing" }
+        let readTo = number("demuxer-cache-time") ?? 0
+        var pressed = Date()
+        for press in 1...presses {
+            if press > 1 { try? await Task.sleep(for: .milliseconds(200)) }
+            pressed = Date()
+            switch how {
+            case "button": skip(seconds)
+            case "key": self.press(seconds < 0 ? .back : .forward)
+            case "bar": seek(to: (number("time-pos") ?? from) + seconds)
+            default: command(["seek", String(seconds), how])
+            }
+        }
+        // Moved, and playing on: its clock is somewhere else and going forward by itself.
+        var landed: Double?
+        while Date().timeIntervalSince(pressed) < 40, !ended {
+            try? await Task.sleep(for: .milliseconds(10))
+            guard !flag("seeking"), !flag("core-idle"), let now = number("time-pos"),
+                abs(now - from) > min(1.5, abs(seconds) / 2)
+            else { continue }
+            guard let first = landed else { landed = now; continue }
+            if now > first { break }
+        }
+        let took = Date().timeIntervalSince(pressed)
+        guard let landed else {
+            return String(format: "from %.2f by %@: %@ after %.1f s", from, how, ended ? "at its end" : "not playing", took)
+        }
+        return String(
+            format: "from %.2f, %d × %+.0f s by %@: went %+.2f s, to %.2f, and played on after %.2f s; "
+                + "what had been read reached %+.1f s from there; decoding: %@",
+            from, presses, seconds, how, landed - from, landed, took, readTo - from, text("hwdec-current") ?? "?")
     }
 
     // MARK: a stream that ended part way, opened again
