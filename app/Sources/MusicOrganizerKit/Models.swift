@@ -771,6 +771,9 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     /// Resting because the service wants to know who's asking, which a sign-in answers
     /// (2026-12-26): what to do about it, in a sentence. Nil for any other wait.
     public let signInNote: String?
+    /// Songs from SoundCloud are on their way all the same, while the service refuses this Mac
+    /// (2026-12-27): it's never asked for them. Nil from an engine before that.
+    public let soundcloudGoesOn: Bool?
     /// When a pause by YouTube ends.
     public let resumeAt: String?
     public let queued: Int
@@ -786,13 +789,14 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
 
     public init(
         state: String = "idle", reason: String? = nil, signInNote: String? = nil,
-        resumeAt: String? = nil, queued: Int = 0,
+        soundcloudGoesOn: Bool? = nil, resumeAt: String? = nil, queued: Int = 0,
         running: Int = 0, dailyCount: Int = 0, dailyCap: Int = 250, dailyResumeAt: String? = nil,
         timeLeftS: Int? = nil
     ) {
         self.state = state
         self.reason = reason
         self.signInNote = signInNote
+        self.soundcloudGoesOn = soundcloudGoesOn
         self.resumeAt = resumeAt
         self.queued = queued
         self.running = running
@@ -816,12 +820,13 @@ public struct QueueStatus: Decodable, Equatable, Sendable {
     public func holdUp(clock: (Date) -> String) -> String? {
         if state == "paused_by_youtube" {
             let until = engineDate(resumeAt).map { " until \(clock($0))" } ?? " for a few hours"
+            let meanwhile = soundcloudGoesOn == true ? " Songs from SoundCloud go on meanwhile." : ""
             if let signInNote {
                 return "The service wants to check this Mac isn't a bot, so downloads are resting"
-                    + "\(until), then one tries again. \(signInNote)"
+                    + "\(until), then one tries again.\(meanwhile) \(signInNote)"
             }
             return "The service is slowing this Mac down, so downloads are resting\(until). "
-                + "They carry on by themselves after that."
+                + "They carry on by themselves after that.\(meanwhile)"
         }
         // The queue's own hold (2026-12-23): it says why, and when it looks again.
         if state == "held" {

@@ -6034,3 +6034,16 @@ not downloaded, saying a sign-in may bring it (`TURNED_AWAY` in `queue`). The sa
 read; and a sign-in just checked gives each its place back. Told that it's too many requests (HTTP 429), nothing
 changes: any song would be. Checked with a thousand pretend songs, thirty of them always turned away: the queue used to
 stop for good at the first of them.
+
+2026-12-27. **Songs from SoundCloud go on while the service rests.** When the service turned this computer away, every
+download waited for hours, SoundCloud's too, though SoundCloud was never asked. They go on now, at the usual pace, and
+wait only for what any download waits for: Pause, the day's limit, a full drive, the queue's own hold. Nothing that
+happens to one changes the service's rest, how long the next is, or which song is asked for after it. Downloads says so
+under the reason ("Songs from SoundCloud go on meanwhile."; `soundcloud_goes_on` in `queue.status`). Found on the way,
+and mended:
+  - SoundCloud turning two songs away in a row rested every download for half an hour, and three stopped them for six,
+    as if the service had. Now each is tried again in a quarter of an hour, and three in a row are held for an hour, as
+    songs that fail alike are.
+  - A song from SoundCloud that arrived between two of the service's refusals started their count again.
+  - While look-ups wait for half an hour (three in a row not answered), a song from SoundCloud was taken for one the
+    service had turned away. It waits with them, its try not counted, nor in the day's limit.

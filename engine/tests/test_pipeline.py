@@ -58,7 +58,7 @@ from musicorg.errors import (
 )
 from musicorg.index import Index, open_index, open_queue
 from musicorg.library import Library
-from musicorg.youtube import Album, AlbumTrack
+from musicorg.youtube import Album, AlbumTrack, RateLimiter
 
 VIDEO_A = "melodyAAAAA"
 VIDEO_B = "melodyBBBBB"
@@ -4355,6 +4355,45 @@ def test_a_soundcloud_track_downloaded_on_request(
     assert again.operations == [] and again.summary["skipped"] == {"already_in_library": 1}
     pipeline.undo(lib, batch_id)
     assert [f for f in music_files(lib) if f.endswith(".m4a")] == []
+
+
+def test_a_soundcloud_track_arrives_in_youtubes_pause_and_youtube_is_asked_nothing(
+    lib: Library, index: Index, audio: AudioFixtures, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-27: it goes on while YouTube's pause is on, so nothing on its way (its album,
+    its lyrics, its cover) may ask YouTube anything."""
+    calls = soundcloud_downloads(monkeypatch, audio.melody_a_m4a)
+    monkeypatch.setattr(youtube, "fetch_image", lambda url: cover(500))  # SoundCloud's own
+    gate = RateLimiter(0, 0, sleep=lambda s: None)
+    monkeypatch.setattr(youtube, "_LIMITER", gate)
+    looked_up: list[str] = []  # everything asked of YouTube Music
+
+    def fetch(kind: str, key: str, live: Any) -> None:
+        looked_up.append(kind)
+
+    monkeypatch.setattr(youtube, "_fetch", fetch)
+    found = youtube.Candidate(
+        SOUNDCLOUD_TRACK, "Night Drive", ("Some Uploader",), duration_s=SECONDS,
+        thumbnail="https://pictures.invalid/night-drive-t500x500.jpg",
+    )  # fmt: skip
+    theirs = youtube.Candidate(VIDEO_A, "Melody", ("Band",), duration_s=SECONDS)
+    plan = pipeline.plan_download(
+        lib, index, [VIDEO_A, SOUNDCLOUD_TRACK], known=[theirs.to_dict(), found.to_dict()]
+    )
+    pipeline.apply(lib, index, plan.plan_id)
+    until = queue._iso(datetime.now(UTC) + timedelta(hours=1))
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, until)
+    assert run_queue(lib).stopped == "paused_by_youtube"
+    assert calls == [SOUNDCLOUD_TRACK] and (looked_up, gate.requests) == ([], 0)
+    (name,) = [f for f in music_files(lib) if f.endswith(".m4a")]
+    assert name.startswith("Some Uploader/")
+    assert tags.read_tags(lib.paths.music / name).cover is not None
+    with open_queue(lib.paths, write=True) as store:
+        assert store.meta(queue.YOUTUBE_PAUSED_UNTIL) == until
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, None)
+    run_queue(lib)  # YouTube's own song, with the pause over: it does ask
+    assert calls[1:] and looked_up
 
 
 def test_a_soundcloud_track_that_wasnt_converted_is_not_kept(

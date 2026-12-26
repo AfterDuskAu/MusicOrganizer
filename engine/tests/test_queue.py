@@ -73,6 +73,7 @@ class FakeYouTube:
     downloads: list[tuple[str, datetime]] = field(default_factory=list)
     formats: list[str] = field(default_factory=list)
     signed_in: list[str | None] = field(default_factory=list)  # the browser of each request
+    asked: list[str] = field(default_factory=list)  # each request's song, come or not
 
     def make(self, opts: dict[str, Any]) -> Any:
         fake = self
@@ -85,7 +86,9 @@ class FakeYouTube:
                 return None
 
             def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
-                video_id = url.rsplit("v=", 1)[1]
+                number = url.removeprefix("https://api.soundcloud.com/tracks/")
+                video_id = f"sc:{number}" if number != url else url.rsplit("v=", 1)[1]
+                fake.asked.append(video_id)
                 fake.formats.append(opts["format"])
                 fake.signed_in.append(*opts.get("cookiesfrombrowser", (None,)))
                 pending = fake.errors.get(video_id)
@@ -94,7 +97,7 @@ class FakeYouTube:
                 if not download:
                     return {"id": video_id, "formats": []}
                 fake.downloads.append((video_id, fake.clock.t))
-                path = Path(opts["paths"]["home"]) / f"{video_id}.m4a"
+                path = Path(opts["paths"]["home"]) / f"{video_id.removeprefix('sc:')}.m4a"
                 path.write_bytes(b"\0" * 100)
                 return {"id": video_id, "format_id": "140", "requested_downloads": [
                     {"filepath": str(path)}]}  # fmt: skip
@@ -2021,6 +2024,375 @@ def test_a_download_with_no_batch_in_the_journal_says_so(
     (row,) = queue.downloads(lib.paths)
     assert "Try it again" in row["message"]
     assert len(queue.retry_downloads(lib, job_id=row["job_id"])) == 1
+
+
+# ---- SoundCloud's songs in YouTube's pause (2026-12-27) ------------------------------------
+
+
+def a_song(ctx: queue.JobContext) -> Outcome:
+    """Download the song a job is for, wherever it's from."""
+    video_id = queue._job_video_id(ctx.job)
+    assert video_id is not None
+    ctx.download(video_id)
+    return Outcome.done()
+
+
+SONGS = {**KINDS, "download": Kind(a_song, network=True)}
+
+
+def sc(n: int) -> str:
+    return f"sc:{900000000 + n}"
+
+
+def ask_soundcloud(lib: Library, *numbers: int) -> list[int]:
+    """Songs from SoundCloud asked for, as `pipeline.plan_download` writes them down."""
+    b = fileops.open_batch(lib, "download")
+    ops = [
+        {"action": "download", "params": {"video_id": sc(n), "candidate": {"video_id": sc(n)}}}
+        for n in numbers
+    ]
+    return queue.add_jobs(
+        lib, [{"batch_id": b.batch_id, "kind": "download", "payload": {"ops": [op]}} for op in ops]
+    )
+
+
+def ask_youtube(lib: Library, count: int, first: int = 1) -> list[int]:
+    return enqueue(lib, count, kind="download", first=first)[1]
+
+
+def noted(lib: Library, *names: str) -> dict[str, str | None]:
+    """What the queue has noted of YouTube: its pause, its refusals and the songs they met."""
+    names = names or (
+        queue.YOUTUBE_PAUSED_UNTIL, queue.YOUTUBE_PAUSE_REASON, queue.YOUTUBE_REFUSALS,
+        queue.YOUTUBE_REFUSED_AT, queue.TRIED_IN_PAUSE_UNTIL, queue.TURNED_AWAY,
+        queue.NETWORK_FAILURES, queue.SAME_FAILURES,
+    )  # fmt: skip
+    with open_queue(lib.paths, write=False) as store:
+        return {name: store.meta(name) for name in names}
+
+
+def pause_youtube(lib: Library, clock: FakeClock, **how: int) -> datetime:
+    until = clock.t + timedelta(**how)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.YOUTUBE_PAUSED_UNTIL, queue._iso(until))
+    return until
+
+
+def test_soundclouds_songs_go_on_in_youtubes_pause(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Every download waited for hours when YouTube turned this computer away, SoundCloud's
+    songs too, though SoundCloud was never asked. They go on now, at the usual pace, and
+    YouTube's songs, its pause and what's counted for the next are as they were."""
+    ask_youtube(lib, 3)
+    yt.errors[vid(1)] = [BOT]
+    until = run(lib, clock, kinds=SONGS).resume_at
+    assert until is not None and until - clock.t == timedelta(hours=1)
+    before = noted(lib)
+    assert before[queue.TURNED_AWAY] is not None and before[queue.YOUTUBE_REFUSALS] == "1"
+    assert queue.status(lib.paths, now=clock.t)["soundcloud_goes_on"] is False  # none asked for
+
+    ask_soundcloud(lib, 1, 2, 3)
+    said = queue.status(lib.paths, now=clock.t)
+    assert (said["state"], said["soundcloud_goes_on"]) == ("paused_by_youtube", True)
+    result = run(lib, clock, kinds=SONGS)
+    assert (result.stopped, result.resume_at) == ("paused_by_youtube", until)
+    assert result.counts == {"done": 3}
+    assert yt.asked == [vid(1), sc(1), sc(2), sc(3)]
+    assert [(b - a).total_seconds() for (_, a), (_, b) in pairwise(yt.downloads)] == [20, 20]
+    assert noted(lib) == before
+    said = queue.status(lib.paths, now=clock.t)
+    assert (said["state"], said["soundcloud_goes_on"]) == ("paused_by_youtube", False)
+
+    # Only YouTube's songs are left: nothing at all is asked for until the pause is over.
+    clock.t = until - timedelta(seconds=1)
+    result = run(lib, clock, kinds=SONGS)
+    assert (result.resume_at, result.counts, len(yt.asked)) == (until, {}, 4)
+    clock.t = until
+    assert run(lib, clock, kinds=SONGS).counts == {"done": 3}
+
+
+def test_soundclouds_songs_go_on_in_the_short_rest(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Two of YouTube's refused in a row rest it for half an hour. A song from SoundCloud
+    coming meanwhile isn't one of YouTube's coming: one more refused is still the third."""
+    ask_youtube(lib, 3)
+    ask_soundcloud(lib, 1, 2)
+    yt.errors = {vid(n): [REFUSED] for n in (1, 2, 3)}
+    result = run(lib, clock, kinds=SONGS)
+    assert result.counts == {"retrying": 2, "done": 2}
+    assert yt.asked == [vid(1), vid(2), sc(1), sc(2)]
+    # The second was refused a minute after the first, and the next goes a minute after that.
+    rested = START + queue.AFTER_REFUSAL
+    assert [when for _, when in yt.downloads] == [
+        rested + queue.AFTER_REFUSAL,
+        rested + queue.AFTER_REFUSAL + timedelta(seconds=20),
+    ]
+    found = noted(lib)
+    until = rested + queue.REST
+    assert found[queue.YOUTUBE_PAUSED_UNTIL] == queue._iso(until)
+    assert len(json.loads(found[queue.NETWORK_FAILURES] or "")) == 2
+    assert result.resume_at == until
+    clock.t = until
+    result = run(lib, clock, kinds=SONGS)
+    assert result.stopped == "paused_by_youtube" and yt.asked[-1] == vid(3)
+    assert result.resume_at == clock.t + timedelta(hours=6)
+
+
+def test_whatever_else_holds_downloads_holds_soundclouds_in_youtubes_pause(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's pause, the queue's own hold and a full drive: each waited out for itself,
+    not until YouTube's pause is over."""
+    until = pause_youtube(lib, clock, hours=5)
+
+    def waits(resume_at: datetime | None) -> None:
+        asked = len(yt.asked)
+        result = run(lib, clock, kinds=SONGS)
+        assert (result.stopped, result.resume_at) == ("paused_by_youtube", resume_at)
+        assert len(yt.asked) == asked
+        assert queue.status(lib.paths, now=clock.t)["soundcloud_goes_on"] is False
+
+    def goes_on(n: int) -> None:
+        assert run(lib, clock, kinds=SONGS).counts == {"done": 1} and yt.asked[-1] == sc(n)
+        assert clock.t < until
+
+    ask_soundcloud(lib, 1)
+    queue.pause(lib.paths)
+    waits(until)
+    queue.resume(lib.paths)
+    goes_on(1)
+
+    ask_soundcloud(lib, 2)
+    held = clock.t + timedelta(minutes=40)
+    with open_queue(lib.paths, write=True) as store:
+        store.set_meta(queue.HELD_UNTIL, queue._iso(held))
+    waits(held)
+    clock.t = held
+    goes_on(2)
+
+    ask_soundcloud(lib, 3)
+    with monkeypatch.context() as full:
+        full.setattr(queue, "_free_bytes", lambda root: 300 * 1000**2)
+        waits(clock.t + queue.NO_ROOM_WAIT)
+    goes_on(3)
+
+
+def test_the_days_limit_holds_soundclouds_songs_in_youtubes_pause(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    cfg = settings(daily_cap=2)
+    ask_soundcloud(lib, 1, 2, 3)
+    enqueue(lib, 1, kind="adopt")
+    done: list[tuple[str, datetime]] = []
+    kinds = {**noting(done, clock), **SONGS}
+    pause_youtube(lib, clock, hours=6)
+    result = run(lib, clock, cfg, kinds=kinds)
+    assert result.stopped == "paused_by_youtube" and yt.asked == [sc(1), sc(2)]
+    assert [kind for kind, _ in done] == ["adopt"]
+    assert queue.status(lib.paths, now=clock.t, config=cfg)["soundcloud_goes_on"] is False
+    # There's room again before a later pause is over: that's when the third goes.
+    clock.t = START + timedelta(hours=23)
+    until = pause_youtube(lib, clock, hours=6)
+    result = run(lib, clock, cfg, kinds=kinds)
+    assert result.resume_at == START + timedelta(hours=24) < until and len(yt.asked) == 2
+    clock.t = result.resume_at
+    assert run(lib, clock, cfg, kinds=kinds).counts == {"done": 1} and yt.asked[-1] == sc(3)
+
+
+def test_the_gap_between_downloads_is_soundclouds_too_in_youtubes_pause(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Asked for just after another download, it waits out the gap, as after a restart; and a
+    song is copied in meanwhile, not another download."""
+    ask_youtube(lib, 2)
+    assert run(lib, clock, kinds=SONGS).counts == {"done": 2}  # the second at 20 s
+    pause_youtube(lib, clock, hours=1)
+    clock.t += timedelta(seconds=5)
+    ask_soundcloud(lib, 1, 2)
+    enqueue(lib, 1, kind="adopt")
+    done: list[tuple[str, datetime]] = []
+    run(lib, clock, kinds={**noting(done, clock), **SONGS})
+    assert done == [("adopt", START + timedelta(seconds=25))]
+    assert yt.downloads[2:] == [
+        (sc(1), START + timedelta(seconds=40)),
+        (sc(2), START + timedelta(seconds=60)),
+    ]
+
+
+def test_a_song_youtube_turned_away_keeps_its_place_whatever_comes_from_soundcloud(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Each wait is as long as it would have been, another song is asked for at the end of it,
+    and a refusal isn't the song's own trouble until another of YouTube's has come."""
+    ids = ask_youtube(lib, 2)
+    yt.errors = {vid(1): [BOT] * 9, vid(2): [BOT] * 9}
+    waits = []
+    for n in range(1, 5):
+        result = run(lib, clock, kinds=SONGS)
+        assert result.resume_at is not None
+        waits.append((result.resume_at - clock.t).total_seconds() / 3600)
+        ask_soundcloud(lib, n)
+        assert run(lib, clock, kinds=SONGS).counts == {"done": 1}
+        clock.t = result.resume_at
+    assert waits == [1, 3, 6, 6]
+    assert yt.asked == [vid(1), sc(1), vid(2), sc(2), vid(1), sc(3), vid(2), sc(4)]
+    assert [jobs(lib)[n]["attempts"] for n in ids] == [0, 0]
+
+
+def test_a_song_from_soundcloud_is_tried_again_at_its_own_time_in_youtubes_pause(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    until = pause_youtube(lib, clock, hours=6)
+    before = noted(lib)
+    (song,) = ask_soundcloud(lib, 1)
+    ask_youtube(lib, 1)
+    yt.errors[sc(1)] = ["ERROR: [soundcloud] 1: Something of its own", REFUSED]
+    for wait in (queue.BACKOFF[0], queue.REFUSED_RETRY):  # a failure's, and a refusal's
+        result = run(lib, clock, kinds=SONGS)
+        assert result.stopped == "paused_by_youtube"
+        assert result.resume_at == clock.t + wait < until
+        clock.t = result.resume_at
+    assert run(lib, clock, kinds=SONGS).resume_at == until
+    assert jobs(lib)[song]["state"] == "done" and yt.asked == [sc(1)] * 3
+    assert noted(lib) == before
+
+
+def test_soundcloud_refusing_leaves_youtube_and_its_pause_alone(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Three songs refused by SoundCloud were three of YouTube's: they'd have made its pause
+    half an hour long, then six. They wait an hour as songs failing alike do, and that's over
+    when YouTube's pause is."""
+    ask_youtube(lib, 1)
+    ask_soundcloud(lib, 1, 2, 3, 4)
+    yt.errors = {sc(n): [REFUSED] * 9 for n in (1, 2, 3, 4)}
+    until = pause_youtube(lib, clock, minutes=90)
+    before = noted(lib)
+    result = run(lib, clock, kinds=SONGS)
+    assert yt.asked == [sc(1), sc(2), sc(3)] and noted(lib) == before
+    assert result.resume_at == clock.t + queue.SAME_FAILURE_HOLD < until
+    clock.t = result.resume_at  # one tries again, and the hold isn't past the pause's end
+    result = run(lib, clock, kinds=SONGS)
+    assert len(yt.asked) == 4 and noted(lib) == before
+    assert noted(lib, queue.HELD_UNTIL) == {queue.HELD_UNTIL: queue._iso(until)}
+    clock.t = until
+    run(lib, clock, kinds=SONGS)
+    assert yt.asked[4] == vid(1)
+
+
+def test_songs_soundcloud_refuses_dont_rest_youtubes(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """With no pause on: two refused in a row rested everything for half an hour, as YouTube's
+    do. Each is tried again after a quarter of an hour, and YouTube's songs go on."""
+    ask_soundcloud(lib, 1, 2)
+    ask_youtube(lib, 2)
+    yt.errors = {sc(n): [REFUSED] for n in (1, 2)}
+    result = run(lib, clock, kinds=SONGS)
+    assert result.stopped == "empty"
+    assert yt.asked == [sc(1), sc(2), vid(1), vid(2), sc(1), sc(2)]
+    minute = queue.AFTER_REFUSAL
+    assert [when for _, when in yt.downloads] == [
+        START + 2 * minute,
+        START + 2 * minute + timedelta(seconds=20),
+        START + queue.REFUSED_RETRY,
+        START + queue.REFUSED_RETRY + minute,
+    ]
+    assert set(noted(lib).values()) == {None}
+
+
+def test_songs_failing_alike_are_counted_apart_for_each_service(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """Two of YouTube's failing alike before its pause, and one after it, are three in a row,
+    whatever came from SoundCloud between."""
+    ask_youtube(lib, 3)
+    yt.errors = {vid(n): [BROKEN.format(vid(n))] * 9 for n in (1, 2)}
+    yt.errors[vid(3)] = [BOT, *[BROKEN.format(vid(3))] * 9]
+    until = run(lib, clock, kinds=SONGS).resume_at
+    assert until is not None and yt.asked == [vid(1), vid(2), vid(3)]
+    before = noted(lib)
+    ask_soundcloud(lib, 1, 2)
+    yt.errors[sc(2)] = ["ERROR: [soundcloud] 2: Something of its own"]
+    assert run(lib, clock, kinds=SONGS).counts == {"done": 1, "retrying": 1}
+    assert noted(lib) == before
+    queue.dismiss_waiting(lib)
+    ask_youtube(lib, 1, first=4)
+    yt.errors[vid(4)] = [BROKEN.format(vid(4))]
+    clock.t = until
+    result = run(lib, clock, kinds=SONGS)
+    assert result.stopped == "held" and yt.asked[-1] == vid(4)
+
+
+def test_look_ups_that_have_to_wait_arent_a_refusal_of_a_song_from_soundcloud(
+    lib: Library, clock: FakeClock, yt: FakeYouTube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate has a pause of its own, for look-ups (`youtube.RateLimiter`), and everything
+    waits for it. A song from SoundCloud met it as YouTube turning this computer away: the
+    pause began again, longer."""
+    limiter = RateLimiter(0, 0, sleep=lambda s: None, now=clock.now)
+    monkeypatch.setattr(youtube, "_LIMITER", limiter)
+    until = pause_youtube(lib, clock, hours=1)
+    before = noted(lib)
+    limiter.paused_until = clock.t + timedelta(minutes=20)
+    (song,) = ask_soundcloud(lib, 1)
+    result = run(lib, clock, kinds=SONGS)
+    assert result.resume_at == limiter.paused_until and noted(lib) == before
+    assert yt.asked == [] and jobs(lib)[song]["attempts"] == 0
+    assert queue.status(lib.paths, now=clock.t)["daily_count"] == 0  # nothing was asked for
+
+    def without_its_picture(ctx: queue.JobContext) -> Outcome:
+        a_song(ctx)
+        ctx.went_without(youtube.paused_error(clock.t + timedelta(minutes=30)))
+        return Outcome.done()
+
+    clock.t = limiter.paused_until
+    kinds = {"download": Kind(without_its_picture, network=True)}
+    result = run(lib, clock, kinds=kinds)
+    assert (result.counts, result.resume_at) == ({"done": 1}, until) and noted(lib) == before
+
+
+def test_which_jobs_are_soundclouds_songs(lib: Library) -> None:
+    """The store finds them by what each job is made of; the same three places as
+    `_job_video_id` looks in, and only a song asked for."""
+    b = fileops.open_batch(lib, "download")
+
+    def add(kind: str, payload: dict[str, Any]) -> int:
+        return queue.add_jobs(
+            lib, [{"batch_id": b.batch_id, "kind": kind, "payload": payload}]
+        )[0]  # fmt: skip
+
+    def op(**params: Any) -> dict[str, Any]:
+        return {"ops": [{"action": "download", "params": params}]}
+
+    add("download", op(video_id=vid(1), candidate={"video_id": sc(1)}))
+    add("download", {"video_id": vid(2)})
+    add("download", {"ops": []})
+    add("swap", op(video_id=sc(2)))
+    add("lyrics", op(video_id=sc(3)))
+    theirs = [
+        add("download", op(video_id=sc(4), candidate={"video_id": vid(4)})),
+        add("download", op(candidate={"video_id": sc(5)})),
+        add("download", {"video_id": sc(6)}),
+    ]
+    now = queue._iso(START)
+    with open_queue(lib.paths, write=True) as store:
+        assert store.soundcloud_songs() == 3
+        found = []
+        while (job := store.next_ready(now, here=True, soundcloud=True)) is not None:
+            assert queue._from_soundcloud(job)
+            found.append(job["id"])
+            later = queue._iso(START + timedelta(minutes=job["id"]))
+            store.update_job(job["id"], now, state="queued", next_attempt_at=later)
+        assert found == theirs
+        first = queue._iso(START + timedelta(minutes=theirs[0]))
+        assert store.next_retry_at(here=True, soundcloud=True) == first
+        assert store.next_ready(now, here=True) is None and store.next_retry_at(here=True) is None
+        store.update_job(theirs[0], now, state="running")
+        store.update_job(theirs[1], now, state="done")
+        assert store.soundcloud_songs() == 2  # one downloading, one waiting
 
 
 # ---- the crash-loop guard and keeping awake (ideas from the Photonizer project) ---------

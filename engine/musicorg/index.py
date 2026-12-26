@@ -1016,9 +1016,17 @@ LOCAL_FIRST_KINDS = ("edit", "remove", "share")
 # doesn't wait days behind a long list of songs. One adopt does ask the music service (a
 # rip copied in with its match's official details): it waits as the downloads do.
 HERE_KINDS = (*LOCAL_FIRST_KINDS, "adopt", "tidy")
-_ONLY_HERE = (
-    f"AND kind IN ({', '.join(repr(kind) for kind in HERE_KINDS)}) "
-    "AND json_extract(payload_json, '$.ops[0].action') IS NOT 'adopt_details' "
+_ASKS_NOTHING = (
+    f"(kind IN ({', '.join(repr(kind) for kind in HERE_KINDS)}) "
+    "AND json_extract(payload_json, '$.ops[0].action') IS NOT 'adopt_details')"
+)
+# A song to download from SoundCloud (2026-12-27): it's never YouTube that's asked for it, so
+# YouTube's pause doesn't hold it. The same jobs as `queue._from_soundcloud` says are.
+_FROM_SOUNDCLOUD = (
+    "(kind = 'download' AND COALESCE("
+    "json_extract(payload_json, '$.ops[0].params.video_id'), "
+    "json_extract(payload_json, '$.ops[0].params.candidate.video_id'), "
+    "json_extract(payload_json, '$.video_id')) GLOB 'sc:[0-9]*')"
 )
 
 _QUEUE_TABLES = """
@@ -1205,6 +1213,7 @@ class QueueStore:
         held: Sequence[str] = (),
         *,
         here: bool = False,
+        soundcloud: bool = False,
         behind: Sequence[int] = (),
     ) -> dict[str, Any] | None:
         """The next queued job whose retry time (if any) has come: the oldest of the
@@ -1216,7 +1225,7 @@ class QueueStore:
         (refused too, but something has come since: a song asked for isn't put behind the
         whole library's work). Jobs of the kinds in `held` wait (the 256 swap's, while its
         sign-in is a problem). With `here`, only the jobs that ask nothing of anyone
-        (`HERE_KINDS`)."""
+        (`HERE_KINDS`), and with `soundcloud` beside it, SoundCloud's songs too."""
         local = ", ".join("?" for _ in LOCAL_FIRST_KINDS)
         first = ", ".join("?" for _ in FIRST_KINDS)
         later = ", ".join("?" for _ in last) or "NULL"
@@ -1226,20 +1235,23 @@ class QueueStore:
         rows = self._rows(
             "SELECT * FROM jobs WHERE state = 'queued' "
             "AND (next_attempt_at IS NULL OR next_attempt_at <= ?) "
-            f"{_not_of(held)}{_ONLY_HERE if here else ''}"
+            f"{_not_of(held)}{_only(here, soundcloud)}"
             f"ORDER BY CASE WHEN kind IN ({local}) THEN 0 WHEN id IN ({later}) THEN 3 "
             f"WHEN kind IN ({first}) THEN 1 ELSE 2 END, {place}id LIMIT 1",
             (now, *held, *LOCAL_FIRST_KINDS, *last, *FIRST_KINDS, *placed),
         )
         return _job(rows[0]) if rows else None
 
-    def next_retry_at(self, held: Sequence[str] = (), *, here: bool = False) -> str | None:
+    def next_retry_at(
+        self, held: Sequence[str] = (), *, here: bool = False, soundcloud: bool = False
+    ) -> str | None:
         """When the earliest queued job that's waiting to retry can run (of the kinds
-        not `held`; with `here`, of the jobs that ask nothing of anyone)."""
+        not `held`; with `here`, of the jobs that ask nothing of anyone, and with
+        `soundcloud`, of SoundCloud's songs too)."""
         rows = self._rows(
             "SELECT MIN(next_attempt_at) AS t FROM jobs "
             f"WHERE state = 'queued' AND next_attempt_at IS NOT NULL {_not_of(held)}"
-            f"{_ONLY_HERE if here else ''}",
+            f"{_only(here, soundcloud)}",
             tuple(held),
         )
         return rows[0]["t"] if rows else None
@@ -1273,6 +1285,14 @@ class QueueStore:
         rows = self._rows(
             f"SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND kind IN ({marks})",
             tuple(kinds),
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    def soundcloud_songs(self) -> int:
+        """How many songs from SoundCloud are on their way: waiting, or downloading now."""
+        rows = self._rows(
+            "SELECT COUNT(*) AS n FROM jobs WHERE state IN ('queued', 'running') "
+            f"AND {_FROM_SOUNDCLOUD}"
         )
         return int(rows[0]["n"]) if rows else 0
 
@@ -1391,6 +1411,16 @@ def _not_of(kinds: Sequence[str]) -> str:
     """An SQL condition leaving out jobs of `kinds` (one "?" each), or nothing. Never
     `NOT IN (NULL)`, which leaves out every row."""
     return f"AND kind NOT IN ({', '.join('?' for _ in kinds)}) " if kinds else ""
+
+
+def _only(here: bool, soundcloud: bool) -> str:
+    """An SQL condition for the jobs that ask nothing of anyone, with SoundCloud's songs
+    beside them if `soundcloud`; or nothing, for every job."""
+    if not here:
+        return ""
+    if soundcloud:
+        return f"AND ({_ASKS_NOTHING} OR {_FROM_SOUNDCLOUD}) "
+    return f"AND {_ASKS_NOTHING} "
 
 
 def _job(row: sqlite3.Row) -> dict[str, Any]:

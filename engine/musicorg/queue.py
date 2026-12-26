@@ -61,8 +61,14 @@ one queue, it survives quitting, and it goes slowly:
   it would fail the same way. Resuming tries again.
 - **What can go goes on** (2026-12-24): while downloads can't go, a folder copied in, an
   edit or a tidy goes on, and at the daily limit lyrics and covers too. In a pause by
-  YouTube, its rest or a hold, nothing that asks a service anything goes. Songs are also
-  copied in during the pause between two downloads.
+  YouTube, its rest or a hold, nothing that asks a service anything goes, but for the songs
+  below. Songs are also copied in during the pause between two downloads.
+- **SoundCloud's songs go on in YouTube's pause and its rest** (2026-12-27): it's never
+  YouTube that's asked for them. They keep to everything else a download does: the pace, the
+  day's limit, the owner's pause, the queue's own hold and the room on the drive. Nothing
+  that happens to one counts for or against YouTube, its pause or the songs it turned away.
+  SoundCloud refusing one pauses nothing: that song is tried again in 15 minutes. Three
+  different ones refused alike in a row hold the queue, as any songs failing alike do.
 - `queue pause` / `resume` flip a flag in queue.sqlite without the library lock; `queue
   run` checks it between jobs. The owner's pause is on downloads: what else is queued goes
   on, as at the daily limit (2026-12-25). A YouTube pause isn't lifted by `resume`; the
@@ -228,6 +234,7 @@ ONLY_THIS_ONE_SIGNED_IN = (
 HELD_UNTIL = "held_until"  # downloads held by the queue itself until then (2026-12-23)
 HELD_REASON = "held_reason"  # and why, in the owner's words
 SAME_FAILURES = "same_failures"  # JSON {"sign", "who": [...]}: the songs failing alike, in a row
+SOUNDCLOUD_SAME_FAILURES = "soundcloud_same_failures"  # the same, of SoundCloud's songs
 DOWNLOADS = "downloads_24h"  # JSON list of the times of downloads in the last 24 hours
 # JSON: the downloads refused in a row, each (its video's id) with its job
 NETWORK_FAILURES = "network_failures_in_a_row"
@@ -396,9 +403,11 @@ class JobContext:
         """Take a download that fetched nothing out of the day's count: the sign-in is read
         before anything is fetched, with no internet nothing was (2026-12-23: offline for
         hours, each minute's try used one of the day's), and nor was anything when YouTube
-        only asked who we are (2026-12-26). Told that it's too many requests, it's counted."""
+        only asked who we are (2026-12-26), or while everything through the gate waits
+        (2026-12-27: `youtube.RateLimiter`'s own pause). Told that it's too many requests,
+        it's counted."""
         asked = exc.message in (youtube.DOWNLOADS_REFUSED, youtube.DOWNLOADS_REFUSED_SIGNED_IN)
-        if asked or isinstance(exc, SignInError | OfflineError):
+        if asked or isinstance(exc, SignInError | OfflineError | YouTubePausedError):
             self._runner.uncount_download(counted)
             self.downloaded -= 1
 
@@ -569,7 +578,12 @@ class _Runner:
             # (2026-12-24: a folder copied in, or lyrics looked up, waited days behind a
             # long list of songs): in a pause, a rest or a hold only the work that asks
             # nothing of anyone (`here`); at the day's limit everything but downloads.
-            stopped = self._pause_or_hold()
+            pause, hold = self.youtube_pause(), self.download_hold()
+            stopped: RunResult | None = None
+            if pause is not None:
+                stopped = self._youtube_result(pause)
+            elif hold is not None:
+                stopped = self._hold_result(hold)
             full = _no_room(self.lib.root)
             if full is not None:
                 needs_room = [k for k in (*downloads, *COPY_KINDS) if k not in held]
@@ -577,15 +591,19 @@ class _Runner:
                     stopped = self._hold_result(self.hold_downloads(full, NO_ROOM_WAIT))
                 held = (*held, *COPY_KINDS)
             here = stopped is not None
-            job = self._next(now, held, here=here)
-            if job is not None and not here and job["kind"] in downloads:
-                cap = self._cap_reached()
-                if cap is not None:
-                    stopped = self._cap_result(cap)
+            # YouTube's pause is no reason for SoundCloud's songs to wait (2026-12-27).
+            # Whatever else holds downloads holds them too.
+            soundcloud = pause is not None and hold is None and full is None
+            job = self._next(now, held, here=here, soundcloud=soundcloud)
+            room_in_day: datetime | None = None
+            if job is not None and job["kind"] in downloads:
+                room_in_day = self._cap_reached()
+                if room_in_day is not None:
+                    stopped = stopped or self._cap_result(room_in_day)
                     held = (*held, *downloads)
-                    job = self._next(now, held)
+                    job = self._next(now, held, here=here)
             if job is None:
-                retry = _parse(self.store.next_retry_at(held=held, here=here))
+                retry = _parse(self.store.next_retry_at(held, here=here, soundcloud=soundcloud))
                 if retry is not None and retry - now > LONGEST_RETRY + CLOCK_SLACK:
                     self._clock_was_ahead(now, retry)
                     continue
@@ -595,8 +613,12 @@ class _Runner:
                     )
                 if stopped is not None:
                     # Sooner than the downloads can go, if something else can by then.
-                    times = [stopped.resume_at, retry]
-                    if full is not None and self.store.count_queued(COPY_KINDS):
+                    times = [stopped.resume_at, retry, room_in_day]
+                    # In YouTube's pause, SoundCloud's songs wait only for what else holds them.
+                    theirs = pause is not None and not paused and self.store.soundcloud_songs() > 0
+                    if theirs:
+                        times.append(hold)
+                    if full is not None and (theirs or self.store.count_queued(COPY_KINDS)):
                         times.append(now + NO_ROOM_WAIT)
                     return replace(
                         stopped, resume_at=min((t for t in times if t is not None), default=None)
@@ -646,19 +668,13 @@ class _Runner:
                 log.warning("The swap is waiting: %s", problem.message)
                 self.report(f"The swap is waiting: {problem.message}")
 
-    def _pause_or_hold(self) -> RunResult | None:
-        """The pause by YouTube, its rest or the queue's own hold that's on, if one is."""
-        until = self.youtube_pause()
-        if until is not None:
-            return self._youtube_result(until)
-        until = self.download_hold()
-        return self._hold_result(until) if until is not None else None
-
     def _next(
-        self, now: datetime, held: Sequence[str], *, here: bool = False
+        self, now: datetime, held: Sequence[str], *, here: bool = False, soundcloud: bool = False
     ) -> dict[str, Any] | None:
         last, behind = self._refused_jobs()
-        return self.store.next_ready(_iso(now), last=last, held=held, here=here, behind=behind)
+        return self.store.next_ready(
+            _iso(now), last=last, held=held, here=here, soundcloud=soundcloud, behind=behind
+        )
 
     def _run_job(self, job: dict[str, Any], kind: Kind) -> None:
         now = self.clock.now()
@@ -680,6 +696,7 @@ class _Runner:
         self.store.update_job(job["id"], _iso(now), state="running", attempts=attempts)
         self.report(f"Job {job['id']} ({job['kind']}): started, attempt {attempts}.")
         ctx = JobContext(self, batch, job)
+        soundcloud = _from_soundcloud(job)
         browser = self._sign_in()
         try:
             try:
@@ -702,6 +719,12 @@ class _Runner:
         except OfflineError as exc:
             self._offline(job, attempts, exc)
         except (YouTubeRefusedError, YouTubePausedError) as exc:
+            if soundcloud:
+                # Nothing was asked: the look-ups are waiting (`youtube.RateLimiter`'s own
+                # pause), and all that goes through the gate with them. No refusal of this song.
+                again = getattr(exc, "resume_at", None) or self.clock.now() + REFUSED_RETRY
+                self._requeue(job, attempts=job["attempts"], error=exc.message, until=again)
+                return
             if self._answer_with_sign_in(exc):
                 self._requeue(job, attempts=job["attempts"], error=ASKED_AGAIN_SIGNED_IN)
                 return
@@ -725,11 +748,11 @@ class _Runner:
             self._requeue(job, attempts=job["attempts"], error=exc.message)
             raise _SignInHold(exc.message) from exc
         except VideoUnavailableError as exc:
-            self._network_ok()
-            self._not_alike()
+            self._network_ok(job)
+            self._not_alike(job)
             self._end(job, "needs_review", reason="video_unavailable", error=exc.message)
         except FormatUnavailableError as exc:
-            self._network_ok()
+            self._network_ok(job)
             if self._missed_256(job, exc.reason):
                 self._requeue(job, attempts=job["attempts"], error=exc.message)
                 raise _SignInHold(NOT_AT_256) from exc
@@ -743,10 +766,15 @@ class _Runner:
                 # None of them offered as before: a newer yt-dlp may be what's needed.
                 self._failed_alike(job, kind, f"{exc.message} {youtube.MAY_NEED_UPDATING}")
         except DownloadError as exc:
-            if exc.network:
+            if exc.network and soundcloud:
+                # SoundCloud's refusal says nothing of YouTube, and pauses nothing (rule 8).
+                self._retry(job, attempts, exc.message, wait=REFUSED_RETRY)
+                self.next_download_at = self.clock.now() + AFTER_REFUSAL
+                self._failed_alike(job, kind, exc.message)
+            elif exc.network:
                 self._refused(job, attempts, exc)
             else:
-                self._network_ok()
+                self._network_ok(job)
                 self._retry(job, attempts, exc.message)
                 self._failed_alike(job, kind, exc.message)
         except MusicOrgError as exc:
@@ -762,8 +790,8 @@ class _Runner:
             self._failed_alike(job, kind, said)
         else:
             if ctx.downloaded:
-                self._network_ok()
-                self._not_alike()
+                self._network_ok(job)
+                self._not_alike(job)
             if outcome.state not in ("done", "needs_review"):
                 raise ValueError(f"a handler returned {outcome.state!r}")
             if job["kind"] in SIGN_IN_KINDS and ctx.downloaded:
@@ -773,7 +801,9 @@ class _Runner:
                     self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
                     raise _SignInHold(NOT_AT_256)
             self._end(job, outcome.state, reason=outcome.reason, error=outcome.message)
-            if ctx.refused is not None and not self._answer_with_sign_in(ctx.refused):
+            if ctx.refused is None or soundcloud:  # (its picture: nothing YouTube refused)
+                return
+            if not self._answer_with_sign_in(ctx.refused):
                 raise self._turned_away(ctx.refused)
 
     # -- the owner's sign-in, when the service asks for one (2026-12-26) --
@@ -832,20 +862,21 @@ class _Runner:
         """Note a download that failed in a way of its own, not the network's. The third
         different song in a row to fail the same way holds downloads for an hour
         (2026-12-23): that's the service having changed, or the drive being full, and
-        every song after it would fail too."""
+        every song after it would fail too. SoundCloud's songs are counted by themselves."""
         if not kind.network:
             return
         who = _job_video_id(job) or f"job:{job['id']}"
         sign = _failure_sign(error, who)
+        noted = SOUNDCLOUD_SAME_FAILURES if _from_soundcloud(job) else SAME_FAILURES
         try:
-            run = json.loads(self.store.meta(SAME_FAILURES) or "{}")
+            run = json.loads(self.store.meta(noted) or "{}")
         except ValueError:
             run = {}
         listed = run.get("who") if isinstance(run, dict) and run.get("sign") == sign else []
         alike = [w for w in listed if isinstance(w, str) and w != who] if isinstance(
             listed, list) else []  # fmt: skip
         alike = [*alike, who][-SAME_FAILURES_TO_HOLD:]
-        self.store.set_meta(SAME_FAILURES, json.dumps({"sign": sign, "who": alike}))
+        self.store.set_meta(noted, json.dumps({"sign": sign, "who": alike}))
         if len(alike) < SAME_FAILURES_TO_HOLD:
             return
         reason = (
@@ -853,12 +884,21 @@ class _Runner:
             f"downloads are waiting an hour: the service may have changed. {error.strip()} "
             "Then one song tries again."
         )
-        raise _DownloadHold(self.hold_downloads(reason, SAME_FAILURE_HOLD))
+        wait, pause = SAME_FAILURE_HOLD, self.youtube_pause()
+        if pause is not None:
+            # In YouTube's pause only SoundCloud's songs go, and theirs is no reason for
+            # YouTube's to wait once it's over (2026-12-27).
+            wait = min(wait, pause - self.clock.now())
+        raise _DownloadHold(self.hold_downloads(reason, wait))
 
-    def _not_alike(self) -> None:
-        """A download that went another way: the run of songs failing alike is over."""
-        if self.store.meta(SAME_FAILURES) is not None:
-            self.store.set_meta(SAME_FAILURES, None)
+    def _not_alike(self, job: dict[str, Any]) -> None:
+        """A download that went another way: the run of songs failing alike is over. One
+        from SoundCloud says nothing of how YouTube's are going."""
+        over = [SOUNDCLOUD_SAME_FAILURES] if _from_soundcloud(job) else [
+            SOUNDCLOUD_SAME_FAILURES, SAME_FAILURES]  # fmt: skip
+        for noted in over:
+            if self.store.meta(noted) is not None:
+                self.store.set_meta(noted, None)
 
     def _missed_256(self, job: dict[str, Any], reason: str | None) -> bool:
         """Count a swap's song that wasn't offered at 256 kbps; True when that makes
@@ -1272,8 +1312,10 @@ class _Runner:
         self.store.set_meta(TURNED_AWAY, json.dumps({**noted, job_id: False}))
         return others_came
 
-    def _network_ok(self) -> None:
-        if self.store.meta(NETWORK_FAILURES) is not None:
+    def _network_ok(self, job: dict[str, Any]) -> None:
+        """Something came of asking for this one: the count of YouTube's refusals in a row
+        starts again, unless it was SoundCloud that was asked."""
+        if not _from_soundcloud(job) and self.store.meta(NETWORK_FAILURES) is not None:
             self.store.set_meta(NETWORK_FAILURES, None)
 
     def answered(self, job_id: int) -> None:
@@ -1458,6 +1500,7 @@ def status(
         first_try = _parse(store.first_try_at("download"))
         held_until = _parse(store.meta(HELD_UNTIL))
         held_reason = store.meta(HELD_REASON)
+        soundcloud_songs = store.soundcloud_songs() if until is not None else 0
         recent = recent_downloads(store, now, only_shown=True)
     daily = len(recent)
     # At the daily limit the next download waits for the oldest of them to be a day old.
@@ -1466,10 +1509,8 @@ def status(
         until is not None and now < until
         and not _from_a_clock_ahead(until, now, throttle["youtube_pause_hours"])
     )  # fmt: skip
-    held = (
-        not youtube_paused and held_until is not None
-        and now < held_until <= now + LONGEST_HOLD + CLOCK_SLACK
-    )  # fmt: skip
+    own_hold = held_until is not None and now < held_until <= now + LONGEST_HOLD + CLOCK_SLACK
+    held = own_hold and not youtube_paused
     if paused:  # first (2026-12-25): with it on, nothing carries on by itself after the others
         state, youtube_paused, held = "paused", False, False
     elif youtube_paused:
@@ -1488,7 +1529,13 @@ def status(
         # Why the 256 swap's songs are waiting, while there are some (2026-12-07).
         "sign_in_problem": sign_in,
         "sign_in_note": _sign_in_note(reason or "") if youtube_paused else None,
-    }
+        # In YouTube's pause: songs from SoundCloud are on their way, and it doesn't hold them
+        # (2026-12-27). Not while something else does.
+        "soundcloud_goes_on": (
+            youtube_paused and soundcloud_songs > 0 and not own_hold and daily_resume is None
+            and _no_room(paths.root) is None
+        ),
+    }  # fmt: skip
     for name in JOB_STATES:
         result[name] = counts.get(name, 0)
     result.update(daily_count=daily, daily_cap=cap)
@@ -1971,6 +2018,11 @@ def _job_video_id(job: dict[str, Any]) -> str | None:
     if not found and isinstance(payload, dict):
         found = payload.get("video_id")
     return found if isinstance(found, str) and found else None
+
+
+def _from_soundcloud(job: dict[str, Any]) -> bool:
+    """Whether the song this job downloads is SoundCloud's, so YouTube isn't asked for it."""
+    return youtube.is_soundcloud(_job_video_id(job))
 
 
 def _failure_sign(error: str, who: str) -> str:

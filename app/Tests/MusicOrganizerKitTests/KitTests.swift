@@ -1237,6 +1237,21 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(
             QueueStatus(state: "paused_by_youtube").holdUp(clock: clock)?
                 .contains("for a few hours") == true)
+        // Songs from SoundCloud go on in it (2026-12-27), and it says so.
+        XCTAssertEqual(
+            QueueStatus(
+                state: "paused_by_youtube", soundcloudGoesOn: true, resumeAt: "2026-10-03T05:10:00Z"
+            ).holdUp(clock: clock),
+            "The service is slowing this Mac down, so downloads are resting until 3:10 pm. They carry on "
+                + "by themselves after that. Songs from SoundCloud go on meanwhile.")
+        XCTAssertEqual(
+            QueueStatus(
+                state: "paused_by_youtube", signInNote: "Set one up.", soundcloudGoesOn: true,
+                resumeAt: "2026-10-03T05:10:00Z"
+            ).holdUp(clock: clock),
+            "The service wants to check this Mac isn't a bot, so downloads are resting until 3:10 pm, then "
+                + "one tries again. Songs from SoundCloud go on meanwhile. Set one up.")
+        XCTAssertFalse(refused.holdUp(clock: clock)?.contains("SoundCloud") == true)
         XCTAssertEqual(QueueStatus(state: "paused").holdUp(clock: clock), "Downloads are paused.")
         // The queue's own hold says why itself, and can be lifted; the service's refusal can't.
         let held = QueueStatus(state: "held", reason: "The drive that holds the library is full.")
@@ -1274,7 +1289,7 @@ final class SongVideoTests: XCTestCase {
         let json = """
             {"state": "idle", "reason": null, "resume_at": null, "queued": 12, "running": 0,
              "done": 240, "failed": 0, "needs_review": 1, "daily_count": 250, "daily_cap": 250,
-             "daily_resume_at": "2026-10-03T05:10:00.250000Z"}
+             "daily_resume_at": "2026-10-03T05:10:00.250000Z", "soundcloud_goes_on": true}
             """
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -1282,6 +1297,7 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(status.queued, 12)
         XCTAssertEqual(status.dailyCount, 250)
         XCTAssertNotNil(engineDate(status.dailyResumeAt))
+        XCTAssertEqual(status.soundcloudGoesOn, true)
     }
 
     func testAnImportIsRead() throws {
