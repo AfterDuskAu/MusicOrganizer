@@ -504,6 +504,9 @@ final class AppModel {
     struct EpisodeAsk: Equatable {
         let series: String
         let episode: String
+        /// Said when only the episodes on this Mac can be listed and it isn't one: not at the player's ✕,
+        /// where nothing was asked for.
+        var says = true
     }
     var episodeToChoose: EpisodeAsk?
     /// The episode in the film player.
@@ -1517,8 +1520,8 @@ final class AppModel {
 
     /// Open an episode on its series' page, with its ways to play showing (the calendar).
     /// The series' page on top already (the film player's ✕) is shown at that episode.
-    func openEpisode(_ episodeId: String, of series: MediaItem) {
-        episodeToChoose = EpisodeAsk(series: series.id, episode: episodeId)
+    func openEpisode(_ episodeId: String, of series: MediaItem, says: Bool = true) {
+        episodeToChoose = EpisodeAsk(series: series.id, episode: episodeId, says: says)
         open(series)
     }
 
@@ -3710,28 +3713,53 @@ final class AppModel {
     private func lookForNextEpisode() {
         (nextEpisode, previousEpisode) = (nil, nil)
         guard let now = episodeNow else { return }
-        Task {
-            var episodes = now.episodes
-            // Handed over, they were taken in where they were read, or aren't to be: only those on this Mac,
-            // or TMDB's in place of a plugin's that couldn't be asked (a series' page, 2026-12-28).
-            if episodes == nil { episodes = await readAndLearn(now) }
-            guard let episodes, episodeNow?.episodeId == now.episodeId else { return }
-            turn.playing?.episode?.episodes = episodes
+        func take(_ episodes: [MediaDetails.Video], handsOn: Bool = true) async {
+            guard episodeNow?.episodeId == now.episodeId else { return }
+            if handsOn { turn.playing?.episode?.episodes = episodes }
             // In a child's profile, only of a series its ratings allow (2026-12-24).
             guard await ratingsAllow(now.series), episodeNow?.episodeId == now.episodeId else { return }
             nextEpisode = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
             previousEpisode = NextEpisode.before(now.episodeId, in: episodes)
         }
+        Task {
+            // Handed over, they were taken in where they were read, or aren't to be: only those on this Mac,
+            // or TMDB's in place of a plugin's that couldn't be asked (a series' page, 2026-12-28).
+            if let episodes = now.episodes { return await take(episodes) }
+            // As they were last read, at once (2026-12-28, as the video apps have it: with a slow plugin neither
+            // button came until it had answered); asked only when those may be behind: none after this one in
+            // them (never handed on then: they're asked for again at its end), or not read for a while.
+            if !now.apart, let kept = NextEpisode.list(for: now.episodeId, kept: seriesEpisodes[now.series.id], here: nil) {
+                let goesOn = NextEpisode.after(now.episodeId, in: kept, today: MediaDetails.Video.now()) != nil
+                await take(kept, handsOn: goesOn)
+                if goesOn, !seriesProgress.isDue(now.series.id, every: 6 * 3600) { return }
+            }
+            if let read = await readAndLearn(now) {
+                await take(read)
+            } else if let here = episodesHere(now) {
+                await take(here, handsOn: false)
+            }
+        }
     }
 
     /// The episodes of the series that's playing, read now because they weren't handed over, and taken
-    /// in: whoever gets them from here hands them on, and those handed over aren't taken in again.
+    /// in: whoever gets them from here hands them on, and those handed over aren't taken in again. Nil when
+    /// they can't be read, or none is listed.
     private func readAndLearn(_ now: EpisodeNow) async -> [MediaDetails.Video]? {
         let profile = profiles.currentId
         guard let read = await episodesToRead(now.series, apart: now.apart), profiles.currentId == profile
         else { return nil }
         if !now.apart { learn(now.series, episodes: read) }
-        return read
+        return read.isEmpty ? nil : read
+    }
+
+    /// What's known here of the episodes of the series that's playing, when they can't be read (2026-12-28: a
+    /// downloaded episode opened from its card, or from Continue Watching, had no Next Episode without the
+    /// internet, and the next one, here too, never followed it). Never handed on: they're asked for again at
+    /// the next episode, so one that isn't here isn't passed over once the internet is back.
+    private func episodesHere(_ now: EpisodeNow) -> [MediaDetails.Video]? {
+        guard !now.apart else { return nil }
+        let here = keptShelf.card(for: now.series).flatMap { $0.offline(keptTitles.title($0.key)) }
+        return NextEpisode.list(for: now.episodeId, kept: seriesEpisodes[now.series.id], here: here?.videos)
     }
 
     /// The player's Next Episode button: the next episode, by the owner's rule for which
@@ -3756,7 +3784,7 @@ final class AppModel {
         Task {
             var episodes = now.episodes
             if episodes == nil { episodes = await readAndLearn(now) }
-            if let episodes, let previous = NextEpisode.before(now.episodeId, in: episodes) {
+            if let known = episodes ?? episodesHere(now), let previous = NextEpisode.before(now.episodeId, in: known) {
                 _ = await playEpisode(
                     previous, of: now.series, like: now.played, apart: now.apart, episodes: episodes,
                     while: { self.turn.wants(mine) && self.isStillOpen(now) })
@@ -3986,7 +4014,8 @@ final class AppModel {
         var episodes = now.episodes
         if episodes == nil { episodes = await readAndLearn(now) }
         // After the last episode, or with the next one not out yet, nothing follows.
-        guard let episodes, let next = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
+        guard let known = episodes ?? episodesHere(now),
+            let next = NextEpisode.after(now.episodeId, in: known, today: MediaDetails.Video.now())
         else { return false }
         return await playEpisode(
             next, of: now.series, like: now.played, apart: now.apart, episodes: episodes, start: start, while: wanted)
@@ -3998,7 +4027,7 @@ final class AppModel {
     /// choose how.
     private func playEpisode(
         _ next: MediaDetails.Video, of series: MediaItem, like played: NextEpisode.Played, apart: Bool,
-        episodes: [MediaDetails.Video], afresh: Bool = true, start: StillWatching.Start = .byHand,
+        episodes: [MediaDetails.Video]?, afresh: Bool = true, start: StillWatching.Start = .byHand,
         while wanted: () -> Bool
     ) async -> Bool {
         // In a child's profile, a next episode is by its ratings as everything else is (2026-12-24).
@@ -5616,7 +5645,7 @@ final class AppModel {
         let episode = episodeNow
         closeFilm()
         guard let episode, !episode.apart else { return }
-        openEpisode(episode.episodeId, of: episode.series)
+        openEpisode(episode.episodeId, of: episode.series, says: false)
     }
 
     func closeFilm() {

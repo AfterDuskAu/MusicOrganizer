@@ -36,6 +36,19 @@ final class NextEpisodeTests: XCTestCase {
         XCTAssertEqual(NextEpisode.after("s:1:2", in: all)?.id, "s:1:3")
     }
 
+    func testWithNoAnswerItsTheSeriesAsLastReadElseWhatsHere() throws {
+        let all = try videos([(1, 1, "2026-01-01"), (1, 2, "2026-01-02"), (1, 3, "2026-01-03")])
+        let here = try videos([(1, 1, "2026-01-01"), (1, 3, "2026-01-03")])
+        func next(_ kept: [MediaDetails.Video]?, _ here: [MediaDetails.Video]?) -> String? {
+            NextEpisode.list(for: "s:1:1", kept: kept, here: here).flatMap { NextEpisode.after("s:1:1", in: $0)?.id }
+        }
+        XCTAssertEqual(next(all, here), "s:1:2", "one that isn't here is never passed over unsaid")
+        XCTAssertEqual(next(nil, here), "s:1:3")
+        XCTAssertEqual(next([], here), "s:1:3", "read with none listed")
+        XCTAssertNil(next(nil, nil))
+        XCTAssertNil(NextEpisode.list(for: "s:9:9", kept: all, here: here), "in neither")
+    }
+
     func testAfterASeasonsLastComesTheNextSeasonsFirst() throws {
         let all = try videos([(1, 1, "2026-01-01"), (1, 2, "2026-01-02"), (3, 2, "2026-03-02"), (3, 1, "2026-03-01")])
         XCTAssertEqual(NextEpisode.after("s:1:2", in: all)?.id, "s:3:1")

@@ -94,7 +94,7 @@ extension View {
 }
 
 /// A page that can be left open for days (2026-12-28), while it's the one on top: `cameBack` when the app comes
-/// forward or the page is shown again, `refresh` at ⌘R.
+/// forward, the page is shown again or a film over it is shut, `refresh` at ⌘R.
 private struct LeftOpen: ViewModifier {
     let active: Bool
     let cameBack: () -> Void
@@ -107,7 +107,24 @@ private struct LeftOpen: ViewModifier {
                 if active { cameBack() }
             }
             .onChange(of: active) { if active { cameBack() } }
+            // (Not one shut because the window is put away: nobody has come to it.)
+            .onChange(of: model.film.isOpen) { if active, !model.film.isOpen, !model.inMenuBar { cameBack() } }
             .onChange(of: model.refreshAsked) { if active { refresh() } }
+    }
+}
+
+/// A series' page asked for one of its episodes (`AppModel.episodeToChoose`): shown when it's asked for, and
+/// `true` once the page has been read. By a change, not from the reading itself, which knows the page as it was
+/// when it began: whether it's still the one on top.
+struct AsksForEpisode: ViewModifier {
+    let asked: AppModel.EpisodeAsk?
+    let readings: Int
+    let show: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: readings) { show(true) }
+            .onChange(of: asked) { show(false) }
     }
 }
 

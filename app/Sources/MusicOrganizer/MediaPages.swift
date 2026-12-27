@@ -1473,6 +1473,11 @@ struct MovieView: View {
     @State private var waysAt: Date?
     @State private var episodesAt: Date?
     @State private var freshening = false
+    /// An episode asked for that isn't among those on this Mac, all this page can list: gone to once it's listed,
+    /// unless another season or episode has been chosen, or one played, meanwhile.
+    @State private var waitedFor: (ask: AppModel.EpisodeAsk, season: Int?, episode: String?)?
+    /// How many times this page has been read.
+    @State private var readings = 0
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
     /// The torrents whose trackers have been asked who has them, for the page's one Play (`UsualWay`).
@@ -1657,7 +1662,7 @@ struct MovieView: View {
         .onChange(of: model.readAgainRound) { freshen(ways: false) }
         // Only those on this Mac show, and one has come or gone: read again.
         .onChange(of: here?.files.count) { if offline { tries += 1 } }
-        .onChange(of: model.episodeToChoose) { showAskedEpisode() }
+        .modifier(AsksForEpisode(asked: model.episodeToChoose, readings: readings, show: showAskedEpisode))
         .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
@@ -1761,7 +1766,7 @@ struct MovieView: View {
                 let reached = apart ? nil : details.flatMap { model.seasonReached(film.id, in: $0.videos) }
                 // Read again, the season showing and the episode chosen stay (2026-12-28).
                 if let details { (season, episode) = details.keeping(season: season, episode: episode, first: downloaded ?? reached) }
-                showAskedEpisode()
+                readings += 1  // an episode asked for is shown (`AsksForEpisode`)
                 // Its latest episode, for whether it's been watched. Never from only those on this Mac,
                 // nor from TMDB's in place of a plugin's that couldn't be asked (2026-12-28: the latest
                 // on this Mac was taken for the series' latest, and watched, gave it the green check).
@@ -1781,12 +1786,13 @@ struct MovieView: View {
     }
 
     /// What the player goes on by, to the next episode or the one before: the series' own, not the next that
-    /// happens to be on this Mac, wherever it's known (2026-12-28).
-    private var goesOnBy: [MediaDetails.Video]? { (whole ?? details)?.videos }
+    /// happens to be on this Mac, wherever it's known (2026-12-28). Where only those here are, the player asks
+    /// for itself, and goes by them if it must (`AppModel.episodesHere`).
+    private var goesOnBy: [MediaDetails.Video]? { whole?.videos }
 
     /// The page is come back to: an episode asked for, the files there now, and what's old by then.
     private func comeBack() {
-        showAskedEpisode()
+        showAskedEpisode(read: false)
         if !apart { Task { await model.lookAtKeptFilms() } }
         freshen()
     }
@@ -1802,9 +1808,10 @@ struct MovieView: View {
     /// A page left open, or come back to (2026-12-28, as on the iPad): the app runs for days, closed to the menu
     /// bar, and the page kept what it opened with. A new episode wasn't on it with "+1" on the series' card,
     /// Next Episode knew of none after, and the ways to play had gone stale. `ways` false: nobody has come to
-    /// it, it's only the hour's reading, so no plugin or tracker is asked about them.
+    /// it, it's only the hour's reading, so no plugin or tracker is asked about them. Nothing is asked while a
+    /// film plays over the page: it's come back to when that's shut.
     private func freshen(ways: Bool = true) {
-        guard active, pageCame else { return }
+        guard active, pageCame, !model.film.isOpen else { return }
         if ways, allWays != nil, MediaDetails.isOld(waysAt, after: Bench.good(for: MediaDetails.waysFor)) {
             askRestAgain(again: false)
         }
@@ -2125,17 +2132,42 @@ struct MovieView: View {
 
     /// The next episode couldn't be played by itself the way the last one was: its ways
     /// to play are shown here, for the owner to choose (`AppModel.playEpisode(after:)`).
-    private func showAskedEpisode() {
-        guard active, let asked = model.episodeToChoose, asked.series == film.id,
-            let one = details?.videos.first(where: { $0.id == asked.episode })
-        else { return }
-        model.episodeToChoose = nil
-        season = one.season ?? season
-        choose(one)
+    /// With only the episodes on this Mac listed, and that not one of them, it's said (2026-12-28: the page opened
+    /// and said nothing of it), once the page has been read again when it had been already: the plugins may
+    /// answer by now. `read`: it has just been.
+    private func showAskedEpisode(read: Bool) {
+        guard active else { return }
+        func listed(_ id: String) -> MediaDetails.Video? { details?.videos.first { $0.id == id } }
+        func show(_ one: MediaDetails.Video) {
+            season = one.season ?? season
+            choose(one)
+        }
+        if let asked = model.episodeToChoose, asked.series == film.id {
+            if let one = listed(asked.episode) {
+                model.episodeToChoose = nil
+                return show(one)
+            }
+            guard offline else { return }  // not read yet, or it isn't the series' any more
+            (model.episodeToChoose, waitedFor) = (nil, (asked, season, episode?.id))
+            if pageCame, !read {
+                pageCame = false
+                return tries += 1
+            }
+        }
+        guard let wait = waitedFor, wait.season == nil || wait.season == season, wait.episode == episode?.id
+        else { return waitedFor = nil }
+        if let one = listed(wait.ask.episode) {
+            show(one)
+        } else if read || pageCame, offline, wait.ask.says {  // (read again while another page was showing)
+            waitedFor?.ask.says = false
+            let number = model.seriesEpisodes[film.id]?.first { $0.id == wait.ask.episode }?.number
+            model.notice = "\(number ?? "That episode") isn't on this Mac. \(problem ?? "")"
+        }
     }
 
     /// Show where an episode can be played from.
     private func choose(_ one: MediaDetails.Video) {
+        waitedFor = nil  // this one instead
         guard episode != one else {
             // The one that's chosen, clicked again after no way was found and not everybody
             // answered: asked again (2026-12-28, as on the iPad; it did nothing).
@@ -2183,8 +2215,12 @@ struct MovieView: View {
             askingAgain = false
             guard let whole, let streams else { return }
             let now = WaysComing.again(
-                whole, was: .init(shown: streams, whole: allWays), shown: shortlisted,
-                order: model.media.addons.map(\.id))
+                whole, was: .init(shown: streams, whole: allWays), shown: shortlisted, all: showsAllWays,
+                order: model.media.addons.map(\.id)
+            ) { way in
+                // The film's download by it: its line says so, and has Stop Downloading.
+                PendingKeeps.Keep(way, apart: apart, of: film, part: one).map(model.keepShown).map { $0.isComing || $0.isKept } == true
+            }
             (self.streams, allWays, shortlisted, waysAt) = (now.told.shown, now.told.whole, now.shown, Date())
             model.askWhoHas(now.told.shown.ways.map(\.stream))  // and who has each torrent by now
         }
@@ -2250,6 +2286,7 @@ struct MovieView: View {
                         .frame(width: WayToPlayColumns.size, alignment: .leading)
                     Spacer(minLength: 0)
                     Button("Play", systemImage: "play.fill") {
+                        waitedFor = nil  // this one instead
                         model.playKept(file, of: here, episode: episode, episodes: goesOnBy)
                     }
                     .help("Play it from this Mac: nothing is fetched")
@@ -2442,6 +2479,7 @@ struct MovieView: View {
     }
 
     private func play(_ way: StreamsAnswer.Way) {
+        waitedFor = nil  // this one instead
         // An episode says which it is and how it was chosen, so the next one can follow it
         // (Settings → Player).
         let now = episode.map {

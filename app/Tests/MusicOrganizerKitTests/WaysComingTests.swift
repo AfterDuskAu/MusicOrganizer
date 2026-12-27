@@ -78,6 +78,50 @@ final class WaysComingTests: XCTestCase {
             ["1080p", "1080p", "1080p", "720p"])
     }
 
+    func testAPageComeBackToLeavesEveryLineInItsPlace() throws {
+        func web(_ addon: String, _ streams: [(String, String, String)]) -> [String: Any] {
+            [
+                "addon_id": addon, "addon": addon,
+                "streams": streams.map { name, quality, url in
+                    ["kind": "url", "name": name, "quality": quality, "url": url, "trackers": [String]()] as [String: Any]
+                },
+            ]
+        }
+        func names(_ made: (told: WaysComing.Told, shown: [Int]), all: Bool = false) -> [String] {
+            made.told.shown.ways.filter { all || made.shown.contains($0.id) }.map { $0.stream.name ?? $0.stream.infoHash ?? "" }
+        }
+        // Another order, new ones in among them, and a new address for each: each stays where it was.
+        let was = try answer([
+            web("a", [("one", "1080p", "1/x"), ("two", "720p", "2/x")]), source("b", [("b1", "4k"), ("b2", "480p")]),
+        ])
+        let told = WaysComing.Told(shown: was, whole: was)
+        let now = try answer([
+            web("a", [("new", "1080p", "3/y"), ("two", "720p", "2/y"), ("one", "1080p", "1/y")]),
+            source("b", [("b3", "4k"), ("b2", "480p"), ("b1", "4k")]),
+        ])
+        let made = WaysComing.again(now, was: told, shown: [0, 1, 2, 3], order: ["a", "b"])
+        XCTAssertEqual(names(made), ["one", "two", "b1", "b2", "new", "b3"])
+        XCTAssertEqual(made.told.shown.ways.first?.stream.url, "1/y", "played by its address now")
+        XCTAssertEqual(made.told.whole?.ways.compactMap(\.stream.name), ["new", "two", "one"], "chosen from as they're given")
+        // And once more, with the plugins' ways in parts by then.
+        let more = WaysComing.again(now, was: made.told, shown: made.shown, order: ["a", "b"])
+        XCTAssertEqual(names(more), ["one", "two", "b1", "b2", "new", "b3"])
+        // The one being downloaded keeps its line and its own address, given another way or not at all.
+        for given in [now, try answer([source("b", [("b1", "4k"), ("b2", "480p")])])] {
+            let kept = WaysComing.again(given, was: told, shown: [0, 1, 2, 3], order: ["a", "b"]) { $0.url == "1/x" }
+            XCTAssertEqual(kept.told.shown.ways.filter { $0.stream.name == "one" }.map(\.stream.url), ["1/x"])
+            XCTAssertEqual(kept.told.shown.ways.first?.stream.name, "one")
+        }
+        // Three of a quality shown, and one gone: the one that takes its place comes after those showing, unless
+        // all of them were.
+        let four = try answer([source("a", [("a1", "1080p"), ("a2", "1080p"), ("a3", "1080p"), ("a4", "1080p"), ("a5", "720p")])])
+        let less = try answer([source("a", [("a4", "1080p"), ("a5", "720p"), ("a3", "1080p"), ("a1", "1080p")])])
+        let (first, every) = (WaysComing.Told(shown: four, whole: four), [0, 1, 2, 4])
+        XCTAssertEqual(names(WaysComing.again(less, was: first, shown: every, order: ["a"])), ["a1", "a3", "a5", "a4"])
+        XCTAssertEqual(
+            names(WaysComing.again(less, was: first, shown: every, all: true, order: ["a"]), all: true), ["a1", "a3", "a4", "a5"])
+    }
+
     func testAllAnsweringSoonerAreShownAtOnce() throws {
         var coming = WaysComing()
         XCTAssertNil(coming.heard(try part(1, source("b", [("b1", nil)]))))

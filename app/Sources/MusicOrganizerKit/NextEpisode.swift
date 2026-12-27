@@ -35,6 +35,15 @@ public enum NextEpisode {
         }
     }
 
+    /// The list the episodes either side of `id` are found in when its series' can't be read now (2026-12-28, as
+    /// the video apps have it): the series' own as last read (`kept`), so one that isn't on this Mac is never passed
+    /// over unsaid; else those that are here. Nil when neither has it.
+    public static func list(
+        for id: String, kept: [MediaDetails.Video]?, here: [MediaDetails.Video]?
+    ) -> [MediaDetails.Video]? {
+        [kept, here].compactMap { $0 }.first { $0.contains { $0.id == id } }
+    }
+
     /// The episode after this one: the next in its season, or the first of the next
     /// season there is. Nil after the last one, for a special (season 0, which leads
     /// nowhere), and for one that isn't out yet (`today` is the day, "2026-10-12", as

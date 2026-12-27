@@ -6173,8 +6173,20 @@ For whoever looks at the app: `answer=<button>` in the unseen copy presses a but
 - **A page left open doesn't grow old.** With the app open for days, a series' page kept the episodes it was opened with:
   an episode out since wasn't on it with "+1" on the series' card, and Next Episode knew of none after. Now it takes the
   list as soon as the series is read again anywhere, and asks for it when it's come back to after six hours; the ways to
-  play are asked for again after ten minutes (their addresses don't last), and a channel's videos after an hour. What's
-  showing stays until the new has come, with the season and the episode chosen (`MediaDetails.isOld`).
+  play are asked for again after ten minutes (their addresses don't last), and a channel's videos after an hour: when the
+  app comes forward, at Back, and once a film over the page is shut, never while it plays. What's showing stays until the
+  new has come, with the season and the episode chosen (`MediaDetails.isOld`). Every way to play stays in its place, as
+  its plugin has it now, with what's new after them, and one being downloaded keeps its line (`WaysComing.again`; Try
+  Again beside them put them in the plugins' newest order, under the mouse).
+- **A downloaded season plays on without the internet.** An episode opened from its card in Movies/Series, or from
+  Continue Watching, had no Next Episode or Previous Episode when the plugins couldn't be reached, and the one after it,
+  here too, didn't follow it. The series is now gone on through as it was last read, or else by the episodes on this Mac
+  (`NextEpisode.list`), and asked for again at each episode until it can be read, so nothing is passed over once the
+  internet is back. As it was last read, it's there at once: until now a slow plugin kept both buttons away until it
+  had answered, and was asked at every episode.
+- **An episode asked for that isn't on this Mac is said not to be.** With the plugins out of reach a series' page lists only
+  the ones here, and Next Episode, or a click in the calendar, on another one opened it with nothing chosen and nothing
+  said. The page is read again first, and goes to that episode once it's listed, unless another has been chosen.
 - **⌘R reads the page that's open**, a title's, a channel's or a genre's, not only the list under it.
 - The calendar asks for the days of the Watchlist's films again when the internet comes back, as it did for a month's
   releases.
