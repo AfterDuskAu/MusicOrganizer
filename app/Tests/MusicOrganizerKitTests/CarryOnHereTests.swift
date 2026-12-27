@@ -189,6 +189,32 @@ final class CarryOnHereTests: XCTestCase {
         XCTAssertTrue(StreamsAnswer(sources: [empty], problems: [problem]).couldNotAll)
         XCTAssertFalse(StreamsAnswer(sources: [found], problems: [problem]).couldNotAll)
         XCTAssertFalse(StreamsAnswer(sources: [], problems: []).couldNotAll)
+        // With ways from the others, Try Again is still offered for it.
+        XCTAssertTrue(StreamsAnswer(sources: [found], problems: [problem]).someUnasked)
+        XCTAssertFalse(StreamsAnswer(sources: [found], problems: []).someUnasked)
+    }
+
+    func testAskedAgainAPluginThatStillCantBeAskedKeepsItsWaysInItsPlace() {
+        func source(_ name: String, _ count: Int) -> StreamsAnswer.Source {
+            .init(addonId: name.lowercased(), addon: name, streams: (0..<count).map { _ in way("720p") })
+        }
+        let down = StreamsAnswer.Problem(addon: "A", message: "It couldn't be reached.")
+        let before = StreamsAnswer(sources: [source("A", 2), source("B", 1), source("C", 1)], problems: [])
+        // A can't be asked now, C has none any more, D answers for the first time.
+        let now = StreamsAnswer(sources: [source("B", 3), source("D", 1)], problems: [down])
+            .keeping(before, order: ["a", "b", "c", "d"])
+        XCTAssertEqual(now.sources.map(\.addon), ["A", "B", "D"])
+        XCTAssertEqual(now.sources.map(\.streams.count), [2, 3, 1])
+        XCTAssertEqual(now.problems, [down])
+        // One in the middle goes back after the one that was before it.
+        let middle = StreamsAnswer(
+            sources: [source("A", 1), source("C", 1)], problems: [.init(addon: "B", message: "Down")]
+        ).keeping(before, order: ["a", "b", "c", "d"])
+        XCTAssertEqual(middle.sources.map(\.addon), ["A", "B", "C"])
+        // One that answers now, higher in the owner's list than the one that can't, stays ahead of it.
+        let turned = StreamsAnswer(sources: [source("X", 1), source("B", 1)], problems: [down])
+            .keeping(before, order: ["x", "a", "b"])
+        XCTAssertEqual(turned.sources.map(\.addon), ["X", "A", "B"])
     }
 
     func testComingBackOnlineIsSaidOnce() {

@@ -382,6 +382,8 @@ def error_for(exc: BaseException) -> RpcError:
         return RpcError(PLAN_OUT_OF_DATE, exc.message)
     if isinstance(exc, NotFoundError):
         return RpcError(NOT_FOUND, exc.message)
+    if isinstance(exc, addons.AddonError) and exc.has_none:
+        return RpcError(USER_ERROR, exc.message, {"has_none": True})
     if isinstance(exc, MusicOrgError):
         return RpcError(USER_ERROR, exc.message)
     log.error("Unexpected error in an RPC request", exc_info=exc)
@@ -1836,7 +1838,7 @@ class Server:
     def addon_details(self, params: dict[str, Any]) -> dict[str, Any]:
         return addons.details(
             self._addon_type(params), need(params, "id", str), want(params, "addon_id", str),
-            adult=want(params, "adult", bool) is True,
+            adult=want(params, "adult", bool) is True, gone=want(params, "gone", list) or (),
         )  # fmt: skip
 
     def addon_streams(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1845,6 +1847,8 @@ class Server:
         kind = self._addon_type(params)
         asked = addons.kept_to(want(params, "adult", bool) is True)
         token = want(params, "token", str)
+        if want(params, "again", bool) is True:
+            addons.ask_in_full()
 
         def heard(part: dict[str, Any]) -> None:
             self.writer.notify("addon.answered", {"token": token, **part})

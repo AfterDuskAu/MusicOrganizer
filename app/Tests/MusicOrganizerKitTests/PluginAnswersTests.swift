@@ -82,6 +82,7 @@ final class PluginAnswersTests: XCTestCase {
         answers.save(in: defaults)
         XCTAssertEqual(PluginAnswers.saved(in: defaults), answers)
         XCTAssertEqual(answers.quietSince("gone"), day(1))
+        XCTAssertEqual(answers.quiet, ["gone"])
         // The plugins are the computer's, whichever profile is open.
         XCTAssertFalse(ProfileSettings.belongsToProfile(PluginAnswers.key))
     }

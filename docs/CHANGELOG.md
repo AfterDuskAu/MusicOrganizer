@@ -6130,3 +6130,49 @@ It found the songs' order above the first time it was run, and the version with 
 
 For whoever looks at the app: `answer=<button>` in the unseen copy presses a button of macOS's own question, and
 `menu=` goes into an inner menu (`menu=0|Add to Playlist > Test`); `refresh` is ⌘R.
+
+2026-12-28, morning. **What's typed stays as it was typed, and four small things the tablets' look turned up here too.**
+
+- macOS corrected the spelling of whatever was typed in the app: a name put right in Edit Details, a search in any
+  Finder or the song list, a title in Paste a List, a playlist's or a profile's name. What's typed here is names, links
+  and codes, so it's off in every box, said once where the window, a page or the browser window begins
+  (`typedAsTyped`), and so in the sheets they open. The owner's own text replacements in macOS still work.
+- **Try Again beside a plugin that couldn't answer while others did** (a film's or an episode's ways to play; only a page
+  with nothing to play had one). The ways here stay until the new answer is; then nothing that's shown moves, what's new
+  comes after it, and a plugin that still can't be asked keeps what it gave (`WaysComing.again`,
+  `StreamsAnswer.keeping`). An episode clicked again, with no way found and not everybody heard, is asked about again.
+  Every Try Again here gives a plugin that was slow lately its whole time (`addon.streams`'s `again`): it was given two
+  seconds for five minutes, so one that needed three failed at every press.
+- **Download Season and Play All no longer say "None of your plugins has it" when some couldn't be asked**
+  (`SeasonDownload.said`'s `unasked`): they say so, to try again, and a second press asks again. A plugin that answers
+  that it has none (an HTTP 404 or 410) hasn't failed: the page said its "error", and offered to ask it again, and a
+  search that found nothing said the same instead of "Nothing was found".
+- **A series only TMDB has episodes for is read as any other** (`AppModel.episodesToRead`, as the video apps have had
+  since 23 December): its episodes were on its page alone, so it had no "+N", no day on the calendar and no next
+  episode, and its card's Mark as Watched said to try again, for ever.
+- **A series' page never writes down what isn't the series' own.** With a plugin out of reach it showed TMDB's episodes,
+  or only those on this Mac, and took them for all there is: TMDB numbers some series otherwise, and the last one
+  downloaded, once watched, gave the whole series its green check, until the next reading. Now what was last read shows
+  if there is any, else those, and nothing is noted. The engine says when no plugin has a title (`has_none`), which
+  isn't the same as one not answering. While the episodes shown are TMDB's for want of the plugin's, the page says so,
+  with Try Again, and marks none of them; and with none to show, it says why.
+- **A series' episodes are from the first plugin that lists any** (`addon.details`): one that had the series' name and no
+  episodes hid them, and with the plugin that has them out of reach it was taken for the whole answer
+  (`episodes_unasked` now says so). Mark as Watched on a series nobody has says that, not to try again. A plugin that
+  hasn't answered for a week (`PluginAnswers`) holds none of this up.
+- The calendar asks for the days of the Watchlist's films again when the internet comes back, as it did for a month's
+  releases.
+- What's kept of a downloaded series' episodes isn't lost when a plugin answers with its name alone, and an episode of
+  Kitsu's made up from its file's name has the id Kitsu gives it.
+- More, under the words about an artist, is there only when there's more to read.
+- A title's page with no picture behind it has no film symbol in the middle of its words.
+- The films on the owner's devices are lined up by their pictures: what's under one is one line, or three.
+
+For whoever looks at the app: `boxes` in the unseen copy names every box that can be typed in, and whether macOS would
+change what's typed there.
+
+**A playlist copied to another profile waits until it really has been copied.** It was taken off the waiting list before
+the copying began, so one the engine stopped in the middle of, or whose drive wasn't there that day, was lost, with an
+empty playlist left behind. It's tried again when that profile is next opened, into the playlist already made for it, three
+times at most; then it says to copy it once more, and the empty one goes (`PendingShare.afterFailing`). A profile chosen
+in the middle of it no longer shows the last one's playlists until its own are read.

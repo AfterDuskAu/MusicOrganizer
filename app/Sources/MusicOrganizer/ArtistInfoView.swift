@@ -460,6 +460,8 @@ private struct ArtistPageBody: View {
     let page: ArtistBrowser
     @Environment(AppModel.self) private var model
     @State private var aboutOpen = false
+    /// How tall the words about them are as shown, and would be whole.
+    @State private var aboutTall: (shown: CGFloat, whole: CGFloat) = (0, 0)
 
     var body: some View {
         ScrollView {
@@ -545,9 +547,21 @@ private struct ArtistPageBody: View {
             Text(about)
                 .lineLimit(aboutOpen ? nil : 4)
                 .textSelection(.enabled)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { aboutTall.shown = $0 }
+                .background(alignment: .topLeading) {
+                    // All of it, never seen: how tall it would be.
+                    Text(about)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { aboutTall.whole = $0 }
+                }
                 .frame(maxWidth: 760, alignment: .leading)
-            Button(aboutOpen ? "Less" : "More") { aboutOpen.toggle() }
-                .buttonStyle(.link)
+            // Only when there's more to read (2026-12-28): under a line or two it did nothing.
+            if aboutOpen || aboutTall.whole > aboutTall.shown + 1 {
+                Button(aboutOpen ? "Less" : "More") { aboutOpen.toggle() }
+                    .buttonStyle(.link)
+            }
         }
     }
 

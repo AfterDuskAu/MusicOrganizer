@@ -1018,6 +1018,21 @@ enum Bench {
             NSApp.activate(ignoringOtherApps: true)
         case "shrink": window?.miniaturize(nil)
         case "grow": window?.deminiaturize(nil)
+        case "boxes":
+            // Every box that can be typed in, in every window, and whether macOS would change what's typed.
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            for window in NSApp.windows {
+                for view in window.contentView.map(all) ?? [] {
+                    if let field = view as? NSTextField, field.isEditable, window.makeFirstResponder(field) {
+                        let changes = (field.currentEditor() as? NSTextView)?.isAutomaticSpellingCorrectionEnabled
+                        let said = field is NSSecureTextField ? "hidden as it's typed" : changes == false ? "as typed" : "CORRECTED"
+                        say("BENCH box: \(field.placeholderString ?? "a line"): \(said)")
+                        window.makeFirstResponder(nil)
+                    } else if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor {
+                        say("BENCH box: a big one: " + (text.isAutomaticSpellingCorrectionEnabled ? "CORRECTED" : "as typed"))
+                    }
+                }
+            }
         case "wait": break
         default: return false
         }

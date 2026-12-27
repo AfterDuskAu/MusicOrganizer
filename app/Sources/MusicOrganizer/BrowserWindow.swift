@@ -34,7 +34,7 @@ final class BrowserWindowController: NSObject, NSWindowDelegate {
         window.title = "Bear Media Browser"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 560)
-        window.contentView = NSHostingView(rootView: PageBrowserView(browser: browser).environment(model))
+        window.contentView = NSHostingView(rootView: PageBrowserView(browser: browser).environment(model).typedAsTyped())
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("BearMediaBrowser")

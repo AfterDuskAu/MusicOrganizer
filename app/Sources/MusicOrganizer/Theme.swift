@@ -185,6 +185,12 @@ extension View {
         if let text = Theme.current.text { foregroundStyle(text) } else { self }
     }
 
+    /// What's typed stays as it was typed. macOS corrects the spelling of whatever is typed in a
+    /// window, and what's typed in this app is names, links and codes: a song's title was changed as
+    /// it was put right in its details, and a search went looking for another word (found 2026-12-28).
+    /// Said once where a window or a page begins: every box in it, and in the sheets it opens, goes by it.
+    func typedAsTyped() -> some View { autocorrectionDisabled() }
+
     /// A page's main button (Play): filled with the highlight colour in the Warm Look, and
     /// in the black-and-white look a card with a whole edge of the words' colour and a glow
     /// (not gold: it isn't chosen, the owner's rule).

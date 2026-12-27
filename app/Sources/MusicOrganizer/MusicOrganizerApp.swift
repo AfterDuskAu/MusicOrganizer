@@ -45,6 +45,7 @@ struct MusicOrganizerApp: App {
         Window(Self.mainWindowTitle, id: Self.mainWindowID) {
             RootView()
                 .environment(model)
+                .typedAsTyped()
                 .frame(minWidth: 880, minHeight: 540)
                 .dressed()
                 .background(WindowLook())

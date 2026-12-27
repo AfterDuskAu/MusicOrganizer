@@ -63,6 +63,9 @@ public struct PluginAnswers: Codable, Equatable, Sendable {
         return one.answered ?? first
     }
 
+    /// Those gone quiet: that one of them doesn't answer says nothing of what it has (`addon.details`'s `gone`).
+    public var quiet: [String] { plugins.keys.filter { quietSince($0) != nil }.sorted() }
+
     /// "Hasn't answered since 3 December"; the year too, when it isn't this one.
     public static func line(since day: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let format = DateFormatter()

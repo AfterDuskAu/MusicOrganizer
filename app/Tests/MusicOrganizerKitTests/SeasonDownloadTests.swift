@@ -120,7 +120,16 @@ final class SeasonDownloadTests: XCTestCase {
             SeasonDownload.said(started: 1, missing: [], season: 1, quality: "4k"), "Downloading 1 episode of Season 1.")
         XCTAssertEqual(
             SeasonDownload.said(started: 0, missing: [episode(1)], season: 0, quality: nil),
-            "None of Specials's episodes could be downloaded in Unknown.")
+            "None of the specials could be downloaded in that quality.")
+        // No way found, but a plugin couldn't be asked: it isn't said that none has it.
+        XCTAssertEqual(
+            SeasonDownload.said(
+                started: 2, missing: [episode(3)], unasked: [episode(4), episode(5)], season: 2, quality: "1080p"),
+            "Downloading 2 episodes of Season 2. Not found in 1080p: E03. Some of your plugins couldn't be asked "
+                + "about E04, E05: try Download Season again in a moment.")
+        XCTAssertEqual(
+            SeasonDownload.said(started: 0, missing: [episode(1)], unasked: [episode(2)], season: 2, quality: "1080p"),
+            "Some of your plugins couldn't be asked just now. Try Download Season again in a moment.")
         XCTAssertTrue(
             SeasonDownload.said(started: 3, waiting: 2, missing: [], season: 1, quality: "720p")
                 .contains("one after another"))

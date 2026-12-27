@@ -67,7 +67,7 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -114,6 +114,8 @@ class AddonError(UserError):
     # It did answer, if only to say no (an HTTP 4xx, as an add-on that hasn't what was
     # asked for gives): it's there, and hasn't gone quiet.
     answered = False
+    # What it answered was that it has none (an HTTP 404 or 410), as the video apps take it.
+    has_none = False
     # It was given only the short time (`SLOW_TIMEOUT_S`), and that wasn't enough: neither an
     # answer nor a silence of its own.
     hurried = False
@@ -155,6 +157,7 @@ def _http(url: str) -> Any:
     if response.status_code != 200:
         refused = AddonError(f"{host} answered with an error (HTTP {response.status_code}).")
         refused.answered = 400 <= response.status_code < 500
+        refused.has_none = response.status_code in (404, 410)
         raise refused
     try:
         return response.json()
@@ -163,6 +166,15 @@ def _http(url: str) -> Any:
 
 
 _slow_until: dict[str, float] = {}  # the hosts that took too long, and until when that counts
+
+
+def ask_in_full() -> None:
+    """Every add-on is given its whole time at the next question (2026-12-28): the owner pressed
+    Try Again. Given only the short time, one that needs three seconds just now failed at every
+    press until its five minutes had passed."""
+    _slow_until.clear()
+
+
 _kept_lock = threading.Lock()
 _kept_session: Any = None
 
@@ -734,7 +746,7 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
         for page in pages:
             take(page, only_alike=False)
         take(wide, only_alike=True)
-        if failed is not None:
+        if failed is not None and not failed.has_none:  # (an HTTP 404 is one that found nothing)
             named_as = str(addon.get("name") or "An add-on")
             problems.append({"addon": named_as, "message": failed.message})
     return {"items": items, "problems": problems, "asked": _who_answered(heard)}
@@ -801,15 +813,21 @@ def _video(raw: Any) -> dict[str, Any] | None:
     }
 
 
+def _none_has(message: str) -> AddonError:
+    none = AddonError(message)
+    none.has_none = True
+    return none
+
+
 def meta(addon: dict[str, Any], kind: str, item_id: str) -> dict[str, Any]:
     """One film's or channel's details (docs/ENGINE_API.md → Details)."""
     if not supports(addon, "meta", kind, item_id):
-        raise AddonError(f"{addon.get('name', 'That add-on')} has no details for that.")
+        raise _none_has(f"{addon.get('name', 'That add-on')} has no details for that.")
     raw = _http(build_url(addon["base"], "meta", kind, item_id))
     found = raw.get("meta") if isinstance(raw, dict) else None
     item = _item(found, kind)
     if item is None or not isinstance(found, dict):
-        raise AddonError(f"{addon.get('name', 'The add-on')} has no details for that.")
+        raise _none_has(f"{addon.get('name', 'The add-on')} has no details for that.")
     trailers = [
         t["ytId"]
         for t in found.get("trailerStreams") or []
@@ -925,7 +943,8 @@ def streams(
     """Every way to play one film, from every add-on that offers streams for it:
     `{sources: [{addon_id, addon, streams: [Stream]}], problems: [{addon, message}],
     asked: [{addon_id, answered}]}`.
-    An add-on that fails is named in `problems` and the rest still answer. They're asked at
+    An add-on that fails is named in `problems` and the rest still answer (one that answers that
+    it has none, an HTTP 404 or 410, hasn't failed). They're asked at
     once (2026-12-23: in turn, the wait was every add-on's time added up, eight seconds more
     for each one that was down), and answer in the owner's order, never the order they came
     in, which the next episode's rule and the three of a quality go by.
@@ -939,7 +958,10 @@ def streams(
     def came(place: int, raw: Any) -> None:
         addon, source, problem = asked[place], None, None
         if isinstance(raw, AddonError):
-            problem = {"addon": addon["name"], "message": raw.message}
+            # One that answered that it has none has nothing to say, and isn't one that couldn't be
+            # asked (2026-12-28: the page said its "error", and offered to ask it again for ever).
+            if not raw.has_none:
+                problem = {"addon": addon["name"], "message": raw.message}
         else:
             given = raw.get("streams") if isinstance(raw, dict) else None
             given = given if isinstance(given, list) else []
@@ -1359,20 +1381,39 @@ def kept_to(adult: bool) -> list[dict[str, Any]]:
 
 
 def details(
-    kind: str, item_id: str, addon_id: str | None = None, *, adult: bool = False
+    kind: str,
+    item_id: str,
+    addon_id: str | None = None,
+    *,
+    adult: bool = False,
+    gone: Collection[str] = (),
 ) -> dict[str, Any]:
     """One film's or channel's details, from the add-on named or else the first in the
-    list that has details for it. Only from the side of the fence asked (`kept_to`)."""
+    list that has details for it. Only from the side of the fence asked (`kept_to`).
+    A series' episodes are from the first that lists any (2026-12-28: one that had its name
+    alone hid them); with none listed, `episodes_unasked` says whether one couldn't be asked.
+    The error `has_none` only when every one that could be asked answered that it has none
+    (2026-12-28, as the video apps): one that didn't answer raises its own trouble, but for
+    one in `gone`, which hasn't answered for a week: it's asked, and not waited on for that."""
     if addon_id is not None:
         addon = named(addon_id)
         if is_adult(addon) != adult:
             raise AddonError("That add-on isn't one this page asks.")
         return meta(addon, kind, item_id)
     problem: AddonError | None = None
+    first: dict[str, Any] | None = None  # a series' details, with no episode listed
     for addon in kept_to(adult):
-        if supports(addon, "meta", kind, item_id):
-            try:
-                return meta(addon, kind, item_id)
-            except AddonError as exc:
+        if not supports(addon, "meta", kind, item_id):
+            continue
+        try:
+            found = meta(addon, kind, item_id)
+        except AddonError as exc:
+            if not exc.has_none and addon.get("id") not in gone:
                 problem = exc
-    raise problem or AddonError("None of your add-ons has details for that.")
+            continue
+        if kind != "series" or found["videos"]:
+            return {**(first or found), "videos": found["videos"]}
+        first = first or found
+    if first is not None:
+        return {**first, "episodes_unasked": problem is not None}
+    raise problem or _none_has("None of your add-ons has details for that.")

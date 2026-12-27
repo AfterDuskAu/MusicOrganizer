@@ -1789,6 +1789,35 @@ def test_ways_to_play_are_told_as_each_add_on_answers(
     one, two = whole["sources"]
     assert [part["source"] for part in told] == [two, None, one]
     assert [part["problem"] for part in told] == [None, whole["problems"][0], None]
+    # Try Again: one that was slow lately is given its whole time; otherwise it isn't.
+    late = {"two.invalid": time.monotonic() + 300}
+    monkeypatch.setattr(addons, "_slow_until", dict(late))
+    result(opened, "addon.streams", **asked, again=False)
+    assert addons._slow_until == late
+    result(opened, "addon.streams", **asked, again=True)
+    assert addons._slow_until == {}
+
+
+def test_the_app_is_told_when_no_add_on_has_a_title(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: `has_none`, not to be taken for one that couldn't be asked."""
+    asked = {"type": "series", "id": "tt1", "gone": ["org.gone"]}
+
+    def saying(has_none: bool) -> Any:
+        def details(*_: Any, gone: Any, **__: Any) -> Any:
+            assert gone == ["org.gone"]  # who hasn't answered for a week, as the app says
+            told = addons.AddonError("Not that one.")
+            told.has_none = has_none
+            raise told
+
+        monkeypatch.setattr(addons, "details", details)
+        return call(opened, "addon.details", **asked)["error"]
+
+    assert saying(True) == {
+        "code": rpc.USER_ERROR, "message": "Not that one.", "data": {"has_none": True}
+    }  # fmt: skip
+    assert saying(False) == {"code": rpc.USER_ERROR, "message": "Not that one."}
 
 
 def test_a_childs_profile_downloads_nothing_for_adults(opened: rpc.Server) -> None:

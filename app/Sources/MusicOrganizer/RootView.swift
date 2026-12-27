@@ -1958,6 +1958,7 @@ struct MainView: View {
                     // Downloads with a search that found nothing).
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .environment(model)
+                    .typedAsTyped()
                     .lookText()
                     .onAppear { if Bench.isOn { Bench.say("appear \(entry.key)") } })
         }

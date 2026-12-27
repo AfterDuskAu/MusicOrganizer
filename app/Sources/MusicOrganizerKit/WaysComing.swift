@@ -37,6 +37,8 @@ public struct WaysComing: Sendable {
         /// The engine's whole answer, in the owner's order of plugins, which is what a way is chosen by
         /// (`NextEpisode.way`); nil while some are still being asked.
         public let whole: StreamsAnswer?
+
+        public init(shown: StreamsAnswer, whole: StreamsAnswer?) { (self.shown, self.whole) = (shown, whole) }
     }
 
     private var parts: [AddonAnswered] = []
@@ -66,16 +68,40 @@ public struct WaysComing: Sendable {
     /// comes after.
     public func ended(_ whole: StreamsAnswer) -> Told {
         guard isShowing else { return Told(shown: whole, whole: whole) }
-        let places = Dictionary(
-            parts.compactMap(\.source).enumerated().map { ($1.addonId, $0) }, uniquingKeysWith: { was, _ in was })
-        let sources = whole.sources.enumerated().sorted {
-            (places[$0.element.addonId] ?? Int.max, $0.offset) < (places[$1.element.addonId] ?? Int.max, $1.offset)
+        return Told(shown: whole.ordered(by: parts.compactMap(\.source).map(\.addonId)), whole: whole)
+    }
+
+    /// The plugins asked again (2026-12-28, Try Again beside one that couldn't answer) while a page shows
+    /// `was`, of which `shown` are the lines on it (`shortlist`, by their places): every plugin keeps its
+    /// place there and every line that's still given stays, what's new coming after. A plugin that still
+    /// can't be asked keeps what it gave. `order` is the owner's, for the whole answer.
+    public static func again(
+        _ answer: StreamsAnswer, was: Told, shown: [Int], order: [String]
+    ) -> (told: Told, shown: [Int]) {
+        let whole = answer.keeping(was.whole ?? was.shown, order: order)
+        let now = whole.ordered(by: was.shown.sources.map(\.addonId))
+        var left = now.ways
+        var still: [Int] = []
+        for way in was.shown.ways where shown.contains(way.id) {
+            guard let at = left.firstIndex(where: { $0.addonId == way.addonId && $0.stream.isSame(as: way.stream) })
+            else { continue }
+            still.append(left.remove(at: at).id)
         }
-        return Told(shown: StreamsAnswer(sources: sources.map(\.element), problems: whole.problems), whole: whole)
+        return (Told(shown: now, whole: whole), now.shortlist(after: still).map(\.id))
     }
 
     private var told: Told {
         Told(shown: StreamsAnswer(sources: parts.compactMap(\.source), problems: parts.compactMap(\.problem)), whole: nil)
+    }
+}
+
+extension MediaStream {
+    /// The same way to play, whatever its plugin says of it by now (its name may count who has it).
+    func isSame(as other: MediaStream) -> Bool {
+        guard quality == other.quality else { return false }
+        if let infoHash { return infoHash == other.infoHash && fileIndex == other.fileIndex }
+        if let url { return url == other.url }
+        return self == other
     }
 }
 

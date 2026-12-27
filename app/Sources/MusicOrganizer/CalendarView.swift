@@ -106,6 +106,8 @@ struct CalendarView: View {
         .onChange(of: model.calendarRefresh) { if general { Task { await readReleases(again: true) } } }
         .onChange(of: model.internetBack) {
             if general, releasesProblem != nil { Task { await readReleases(again: true) } }
+            // The days of the Watchlist's films that couldn't be had: only those are asked for.
+            if !general, model.tmdbHasKey { Task { await readFilmDays() } }
         }
         .task {
             // Not while Home's reading of them is under way: it isn't joined, and those it leaves

@@ -6,6 +6,8 @@ public struct RPCError: Error, LocalizedError, Equatable {
     public let message: String
     /// When it will be worth asking again, if the engine said (a refusal by the service).
     public let resumeAt: Date?
+    /// The plugins were asked, and answered that they have none (`addon.details`): not that they couldn't be.
+    public let hasNone: Bool
 
     /// A parameter the engine doesn't take (one from before it did).
     public static let invalidParams = -32602
@@ -19,10 +21,11 @@ public struct RPCError: Error, LocalizedError, Equatable {
     /// Not from the engine: it answered, and the app couldn't read what it said (`UnreadAnswer`).
     public static let unread = -2
 
-    public init(code: Int, message: String, resumeAt: Date? = nil) {
+    public init(code: Int, message: String, resumeAt: Date? = nil, hasNone: Bool = false) {
         self.code = code
         self.message = message
         self.resumeAt = resumeAt
+        self.hasNone = hasNone
     }
 
     public var errorDescription: String? { message }
@@ -270,11 +273,12 @@ public final class RPCConnection: @unchecked Sendable {
         }
         guard let waiter = take(id) else { return }
         if let error = message["error"] as? [String: Any] {
+            let more = error["data"] as? [String: Any]
             waiter.resume(throwing: RPCError(
                 code: error["code"] as? Int ?? 0,
                 message: Wording.plain(
                     error["message"] as? String ?? "The engine reported a problem."),
-                resumeAt: engineDate((error["data"] as? [String: Any])?["resume_at"] as? String)))
+                resumeAt: engineDate(more?["resume_at"] as? String), hasNone: more?["has_none"] as? Bool == true))
             return
         }
         // The engine's sentences are put into the app's words on the way in.

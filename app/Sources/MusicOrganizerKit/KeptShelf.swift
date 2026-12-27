@@ -203,8 +203,10 @@ public struct KeptShelf: Equatable, Sendable {
                 if let video = known.first(where: { $0.episode == number && ($0.season ?? 1) == season }) {
                     return video
                 }
+                // As the plugins name an episode: Kitsu's have no season ("kitsu:7442:2").
+                let within = item.id.hasPrefix("kitsu:") ? "\(number)" : "\(season):\(number)"
                 return MediaDetails.Video(
-                    id: "\(item.id):\(season):\(number)", title: file.title, season: season, episode: number)
+                    id: "\(item.id):\(within)", title: file.title, season: season, episode: number)
             }
             return MediaDetails(
                 id: item.id, type: item.type, name: item.name, poster: item.poster, year: item.year,
@@ -394,7 +396,8 @@ public struct KeptTitles: Codable, Equatable, Sendable {
         title.summary = details.description
         title.cast = details.cast.isEmpty ? nil : details.cast
         title.genres = details.genres.isEmpty ? nil : details.genres
-        if card.isShow {
+        // Details that list no episode (the plugin that has them couldn't be asked) take none away.
+        if card.isShow, !details.videos.isEmpty {
             let here = details.videos.filter { card.file(season: $0.season, episode: $0.episode) != nil }
             title.episodes = here.isEmpty ? nil : here
         }

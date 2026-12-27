@@ -249,6 +249,8 @@ public struct MediaDetails: Decodable, Sendable {
     public let directors: [String]
     public let trailerVideoId: String?
     public let videos: [Video]
+    /// A series with no episode listed: whether a plugin that may have them couldn't be asked.
+    public var episodesUnasked: Bool?
 }
 
 /// One way to play a film (the engine's Stream).
@@ -328,7 +330,28 @@ public struct StreamsAnswer: Decodable, Sendable, SaysWhoAnswered {
 
     /// No way to play it, and some of the plugins couldn't be asked: it isn't that nobody has it
     /// (2026-12-23), so the page says so, with Try Again.
-    public var couldNotAll: Bool { !sources.contains { !$0.streams.isEmpty } && !problems.isEmpty }
+    public var couldNotAll: Bool { !sources.contains { !$0.streams.isEmpty } && someUnasked }
+
+    /// Some plugin couldn't be asked just now, so asking again may bring more. (One that answered that it
+    /// has none isn't among the problems.)
+    public var someUnasked: Bool { !problems.isEmpty }
+
+    /// The answer to asking again, with what a plugin gave `before` kept while it can't be asked now
+    /// (2026-12-28: its ways mustn't go at Try Again), in the owner's `order` of plugins (their ids).
+    public func keeping(_ before: StreamsAnswer, order: [String]) -> StreamsAnswer {
+        let (failed, here) = (Set(problems.map(\.addon)), Set(sources.map(\.addonId)))
+        let kept = before.sources.filter { failed.contains($0.addon) && !here.contains($0.addonId) }
+        return StreamsAnswer(sources: sources + kept, problems: problems, asked: asked).ordered(by: order)
+    }
+
+    /// The same, its plugins in this order; any it doesn't name after them, as they were.
+    func ordered(by order: [String]) -> StreamsAnswer {
+        let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { was, _ in was })
+        let sorted = sources.enumerated().sorted {
+            (places[$0.element.addonId] ?? Int.max, $0.offset) < (places[$1.element.addonId] ?? Int.max, $1.offset)
+        }
+        return StreamsAnswer(sources: sorted.map(\.element), problems: problems, asked: asked)
+    }
 
     /// One way to play, with the add-on it's from: a line of the film's page.
     public struct Way: Identifiable, Sendable {

@@ -332,6 +332,85 @@ def test_the_owners_list_starts_with_the_apps_own_and_is_kept(asked: list[str]) 
         addons.details("movie", "xx1")
 
 
+def test_details_none_has_arent_details_that_couldnt_be_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-28, as the video apps: only when each add-on asked answered that it has none are
+    TMDB's episodes shown as the series' own. One that didn't answer may well have it, and TMDB
+    numbers some series otherwise."""
+    says: dict[str, Any] = {}
+
+    class Answer:
+        def __init__(self, status: int, body: Any) -> None:
+            self.status_code, self.body = status, body
+
+        def json(self) -> Any:
+            return self.body
+
+    class Session:
+        def get(self, url: str, **_: Any) -> Answer:
+            return Answer(*says[url[8:].split(".")[0]])
+
+    def made(name: str) -> dict[str, Any]:
+        offers = {"name": "meta", "types": ["series"], "id_prefixes": ["tt"]}
+        return {**streaming(name, f"https://{name.lower()}.invalid"), "resources": [offers]}
+
+    monkeypatch.delenv(addons.REPLAY_ENV, raising=False)
+    monkeypatch.setattr(addons, "_session", Session)
+    monkeypatch.setattr(addons, "_slow_until", {})
+    monkeypatch.setattr(addons, "kept_to", lambda _adult: [made("One"), made("Two")])
+
+    def refused(
+        one: tuple[int, Any], two: tuple[int, Any], item_id: str = "tt1"
+    ) -> tuple[bool, str]:
+        says.update(one=one, two=two)
+        with pytest.raises(addons.AddonError) as told:
+            addons.details("series", item_id)
+        return told.value.has_none, told.value.message
+
+    none = (True, "None of your add-ons has details for that.")
+    assert refused((404, None), (200, {"meta": None})) == none
+    assert refused((410, None), (200, {})) == none
+    assert refused((404, None), (404, None), "other:1") == none  # not an id either of them knows
+    # One of them down: its own trouble is told, whichever of the two it is.
+    down = (False, "one.invalid answered with an error (HTTP 503).")
+    assert refused((503, None), (404, None)) == down
+    assert refused((404, None), (503, None)) == (False, down[1].replace("one", "two"))
+    # And one that has it is enough.
+    says.update(
+        one=(503, None), two=(200, {"meta": {"id": "tt1", "type": "series", "name": "Made Up"}})
+    )
+    assert addons.details("series", "tt1")["name"] == "Made Up"
+
+    # One with the series' name and no episode of it doesn't stand for the one that has them.
+    def has(name: str, *episodes: int) -> tuple[int, Any]:
+        videos = [{"id": f"tt1:1:{n}", "season": 1, "episode": n} for n in episodes]
+        meta = {"id": "tt1", "type": "series", "name": name, "videos": videos}
+        return 200, {"meta": meta}
+
+    def read(one: tuple[int, Any], two: tuple[int, Any]) -> tuple[str, int, bool | None]:
+        says.update(one=one, two=two)
+        found = addons.details("series", "tt1")
+        return found["name"], len(found["videos"]), found.get("episodes_unasked")
+
+    assert read(has("Bare"), has("Full", 1, 2)) == ("Bare", 2, None)
+    assert read(has("Full", 1, 2), (503, None)) == ("Full", 2, None)
+    # None listed, and whether that's all there is to know.
+    assert read(has("Bare"), has("Bare too")) == ("Bare", 0, False)
+    assert read(has("Bare"), (404, None)) == ("Bare", 0, False)
+    assert read((503, None), has("Bare")) == ("Bare", 0, True)
+    assert read(has("Bare"), (503, None)) == ("Bare", 0, True)
+    # One that has been gone for a week is asked, and holds nothing up when it doesn't answer.
+    silent = addons.details("series", "tt1", gone=["org.two"])
+    assert (silent["name"], silent["episodes_unasked"]) == ("Bare", False)
+    says.update(one=(404, None))
+    with pytest.raises(addons.AddonError) as told:
+        addons.details("series", "tt1", gone=["org.two"])
+    assert told.value.has_none
+    says.update(two=has("Back", 1))
+    assert addons.details("series", "tt1", gone=["org.two"])["name"] == "Back"
+
+
 def test_one_add_on_set_up_two_ways_is_kept_as_two(monkeypatch: pytest.MonkeyPatch) -> None:
     # A made-up add-on that keeps its settings in its address: the same id and the same
     # name at every address, and each address answers in its own way.
@@ -785,12 +864,17 @@ def test_an_answer_says_who_was_asked_and_who_answered(monkeypatch: pytest.Monke
     heard = {"org.fine": True, "org.hasnt": True, "org.down": False, "org.slow": False,
              "org.broken": False, "org.parked": False}  # fmt: skip
     mine = [streaming(name, f"https://{name.lower()}.invalid") for name in names]
-    asked = addons.streams(mine, "movie", "tt0012349")["asked"]
+    found = addons.streams(mine, "movie", "tt0012349")
+    asked = found["asked"]
     assert {one["addon_id"]: one["answered"] for one in asked} == heard
+    # The one that answered that it has none isn't one that failed: there's nothing to try again.
+    assert [one["addon"] for one in found["problems"]] == ["Down", "Slow", "Broken", "Parked"]
     owned = [searchable(name, f"https://{name.lower()}.invalid") for name in names]
     addons._slow_until.clear()  # (the slow one is asked in full, as the first time)
-    asked = addons.search(owned, "movie", "avengers")["asked"]
+    looked = addons.search(owned, "movie", "avengers")
+    asked = looked["asked"]
     assert [one["answered"] for one in asked] == list(heard.values())
+    assert [one["addon"] for one in looked["problems"]] == ["Down", "Slow", "Broken", "Parked"]
     assert [one["addon_id"] for one in asked] == [addon["id"] for addon in owned]
     # Given only the short time and late again, it's neither: it wasn't given its time to answer.
     # One that couldn't be reached at all still hasn't answered.
@@ -798,7 +882,11 @@ def test_an_answer_says_who_was_asked_and_who_answered(monkeypatch: pytest.Monke
     heard.pop("org.slow")
     for again in (addons.streams(mine, "movie", "tt1"), addons.search(owned, "movie", "avengers")):
         assert {one["addon_id"]: one["answered"] for one in again["asked"]} == heard
-        assert len(again["problems"]) == 5  # the page still says the slow one didn't answer
+        assert "Slow" in [one["addon"] for one in again["problems"]]  # the page still says so
+    # Try Again pressed (`addon.streams`'s `again`): given its whole time, it's asked in full.
+    addons.ask_in_full()
+    asked = addons.streams(mine, "movie", "tt1")["asked"]
+    assert {"addon_id": "org.slow", "answered": False} in asked
 
 
 def test_each_add_ons_ways_to_play_are_heard_as_they_come(monkeypatch: pytest.MonkeyPatch) -> None:

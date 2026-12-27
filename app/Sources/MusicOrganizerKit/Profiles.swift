@@ -311,6 +311,26 @@ public struct PendingShare: Codable, Equatable, Sendable {
     public let playlistName: String
     /// Who sent it, to say so.
     public let fromName: String
+    /// The playlist made for it here, once there is one: a later try fills that one, and doesn't
+    /// make another beside it.
+    public var playlistId: String?
+    /// Its songs have been asked for: some may be on their way into it still, whatever it has now.
+    public var isAsked: Bool?
+    /// How many times it couldn't be copied.
+    public private(set) var failures: Int?
+
+    /// How many times it's tried before it's let go of.
+    public static let mostTries = 3
+
+    /// How it waits after it couldn't be copied, or nil once it has been tried enough (2026-12-28:
+    /// it was let go of before it was copied, so one the engine stopped in the middle of, or whose
+    /// drive wasn't there that day, was lost). A try the engine wasn't there for doesn't count.
+    public func afterFailing(engineStopped: Bool) -> PendingShare? {
+        guard !engineStopped else { return self }
+        var next = self
+        next.failures = (failures ?? 0) + 1
+        return next.failures! < Self.mostTries ? next : nil
+    }
 
     public init(sourceRoot: String, paths: [String], playlistName: String, fromName: String) {
         self.sourceRoot = sourceRoot

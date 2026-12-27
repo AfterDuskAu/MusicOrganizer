@@ -58,20 +58,32 @@ public enum SeasonDownload {
 
     /// What's said once the season's downloads have been asked for: "Downloading 7
     /// episodes of Season 2. Not found in 1080p: E05." `waiting`: how many of them wait
-    /// for another episode of the same torrent first.
+    /// for another episode of the same torrent first. `unasked`: no way was found, but not every
+    /// plugin could be asked, so it isn't said that none has it (2026-12-28).
     public static func said(
-        started: Int, waiting: Int = 0, missing: [MediaDetails.Video], season: Int, quality: String?
+        started: Int, waiting: Int = 0, missing: [MediaDetails.Video], unasked: [MediaDetails.Video] = [],
+        season: Int, quality: String?
     ) -> String {
         let name = MediaDetails.seasonName(season)
-        let label = MediaStream.label(of: quality)
-        guard started > 0 else { return "None of \(name)'s episodes could be downloaded in \(label)." }
+        let label = quality == nil ? "that quality" : MediaStream.label(of: quality)
+        func numbers(_ episodes: [MediaDetails.Video]) -> String {
+            episodes.map { $0.episode.map { "E" + String(format: "%02d", $0) } ?? $0.title }.joined(separator: ", ")
+        }
+        guard started > 0 else {
+            return unasked.isEmpty
+                ? "None of \(season == 0 ? "the specials" : "\(name)'s episodes") could be downloaded in \(label)."
+                : "Some of your plugins couldn't be asked just now. Try Download Season again in a moment."
+        }
         var words = "Downloading \(started == 1 ? "1 episode" : "\(started) episodes") of \(name)."
         if waiting > 0 {
             words += " Episodes that come in one torrent are downloaded one after another."
         }
         if !missing.isEmpty {
-            let numbers = missing.map { $0.episode.map { "E" + String(format: "%02d", $0) } ?? $0.title }
-            words += " Not found in \(label): \(numbers.joined(separator: ", "))."
+            words += " Not found in \(label): \(numbers(missing))."
+        }
+        if !unasked.isEmpty {
+            words += " Some of your plugins couldn't be asked about \(numbers(unasked)):"
+                + " try Download Season again in a moment."
         }
         return words
     }

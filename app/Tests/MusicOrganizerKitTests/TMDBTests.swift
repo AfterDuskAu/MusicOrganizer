@@ -192,6 +192,10 @@ final class TMDBTests: XCTestCase {
         let shown = tmdbOnly.withEpisodes(found.videos)
         XCTAssertTrue(shown.seasons == [1] && shown.episodes(in: 1).map(\.number) == ["S1 E1", "S1 E2"])
         XCTAssertTrue(shown.videos.first?.day == "2015-02-08" && shown.videos.first?.videoId == nil)
+        // None listed by the plugins that answered, while another couldn't be asked.
+        let bare = #"{"id": "tt1", "type": "series", "name": "Made Up", "genres": [], "cast": [], "directors": [], "videos": []"#
+        XCTAssertTrue(try decoder.decode(MediaDetails.self, from: Data((bare + #", "episodes_unasked": true}"#).utf8)).episodesUnasked == true)
+        XCTAssertNil(try decoder.decode(MediaDetails.self, from: Data((bare + "}").utf8)).episodesUnasked)
         // A page with episodes of its own keeps them.
         XCTAssertTrue(shown.withEpisodes([]).videos.count == 2)
         let search = try decoder.decode(TMDBFound.self, from: Data(#"""

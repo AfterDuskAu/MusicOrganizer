@@ -47,6 +47,37 @@ final class WaysComingTests: XCTestCase {
         XCTAssertEqual(ended.whole?.sources.map(\.addonId), ["a", "b", "c"])
     }
 
+    func testAskedAgainNothingShownMovesAndWhatsNewComesAfter() throws {
+        // On the page: b before a (a came late), two of a's four 1080p left out as b's one has the first place.
+        let a = source("a", [("a1", "1080p"), ("a2", "1080p"), ("a3", "1080p"), ("a4", "1080p")])
+        let (b, c) = (source("b", [("b1", "1080p")]), source("c", [("c1", "720p"), ("c2", "1080p")]))
+        let was = WaysComing.Told(shown: try answer([b, a]), whole: try answer([a, b]))
+        let shown = was.shown.shortlist().map(\.id)
+        XCTAssertEqual(was.shown.ways.filter { shown.contains($0.id) }.compactMap(\.stream.infoHash), ["b1", "a1", "a2"])
+        // c, highest in the owner's list, answers now.
+        let now = WaysComing.again(try answer([c, a, b]), was: was, shown: shown, order: ["c", "a", "b"])
+        XCTAssertEqual(now.told.shown.sources.map(\.addonId), ["b", "a", "c"])
+        XCTAssertEqual(now.told.whole?.sources.map(\.addonId), ["c", "a", "b"])
+        XCTAssertEqual(
+            now.told.shown.ways.filter { now.shown.contains($0.id) }.compactMap(\.stream.infoHash),
+            ["b1", "a1", "a2", "c1"], "its 1080p isn't put in among three that are shown")
+        // One of them not given any more: the next of its quality takes its place in the three.
+        let fewer = source("a", [("a2", "1080p"), ("a3", "1080p")])
+        let less = WaysComing.again(try answer([fewer, b]), was: was, shown: shown, order: ["a", "b"])
+        XCTAssertEqual(
+            less.told.shown.ways.filter { less.shown.contains($0.id) }.compactMap(\.stream.infoHash), ["b1", "a2", "a3"])
+        // The same file under two qualities, one of them on the page (three others have the 1080p): given
+        // the other way round, it's still the one that was.
+        let three = source("b", [("b1", "1080p"), ("b2", "1080p"), ("b3", "1080p")])
+        let twice = try answer([three, source("a", [("a1", "720p"), ("a1", "1080p")])])
+        let turned = try answer([three, source("a", [("a1", "1080p"), ("a1", "720p")])])
+        let same = WaysComing.again(
+            turned, was: .init(shown: twice, whole: twice), shown: [0, 1, 2, 3], order: ["b", "a"])
+        XCTAssertEqual(
+            same.told.shown.ways.filter { same.shown.contains($0.id) }.map { $0.stream.quality },
+            ["1080p", "1080p", "1080p", "720p"])
+    }
+
     func testAllAnsweringSoonerAreShownAtOnce() throws {
         var coming = WaysComing()
         XCTAssertNil(coming.heard(try part(1, source("b", [("b1", nil)]))))

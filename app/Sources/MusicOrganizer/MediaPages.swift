@@ -11,7 +11,9 @@ import UniformTypeIdentifiers
 /// came back into view. Never `AsyncImage` in a list.
 struct WebPicture: View {
     let address: String?
-    var symbol = "play.rectangle"
+    /// On the tile until it arrives. Nil for a page's background: it was in the middle of the page, behind
+    /// the words (2026-12-28).
+    var symbol: String? = "play.rectangle"
     /// The frame it's drawn in, in points (at its largest, where that changes with the window),
     /// so it's decoded no bigger. Nil for a page's background: no bigger than the screen.
     var size: CGSize?
@@ -58,7 +60,7 @@ struct WebPicture: View {
     private var placeholder: some View {
         ZStack {
             Rectangle().fill(.quaternary.opacity(0.5))
-            Image(systemName: symbol).font(.title).foregroundStyle(.tertiary)
+            if let symbol { Image(systemName: symbol).font(.title).foregroundStyle(.tertiary) }
         }
     }
 }
@@ -1437,6 +1439,8 @@ struct MovieView: View {
     /// Both are said where the ways to play go (2026-12-23: the page said nothing while it waited,
     /// and a question that failed read as "None of your plugins has it").
     @State private var askingWays = false
+    /// Try Again pressed beside the ways to play, and the plugins not all heard yet.
+    @State private var askingAgain = false
     @State private var waysFailed = false
     /// The whole answer, in the owner's order of plugins; nil while some are still being asked
     /// (2026-12-24, `WaysComing`: `streams` fills as they answer, a late one at the end).
@@ -1470,6 +1474,9 @@ struct MovieView: View {
     @State private var seasonAsk: SeasonAsk?
     /// The plugins couldn't be reached, and the page shows what was kept of it on this Mac.
     @State private var offline = false
+    /// The episodes shown are TMDB's, standing in for a plugin's that couldn't be asked. It numbers some
+    /// series otherwise, so the page's menus mark none of them: the wrong ones would be, on every device.
+    @State private var standIn = false
     /// The page's own details and ways to play have come: only then is its Recommended row
     /// asked for (2026-11-26), so it never holds them up.
     @State private var pageCame = false
@@ -1614,7 +1621,7 @@ struct MovieView: View {
         .background {
             Color.black
                 .overlay {
-                    WebPicture(address: details?.background ?? film.poster, symbol: "film")
+                    WebPicture(address: details?.background ?? film.poster, symbol: nil)
                         .opacity(0.35)
                 }
                 .clipped()
@@ -1627,13 +1634,12 @@ struct MovieView: View {
         .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
-            (problem, offline, pageCame) = (nil, false, false)
+            let (wasOffline, stoodIn) = (offline, standIn)
+            (problem, offline, standIn, pageCame) = (nil, false, false, false)
             // What's of it on this Mac, for its Downloaded marks.
             if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() }
             await model.forgetGoneKeeps()  // a file deleted since: it can be downloaded again
-            // `adult`: which side of the fence answers. A title from the Finder for
-            // adults is asked of those add-ons only, and any other title never of them.
-            let asked: [String: Any] = ["type": film.type, "id": film.id, "adult": apart]
+            let asked = model.detailsOf(film, apart: apart)
             // The standard plugin TMDB (the owner, 2026-11-11: "Anything it cant get will come
             // from other plugins"), with a key, asked at once with the plugins: its details
             // first and theirs for the rest (`MediaDetails.tmdbFirst`), and from the same answer
@@ -1654,8 +1660,10 @@ struct MovieView: View {
             }
             extras = await fromTMDB
             let tmdbPage = extras?.page(id: film.id, type: film.type)
+            var unanswered = false  // a plugin that may have it couldn't be asked
             switch read {
             case .success(let theirs):
+                unanswered = theirs.episodesUnasked == true
                 let shown = MediaDetails.tmdbFirst(tmdbPage, theirs)
                 details = shown
                 // A little of it kept on this Mac, for when its plugins can't be reached.
@@ -1663,7 +1671,8 @@ struct MovieView: View {
             case .failure(let error):
                 // Out of reach: a series that's here shows the episodes that are, with
                 // what was kept of it (as Bear Media II's Downloaded page does offline).
-                if let here, let kept = here.offline(model.keptTitle(here)) {
+                unanswered = (error as? RPCError)?.hasNone != true
+                if unanswered, let here, let kept = here.offline(model.keptTitle(here)) {
                     details = MediaDetails.tmdbFirst(tmdbPage, kept)
                     offline = true
                     problem = "Your plugins can't be reached just now, so only the episodes on this Mac are shown."
@@ -1671,6 +1680,9 @@ struct MovieView: View {
                     // No plugin had it, or none could be asked: TMDB's page.
                     details = tmdbPage
                 } else {
+                    // What an earlier reading put here for want of better isn't what the series has.
+                    if wasOffline { details = nil }
+                    standIn = stoodIn && unanswered
                     problem = error.localizedDescription
                 }
             }
@@ -1678,12 +1690,37 @@ struct MovieView: View {
             // season and number, as the plugins give theirs, so its ways to play are asked of
             // them as any episode's are. A series a plugin has episodes of keeps the plugin's:
             // TMDB's numbering differs for some series.
-            if isSeries, asksTMDB, !offline, let shown = details, shown.videos.isEmpty,
-                let found = try? await model.ask(
-                    "tmdb.episodes", ["type": film.type, "id": film.id], as: TMDBEpisodes.self),
-                !found.videos.isEmpty
+            if isSeries, !offline, let shown = details, shown.videos.isEmpty {
+                if unanswered, let before = model.seriesEpisodes[film.id] {
+                    details = shown.withEpisodes(before)  // the plugin's own, as they were last read
+                } else if asksTMDB,
+                    let found = try? await model.ask(
+                        "tmdb.episodes", ["type": film.type, "id": film.id], as: TMDBEpisodes.self)
+                {
+                    details = shown.withEpisodes(found.videos)
+                    if unanswered, !found.videos.isEmpty {
+                        standIn = true
+                        problem = "This series' plugin can't be reached just now, so its episodes are shown as TMDB has them."
+                    }
+                }
+            }
+            // Listed by no plugin that answered, nor by TMDB: the episodes that are here.
+            if isSeries, !offline, details?.videos.isEmpty != false,
+                let here, let kept = here.offline(model.keptTitle(here))
             {
-                details = shown.withEpisodes(found.videos)
+                details = details?.withEpisodes(kept.videos) ?? kept
+                offline = true
+                problem =
+                    unanswered
+                    ? "This series' plugin can't be reached just now, so only the episodes on this Mac are shown."
+                    : "None of your plugins has this series' episodes, so only the ones on this Mac are shown."
+            }
+            // None to show: the page said nothing (2026-12-28).
+            if isSeries, problem == nil, details?.videos.isEmpty != false {
+                problem =
+                    unanswered
+                    ? "This series' plugin can't be reached just now, so its episodes can't be shown."
+                    : "None of your plugins lists any episodes of this series yet."
             }
             if isSeries {
                 // A series is played an episode at a time: the season with the episode to
@@ -1695,12 +1732,23 @@ struct MovieView: View {
                 season = (downloaded ?? reached).flatMap { details?.seasons.contains($0) == true ? $0 : nil }
                     ?? details?.seasons.first
                 showAskedEpisode()
-                // Its latest episode, for whether it's been watched.
-                if !apart, let details { model.learn(film, episodes: details.videos) }
+                // Its latest episode, for whether it's been watched. Never from only those on this Mac,
+                // nor from TMDB's in place of a plugin's that couldn't be asked (2026-12-28: the latest
+                // on this Mac was taken for the series' latest, and watched, gave it the green check).
+                if !apart, !offline, !unanswered, let details { model.learn(film, episodes: details.videos) }
             }
             await ways
             pageCame = true
         }
+    }
+
+    /// Marks episodes from the page's own menus; never by TMDB's numbering in place of the plugin's (`standIn`).
+    private func mark(_ ids: [String], _ watched: Bool) {
+        guard !standIn else {
+            model.notice = "\(film.name)'s own list of episodes couldn't be reached just now, so nothing was marked. Try again in a moment."
+            return
+        }
+        model.markWatched(ids, watched, of: film)
     }
 
     /// A film's budget and revenue from TMDB, in US dollars, where it knows them.
@@ -1846,15 +1894,15 @@ struct MovieView: View {
                         .contextMenu {
                             if !apart {
                                 Button(seen ? "Mark as Not Watched" : "Mark as Watched") {
-                                    model.markWatched([one.id], !seen, of: film)
+                                    mark([one.id], !seen)
                                 }
                                 let earlier = Self.before(one, in: details.videos)
                                 if !earlier.isEmpty {
                                     Button("Mark Every Episode Before This as Watched") {
-                                        model.markWatched(earlier.map(\.id), true, of: film)
+                                        mark(earlier.map(\.id), true)
                                     }
                                 }
-                                SeasonMark(film: film, details: details, season: one.season ?? 0, model: model)
+                                SeasonMark(details: details, season: one.season ?? 0, model: model, mark: mark)
                             }
                             // On this Mac: its file, to the Trash after a yes (2026-12-23). Not in a
                             // child's profile kept to some ratings, as on Movies/Series (2026-12-24).
@@ -1951,10 +1999,13 @@ struct MovieView: View {
         if play { askingPlayAll = true } else { askingSeason = true }
         Task {
             defer { if play { askingPlayAll = false } else { askingSeason = false } }
+            // The page's own answer, unless there's nothing to choose in it and asking again may bring more.
             var answer = episode == first ? allWays : nil
+            if let had = answer, had.someUnasked, SeasonDownload.choices(in: had, playing: play).isEmpty { answer = nil }
             if answer == nil {
                 answer = try? await model.ask(
-                    "addon.streams", ["type": film.type, "id": first.id, "adult": false], as: StreamsAnswer.self)
+                    "addon.streams", ["type": film.type, "id": first.id, "adult": false, "again": true],
+                    as: StreamsAnswer.self)
             }
             guard let answer else {
                 model.notice = "Your plugins couldn't be asked just now. Try again in a moment."
@@ -1962,7 +2013,11 @@ struct MovieView: View {
             }
             let choices = SeasonDownload.choices(in: answer, playing: play)
             guard !choices.isEmpty else {
-                model.notice = "None of your plugins has a way to \(play ? "play" : "download") \(first.name(in: film.name))."
+                model.notice =
+                    answer.someUnasked
+                    ? "No way to \(play ? "play" : "download") \(first.name(in: film.name)) was found, and some of "
+                        + "your plugins couldn't be asked just now. Try again in a moment."
+                    : "None of your plugins has a way to \(play ? "play" : "download") \(first.name(in: film.name))."
                 return
             }
             seasonAsk = SeasonAsk(
@@ -1992,32 +2047,65 @@ struct MovieView: View {
 
     /// Show where an episode can be played from.
     private func choose(_ one: MediaDetails.Video) {
-        guard episode != one else { return }
+        guard episode != one else {
+            // The one that's chosen, clicked again after no way was found and not everybody
+            // answered: asked again (2026-12-28, as on the iPad; it did nothing).
+            if waysFailed || (allWays != nil && streams?.couldNotAll == true) { askForWays(again: true) }
+            return
+        }
         (episode, showsAllWays) = (one, false)
         askForWays()
     }
 
     /// The ways to play what's chosen, asked for by a click: an episode's, or Try Again.
-    private func askForWays() {
+    private func askForWays() { askForWays(again: false) }
+
+    private func askForWays(again: Bool) {
         let one = episode
         forgetWays()
-        Task { await askWays(one) }
+        Task { await askWays(one, again: again) }
     }
 
     private func forgetWays() {
         (streams, allWays, shortlisted) = (nil, nil, [])
-        (waysFailed, askingWays, waysGrew) = (false, true, false)
+        (waysFailed, askingWays, waysGrew, askingAgain) = (false, true, false, false)
+    }
+
+    /// Try Again beside a plugin that couldn't answer while others did (2026-12-28, as on the iPad:
+    /// only a page with nothing to play had one): the ways here stay as they are until the whole
+    /// new answer is, and a plugin that still can't be asked keeps what it gave.
+    private func askRestAgain() {
+        guard !askingAgain, allWays != nil else { return }
+        let (asking, one) = (waysAsked, episode)
+        askingAgain = true
+        Task {
+            var whole: StreamsAnswer?
+            try? await model.waysAsTheyCome(
+                type: film.type, id: one?.id ?? film.id, adult: apart, again: true
+            ) { told in
+                if let all = told.whole { whole = all }
+            }
+            guard waysAsked == asking, episode == one else { return }
+            askingAgain = false
+            guard let whole, let streams else { return }
+            let now = WaysComing.again(
+                whole, was: .init(shown: streams, whole: allWays), shown: shortlisted,
+                order: model.media.addons.map(\.id))
+            (self.streams, allWays, shortlisted) = (now.told.shown, now.told.whole, now.shown)
+        }
     }
 
     /// Ask the plugins where the film, or this episode, can be played from, and show what they have
     /// as they answer (2026-12-24: nothing until the slowest had). What comes once another episode
     /// has been chosen, or they're asked again, is left unshown.
-    private func askWays(_ one: MediaDetails.Video?) async {
+    private func askWays(_ one: MediaDetails.Video?, again: Bool = false) async {
         let asking = UUID()
         waysAsked = asking
         forgetWays()
         do {
-            try await model.waysAsTheyCome(type: film.type, id: one?.id ?? film.id, adult: apart) { told in
+            try await model.waysAsTheyCome(
+                type: film.type, id: one?.id ?? film.id, adult: apart, again: again
+            ) { told in
                 guard waysAsked == asking, episode == one else { return }
                 // "Nobody has it" is only said once everybody has answered.
                 guard told.whole != nil || !told.shown.ways.isEmpty else { return }
@@ -2097,7 +2185,7 @@ struct MovieView: View {
         } else if waysFailed {
             part(heading) {
                 Text("Your plugins couldn't be asked just now.").foregroundStyle(.secondary)
-                Button("Try Again", action: askForWays)
+                Button("Try Again") { askForWays(again: true) }
             }
         } else if let streams {
             part(heading) {
@@ -2105,7 +2193,7 @@ struct MovieView: View {
                     // Nothing to play it from, but not everybody answered: who didn't is under it.
                     Text("No way to play it was found, and some of your plugins couldn't be asked just now.")
                         .foregroundStyle(.secondary)
-                    Button("Try Again", action: askForWays)
+                    Button("Try Again") { askForWays(again: true) }
                 } else if streams.ways.isEmpty {
                     Text(
                         isSeries
@@ -2215,6 +2303,13 @@ struct MovieView: View {
                 }
                 ForEach(streams.problems, id: \.self) { problem in
                     Text("\(problem.addon): \(problem.message)").foregroundStyle(.secondary)
+                }
+                // Once every plugin has answered or failed; with nothing to play at all, Try Again is above.
+                if allWays != nil, streams.someUnasked, !streams.couldNotAll {
+                    HStack(spacing: 10) {
+                        Button("Try Again", action: askRestAgain).disabled(askingAgain)
+                        if askingAgain { ProgressView().controlSize(.small) }
+                    }
                 }
                 if streams.sources.contains(where: { $0.streams.contains { $0.kind == "torrent" } }) {
                     Text(
@@ -2629,7 +2724,8 @@ struct MoviesSeriesView: View {
                     .font(.headline)
                     .padding(.horizontal, 20)
                     .padding(.top, 6)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 22)], spacing: 22) {
+                // Lined up by their pictures: what's under one is one line or three.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 22, alignment: .top)], spacing: 22) {
                     ForEach(group.films) { DeviceFilmCard(waiting: $0) }
                 }
                 .padding(.horizontal, 20)
@@ -3033,14 +3129,14 @@ private struct WatchlistMenuItems: View {
 /// Mark Season 2 as Watched, or as Not Watched, in an episode's menu (2026-12-25): every episode of
 /// its season that's out (`MediaDetails.marking`). A view of its own, so which those are is worked out when the menu opens, not with every row.
 private struct SeasonMark: View {
-    let film: MediaItem
     let details: MediaDetails
     let season: Int
     let model: AppModel
+    let mark: ([String], Bool) -> Void
 
     var body: some View {
         if let marking = details.marking(season: season, finished: model.finished) {
-            Button(marking.words) { model.markWatched(marking.ids, marking.watched, of: film) }
+            Button(marking.words) { mark(marking.ids, marking.watched) }
         }
     }
 }

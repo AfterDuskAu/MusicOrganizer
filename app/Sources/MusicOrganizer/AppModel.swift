@@ -755,12 +755,50 @@ final class AppModel {
         guard seriesEpisodes[item.id] == nil else { return }
         let profile = profiles.currentId
         Task {
-            guard let found = try? await ask(
-                "addon.details", ["type": "series", "id": item.id, "adult": false], as: MediaDetails.self),
-                profiles.currentId == profile, wanted()
-            else { return }
-            learn(item, episodes: found.videos)
+            guard let found = await episodesToRead(item), profiles.currentId == profile, wanted() else { return }
+            learn(item, episodes: found)
         }
+    }
+
+    /// A series' episodes, for reading it (its latest out, its new ones, the calendar's, the one to play
+    /// next): the plugins', whose numbering everything goes by; TMDB's only for one that no plugin has
+    /// episodes of, as on its page. Until 2026-12-28 such a series had its episodes on its page alone: no
+    /// "+N", no day on the calendar, no next episode, and its card's Mark as Watched couldn't find any.
+    ///
+    /// Nil when they can't be known just now. A plugin that has them and didn't answer isn't one that has
+    /// none: TMDB numbers some series otherwise, so its episodes are never taken in place of the plugin's.
+    func episodesToRead(_ series: MediaItem, apart: Bool = false) async -> [MediaDetails.Video]? {
+        try? await findEpisodes(of: series, apart: apart)
+    }
+
+    /// The same, saying why when there are none to give: `hasNone` when nobody has the series, else
+    /// the trouble there was. Empty when a plugin has it with no episode listed yet.
+    private func findEpisodes(of series: MediaItem, apart: Bool = false) async throws -> [MediaDetails.Video] {
+        var none: RPCError?
+        do {
+            let theirs = try await ask("addon.details", detailsOf(series, apart: apart), as: MediaDetails.self)
+            if !theirs.videos.isEmpty { return theirs.videos }
+            if theirs.episodesUnasked == true {
+                throw RPCError(code: 0, message: "\(series.name)'s episodes couldn't be asked for just now.")
+            }
+        } catch let error as RPCError where error.hasNone {
+            none = error
+        }
+        if tmdbHasKey, !apart, series.type == "series" {
+            let found = try await ask(
+                "tmdb.episodes", ["type": series.type, "id": series.id], as: TMDBEpisodes.self
+            ).videos
+            if !found.isEmpty { return found }
+        }
+        if let none { throw none }
+        return []
+    }
+
+    /// What a title's details are asked by. `adult`: which side of the fence answers, a title from the
+    /// Finder for adults being asked of those plugins only, and any other never of them. `gone`: one that
+    /// hasn't answered for a week isn't waited on for whether anybody has it.
+    func detailsOf(_ title: MediaItem, apart: Bool) -> [String: Any] {
+        ["type": title.type, "id": title.id, "adult": apart, "gone": pluginAnswers.quiet]
     }
 
     /// As a profile's records are read (2026-12-20): what's on the Watchlist with no time it was
@@ -1134,15 +1172,20 @@ final class AppModel {
         let profile = profiles.currentId
         Task {
             defer { markingSeries.remove(series.id) }
-            var episodes = seriesEpisodes[series.id]
+            var (episodes, nobodyHas) = (seriesEpisodes[series.id], false)
             if episodes == nil {
-                episodes = (try? await ask(
-                    "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
-                    .videos
+                do {
+                    episodes = try await findEpisodes(of: series)
+                } catch {
+                    nobodyHas = (error as? RPCError)?.hasNone == true
+                }
             }
             guard profiles.currentId == profile else { return }  // the mark was the other profile's
             guard let episodes else {
-                notice = "\(series.name)'s episodes couldn't be found just now, so nothing was marked. Try again in a moment."
+                notice =
+                    nobodyHas
+                    ? "None of your plugins has \(series.name)'s episodes, so nothing was marked."
+                    : "\(series.name)'s episodes couldn't be found just now, so nothing was marked. Try again in a moment."
                 return
             }
             let out = SeriesProgress.everyOut(in: episodes)
@@ -1322,9 +1365,12 @@ final class AppModel {
                 guard let one = waiting.popFirst() else { return }
                 group.addTask { @MainActor in
                     if let read = self.seriesEpisodes[one.id] { return (one, read) }
-                    let found = try? await self.ask(
-                        "addon.details", ["type": "series", "id": one.id, "adult": false], as: MediaDetails.self)
-                    return (one, found?.videos)
+                    // One nobody has is one with no episode listed: not to be found again in a while.
+                    do {
+                        return (one, try await self.findEpisodes(of: one))
+                    } catch {
+                        return (one, (error as? RPCError)?.hasNone == true ? [] : nil)
+                    }
                 }
             }
             for _ in 0..<3 { next() }
@@ -2015,23 +2061,19 @@ final class AppModel {
         readingSeriesFor = profile
         defer { if readingSeriesFor == profile { readingSeriesFor = nil } }
         var waiting = due[...]
-        await withTaskGroup(of: (MediaItem, MediaDetails?).self) { group in
+        await withTaskGroup(of: (MediaItem, [MediaDetails.Video]?).self) { group in
             func next() {
                 guard let series = waiting.popFirst() else { return }
-                group.addTask { @MainActor in
-                    let details = try? await self.ask(
-                        "addon.details", ["type": "series", "id": series.id, "adult": false], as: MediaDetails.self)
-                    return (series, details)
-                }
+                group.addTask { @MainActor in (series, await self.episodesToRead(series)) }
             }
             for _ in 0..<3 { next() }
             // What they answer is taken in in helpings of forty, not every two seconds
             // (2026-11-14): each noting is every page's to draw again, and reading the owner's
             // hundred and fifty redrew the Watchlist eight times while they scrolled it.
             var read: [(series: MediaItem, episodes: [MediaDetails.Video])] = []
-            for await (series, details) in group {
+            for await (series, episodes) in group {
                 guard profiles.currentId == profile else { return }
-                if let details, !details.videos.isEmpty { read.append((series, details.videos)) }
+                if let episodes, !episodes.isEmpty { read.append((series, episodes)) }
                 if read.count >= Self.learnTogether {
                     await learnAway(read)
                     read = []
@@ -2141,11 +2183,11 @@ final class AppModel {
             defer { if startingEpisode == series.id { startingEpisode = nil } }
             var episodes = seriesEpisodes[series.id]
             if episodes == nil {
-                episodes = (try? await ask(
-                    "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
-                    .videos
+                episodes = await episodesToRead(series)
+                guard profiles.currentId == profile else { return }
+                if let episodes { learn(series, episodes: episodes) }
             }
-            guard profiles.currentId == profile, isStillWanted(series.id, opened: opened) else { return }
+            guard isStillWanted(series.id, opened: opened) else { return }
             guard let episodes, let one = episodes.first(where: { $0.id == id }) else {
                 openEpisode(id, of: series)
                 return
@@ -2200,8 +2242,10 @@ final class AppModel {
     /// A title's ways to play, for a page that fills as its plugins answer (2026-12-24, `WaysComing`):
     /// `tell` is given what to show each time there's more, and last of all the whole answer. Throws
     /// when they couldn't be asked, or not to the end.
+    /// `again`: the owner pressed Try Again, so a plugin that was slow lately is given its whole time.
     func waysAsTheyCome(
-        type: String, id: String, adult: Bool, tell: @escaping @MainActor (WaysComing.Told) -> Void
+        type: String, id: String, adult: Bool, again: Bool = false,
+        tell: @escaping @MainActor (WaysComing.Told) -> Void
     ) async throws {
         let token = UUID().uuidString
         waysAsked[token] = (WaysComing(), tell)
@@ -2212,7 +2256,8 @@ final class AppModel {
         }
         defer { first.cancel() }
         let whole = try await ask(
-            "addon.streams", ["type": type, "id": id, "adult": adult, "token": token], as: StreamsAnswer.self)
+            "addon.streams", ["type": type, "id": id, "adult": adult, "token": token, "again": again],
+            as: StreamsAnswer.self)
         if let coming = waysAsked[token]?.coming { tell(coming.ended(whole)) }
     }
 
@@ -2316,9 +2361,7 @@ final class AppModel {
             defer { if startingEpisode == series.id { startingEpisode = nil } }
             var episodes = seriesEpisodes[series.id]
             if episodes == nil {
-                episodes = (try? await ask(
-                    "addon.details", ["type": series.type, "id": series.id, "adult": false], as: MediaDetails.self))?
-                    .videos
+                episodes = await episodesToRead(series)
                 guard profiles.currentId == profile else { return }
                 if let episodes { learn(series, episodes: episodes) }
             }
@@ -3651,19 +3694,26 @@ final class AppModel {
         guard let now = episodeNow else { return }
         Task {
             var episodes = now.episodes
-            if episodes == nil {
-                episodes = (try? await ask(
-                    "addon.details", ["type": now.series.type, "id": now.series.id, "adult": now.apart],
-                    as: MediaDetails.self))?.videos
-            }
+            // Handed over, they were taken in where they were read, or aren't to be: only those on this Mac,
+            // or TMDB's in place of a plugin's that couldn't be asked (a series' page, 2026-12-28).
+            if episodes == nil { episodes = await readAndLearn(now) }
             guard let episodes, episodeNow?.episodeId == now.episodeId else { return }
             turn.playing?.episode?.episodes = episodes
-            if !now.apart { learn(now.series, episodes: episodes) }
             // In a child's profile, only of a series its ratings allow (2026-12-24).
             guard await ratingsAllow(now.series), episodeNow?.episodeId == now.episodeId else { return }
             nextEpisode = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
             previousEpisode = NextEpisode.before(now.episodeId, in: episodes)
         }
+    }
+
+    /// The episodes of the series that's playing, read now because they weren't handed over, and taken
+    /// in: whoever gets them from here hands them on, and those handed over aren't taken in again.
+    private func readAndLearn(_ now: EpisodeNow) async -> [MediaDetails.Video]? {
+        let profile = profiles.currentId
+        guard let read = await episodesToRead(now.series, apart: now.apart), profiles.currentId == profile
+        else { return nil }
+        if !now.apart { learn(now.series, episodes: read) }
+        return read
     }
 
     /// The player's Next Episode button: the next episode, by the owner's rule for which
@@ -3687,11 +3737,7 @@ final class AppModel {
         let mine = turn.number
         Task {
             var episodes = now.episodes
-            if episodes == nil {
-                episodes = (try? await ask(
-                    "addon.details", ["type": now.series.type, "id": now.series.id, "adult": now.apart],
-                    as: MediaDetails.self))?.videos
-            }
+            if episodes == nil { episodes = await readAndLearn(now) }
             if let episodes, let previous = NextEpisode.before(now.episodeId, in: episodes) {
                 _ = await playEpisode(
                     previous, of: now.series, like: now.played, apart: now.apart, episodes: episodes,
@@ -3920,11 +3966,7 @@ final class AppModel {
         after now: EpisodeNow, start: StillWatching.Start = .byHand, while wanted: () -> Bool
     ) async -> Bool {
         var episodes = now.episodes
-        if episodes == nil {
-            episodes = (try? await ask(
-                "addon.details", ["type": now.series.type, "id": now.series.id, "adult": now.apart],
-                as: MediaDetails.self))?.videos
-        }
+        if episodes == nil { episodes = await readAndLearn(now) }
         // After the last episode, or with the next one not out yet, nothing follows.
         guard let episodes, let next = NextEpisode.after(now.episodeId, in: episodes, today: MediaDetails.Video.now())
         else { return false }
@@ -5253,12 +5295,16 @@ final class AppModel {
         let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
         let profile = profiles.currentId
         Task {
-            var (started, waiting, missing) = (0, 0, [MediaDetails.Video]())
+            var (started, waiting) = (0, 0)
+            var (missing, unasked) = ([MediaDetails.Video](), [MediaDetails.Video]())
+            var inFull = true  // the first question gives a plugin that was slow lately its whole time
             for (place, one) in episodes.enumerated() {
                 var ways = first?.episode == one.id ? first?.ways : nil
                 if ways == nil {
                     ways = try? await ask(
-                        "addon.streams", ["type": series.type, "id": one.id, "adult": false], as: StreamsAnswer.self)
+                        "addon.streams", ["type": series.type, "id": one.id, "adult": false, "again": inFull],
+                        as: StreamsAnswer.self)
+                    inFull = false
                 }
                 // Another profile was chosen part way: the season was the first one's, and what's
                 // begun of it is remembered there (2026-12-23).
@@ -5269,14 +5315,17 @@ final class AppModel {
                     // Not beside one the owner has asked for by another way since the season was.
                     if stillArriving(beside: keep) == nil, take(keep) { waiting += 1 }
                     started += 1
-                } else {
+                } else if ways?.someUnasked == false {
                     missing.append(one)
+                } else {
+                    unasked.append(one)
                 }
                 seasonFinding[key] = SeasonFinding(done: place + 1, of: episodes.count)
             }
             seasonFinding[key] = nil
             let said = SeasonDownload.said(
-                started: started, waiting: waiting, missing: missing, season: season, quality: chosen.quality)
+                started: started, waiting: waiting, missing: missing, unasked: unasked, season: season,
+                quality: chosen.quality)
             // Good news is said as such; "That didn't work" only when nothing could be.
             if started > 0 { info = Info(title: "Download Season", text: said) } else { notice = said }
         }
@@ -5774,15 +5823,26 @@ final class AppModel {
         guard let waiting = pendingShares[id], !waiting.isEmpty,
             let connection = engine?.connection
         else { return }
-        pendingShares[id] = nil
         var said: [String] = []
-        for share in waiting {
+        for waited in waiting {
+            // It waits until it has been copied: the app may quit, or the engine stop, meanwhile.
+            var share = waited
             do {
-                let name = share.nameHere(among: listening.playlists.map(\.name))
-                let made = try await connection.call(
-                    "playlist.create", ["name": name], as: PlaylistsAnswer.self)
-                listening.playlists = made.playlists
-                guard let playlist = made.playlists.last else { continue }
+                // The one made at an earlier try, if it's still here.
+                var into = listening.playlists.first { $0.id == share.playlistId }
+                if into == nil {
+                    let made = try await connection.call(
+                        "playlist.create", ["name": share.nameHere(among: listening.playlists.map(\.name))],
+                        as: PlaylistsAnswer.self)
+                    into = made.playlists.last
+                    share.playlistId = into?.id
+                    settle(waited, for: id, as: share)
+                    // Another library opened meanwhile has lists of its own.
+                    if engine?.connection === connection { listening.playlists = made.playlists }
+                }
+                guard let playlist = into else {
+                    throw RPCError(code: 0, message: "Its playlist couldn't be made.")
+                }
                 let plan = try await connection.call(
                     "plan.create",
                     [
@@ -5792,9 +5852,13 @@ final class AppModel {
                             "playlist_id": playlist.id,
                         ],
                     ], as: PlanAnswer.self)
+                let unasked = share
+                share.isAsked = true
+                settle(unasked, for: id, as: share)
                 _ = try await connection.call(
                     "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
-                var line = "“\(name)” from \(share.fromName): \(share.paths.count) "
+                settle(share, for: id, as: nil)
+                var line = "“\(playlist.name)” from \(share.fromName): \(share.paths.count) "
                     + (share.paths.count == 1 ? "song" : "songs")
                 // The ones this library had already aren't copied a second time: the
                 // playlist is given this library's own copies of them.
@@ -5805,16 +5869,52 @@ final class AppModel {
                 }
                 said.append(line)
             } catch {
+                let stopped = (error as? RPCError)?.code == RPCError.closed
+                let later = share.afterFailing(engineStopped: stopped)
+                settle(share, for: id, as: later)
+                // The engine gone (another profile chosen, say): it's taken up again when the library
+                // is next opened, with nothing to tell.
+                if stopped { break }
+                // Let go of: the playlist made for it goes too, with nothing in it, or the next copy
+                // would be named beside it.
+                if later == nil, share.isAsked != true, let made = share.playlistId {
+                    await deleteIfEmpty(made, connection)
+                }
+                guard engine?.connection === connection else { break }
                 notice = "“\(share.playlistName)” from \(share.fromName) couldn't be copied: "
                     + error.localizedDescription
+                    + (later == nil
+                        ? " It isn't tried again: copy it once more from \(share.fromName)'s profile."
+                        : " It's tried again the next time this profile is opened.")
             }
         }
-        if !said.isEmpty {
+        if !said.isEmpty, engine?.connection === connection {
             info = Info(
                 title: "Playlists from other profiles",
                 text: "Copying in " + said.joined(separator: "; ")
                     + ". Each playlist fills as its songs arrive, in a moment.")
         }
+    }
+
+    /// A playlist that was made and never filled: deleted, if it's empty as the engine has it now.
+    private func deleteIfEmpty(_ id: String, _ connection: RPCConnection) async {
+        guard let now = try? await connection.call("listening.get", as: Listening.self),
+            now.playlists.first(where: { $0.id == id })?.trackIds.isEmpty == true,
+            let left = try? await connection.call(
+                "playlist.delete", ["playlist_id": id], as: PlaylistsAnswer.self),
+            engine?.connection === connection
+        else { return }
+        listening.playlists = left.playlists
+        if let deleted = left.deletedPlaylists { listening.deletedPlaylists = deleted }
+    }
+
+    /// A playlist waiting for a profile, as it waits now; or, with nil, no longer.
+    private func settle(_ share: PendingShare, for id: String, as now: PendingShare?) {
+        var all = pendingShares
+        guard let at = all[id]?.firstIndex(of: share) else { return }
+        if let now { all[id]?[at] = now } else { all[id]?.remove(at: at) }
+        if all[id]?.isEmpty == true { all[id] = nil }
+        pendingShares = all
     }
 
     // MARK: Profiles

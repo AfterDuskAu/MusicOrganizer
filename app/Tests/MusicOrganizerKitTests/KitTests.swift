@@ -647,6 +647,23 @@ final class RPCConnectionTests: XCTestCase {
             XCTAssertTrue(ServiceHold.isRefusal(error))
             let until = try XCTUnwrap(error.resumeAt)
             XCTAssertEqual(until.timeIntervalSince1970, 1_798_024_200, accuracy: 1)
+            XCTAssertFalse(error.hasNone)
+        }
+
+        // Every plugin answered that it has none, not that it couldn't be asked (2026-12-28).
+        async let none = connection.call("addon.details", ["type": "series", "id": "tt1"])
+        let fourth = try readRequest(toEngine)
+        fromEngine.write(Data(
+            """
+            {"jsonrpc":"2.0","id":\(fourth["id"] as! Int),"error":{"code":-32000,"message":"None has it.",\
+            "data":{"has_none":true}}}
+
+            """.utf8))
+        do {
+            _ = try await none
+            XCTFail("expected an error")
+        } catch let error as RPCError {
+            XCTAssertTrue(error.hasNone)
         }
     }
 
@@ -1490,6 +1507,12 @@ final class SongVideoTests: XCTestCase {
     func testAPlaylistSentToAnotherProfileIsNamedSoNothingIsMixed() {
         let sent = PendingShare(sourceRoot: "/L (C)", paths: ["Music/A/B/01 T.m4a"], playlistName: "Road Trip", fromName: "C")
         XCTAssertEqual(sent.nameHere(among: ["Chill"]), "Road Trip")
+        // One that couldn't be copied waits for the next opening, three times at most.
+        XCTAssertEqual(sent.afterFailing(engineStopped: true), sent)
+        let second = sent.afterFailing(engineStopped: false)
+        XCTAssertEqual(second?.failures, 1)
+        XCTAssertNotNil(second?.afterFailing(engineStopped: false))
+        XCTAssertNil(second?.afterFailing(engineStopped: false)?.afterFailing(engineStopped: false))
         XCTAssertEqual(sent.nameHere(among: ["road trip"]), "Road Trip (from C)")
         XCTAssertEqual(sent.nameHere(among: ["Road Trip", "Road Trip (from C)"]), "Road Trip (from C 2)")
         // What's waiting to be copied isn't any one profile's setting.

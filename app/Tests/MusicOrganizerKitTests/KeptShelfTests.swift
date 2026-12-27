@@ -246,6 +246,7 @@ final class KeptShelfTests: XCTestCase {
             ])
         XCTAssertTrue(titles.keep(told, here: card))
         XCTAssertFalse(titles.keep(told, here: card), "the same again changes nothing")
+        XCTAssertFalse(titles.keep(details("tt1", videos: []), here: card), "none listed takes none away")
         let kept = titles.title("show:silo")
         XCTAssertEqual(kept?.summary, "Underground.")
         XCTAssertEqual(kept?.episodes?.map(\.id), ["tt1:1:2"], "only the episodes here")
@@ -256,6 +257,10 @@ final class KeptShelfTests: XCTestCase {
         XCTAssertEqual(offline.videos.map(\.id), ["tt1:1:2", "tt1:2:1"])
         XCTAssertEqual(offline.videos[0].title, "Holston's Pick", "the plugin's own title, when it was kept")
         XCTAssertEqual(offline.seasons, [1, 2])
+
+        titles.note(item("kitsu:7442", "series", "Silo"), for: "show:silo", sure: true)
+        let anime = KeptShelf(files, titles: titles).series.first ?? KeptShelf(files, titles: titles).anime[0]
+        XCTAssertEqual(anime.offline(nil)?.videos.first?.id, "kitsu:7442:2", "an episode of Kitsu's has no season")
     }
 
     func testOfflineNeedsTheSeriesTitle() {
