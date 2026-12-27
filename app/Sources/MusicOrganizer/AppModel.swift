@@ -71,7 +71,11 @@ final class AppModel {
     /// Goes up whenever a song's listening time changes. Apart from the plays: a list
     /// only works itself out again for it while its Listened column is showing.
     private(set) var listenedVersion = 0
-    private(set) var engineSettings: EngineSettings?
+    private(set) var engineSettings: EngineSettings? {
+        // Movies/Series was looked for in another folder than this: before the engine had said which was
+        // chosen, or before another was (2026-12-28: a series' page showed none of its episodes as here).
+        didSet { if let keptLookedIn, keptLookedIn != mediaFolders { Task { await lookAtKeptFilms() } } }
+    }
     private(set) var lyricsSearch: LyricsSearch?
 
     enum LyricsSearch: Equatable {
@@ -265,8 +269,12 @@ final class AppModel {
     /// and nowhere else (2026-10-17).
     private(set) var adultKeeps: [PendingKeeps.Keep] = []
     /// Goes up each time a film or a video has been kept, or moved to the Trash, so
-    /// Videos → Movies/Series looks at its folders again.
-    private(set) var keptArrived = 0
+    /// Videos → Movies/Series looks at its folders again; and what every page goes by for what's
+    /// here with it (2026-12-28: an episode put in the Trash from its series' page stayed
+    /// "Downloaded" there, with a Play that couldn't).
+    private(set) var keptArrived = 0 {
+        didSet { Task { await lookAtKeptFilms() } }
+    }
     /// A video file the owner asked to move to the Trash, waiting for their yes.
     var trashingFile: VideoFiles.File?
     /// A card of Videos → Movies/Series the owner asked to move to the Trash (a film and
@@ -291,6 +299,8 @@ final class AppModel {
     @ObservationIgnored private var lookingUpKept = false
     /// How many looks at the Movies folder have begun: only the latest one's files are kept.
     @ObservationIgnored private var keptLooks = 0
+    /// The Movies and videos folders `keptShelf` was last made from (`mediaFolders`).
+    @ObservationIgnored private var keptLookedIn: [String?]?
     /// What a video file's row says about being converted for phones and tablets, by the
     /// file's path: "Converting… 42%", "Converted", or why it wasn't.
     private(set) var conversionNotes: [String: String] = [:]
@@ -4794,9 +4804,15 @@ final class AppModel {
         // Only the latest look counts: one begun earlier (of the folder before the engine's
         // settings came, say) may end after it, and would put back what's gone.
         guard look == keptLooks else { return }
+        // Told of other folders meanwhile: those are looked in instead.
+        let lookedIn = [movies?.path, videos?.path]
+        if lookedIn != mediaFolders { return await lookAtKeptFilms() }
+        keptLookedIn = lookedIn
         keptFiles = files
         moviesFree = free
-        keptShelf = KeptShelf(files, titles: keptTitles)
+        // The same as before draws no page again: it's looked at whenever a title's page opens.
+        let shelf = KeptShelf(files, titles: keptTitles)
+        if shelf != keptShelf { keptShelf = shelf }
         keptShelfLooked = true
         await forgetGoneKeeps()
         await giveFilmTitles()
@@ -4896,6 +4912,15 @@ final class AppModel {
         _ file: KeptFile, of card: KeptShelf.Card, episode: MediaDetails.Video? = nil,
         episodes: [MediaDetails.Video]? = nil, next: NextEpisode.Played? = nil
     ) {
+        // Deleted since the folder was looked at (2026-12-28: the player only said it couldn't be opened).
+        guard FileManager.default.fileExists(atPath: file.file.url.path) else {
+            let away = moviesFolder.map { KeptShelf.onDiskAway($0) } ?? false
+            notice = away
+                ? "The disk your Movies folder is on isn't connected."
+                : "“\(file.file.name)” isn't in your Movies folder any more."
+            keptArrived += 1
+            return
+        }
         guard let item = card.item else {
             playFilm(file.file.url, title: file.file.name)
             return
@@ -5012,8 +5037,7 @@ final class AppModel {
             } catch {
                 notice = error.localizedDescription
             }
-            keptArrived += 1
-            await lookAtKeptFilms()  // Home's cards play it from where it is now
+            keptArrived += 1  // Home's cards play it from where it is now
         }
     }
 
@@ -5411,9 +5435,6 @@ final class AppModel {
                 // Known from now on as the title it was downloaded from the page of.
                 if let path = status.keptPath, let film = keep.film { noteKept(film, at: path) }
                 keptArrived += 1
-                // Known to be here at once, wherever it's carried on with from (2026-12-23: only
-                // Movies/Series looked, so the next episode was fetched though it had arrived).
-                if status.keptPath != nil { Task { await lookAtKeptFilms() } }
                 // Another episode of the same torrent waiting its turn (Download Season),
                 // asked for once this follow-up has ended and the torrent is free.
                 if !keep.isAddress { Task { keepNextWaiting(of: keep.infoHash) } }
@@ -8444,6 +8465,8 @@ final class AppModel {
         if let chosen = engineSettings?.videosFolder { return URL(fileURLWithPath: chosen) }
         return moviesFolder?.appendingPathComponent("Videos", isDirectory: true)
     }
+
+    private var mediaFolders: [String?] { [moviesFolder?.path, videosFolder?.path] }
 
     /// Settings → Downloads: choose where kept movies ("movies_folder") or kept videos
     /// ("videos_folder") go. The engine keeps the choice; nothing already kept is moved.

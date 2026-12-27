@@ -1023,8 +1023,22 @@ extension MediaDetails {
     /// The same page with these episodes, where it has none of its own: a series no plugin has
     /// episodes of, given TMDB's (`tmdb.episodes`).
     public func withEpisodes(_ episodes: [Video]) -> MediaDetails {
-        guard videos.isEmpty else { return self }
-        return MediaDetails(
+        videos.isEmpty ? replacing(episodes) : self
+    }
+
+    /// Where a series' page stands once its episodes have been read again (Try Again, 2026-12-28): the
+    /// season showing, unless there's none of that number now, and the episode chosen as it's now
+    /// listed. With no season showing yet, it opens at `first`.
+    public func keeping(season: Int?, episode: Video?, first: Int?) -> (season: Int?, episode: Video?) {
+        let chosen = episode.map { one in videos.first { $0.id == one.id } ?? one }
+        let listed = seasons
+        let place = [season, chosen?.season, first].compactMap { $0 }.first { listed.contains($0) }
+        return (place ?? listed.first, chosen)
+    }
+
+    /// The same details with these for its episodes, whatever it had.
+    public func replacing(_ episodes: [Video]) -> MediaDetails {
+        MediaDetails(
             id: id, type: type, name: name, poster: poster, year: year, rating: rating, genres: genres,
             description: description, background: background, logo: logo, runtimeMin: runtimeMin, cast: cast,
             directors: directors, trailerVideoId: trailerVideoId, videos: episodes)

@@ -198,6 +198,22 @@ final class TMDBTests: XCTestCase {
         XCTAssertNil(try decoder.decode(MediaDetails.self, from: Data((bare + "}").utf8)).episodesUnasked)
         // A page with episodes of its own keeps them.
         XCTAssertTrue(shown.withEpisodes([]).videos.count == 2)
+        XCTAssertTrue(shown.replacing([]).videos.isEmpty && shown.replacing([]).name == "The Jinx")
+        // Read again (Try Again), the season showing and the episode chosen stay, as they're now listed.
+        let listed = [(1, 1), (1, 2), (2, 1), (3, 1)].map { (season: Int, number: Int) in
+            MediaDetails.Video(id: "tt4299972:\(season):\(number)", title: "Its own \(season).\(number)", season: season, episode: number)
+        }
+        let again = tmdbOnly.withEpisodes(listed)
+        let stood = again.keeping(season: 1, episode: shown.videos[1], first: 3)
+        XCTAssertEqual(stood.season, 1)
+        XCTAssertEqual(stood.episode?.title, "Its own 1.2")
+        XCTAssertTrue(again.keeping(season: nil, episode: nil, first: 3).season == 3)
+        XCTAssertTrue(again.keeping(season: nil, episode: nil, first: nil).season == 1)
+        // No season of that number now: the chosen episode's, else where it opens; the episode chosen stays.
+        XCTAssertTrue(again.keeping(season: 9, episode: listed[2], first: 3).season == 2)
+        let gone = MediaDetails.Video(id: "tt4299972:9:1", title: "Gone", season: 9, episode: 1)
+        XCTAssertTrue(again.keeping(season: 9, episode: gone, first: 3) == (3, gone))
+        XCTAssertNil(tmdbOnly.keeping(season: nil, episode: nil, first: nil).season)
         let search = try decoder.decode(TMDBFound.self, from: Data(#"""
             {"items": [{"id": "tt0137523", "type": "movie", "name": "Fight Club", "poster": null,
                         "poster_shape": "poster", "year": "1999", "rating": 8.4, "genres": ["Thriller"]}]}

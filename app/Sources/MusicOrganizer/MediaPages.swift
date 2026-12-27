@@ -1629,6 +1629,11 @@ struct MovieView: View {
         .clipped()
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if active, !apart { Task { await model.lookAtKeptFilms() } }
+        }
+        // Only those on this Mac show, and one has come or gone: read again.
+        .onChange(of: here?.files.count) { if offline { tries += 1 } }
         .onChange(of: model.episodeToChoose) { showAskedEpisode() }
         .onChange(of: active) { showAskedEpisode() }
         .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
@@ -1637,7 +1642,10 @@ struct MovieView: View {
             let (wasOffline, stoodIn) = (offline, standIn)
             (problem, offline, standIn, pageCame) = (nil, false, false, false)
             // What's of it on this Mac, for its Downloaded marks.
-            if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() }
+            // Looked at again behind it once it has been: a file put there or deleted in the Finder since.
+            if !apart, !model.keptShelfLooked { await model.lookAtKeptFilms() } else if !apart {
+                Task { await model.lookAtKeptFilms() }
+            }
             await model.forgetGoneKeeps()  // a file deleted since: it can be downloaded again
             let asked = model.detailsOf(film, apart: apart)
             // The standard plugin TMDB (the owner, 2026-11-11: "Anything it cant get will come
@@ -1729,8 +1737,8 @@ struct MovieView: View {
                 // play are asked for when it's clicked.
                 let downloaded = startsAtDownloaded ? here?.firstSeason : nil
                 let reached = apart ? nil : details.flatMap { model.seasonReached(film.id, in: $0.videos) }
-                season = (downloaded ?? reached).flatMap { details?.seasons.contains($0) == true ? $0 : nil }
-                    ?? details?.seasons.first
+                // Read again, the season showing and the episode chosen stay (2026-12-28).
+                if let details { (season, episode) = details.keeping(season: season, episode: episode, first: downloaded ?? reached) }
                 showAskedEpisode()
                 // Its latest episode, for whether it's been watched. Never from only those on this Mac,
                 // nor from TMDB's in place of a plugin's that couldn't be asked (2026-12-28: the latest
@@ -1741,6 +1749,17 @@ struct MovieView: View {
             pageCame = true
         }
     }
+
+    /// The series with all its episodes, as far as is known here: while only those on this Mac show, the ones
+    /// last read; nil when only those here are known.
+    private var whole: MediaDetails? {
+        guard offline, let details else { return details }
+        return model.seriesEpisodes[film.id].map(details.replacing)
+    }
+
+    /// What the player goes on by, to the next episode or the one before: the series' own, not the next that
+    /// happens to be on this Mac, wherever it's known (2026-12-28).
+    private var goesOnBy: [MediaDetails.Video]? { (whole ?? details)?.videos }
 
     /// Marks episodes from the page's own menus; never by TMDB's numbering in place of the plugin's (`standIn`).
     private func mark(_ ids: [String], _ watched: Bool) {
@@ -1896,13 +1915,14 @@ struct MovieView: View {
                                 Button(seen ? "Mark as Not Watched" : "Mark as Watched") {
                                     mark([one.id], !seen)
                                 }
-                                let earlier = Self.before(one, in: details.videos)
+                                // By all of its episodes: with only those on this Mac known, "every" isn't so.
+                                let earlier = whole.map { Self.before(one, in: $0.videos) } ?? []
                                 if !earlier.isEmpty {
                                     Button("Mark Every Episode Before This as Watched") {
                                         mark(earlier.map(\.id), true)
                                     }
                                 }
-                                SeasonMark(details: details, season: one.season ?? 0, model: model, mark: mark)
+                                if let whole { SeasonMark(details: whole, season: one.season ?? 0, model: model, mark: mark) }
                             }
                             // On this Mac: its file, to the Trash after a yes (2026-12-23). Not in a
                             // child's profile kept to some ratings, as on Movies/Series (2026-12-24).
@@ -2085,7 +2105,7 @@ struct MovieView: View {
             ) { told in
                 if let all = told.whole { whole = all }
             }
-            guard waysAsked == asking, episode == one else { return }
+            guard waysAsked == asking, episode?.id == one?.id else { return }
             askingAgain = false
             guard let whole, let streams else { return }
             let now = WaysComing.again(
@@ -2097,7 +2117,8 @@ struct MovieView: View {
 
     /// Ask the plugins where the film, or this episode, can be played from, and show what they have
     /// as they answer (2026-12-24: nothing until the slowest had). What comes once another episode
-    /// has been chosen, or they're asked again, is left unshown.
+    /// has been chosen, or they're asked again, is left unshown. By its id: the one chosen may be listed
+    /// afresh meanwhile (Try Again over its episodes).
     private func askWays(_ one: MediaDetails.Video?, again: Bool = false) async {
         let asking = UUID()
         waysAsked = asking
@@ -2106,7 +2127,7 @@ struct MovieView: View {
             try await model.waysAsTheyCome(
                 type: film.type, id: one?.id ?? film.id, adult: apart, again: again
             ) { told in
-                guard waysAsked == asking, episode == one else { return }
+                guard waysAsked == asking, episode?.id == one?.id else { return }
                 // "Nobody has it" is only said once everybody has answered.
                 guard told.whole != nil || !told.shown.ways.isEmpty else { return }
                 shortlisted = told.shown.shortlist(after: shortlisted).map(\.id)
@@ -2114,7 +2135,7 @@ struct MovieView: View {
                 if told.whole == nil { waysGrew = true }
             }
         } catch {
-            guard !Task.isCancelled, waysAsked == asking, episode == one else { return }
+            guard !Task.isCancelled, waysAsked == asking, episode?.id == one?.id else { return }
             askingWays = false
             // What some had said already stays.
             if let streams { allWays = streams } else { waysFailed = true }
@@ -2154,7 +2175,7 @@ struct MovieView: View {
                         .frame(width: WayToPlayColumns.size, alignment: .leading)
                     Spacer(minLength: 0)
                     Button("Play", systemImage: "play.fill") {
-                        model.playKept(file, of: here, episode: episode, episodes: details?.videos)
+                        model.playKept(file, of: here, episode: episode, episodes: goesOnBy)
                     }
                     .help("Play it from this Mac: nothing is fetched")
                     Button("Show in Finder", systemImage: "folder") {
@@ -2352,7 +2373,7 @@ struct MovieView: View {
             AppModel.EpisodeNow(
                 series: film, episodeId: $0.id,
                 played: NextEpisode.Played(addonId: way.addonId, quality: way.stream.quality),
-                apart: apart, episodes: details?.videos)
+                apart: apart, episodes: goesOnBy)
         }
         model.play(
             way.stream, title: playName, watching: apart ? nil : watched, episode: now, apart: apart, item: film)

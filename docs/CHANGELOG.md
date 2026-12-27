@@ -6160,6 +6160,16 @@ For whoever looks at the app: `answer=<button>` in the unseen copy presses a but
   episodes hid them, and with the plugin that has them out of reach it was taken for the whole answer
   (`episodes_unasked` now says so). Mark as Watched on a series nobody has says that, not to try again. A plugin that
   hasn't answered for a week (`PluginAnswers`) holds none of this up.
+- **A series' page showing only the episodes on this Mac goes on by all of them, wherever they're known.** Next Episode
+  went to the next one here, past any between; and Mark Every Episode Before This marked only those showing. Now both go
+  by the list last read; with none read, marking several at once isn't offered. Try Again leaves the season showing and
+  the episode chosen as they were (`MediaDetails.keeping`).
+- **What's in a Movies folder of the owner's own choosing is found every time the app starts.** The first look could go to
+  the Mac's own Movies folder, before the engine had said another was chosen, and nothing looked again until
+  Movies/Series was opened: a series' page showed none of its episodes as downloaded. And **a series' page knows at once
+  when one of its files has gone**: moved to the Trash from that page, it stayed "Downloaded" there with a Play that
+  couldn't; one deleted in the Finder goes when the app comes forward, or the page is opened. Played before that, it's
+  said to have gone, where the player said only that it couldn't be opened.
 - The calendar asks for the days of the Watchlist's films again when the internet comes back, as it did for a month's
   releases.
 - What's kept of a downloaded series' episodes isn't lost when a plugin answers with its name alone, and an episode of
