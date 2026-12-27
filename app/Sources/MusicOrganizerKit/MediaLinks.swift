@@ -72,6 +72,22 @@ public enum PageTrouble {
     /// An address that's a file and not a page.
     public static let notAPage = "That address is a file, not a page, so it isn't opened here. "
         + "A video is saved from this list, once its page plays it."
+
+    /// A page's own Download link or button (2026-12-28: clicked, nothing happened and nothing was said).
+    public static let notItsDownload = "The page's own downloads aren't made here. Play the video on the page, "
+        + "then choose it in this list and click Download."
+
+    /// WebKit let go of the page (it ran out of memory, say): the window was left white and said nothing.
+    public static let stopped = "The page stopped by itself. Load it again with the arrow at the top of the window."
+
+    /// What Search Again says once it has looked: how many more it found.
+    public static func searched(more: Int) -> String {
+        switch more {
+        case ..<1: "Nothing more was found. Start the video on the page, then search again while it plays."
+        case 1: "1 more was found."
+        default: "\(more) more were found."
+        }
+    }
 }
 
 public enum MediaLinks {

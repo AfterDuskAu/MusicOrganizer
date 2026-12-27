@@ -257,5 +257,9 @@ final class BrowserFindingTests: XCTestCase {
         XCTAssertNil(PageTrouble.said(NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled), address: nil))
         // Turned down by the window itself, which says why in its own words.
         XCTAssertNil(PageTrouble.said(NSError(domain: "WebKitErrorDomain", code: 102), address: nil))
+        // Search Again says what it came to, nothing new included (2026-12-28).
+        XCTAssertTrue(PageTrouble.searched(more: 0).hasPrefix("Nothing more was found."))
+        XCTAssertEqual(PageTrouble.searched(more: 1), "1 more was found.")
+        XCTAssertEqual(PageTrouble.searched(more: 3), "3 more were found.")
     }
 }

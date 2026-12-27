@@ -390,7 +390,7 @@ final class PastedReadingTests: XCTestCase {
             reading(0, "One", options: ["a"], chosen: ["a"]), reading(1, "Two"),
             reading(2, "Three", options: ["c"]), reading(3, "Four", options: ["d", "e"], chosen: ["d", "e"]),
         ]
-        let left = PastedList.notAdded(readings, missed: ["e"])
+        let left = PastedList.notAdded(readings, notMarked: .init(unread: ["e"]))
         XCTAssertEqual(left.map(\.line.text), ["Two", "Three", "Four"])
         XCTAssertEqual(left.last?.chosen, ["e"])  // only the one that couldn't be read is still ticked
         // Five and Six were never looked for (Stop was clicked): they stay too, in their places.
@@ -404,9 +404,35 @@ final class PastedReadingTests: XCTestCase {
         XCTAssertEqual(
             PastedList.leftSaid([reading(1, "Two")]), "1 wasn't added, and is left in the box: 1 found nothing.")
         // Every line added: nothing stays, and nothing is said.
-        let all = PastedList.notAdded([readings[0]], missed: [])
+        let all = PastedList.notAdded([readings[0]], notMarked: .init())
         XCTAssertEqual(PastedList.leftOverText(all), "")
         XCTAssertNil(PastedList.leftSaid(all))
+    }
+
+    /// 2026-12-28: a series with nothing out yet was counted as marked, and its line left the box.
+    func testASeriesWithNothingOutYetIsntSaidToBeMarked() {
+        let readings = [
+            reading(0, "One", options: ["a"], chosen: ["a"]), reading(1, "Two", options: ["b"], chosen: ["b"]),
+            reading(2, "Three", options: ["c", "d"], chosen: ["c", "d"]),
+        ]
+        let missed = PastedList.NotMarked(unread: ["d"], notOut: ["b", "c"])
+        XCTAssertEqual(missed.all, ["b", "c", "d"])
+        let left = PastedList.notAdded(readings, notMarked: missed)
+        XCTAssertEqual(left.map(\.line.text), ["Two", "Three"])
+        XCTAssertEqual(left.map(\.notOut), [true, false])  // Three has one worth finding again
+        XCTAssertEqual(
+            left.map(\.why),
+            [
+                "None of its episodes is listed as out yet, specials aside, so there was nothing to mark.",
+                "Its episodes couldn't be read just now, so it wasn't marked: find it again in a while.",
+            ])
+        XCTAssertEqual(left.map(\.chosen), [["b"], ["c", "d"]])
+        XCTAssertEqual(
+            PastedList.leftSaid(left),
+            "2 weren't added, and are left in the box: 1 couldn't be read just now · 1 has no episode out yet.")
+        XCTAssertEqual(
+            PastedList.leftSaid([left[0], left[0]]),
+            "2 weren't added, and are left in the box: 2 have no episode out yet.")
     }
 
     func testASearchNobodyAnsweredIsntOneThatFoundNothing() {
@@ -417,7 +443,7 @@ final class PastedReadingTests: XCTestCase {
         XCTAssertEqual(
             PastedList.said([unanswered, reading(1, "Two")], choosing: "click"),
             "0 of 2 found exactly · 1 found nothing · 1 couldn't be looked for")
-        XCTAssertEqual(PastedList.notAdded([unanswered], missed: []), [unanswered])
+        XCTAssertEqual(PastedList.notAdded([unanswered], notMarked: .init()), [unanswered])
     }
 
     func testALineThatFoundNothingSaysSoOnce() {

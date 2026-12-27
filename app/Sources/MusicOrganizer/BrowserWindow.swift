@@ -110,6 +110,9 @@ final class PageBrowser {
     var loading = false
     /// Why the last page asked for couldn't be opened (`PageTrouble`).
     var trouble: String?
+    /// What Search Again is doing, or came to.
+    var searched: String?
+    @ObservationIgnored private var searching: Task<Void, Never>?
     var findings = PageFindings() { didSet { rerank() } }
     /// The ways each stream can be saved, by what it's found by (`FoundMedia.id`).
     var choices: [String: [StreamChoice]] = [:]
@@ -210,12 +213,24 @@ final class PageBrowser {
         for (_, frame) in frames {
             web.evaluateJavaScript(BrowserScript.searchAgain, in: frame, in: .page) { _ in }
         }
+        let had = Set(findings.media.map(\.id))
+        searched = "Looking…"
+        searching?.cancel()
+        searching = Task { [weak self] in
+            // The pages answer in parts, each well under a second.
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, !Task.isCancelled else { return }
+            self.searching = nil
+            self.searched = PageTrouble.searched(more: Set(self.findings.media.map(\.id)).subtracting(had).count)
+        }
     }
 
     /// The page shown changed (not only its address within it): what was found on the
     /// last one is forgotten. A whole file being saved from it goes on; a stream doesn't (its parts
     /// are asked of the page's frames), so the owner is asked before leaving (`BrowserHelper`).
     func pageChanged() {
+        searching?.cancel()
+        (searching, searched) = (nil, nil)
         findings = PageFindings()
         choices = [:]
         chosen = [:]
@@ -246,7 +261,10 @@ final class PageBrowser {
 
     func found(_ items: [(url: String, how: String, type: String?)], frame: String, info: WKFrameInfo) {
         frames[frame] = info
+        let had = findings.media.count
         findings.add(items, frame: frame)
+        // Found since Search Again gave its answer, which no longer holds.
+        if searching == nil, findings.media.count > had { searched = nil }
         for media in findings.media where !reading.contains(media.id) {
             reading.insert(media.id)
             Task { await self.read(media) }
@@ -359,6 +377,7 @@ final class PageBrowser {
             choice = offered.first { $0.id == chosen[media.id] } ?? offered.first
             guard choice != nil else { return }
         }
+        trouble = nil  // what to do about the page's own Download link, now done
         let started = BrowserSave(id: media.id, name: named, place: place, line: "Starting…", progress: nil, running: true)
         saves[media.id] = started
         model.noteBrowserSave(started)
@@ -393,6 +412,7 @@ final class PageBrowser {
 
     func close() {
         stopAll()
+        searching?.cancel()
         watchers = []
         web.stopLoading()
         web.navigationDelegate = nil
@@ -705,6 +725,7 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     // MARK: where the page goes
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        loadsAgain = false
         browser?.trouble = nil
         browser?.pageChanged()
         browser?.refresh(newPage: true)
@@ -722,6 +743,23 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         browser?.refresh()
     }
 
+    /// When WebKit last let go of the page (it ran out of memory, say). It's loaded again once, as
+    /// WebKit does for an app that doesn't ask to be told; again within a minute, it's said instead.
+    private var stoppedAt = Date.distantPast
+    private var loadsAgain = false
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let again = Date().timeIntervalSince(stoppedAt) < 60
+        stoppedAt = Date()
+        if again {
+            browser?.trouble = PageTrouble.stopped
+            browser?.refresh()
+        } else {
+            loadsAgain = true  // the page is gone already: nobody is asked whether to leave it
+            webView.reload()
+        }
+    }
+
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse
     ) async -> WKNavigationResponsePolicy {
@@ -734,11 +772,16 @@ final class BrowserHelper: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     func webView(
         _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction
     ) async -> WKNavigationActionPolicy {
-        if navigationAction.shouldPerformDownload { return .cancel }
+        if navigationAction.shouldPerformDownload {
+            browser?.trouble = PageTrouble.notItsDownload
+            return .cancel
+        }
         // Going to another page while a stream is being saved from this one ends the save: its parts
         // are asked of the page's own frames (2026-12-23, the second audit). Asked first.
         // A reload tears the page's frames down too, so it's asked about as well.
-        if navigationAction.targetFrame?.isMainFrame == true, let browser, browser.savingStream,
+        let itself = loadsAgain && navigationAction.navigationType == .reload
+        if itself { loadsAgain = false }
+        if !itself, navigationAction.targetFrame?.isMainFrame == true, let browser, browser.savingStream,
             navigationAction.navigationType == .reload || !Self.samePage(navigationAction.request.url, webView.url)
         {
             let alert = NSAlert()
@@ -915,6 +958,9 @@ struct FoundVideosPanel: View {
             )
             .font(.callout)
             .foregroundStyle(.secondary)
+            if let searched = browser.searched {
+                Text(searched).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let trouble = browser.trouble {
                 Text(trouble).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }

@@ -437,7 +437,7 @@ final class PasteJob {
         task?.cancel()
         (adding, done, ofLines) = (true, 0, items.count)
         task = Task {
-            var missed: [MediaItem] = []
+            var missed = PastedList.NotMarked()
             var said: String
             switch kind {
             case .watchlist:
@@ -449,14 +449,14 @@ final class PasteJob {
             case .watched:
                 missed = await model.markWatched(pasted: items) { [weak self] through in self?.done = through }
                 guard !Task.isCancelled else { return }  // another profile was chosen meanwhile
-                said = "\(items.count - missed.count) marked. Edit → Undo puts them back as they were."
-                if missed.count == items.count { said = "None was marked." }
+                said = "\(items.count - missed.all.count) marked. Edit → Undo puts them back as they were."
+                if missed.all.count == items.count { said = "None was marked." }
             }
             // Only the lines that weren't added stay in the box, each saying why (2026-12-24).
-            let left = PastedList.notAdded(readings, missed: Set(missed.map(\.id)))
+            let left = PastedList.notAdded(readings, notMarked: missed)
             let rest = PastedList.notLookedFor(asked, readings: readings)
             let text = [said, PastedList.leftSaid(left, notLookedFor: rest.count)].compactMap { $0 }.joined(separator: " ")
-            if missed.count == items.count {
+            if missed.all.count == items.count {
                 model.notice = text
             } else {
                 model.info = AppModel.Info(

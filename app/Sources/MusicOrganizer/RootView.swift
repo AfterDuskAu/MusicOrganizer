@@ -1543,7 +1543,9 @@ struct MainView: View {
                     Bench.say("BENCH pastelist: \(model.addToWatchlist(pasted: items)) put on the Watchlist")
                 } else {
                     let missed = await model.markWatched(pasted: items, told: { _ in })
-                    Bench.say("BENCH paste: \(items.count) titles, not read \(missed.map(\.name))")
+                    Bench.say(
+                        "BENCH paste: \(items.count) titles, not read \(missed.unread.sorted()), "
+                            + "none out yet \(missed.notOut.sorted())")
                 }
             } else if step.name.hasPrefix("pastetext=") {
                 // Words put in the Mark as Watched box, as pasting them does: `pastetext=One|Two`.

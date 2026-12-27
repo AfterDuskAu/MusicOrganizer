@@ -437,15 +437,17 @@ public enum PastedList {
         public var chosen: Set<String>
         /// Nobody could be asked about it: it wasn't looked for, which isn't finding nothing.
         public let unanswered: Bool
+        /// What's still ticked is a series with no episode out yet, so nothing of it could be marked.
+        public let notOut: Bool
 
         public var id: Int { line.id }
 
         public init(
             line: Line, sureness: Sureness, why: String? = nil, options: [MediaItem], chosen: Set<String>,
-            unanswered: Bool = false
+            unanswered: Bool = false, notOut: Bool = false
         ) {
             (self.line, self.sureness, self.why) = (line, sureness, why)
-            (self.options, self.chosen, self.unanswered) = (options, chosen, unanswered)
+            (self.options, self.chosen, self.unanswered, self.notOut) = (options, chosen, unanswered, notOut)
         }
 
         /// Shown with its options open: the ones that aren't sure of themselves.
@@ -491,18 +493,34 @@ public enum PastedList {
     }
 
     /// The lines not added, each saying why (2026-12-24: the box was emptied, and these with it):
-    /// nothing ticked, nothing found, not answered, or a series whose episodes couldn't be read
-    /// (`missed`, by id).
-    public static func notAdded(_ readings: [Reading], missed: Set<String>) -> [Reading] {
+    /// nothing ticked, nothing found, not answered, or a series that wasn't marked (`NotMarked`).
+    public static func notAdded(_ readings: [Reading], notMarked: NotMarked) -> [Reading] {
         readings.compactMap { one in
             if one.picked.isEmpty { return one }
-            let failed = one.chosen.intersection(missed)
+            let failed = one.chosen.intersection(notMarked.all)
             guard !failed.isEmpty else { return nil }
+            // Of several ticked on one line, one to be found again is said before one still to come.
+            let notOut = failed.isDisjoint(with: notMarked.unread)
             return Reading(
                 line: one.line, sureness: one.sureness,
-                why: "Its episodes couldn't be read just now, so it wasn't marked: find it again in a while.",
-                options: one.options, chosen: failed)
+                why: notOut
+                    ? "None of its episodes is listed as out yet, specials aside, so there was nothing to mark."
+                    : "Its episodes couldn't be read just now, so it wasn't marked: find it again in a while.",
+                options: one.options, chosen: failed, notOut: notOut)
         }
+    }
+
+    /// The ticked series a pasted list couldn't mark watched, by id: its episodes couldn't be read
+    /// just now, or none of them is out yet. Until 2026-12-28 the second kind was counted as marked.
+    public struct NotMarked: Equatable, Sendable {
+        public var unread: Set<String>
+        public var notOut: Set<String>
+
+        public init(unread: Set<String> = [], notOut: Set<String> = []) {
+            (self.unread, self.notOut) = (unread, notOut)
+        }
+
+        public var all: Set<String> { unread.union(notOut) }
     }
 
     /// The lines that were never looked for: Stop was clicked, or nobody answered any more.
@@ -524,12 +542,14 @@ public enum PastedList {
         let unanswered = left.filter(\.unanswered).count + notLookedFor
         let nothing = left.filter(\.foundNothing).count
         let unticked = left.filter { !$0.unanswered && !$0.foundNothing && $0.picked.isEmpty }.count
-        let unread = count - unanswered - nothing - unticked
+        let notOut = left.filter { $0.notOut && !$0.picked.isEmpty }.count
+        let unread = count - unanswered - nothing - unticked - notOut
         var parts: [String] = []
         if nothing > 0 { parts.append("\(nothing) found nothing") }
         if unticked > 0 { parts.append("\(unticked) had nothing ticked") }
         if unanswered > 0 { parts.append("\(unanswered) not looked for") }
         if unread > 0 { parts.append("\(unread) couldn't be read just now") }
+        if notOut > 0 { parts.append(notOut == 1 ? "1 has no episode out yet" : "\(notOut) have no episode out yet") }
         let lead = count == 1 ? "1 wasn't added, and is left in the box" : "\(count) weren't added, and are left in the box"
         return lead + ": " + parts.joined(separator: " · ") + "."
     }

@@ -277,6 +277,8 @@ private struct AnotherDaySettings: View {
     @State private var days: [RecordsCopy.Copies.Day]?
     /// What each day held, read when the part is shown. (Its copy itself is read again to be added.)
     @State private var held: [String: RecordsCopy.Summary] = [:]
+    /// Days whose copy couldn't be read: their button is greyed out, and it's said why.
+    @State private var unread: Set<String> = []
     @State private var asking: String?
     @State private var adding = false
     @State private var said: String?
@@ -297,6 +299,9 @@ private struct AnotherDaySettings: View {
                                 Text(Self.shown(day.day, today: model.dayNow))
                                 if let summary = held[day.day] {
                                     Text("\(summary.watchlist) on the Watchlist · \(summary.watched) watched")
+                                        .font(.callout).foregroundStyle(.secondary)
+                                } else if unread.contains(day.day) {
+                                    Text("Its copy couldn't be read just now.")
                                         .font(.callout).foregroundStyle(.secondary)
                                 }
                             }
@@ -319,7 +324,7 @@ private struct AnotherDaySettings: View {
         // left for days, and so did the list).
         .task(id: "\(model.dayNow)|\(model.recordsCopied)") { await look() }
         .confirmationDialog(
-            asking.map { "Add what was here on \(Self.shown($0, today: model.dayNow))?" } ?? "",
+            asking.map { "Add what was here \(Self.when($0, today: model.dayNow))?" } ?? "",
             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
             presenting: asking
         ) { day in
@@ -339,7 +344,11 @@ private struct AnotherDaySettings: View {
         let found = await model.recordsCopies()
         days = found
         for day in found where held[day.day] == nil {
-            guard let texts = try? await model.recordsCopy(of: day.day) else { continue }
+            guard let texts = try? await model.recordsCopy(of: day.day) else {
+                unread.insert(day.day)
+                continue
+            }
+            unread.remove(day.day)
             let summary = await Task.detached(priority: .userInitiated) { RecordsCopy.summary(of: texts) }.value
             held[day.day] = summary
         }
@@ -349,11 +358,16 @@ private struct AnotherDaySettings: View {
         adding = true
         defer { adding = false }
         guard let texts = try? await model.recordsCopy(of: day) else {
-            said = "What was here on \(Self.shown(day, today: model.dayNow)) couldn't be read just now. Try again in a moment."
+            said = "What was here \(Self.when(day, today: model.dayNow)) couldn't be read just now. Try again in a moment."
             return
         }
         await model.addRecords(from: texts)
-        said = "What was here on \(Self.shown(day, today: model.dayNow)) was added."
+        said = "What was here \(Self.when(day, today: model.dayNow)) was added."
+    }
+
+    /// The same within a sentence: "on Monday 21 December", or "earlier today".
+    static func when(_ day: String, today: String) -> String {
+        day == today ? "earlier today" : "on \(shown(day, today: today))"
     }
 
     /// "Monday 21 December", or "Today".
@@ -742,8 +756,8 @@ private struct PlaySettings: View {
                         + "and if none does, the episode's page opens for you to choose. "
                         + "For an episode from a torrent, the next episode's torrent is joined "
                         + "without a click from you: switching this on is your say-so for that. "
-                        + "Off: a film stays on its last frame when it ends, and nothing is "
-                        + "ever joined that you didn't click.")
+                        + "Off: when an episode ends the player shuts, and its series' page is "
+                        + "back at that episode.")
                 Toggle("If a movie or an episode won't start, try the next way by itself", isOn: $triesAnotherWay)
                 SideNote(
                     "On: when the way you chose can't play, the next is tried without asking, as "
@@ -1359,6 +1373,8 @@ private struct AccountSettings: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SettingsView.openAccountKey) private var open = ""
     @State private var clientId = ""
+    /// The address Spotify wants has just been copied.
+    @State private var copied = false
     @State private var lastfmUser = ""
     @State private var lastfmKey = ""
 
@@ -1519,9 +1535,14 @@ private struct AccountSettings: View {
                     Text(status?.redirectUri ?? "")
                         .font(.callout.monospaced())
                         .textSelection(.enabled)
-                    Button("Copy") {
+                    Button(copied ? "Copied" : "Copy") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(status?.redirectUri ?? "", forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copied = false
+                        }
                     }
                     .controlSize(.small)
                     .disabled((status?.redirectUri ?? "").isEmpty)
@@ -1748,6 +1769,8 @@ private struct AddonSettings: View {
     @State private var address = ""
     @State private var working = false
     @State private var problem: String?
+    /// What Put Back came to.
+    @State private var said: String?
     @State private var removing: Addon?
 
     var body: some View {
@@ -1789,9 +1812,12 @@ private struct AddonSettings: View {
                         + "sends you are its maker's doing, so add only ones you trust. "
                         + "One plugin set up two ways has two addresses: add both, and each "
                         + "is kept, the second with (2) after its name.")
-                Button("Put Back the App's Own Plugins") { change("addon.restore") }
-                    .disabled(working)
-                    .help("Adds back any of the three the app started with that you've removed")
+                HStack {
+                    Button("Put Back the App's Own Plugins") { putBack(having: Set(addons.map(\.id))) }
+                        .disabled(working)
+                        .help("Adds back any of the plugins the app started with that you've removed")
+                    if let said { Text(said).foregroundStyle(.secondary) }
+                }
             }
         }
         .formStyle(.grouped)
@@ -1884,6 +1910,21 @@ private struct AddonSettings: View {
         change("addon.add", ["address": typed]) { address = "" }
     }
 
+    /// With none of them removed it did nothing, and said nothing (2026-12-28).
+    private func putBack(having had: Set<String>) {
+        let knew = model.media.loaded
+        change("addon.restore") {
+            guard knew else {  // the list wasn't read until now, so which came back isn't known
+                said = "They're all in your list."
+                return
+            }
+            let back = model.media.addons.filter { !had.contains($0.id) }.map(\.shownName)
+            said = back.isEmpty
+                ? "None was missing: they're all in your list."
+                : "Put back: \(back.joined(separator: ", "))."
+        }
+    }
+
     private func move(_ addons: [Addon], _ index: Int, _ step: Int) {
         guard let ids = Addon.order(addons, moving: index, by: step) else { return }
         change("addon.order", ["addon_ids": ids])
@@ -1891,7 +1932,7 @@ private struct AddonSettings: View {
 
     private func change(_ method: String, _ asked: [String: Any] = [:], then done: @escaping () -> Void = {}) {
         working = true
-        problem = nil
+        (problem, said) = (nil, nil)
         Task {
             problem = await model.media.change(model, method, asked)
             if problem == nil { done() }

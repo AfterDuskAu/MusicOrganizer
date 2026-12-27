@@ -1141,14 +1141,15 @@ final class AppModel {
                     .videos
             }
             guard profiles.currentId == profile else { return }  // the mark was the other profile's
-            guard let episodes, !episodes.isEmpty else {
+            guard let episodes else {
                 notice = "\(series.name)'s episodes couldn't be found just now, so nothing was marked. Try again in a moment."
                 return
             }
             let out = SeriesProgress.everyOut(in: episodes)
             if !out.isEmpty { markWatched(out, watched, of: series) }
-            // Its latest episode and its new ones, worked out again with these marks.
-            learn(series, episodes: episodes)
+            // Its latest episode and its new ones, worked out again with these marks. (None listed at all:
+            // announced, and nothing of it is out.)
+            if !episodes.isEmpty { learn(series, episodes: episodes) }
             // Said as what it is (2026-12-23: it was under "That didn't work").
             let said = SeriesProgress.markSaid(series.name, episodes: out.count, watched: watched)
             info = Info(title: said.title, text: said.text)
@@ -1296,11 +1297,11 @@ final class AppModel {
     /// series every episode of it that's out (`SeriesProgress.everyOut`), its episodes read from
     /// its plugin when they haven't been — a few at a time, so the app stays its own while fifty
     /// are done, with `told` saying how many are through. It only adds. A paired device is given
-    /// it with the rest of the profile's watching, like any other mark. Returns any whose
-    /// episodes couldn't be read. With another profile chosen part way, it stops there: the
-    /// list was the first one's (2026-12-23).
-    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> [MediaItem] {
-        var missed: [MediaItem] = []
+    /// it with the rest of the profile's watching, like any other mark. Returns the series nothing
+    /// was marked of: those whose episodes couldn't be read, and those with none out yet. With
+    /// another profile chosen part way, it stops there: the list was the first one's (2026-12-23).
+    func markWatched(pasted items: [MediaItem], told: @escaping (Int) -> Void) async -> PastedList.NotMarked {
+        var missed = PastedList.NotMarked()
         var done = 0
         // The whole list is one thing to undo, not a mark at a time.
         var made: [MarkMade] = []
@@ -1333,14 +1334,16 @@ final class AppModel {
             var read: [(series: MediaItem, episodes: [MediaDetails.Video])] = []
             for await (one, episodes) in group {
                 guard profiles.currentId == profile else { return }
-                if let episodes, !episodes.isEmpty {
-                    read.append((one, episodes))
+                if let episodes {
+                    // Announced, with none listed yet, is none out as well: its plugin did answer.
+                    if SeriesProgress.everyOut(in: episodes).isEmpty { missed.notOut.insert(one.id) }
+                    if !episodes.isEmpty { read.append((one, episodes)) }
                     if read.count >= Self.learnTogether {
                         made += markWatched(read)
                         read = []
                     }
                 } else {
-                    missed.append(one)
+                    missed.unread.insert(one.id)
                 }
                 done += 1
                 told(done)
@@ -1356,7 +1359,10 @@ final class AppModel {
             made.append(MarkMade(ids: [], watched: true, series: nil, caughtUp: nil, named: unread))
             canUndo("Mark Pasted List as Watched") { [made] in $0.takeBack(made) }
         }
-        noteMarked(items)
+        // Only what's watched keeps its name: one nothing was marked of would never be recommended, and
+        // would stay on the calendar, with no mark to take off (2026-12-28).
+        let watched = finished.titles(among: Set(items.map(\.id)))
+        noteMarked(items.filter { watched.contains($0.id) })
         // Given to the paired devices now, rather than at the ten-second round.
         await giveWatching(all: false)
         return missed
@@ -3146,6 +3152,7 @@ final class AppModel {
         for list in media.lists { list.internetIsBack() }
         Task { await media.load(self) }
         askForMissedPictures()
+        PictureTurns.shared.askAgain()
         carryOnKeeps()
         readAgain()
     }
@@ -3258,7 +3265,10 @@ final class AppModel {
         await giveWatching(all: false)
     }
 
-    func refresh() { refreshAsked += 1 }
+    func refresh() {
+        refreshAsked += 1
+        PictureTurns.shared.askAgain()
+    }
 
     func refresh(_ page: SidebarItem) {
         Task { await reload(asked: true) }

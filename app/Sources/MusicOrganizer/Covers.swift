@@ -66,12 +66,31 @@ final class Covers {
         cache.object(forKey: key(track, size))
     }
 
+    /// A song's cover, or nil when it has none, or it can't be had.
     func load(_ track: Track, root: URL?, size: CoverSize) async -> NSImage? {
+        if case .ready(let image) = await ask(track, root: root, size: size) { return image }
+        return nil
+    }
+
+    /// The same, saying whether one from the web is worth asking for again (`PictureTurns`).
+    func ask(_ track: Track, root: URL?, size: CoverSize) async -> Pictures.Answer {
         let key = key(track, size)
-        if let image = cache.object(forKey: key) { return image }
-        guard track.hasCover else { return nil }
+        if let image = cache.object(forKey: key) { return .ready(image) }
+        guard track.hasCover else { return .gone }
         let pixels = size.rawValue
-        let remote = track.artUrl.flatMap(URL.init(string:))
+        // A YouTube Music song's picture is fetched before its turn is taken, and tried a few times
+        // (2026-12-28): fetched within it, once, four that stalled held up every cover for 20 seconds,
+        // the library's own too.
+        var remote: Data?
+        if let address = track.artUrl.flatMap(URL.init(string:)) {
+            guard address.scheme == "https" else { return .gone }
+            switch await Pictures.fetched(address) {
+            case .got(let bytes): remote = bytes
+            case .gone: return .gone
+            case .missed: return .missed
+            }
+        }
+        let fetched = remote
         // Said to be files, not folders: left to find that out for itself, each of these
         // looked on the disk, on the main thread, for every cover not yet in memory
         // (seventy looks for a screenful of songs; profiled 2026-10-09).
@@ -84,14 +103,11 @@ final class Covers {
         // scrolled away gives up its turn.
         await Self.gate.enter()
         defer { Task { await Self.gate.leave() } }
-        if Task.isCancelled { return nil }
-        if let image = cache.object(forKey: key) { return image }
+        if Task.isCancelled { return .missed }
+        if let image = cache.object(forKey: key) { return .ready(image) }
         let decoded = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-            if let remote {  // a YouTube Music song's picture
-                guard remote.scheme == "https",
-                    let (data, _) = try? await Pictures.session.data(from: remote),
-                    let source = CGImageSourceCreateWithData(data as CFData, nil)
-                else { return nil }
+            if let fetched {
+                guard let source = CGImageSourceCreateWithData(fetched as CFData, nil) else { return nil }
                 return Self.thumbnail(source, pixels)
             }
             // Small covers are kept in the app's own cache folder (never the library), so
@@ -120,11 +136,11 @@ final class Covers {
             if let made, let saved { Self.save(made, to: saved) }
             return made
         }.value
-        guard let decoded else { return nil }
+        guard let decoded else { return .gone }
         let image = NSImage(
             cgImage: decoded, size: NSSize(width: decoded.width / 2, height: decoded.height / 2))
         cache.setObject(image, forKey: key, cost: decoded.bytesPerRow * decoded.height)
-        return image
+        return .ready(image)
     }
 
     private static let gate = Gate(4)
@@ -206,6 +222,9 @@ struct CoverView: View {
 
     @Environment(AppModel.self) private var model
     @State private var loaded: (key: String, image: NSImage)?
+    /// One from the web there was no answer for, and how often it has been asked for again since.
+    @State private var missed = false
+    @State private var again = 0
 
     private var key: String { "\(track?.cover ?? track?.path ?? "")|\(size.rawValue)" }
 
@@ -225,11 +244,13 @@ struct CoverView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: corner))
-        .task(id: key) {
+        .picturesAskedAgain(if: missed, $again)
+        .task(id: "\(again)|\(key)") {
             guard let track else { return }
-            if let image = await Covers.shared.load(track, root: model.root, size: size) {
-                loaded = (key, image)
-            }
+            let answer = await Covers.shared.ask(track, root: model.root, size: size)
+            guard !Task.isCancelled else { return }
+            if missed != answer.isMissed { missed.toggle() }
+            if case .ready(let image) = answer { loaded = (key, image) }
         }
     }
 }

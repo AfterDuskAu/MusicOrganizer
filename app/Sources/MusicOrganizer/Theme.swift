@@ -402,6 +402,9 @@ struct SidebarHighlightOff: NSViewRepresentable {
 struct CoverWash: View {
     @Environment(AppModel.self) private var model
     @State private var colours = [Color(WarmPalette.glow)]
+    /// There was no answer for the cover, and how often it has been asked for again since.
+    @State private var missed = false
+    @State private var again = 0
     /// The title bar and a page's heading. It has faded out by the first row of a list,
     /// whose own heading (Title, Artist, Album) isn't see-through.
     static let height: CGFloat = 96
@@ -421,12 +424,20 @@ struct CoverWash: View {
             }
             .allowsHitTesting(false)
             .animation(.easeInOut(duration: 0.8), value: colours)
-            .task(id: track?.id) {
+            .picturesAskedAgain(if: missed, $again)
+            .task(id: "\(again)|\(track?.id ?? "")") {
                 var found: [RGB] = []
-                if let track,
-                    let cover = await Covers.shared.load(track, root: model.root, size: .small)
-                {
-                    found = CoverWash.colours(of: cover)
+                if let track {
+                    // A cover from the web that's slow in coming: plain meanwhile, not the last song's.
+                    let slow = Task {
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { colours = [Color(WarmPalette.glow)] }
+                    }
+                    let answer = await Covers.shared.ask(track, root: model.root, size: .small)
+                    slow.cancel()
+                    guard !Task.isCancelled else { return }
+                    if missed != answer.isMissed { missed.toggle() }
+                    if case .ready(let cover) = answer { found = CoverWash.colours(of: cover) }
                 }
                 colours = found.isEmpty
                     ? [Color(WarmPalette.glow)]

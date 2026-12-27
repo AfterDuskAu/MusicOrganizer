@@ -6098,7 +6098,26 @@ Library and its Undo, and Edit Details all did what they say. Put right:
 - Download on a second way to play a film or episode that's still arriving said nothing and fetched both, the second put
   beside the first as "… (2)": nothing more is begun, and it's said which to stop first (`KeepTurns.arriving`), as on the
   tablets, and a way that had failed is let go of as another begins, so it can't come back beside it. Only a way that's really begun is the usual one from then on.
-- Mark as Watched on a series with no episode out yet said it had marked every one. It says nothing was.
+- Mark as Watched on a series with no episode out yet said it had marked every one. It says nothing was; and one
+  announced with none listed at all, which was said to be a matter of trying again in a moment, says the same.
+- Paste a List counted a series with no episode out yet as marked, and took its line out of the box. The line stays now,
+  saying why, and it's counted apart (`PastedList.NotMarked`), one with none listed at all too. A series nothing was
+  marked of (that kind, or one whose episodes couldn't be read) had its name kept as a watched one's is, so it would
+  never be recommended and stayed on the calendar, with no mark to take off: only what's watched keeps its name.
+- A poster, a photo or a song's picture there was no answer for (the Mac just awake, its Wi-Fi not up yet) stayed a
+  plain tile for as long as its page was kept, which is until the app quits. Those that were missed, and only those, are
+  asked for again when the internet is back, at ⌘R, and as the app comes forward (`PictureTurns`, as on the iPad); one
+  its server says isn't there isn't, but a server that's too busy (429) or waited too long (408) hasn't said that. The
+  Warm Look's colours at the top go plain while a slow cover comes, where they were the last song's. A song's picture
+  from the web is tried three times, as a poster is, and fetched before it takes its turn: four that stalled held up
+  every cover for 20 seconds, the library's own too.
+- In the browser window: a page's own Download link did nothing and said nothing, and says now where Download is; Search
+  Again says what it found, or that nothing more was; and a page WebKit lets go of twice in a minute, left white, says it
+  stopped (the first time it's loaded again, as before).
+- Settings → Plugins: Put Back the App's Own Plugins says which it put back, or that none was missing. Settings → Player
+  said a film stays on its last frame when it ends; the player has shut there since 2026-10-15. What Was Watched, on
+  Another Day says when a day's copy couldn't be read (its button was only greyed out), and Copy, for Spotify's address,
+  says Copied.
 - A film clicked on the calendar's General shows a spinner while its page is found; of two clicked, the second opens.
 - Several songs dragged onto a playlist together go in as their list had them (`DraggedSongs.ordered`): macOS hands them
   over in whatever order it has them ready, and they went in either way round.

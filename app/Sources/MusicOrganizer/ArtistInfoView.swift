@@ -422,6 +422,9 @@ private struct RemotePicture: View {
     var size = CoverSize.medium
     var placeholder = "music.note"
     @State private var loaded: (address: String, image: NSImage)?
+    /// There was no answer for it, and how often it has been asked for again since.
+    @State private var missed = false
+    @State private var again = 0
 
     var body: some View {
         Color.clear
@@ -438,14 +441,16 @@ private struct RemotePicture: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: corner))
-            .task(id: address) {
+            .picturesAskedAgain(if: missed, $again)
+            .task(id: "\(again)|\(address ?? "")") {
                 guard let address else { return }
                 // The cover loader takes a song; this stands in for one, so the picture
                 // is fetched, cut to size and kept in memory the same way.
                 let stand = Track(path: "picture:\(address)", title: "", artUrl: address)
-                if let image = await Covers.shared.load(stand, root: nil, size: size) {
-                    loaded = (address, image)
-                }
+                let answer = await Covers.shared.ask(stand, root: nil, size: size)
+                guard !Task.isCancelled else { return }
+                if missed != answer.isMissed { missed.toggle() }
+                if case .ready(let image) = answer { loaded = (address, image) }
             }
     }
 }

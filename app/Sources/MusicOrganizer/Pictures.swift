@@ -36,30 +36,48 @@ enum Pictures {
         kept.object(forKey: key(address, size: size) as NSString)
     }
 
-    /// The picture, fetched and decoded off the main thread, then kept. Nil when it can't be had
-    /// (or the card asking has gone).
+    /// What asking for a picture came to. `missed`: no answer, so it's worth asking for again
+    /// (`PictureTurns`), or the card asking has gone.
+    enum Answer {
+        case ready(NSImage)
+        case gone
+        case missed
+
+        var isMissed: Bool {
+            if case .missed = self { return true }
+            return false
+        }
+    }
+
+    /// The picture, fetched and decoded off the main thread, then kept.
     /// `onDisk` false: its file is never written (`passing`).
-    static func load(_ url: URL, address: String, size: CGSize?, onDisk: Bool = true) async -> NSImage? {
+    static func load(_ url: URL, address: String, size: CGSize?, onDisk: Bool = true) async -> Answer {
         let name = key(address, size: size) as NSString
-        if let found = kept.object(forKey: name) { return found }
-        guard let data = await fetched(url, by: onDisk ? session : passing), !Task.isCancelled else { return nil }
+        if let found = kept.object(forKey: name) { return .ready(found) }
+        let data: Data
+        switch await fetched(url, by: onDisk ? session : passing) {
+        case .got(let bytes): data = bytes
+        case .gone: return .gone
+        case .missed: return .missed
+        }
+        guard !Task.isCancelled else { return .missed }
         await gate.enter()
         defer { Task { await gate.leave() } }
         // A card that has scrolled away gives up its turn.
-        if Task.isCancelled { return nil }
-        if let found = kept.object(forKey: name) { return found }
+        if Task.isCancelled { return .missed }
+        if let found = kept.object(forKey: name) { return .ready(found) }
         // In pixels on a Retina screen, as `Covers` and `WebPictures.sized` count them.
         let frame = size.map { CGSize(width: $0.width * 2, height: $0.height * 2) }
         let screen = largestScreen()
         let decoded = await Task.detached(priority: .userInitiated) {
             Self.decoded(data, filling: frame, most: screen)
         }.value
-        guard let decoded else { return nil }
+        guard let decoded else { return .gone }  // what came isn't a picture
         let image = NSImage(
             cgImage: decoded,
             size: NSSize(width: CGFloat(decoded.width) / 2, height: CGFloat(decoded.height) / 2))
         kept.setObject(image, forKey: name, cost: decoded.bytesPerRow * decoded.height)
-        return image
+        return .ready(image)
     }
 
     /// Pictures are asked for with a shorter wait than URLSession's minute: a server that stalls
@@ -87,10 +105,10 @@ enum Pictures {
         return URLSession(configuration: config)
     }()
 
-    /// The picture's bytes, or nil when they can't be had: gone (the address has gone), or no
-    /// answer after a few tries (`PictureFetch`).
-    private static func fetched(_ url: URL, by session: URLSession) async -> Data? {
-        await PictureFetch.data { try await session.data(from: url) }
+    /// The picture's bytes, asked for a few times (`PictureFetch`).
+    static func fetched(_ url: URL, by chosen: URLSession? = nil) async -> PictureFetch.Answer {
+        let session = chosen ?? Pictures.session
+        return await PictureFetch.ask { try await session.data(from: url) }
     }
 
     /// The longest side of the largest screen, in pixels: a picture with no frame of its own (a
@@ -134,6 +152,45 @@ enum Pictures {
         return turned
             ? CGSize(width: height, height: width)
             : CGSize(width: width, height: height)
+    }
+}
+
+/// Counts each time pictures that couldn't be fetched may be had after all: the internet is back, ⌘R,
+/// or the app has come forward (once a minute at most). As the iPad has it (2026-12-24): tried three
+/// times in some seconds, a picture stayed a plain tile for as long as its card lasted, and on the Mac
+/// a page is kept until the app quits (2026-12-28).
+@MainActor
+@Observable
+final class PictureTurns {
+    static let shared = PictureTurns()
+    private(set) var count = 0
+    @ObservationIgnored private var last = Date.distantPast
+    @ObservationIgnored private var watch: NSObjectProtocol?
+
+    private init() {
+        watch = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, Date().timeIntervalSince(self.last) > 60 else { return }
+                self.askAgain()
+            }
+        }
+    }
+
+    func askAgain() {
+        last = Date()
+        count += 1
+    }
+}
+
+extension View {
+    /// Counts `again` up each time a picture that was `missed` may be had after all, for its task to
+    /// go by. Only a view that missed its picture is told: the rest never read the count.
+    func picturesAskedAgain(if missed: Bool, _ again: Binding<Int>) -> some View {
+        onChange(of: missed ? PictureTurns.shared.count : nil) { was, now in
+            if was != nil, now != nil { again.wrappedValue += 1 }
+        }
     }
 }
 
