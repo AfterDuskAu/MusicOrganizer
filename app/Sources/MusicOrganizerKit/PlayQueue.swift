@@ -90,6 +90,11 @@ public struct PlayQueue: Sendable {
         setShuffle(on, using: &generator)
     }
 
+    /// Whether a press of Next has a song to go to (`advance` isn't nil).
+    public var canAdvance: Bool {
+        position.map { $0 + 1 < order.count || repeatMode != .off } ?? false
+    }
+
     /// Move to the next song and return it. `finished` means the current song played to
     /// its end (so "repeat one" plays it again); a press of Next always moves on.
     /// Nil at the end of the queue with repeat off: playback stops there.

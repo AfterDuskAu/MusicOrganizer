@@ -76,8 +76,8 @@ final class ImportPage {
     private(set) var folderName = ""
     /// Where that folder is, to read it again.
     private(set) var folderPath: String?
-    /// Whether some of its songs came in under their own names, which wait in Review.
-    private(set) var someWaitInReview = false
+    /// Whether some of its songs came in under their own names (the sidebar's Not Identified Yet).
+    private(set) var someNotIdentified = false
     /// The copying the owner has closed the page on: it isn't shown by itself again.
     @ObservationIgnored private var putAway: String?
 
@@ -321,7 +321,7 @@ final class ImportPage {
         Task {
             do {
                 folder = .copied(try await copyIn(found))
-                someWaitInReview = found.ownNames > 0
+                someNotIdentified = found.notIdentified > 0
             } catch {
                 folder = .failed(error.localizedDescription)
             }
@@ -345,7 +345,7 @@ final class ImportPage {
         else { return }
         folderPath = now.folder
         folderName = now.folder.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "Your song files"
-        (folder, someWaitInReview) = (.copied(now), false)
+        (folder, someNotIdentified) = (.copied(now), false)
     }
 
     func closeFolder() {

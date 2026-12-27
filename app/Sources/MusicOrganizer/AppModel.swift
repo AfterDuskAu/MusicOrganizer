@@ -4708,11 +4708,17 @@ final class AppModel {
     /// there is the one that sends.
     func getFromDevice(_ waiting: DeviceFilms.Waiting) async {
         var latest: DeviceFilms?
+        var problem: String?
         for device in waiting.from {
             let asked: [String: Any] = ["profile": device.profile, "device": device.device, "film": waiting.film.id]
-            if let found = try? await ask("sharing.want", asked, as: DeviceFilms.self) { latest = found }
+            do {
+                latest = try await ask("sharing.want", asked, as: DeviceFilms.self)
+            } catch {
+                problem = error.localizedDescription
+            }
         }
-        if let latest { deviceFilms = latest }
+        // One account of the device that has it is enough.
+        if let latest { deviceFilms = latest } else { notice = problem }
     }
 
     func lookAtKeptFilms() async {
@@ -5964,7 +5970,11 @@ final class AppModel {
     }
 
     func forgetTMDB() async {
-        if let said = try? await ask("tmdb.forget", [:], as: TMDBStatus.self) { tmdbKey = said.hasKey }
+        do {
+            tmdbKey = try await ask("tmdb.forget", [:], as: TMDBStatus.self).hasKey
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 
     /// A rating ticked, or unticked, for a child's profile.
@@ -7526,10 +7536,11 @@ final class AppModel {
         (signingIn, accountNote) = (false, nil)
         importing.forgetSpotifyPlaylists()
         Task {
-            if let found = try? await connection.call(
-                "account.sign_out", ["service": "spotify"], as: AccountStatus.self)
-            {
-                accounts = found
+            do {
+                accounts = try await connection.call(
+                    "account.sign_out", ["service": "spotify"], as: AccountStatus.self)
+            } catch {
+                notice = error.localizedDescription
             }
         }
     }
@@ -7560,10 +7571,11 @@ final class AppModel {
         guard let connection = engine?.connection else { return }
         lastfmNote = nil
         Task {
-            if let found = try? await connection.call(
-                "account.sign_out", ["service": "lastfm"], as: AccountStatus.self)
-            {
-                accounts = found
+            do {
+                accounts = try await connection.call(
+                    "account.sign_out", ["service": "lastfm"], as: AccountStatus.self)
+            } catch {
+                notice = error.localizedDescription
             }
         }
     }
@@ -8844,9 +8856,13 @@ final class AppModel {
     func karaoke(byItself what: String? = nil) {
         let byItself = what != nil
         guard let track = player.current, let connection = engine?.connection,
-            lyrics.videoTiming != .working,
-            var asked = videoLyricsRequest(for: track, showing: player.video, full: true)
+            lyrics.videoTiming != .working
         else { return }
+        guard var asked = videoLyricsRequest(for: track, showing: player.video, full: true) else {
+            // A film's trailer, say: lyrics are looked for by a song's name and its artist's.
+            if !byItself { lyricsNote = "There's no artist's name with this video to look for its lyrics by." }
+            return
+        }
         if byItself { asked.params["by_itself"] = true }
         let saved = track.isVideo
         (lyrics.videoTiming, timingOf) = (.working, saved ? nil : asked.videoId)

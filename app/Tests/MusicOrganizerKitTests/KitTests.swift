@@ -330,6 +330,22 @@ final class PlayQueueTests: XCTestCase {
         XCTAssertEqual(queue.back()?.title, "Song 4")
     }
 
+    /// Next is greyed out when a press of it would do nothing, and only then (2026-12-27).
+    func testNextIsOnlyOfferedWithSomewhereToGo() {
+        var queue = PlayQueue()
+        XCTAssertFalse(queue.canAdvance)
+        queue.play(songs, startAt: 3)
+        XCTAssertTrue(queue.canAdvance)
+        _ = queue.advance()
+        XCTAssertFalse(queue.canAdvance)
+        for mode in [PlayQueue.Repeat.all, .one] {
+            queue.repeatMode = mode
+            XCTAssertTrue(queue.canAdvance)
+            var pressed = queue
+            XCTAssertNotNil(pressed.advance())
+        }
+    }
+
     func testRepeat() {
         var queue = PlayQueue()
         queue.play(songs, startAt: 4)
@@ -597,7 +613,7 @@ final class RPCConnectionTests: XCTestCase {
             """.utf8))
         let status = try await answer
         XCTAssertEqual(status.tracks, 3)
-        XCTAssertEqual(status.waitingForReview, 7)
+        XCTAssertEqual(status.itemsByState["review"], 7)
         await fulfillment(of: [noted], timeout: 5)
 
         async let failing = connection.call("library.lyrics", ["path": "x"])
@@ -1172,7 +1188,9 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(DiscoverSeed.typed("Hip hop").params, ["kind": "typed", "name": "Hip hop"])
         XCTAssertEqual(Guided.count(from: " 250 "), 250)
         XCTAssertNil(Guided.count(from: "0"))
-        XCTAssertNil(Guided.count(from: "501"))
+        XCTAssertEqual(Guided.count(from: "501"), 500)  // the most at once (2026-12-27: Return did nothing)
+        XCTAssertEqual(Guided.count(from: "1,000"), 500)
+        XCTAssertNil(Guided.count(from: "-5"))
         XCTAssertNil(Guided.count(from: "lots"))
         typealias Seed = DiscoverAnswer.Seed
         XCTAssertEqual(

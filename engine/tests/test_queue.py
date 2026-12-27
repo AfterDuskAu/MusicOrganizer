@@ -561,7 +561,7 @@ def test_not_a_bot_pauses_the_whole_queue_and_survives_a_restart(
     resume_at = result.resume_at
     assert resume_at is not None and resume_at - clock.t == timedelta(hours=1)
     assert "YouTube is slowing us down" in result.message
-    assert "With a sign-in set up in Settings → Downloads" in result.message
+    assert "With a sign-in set up in Settings → Plugins → Downloads" in result.message
     state = jobs(lib)
     assert state[2]["state"] == "queued" and state[2]["attempts"] == 0  # not the job's fault
     assert state[3]["state"] == "queued"

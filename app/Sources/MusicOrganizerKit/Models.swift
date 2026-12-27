@@ -1055,7 +1055,6 @@ public struct LibraryStatus: Decodable, Sendable {
         (warnings ?? []).filter { !$0.contains("`musicorg") }.map(Wording.plain)
     }
 
-    public var waitingForReview: Int { itemsByState["review"] ?? 0 }
     public var notFound: Int { itemsByState["not_found"] ?? 0 }
 }
 

@@ -100,7 +100,8 @@ struct PlayerBar: View {
             }
             .help(player.isGoing ? "Pause (Space)" : "Play (Space)")
             Button { player.next() } label: { Image(systemName: "forward.fill") }
-                .help("Next")
+                .disabled(!player.canGoNext)
+                .help(player.canGoNext ? "Next" : "Nothing is lined up after this")
             Button {
                 player.cycleRepeat()
             } label: {

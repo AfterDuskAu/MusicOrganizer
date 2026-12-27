@@ -199,8 +199,16 @@ final class FilmPlayer {
     /// of it is kept: another time, it's chosen again.
     func addSubtitles(_ file: URL) {
         guard mpv != nil else { return }
+        // The film is being opened again (its connection was lost): put on once it is.
+        if coming != nil {
+            if !addedSubtitles.contains(file) { addedSubtitles.append(file) }
+            addedShowing = file.path
+            return
+        }
+        guard command(["sub-add", file.path, "select", file.deletingPathExtension().lastPathComponent]) else {
+            return say("“\(file.lastPathComponent)” couldn't be read as subtitles.")
+        }
         if !addedSubtitles.contains(file) { addedSubtitles.append(file) }
-        command(["sub-add", file.path, "select", file.deletingPathExtension().lastPathComponent])
         readTracks()
     }
 
@@ -301,18 +309,25 @@ final class FilmPlayer {
     func setClearerVoices(_ on: Bool) {
         voicesHere = on
         tuneVoices()
+        // Ticked for a film with no channel of its own for the voices: nothing would be heard to change.
+        if on, voices == nil, let channels, channels > 0 {
+            let has = [1: "is mono", 2: "is stereo"][channels] ?? "has no channel only for voices"
+            say("Clearer Voices works with surround sound, and this film's sound \(has).")
+        }
     }
 
     /// Clearer voices, on or off as Settings → Player has it, for the sound track that's playing:
     /// looked at with the tracks, once a second, so a change of either is heard at once.
     private func tuneVoices() {
         let wanted = ClearerVoices.filter(
-            on: clearerVoices,
-            channels: text("audio-params/channel-count").flatMap(Int.init) ?? 0)
+            on: clearerVoices, channels: channels ?? 0)
         guard wanted != voices, let mpv else { return }
         voices = wanted
         mpv_set_property_string(mpv, "af", wanted ?? "")
     }
+
+    /// How many channels the sound that's playing has, once the player knows.
+    private var channels: Int? { text("audio-params/channel-count").flatMap(Int.init) }
 
     /// The bar is being dragged: a film that's a file on this Mac shows the picture under it, the
     /// nearest whole one, ten a second at most. One from the web or a torrent jumps once, when the
@@ -408,7 +423,8 @@ final class FilmPlayer {
         switch own {
         case .on(let track): chooseSubtitles(track)
         case .off: chooseSubtitles(nil)
-        case .none: break
+        // (Not while the film itself is still being found.)
+        case .none: if duration > 0 { say("No subtitles have been found for this film.") }
         }
     }
 
@@ -784,12 +800,15 @@ final class FilmPlayer {
         mpv_set_property(mpv, name, MPV_FORMAT_DOUBLE, &value)
     }
 
-    private func command(_ words: [String]) {
-        guard let mpv else { return }
+    /// False when the player refused it (a file it can't read, say).
+    @discardableResult
+    private func command(_ words: [String]) -> Bool {
+        guard let mpv else { return false }
         var pointers: [UnsafePointer<CChar>?] = words.map { UnsafePointer(strdup($0)) }
         pointers.append(nil)
-        mpv_command(mpv, &pointers)
+        let answer = mpv_command(mpv, &pointers)
         for pointer in pointers { free(UnsafeMutablePointer(mutating: pointer)) }
+        return answer >= 0
     }
 }
 
@@ -1197,6 +1216,7 @@ struct SubtitleItems: View {
             Divider()
         }
         Button("Add a Subtitle File…") { choose() }
+            .disabled(film.problem != nil)  // the film couldn't be opened, or was let go
     }
 
     private func choose() {

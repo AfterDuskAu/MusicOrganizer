@@ -44,10 +44,16 @@ struct CarriedDownloads: Transferable {
         }
     }
 
+    /// Where macOS keeps what's being dragged. (`Bench` puts its own made-up drag here.)
+    @MainActor static var board = NSPasteboard(name: .drag)
+
     /// Which downloads were let go of: what the drop says, or, when a promise kept it quiet, the ones
-    /// that drag began with. They're one drop's, and forgotten with it.
+    /// that drag began with. They're one drop's, and forgotten with it; and only a drag that's marked
+    /// has any, since one of these let go outside the app leaves them behind (a picture dragged here
+    /// from a browser next comes as an empty list too).
     @MainActor static func ids(in dropped: [CarriedDownloads]) -> [String] {
         defer { begun = [] }
-        return dropped.isEmpty ? begun : dropped.flatMap(\.ids)
+        guard dropped.isEmpty else { return dropped.flatMap(\.ids) }
+        return board.types?.contains(mark) == true ? begun : []
     }
 }

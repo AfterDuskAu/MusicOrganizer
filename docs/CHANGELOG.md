@@ -6064,3 +6064,37 @@ go in, too. The right-click item is now "Move to Songs" (or Music Videos), first
 Library", further down, the owner couldn't find it. For whoever looks at the app: `pull=700x255@100x84` in the unseen
 copy begins a real drag from a page SwiftUI draws and holds it over a spot, for `letgo`; `dragover` had only tried the
 song lists, which AppKit draws and which make no promise.
+
+2026-12-27, night. **Clicks that did nothing and said nothing.** After the drag above, every other thing the owner
+does by hand was read through for the same fault, and the everyday ones were done in the unseen copy, looking each
+time at what had really changed. Hearts, playlists (made, renamed, reordered, taken from, deleted), Delete from
+Library and its Undo, and Edit Details all did what they say. Put right:
+
+- A link into Settings (the profile's name under the sidebar, Open Settings… for Spotify, for Last.fm and in Anime
+  Finder) went nowhere when Settings had last been sent to that same part: each now goes there every time
+  (`OpenSettings(at:)`).
+- A downloaded video can be dropped on Music Videos, which took none; a song dropped there is told it holds only videos,
+  and anything that can't go in Favourites or a playlist says why (macOS takes a drop before the row can turn it away,
+  so it isn't seen to go back). Any song dropped on Favourites gets its heart, a download as well as moving in: it
+  wasn't in that list otherwise. With "All Library" chosen, where there's nothing to move, the other rows take none.
+- Next is greyed out when nothing follows, and Play, Next and Previous in the Controls menu when nothing is playing.
+- Karaoke on a video with no artist's name (a trailer) says that's why nothing can be found.
+- Sign Out (Spotify), Forget (Last.fm, the sign-in for downloads), Remove the Key (TMDB) and Get It (a film on a
+  device) say so when the engine refuses. The screen went back as though never pressed.
+- The arrow at the end of a row on Home shows that it's looking, and says so when nothing more came; and ⌘R on a list
+  that couldn't be read again says it's as it was before (`MediaList.notRefreshed`), and it's read again by itself once
+  the internet is back.
+- In the film player: S with no subtitles, Clearer Voices ticked on a film in stereo, and a chosen subtitle file that
+  can't be read each say why nothing changed.
+- The "Other" boxes for how many songs (the guide's, Find's) both take 600 as the 500 they're kept to, and say what to
+  type for anything that isn't a number.
+- An artist's album clicked while another is opening is the one that opens; Try Again on a Finder shows it's asking; and
+  a song put in the library by hand, which has no mark to be remembered by, has Add to Favourites and Add to Playlist
+  greyed out.
+- The words named places that aren't there: "Review" for the songs copied in under their own names is the sidebar's
+  Not Identified Yet, and the count at the foot of the sidebar is that page's own (it was the engine's of source files
+  still to be decided, 103 beside the page's 110); "Settings → Downloads" is Settings → Plugins → Downloads; Music
+  Videos is headed by its own name.
+
+For whoever looks at the app: `answer=<button>` in the unseen copy presses a button of macOS's own question, and
+`menu=` goes into an inner menu (`menu=0|Add to Playlist > Test`); `refresh` is ⌘R.

@@ -356,7 +356,7 @@ def test_a_playlist_neither_way_shows_says_the_first_reason(
 
 def test_without_the_sign_in_the_owners_own_lists_say_how(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "youtube_sign_in", lambda: None)
-    with pytest.raises(UserError, match="Settings → Downloads"):
+    with pytest.raises(UserError, match="Settings → Plugins → Downloads"):
         imports.from_youtube("https://music.youtube.com/playlist?list=LM")
     with pytest.raises(SignInError, match="isn't set up"):
         imports.youtube_playlists()

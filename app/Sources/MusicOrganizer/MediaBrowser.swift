@@ -19,6 +19,10 @@ final class MediaList {
     /// nothing in it: Try Again is under what's said (2026-12-23: a first page that failed had
     /// nothing to press, and stayed so until another list was chosen).
     private(set) var failed = false
+    /// Asked for again by hand (⌘R), and it couldn't be had: what's on show is from before, and
+    /// this says so (2026-12-27: it looked as though it had been read again). Nothing is said when
+    /// the app read it again by itself.
+    private(set) var notRefreshed: String?
     /// Counts the times it's been asked for again by hand (`askAgain`), or because the internet is
     /// back: the page showing it watches this and asks.
     private(set) var askingsAgain = 0
@@ -44,7 +48,7 @@ final class MediaList {
     func reset() {
         (items, more, working, problem, shownFor, cursor) = ([], false, false, nil, nil, 0)
         (further, reading, shownAt) = (false, nil, .distantPast)
-        (failed, wantsFresh) = (false, false)
+        (failed, wantsFresh, notRefreshed) = (false, false, nil)
         askings = Askings()
     }
 
@@ -55,9 +59,10 @@ final class MediaList {
     }
 
     /// The internet is back: a list with nothing to show, because it couldn't be had, is asked for
-    /// again by itself. One with something on show waits for its own Try Again.
+    /// again by itself, and so is one that says it couldn't be read again (`notRefreshed`). Any
+    /// other with something on show waits for its own Try Again.
     func internetIsBack() {
-        if failed, items.isEmpty { askAgain() }
+        if notRefreshed != nil || (failed && items.isEmpty) { askAgain() }
     }
 
     /// A new asking for `wanted`, or nil when there's no need: the same is on its way,
@@ -77,9 +82,11 @@ final class MediaList {
         working = true
         problem = nil
         (further, failed) = (false, false)
-        if !adding { wantsFresh = false }
+        if !adding { (wantsFresh, notRefreshed) = (false, nil) }
         return askings.begin(wanted)
     }
+
+    private static let fromBefore = "This couldn't be read again just now. It's as it was before."
 
     private var isOld: Bool { Date().timeIntervalSince(shownAt) > Self.oldAfter }
 
@@ -109,6 +116,7 @@ final class MediaList {
         let wanted =
             "\(addon.id)|\(catalog.type)|\(catalog.id)|\(genre ?? "")|\(search)|\(also)|\(tmdb ? language : "")"
         let again = (whenOld || wantsFresh) && !adding && readsAgain(wanted)
+        let byHand = wantsFresh
         guard let ticket = begin(wanted, adding: adding, whenOld: whenOld) else { return }
         if !adding, !again { (items, cursor, more, reading) = ([], 0, false, nil) }
         let skip = again ? 0 : cursor
@@ -144,7 +152,13 @@ final class MediaList {
         guard end(ticket, showing: wanted) else { return }
         if again {
             // Read again: the new list takes its place whole, or the old one stays.
-            guard case .success(let found) = answer, !found.items.isEmpty else { return }
+            guard case .success(let found) = answer, !found.items.isEmpty else {
+                // (Two genres sifted: an answer with nothing in it only means nothing has both so
+                // near the start, and what's here came from further down.)
+                if case .success = answer, sifted { return }
+                if byHand { notRefreshed = Self.fromBefore }
+                return
+            }
             (items, cursor, more, reading) = ([], 0, false, nil)
         }
         switch answer {
@@ -201,6 +215,7 @@ final class MediaList {
         let wanted = "recommend|" + asking.map { "\($0.addon.id)|\($0.catalog.type)|\($0.catalog.id)|\($0.genre)" }
             .joined(separator: ";")
         let again = readsAgain(wanted)
+        let byHand = wantsFresh
         guard let ticket = begin(wanted, whenOld: true) else { return }
         // Each list keeps its place, whichever comes first: the taste's leading genre leads.
         let lists = asking.map { ask in
@@ -217,7 +232,10 @@ final class MediaList {
         var found: [[MediaItem]] = []
         for list in lists { if let items = await list.value { found.append(items) } }
         guard end(ticket, showing: wanted) else { return }
-        if again, found.isEmpty { return }  // the plugins couldn't be reached: what's here stays
+        if again, found.isEmpty {  // the plugins couldn't be reached: what's here stays
+            if byHand { notRefreshed = Self.fromBefore }
+            return
+        }
         if !found.isEmpty { shownAt = Date() }
         let ranked = Recommending.rank(found, taste: taste, leavingOut: model.isLeftOutOfRecommended)
         items = anime ? ranked.map(\.asAnime) : ranked
@@ -287,6 +305,8 @@ final class MediaBrowser {
     /// come; asked again until they have.
     private(set) var tmdbGenres: [String: [String]] = [:]
     @ObservationIgnored private var askingGenres = false
+    /// The plugins' list is being read, for the first time or by Try Again.
+    private(set) var reading = false
 
     /// Another profile is in use now: its add-ons are read afresh (a child's profile
     /// isn't given the ones for adults only), and nothing the last one had open stays.
@@ -300,6 +320,8 @@ final class MediaBrowser {
 
     func load(_ model: AppModel) async {
         if !loaded {
+            reading = true
+            defer { reading = false }
             do {
                 addons = try await model.ask("addon.list", [:], as: AddonsAnswer.self).addons
                 problem = addons.isEmpty ? "The lists couldn't be reached. Check the internet connection." : nil

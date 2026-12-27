@@ -653,16 +653,41 @@ struct MainView: View {
         let plain = row(entry)
             .badge(entry == .unconfirmed ? model.library.unconfirmed.count : entry == .downloads ? model.downloadsBadge : 0)
             .contextMenu { rowMenu(entry, shown: shown, layout: layout) }
-        if entry == .downloads {
+        if entry == .favourites {
+            // Any song dropped here is given its heart; a download moves into the main library too.
+            plain.takesDrops(of: DroppedSong.self) { dropped in
+                let songs = self.songs(in: dropped)
+                guard !songs.isEmpty else { return false }
+                if model.keepDownloadsSeparate {
+                    model.moveDownloads(songs.filter(\.isDownload).compactMap(\.trackId), toLibrary: true)
+                }
+                model.setFavourite(songs, true)
+                return true
+            }
+        } else if !model.keepDownloadsSeparate {
+            // Downloads are in the main library's lists already: there's nowhere to move one.
+            plain
+        } else if entry == .downloads {
             // Dragged back here, a download leaves the main library's lists.
             plain.takesDrops(of: CarriedDownloads.self) { dropped in
                 model.moveDownloads(CarriedDownloads.ids(in: dropped), toLibrary: false)
                 return true
             }
-        } else if entry.libraryName != nil, entry != .videos {
-            // A download dragged onto one of Music's own lists moves into the main library.
+        } else if entry.libraryName != nil {
+            // A download dragged onto one of Music's own lists moves into the main library; onto Music
+            // Videos only a video does. A song let go of there is told so: macOS takes the drop before
+            // the row can turn it away, so it wouldn't be seen to go back.
             plain.takesDrops(of: CarriedDownloads.self) { dropped in
-                model.moveDownloads(CarriedDownloads.ids(in: dropped), toLibrary: true)
+                var ids = CarriedDownloads.ids(in: dropped)
+                if entry == .videos {
+                    let videos = Set(model.everything.tracks.filter(\.isVideo).compactMap(\.trackId))
+                    if !ids.allSatisfy(videos.contains) {
+                        model.notice = "Music Videos holds only videos. To move a downloaded song, drop it on Songs."
+                    }
+                    ids.removeAll { !videos.contains($0) }
+                }
+                guard !ids.isEmpty else { return false }
+                model.moveDownloads(ids, toLibrary: true)
                 return true
             }
         } else {
@@ -674,6 +699,21 @@ struct MainView: View {
                 .badge(model.youtubeQueue.count)
                 .tag(SidebarItem.youtubeQueue)
         }
+    }
+
+    /// The songs let go of on a playlist or on Favourites that can go there. With none, why is said:
+    /// macOS takes a drop before the row can turn it away, so it wouldn't be seen to go back.
+    private func songs(in dropped: [DroppedSong]) -> [Track] {
+        let found = DraggedSongs.songs(
+            in: DroppedSong.what(in: dropped), of: model.everything.tracks, root: model.root)
+        let songs = found.filter { $0.trackId != nil }
+        if let first = found.first, songs.isEmpty {
+            model.notice =
+                "“\(first.title)” was put in the library's folder by hand, so it can't have a heart or go in a playlist."
+        } else if songs.isEmpty {
+            model.notice = "Only songs from your library can be dropped there."
+        }
+        return songs
     }
 
     /// A row's right-click: into another section, or out of the sidebar.
@@ -772,8 +812,7 @@ struct MainView: View {
                     // Songs dragged here from any list go at its end, as Add to Playlist puts them
                     // (2026-12-25); the row they'd go in is marked while they're over it.
                     .takesDrops(of: DroppedSong.self) { dropped in
-                        let songs = DraggedSongs.songs(
-                            in: DroppedSong.what(in: dropped), of: model.everything.tracks, root: model.root)
+                        let songs = self.songs(in: dropped)
                         guard !songs.isEmpty, let playlist = model.playlist(id) else { return false }
                         model.add(songs, to: playlist)
                         return true
@@ -1298,6 +1337,8 @@ struct MainView: View {
             } else if step.name == "nextsong" {
                 // Next, as its button, a media key and the end of a full-screen picture's bar press it.
                 model.player.next()
+            } else if step.name == "refresh" {
+                model.refresh()  // ⌘R
             } else if step.name == "savevideo" {
                 // Download Video on the big player, for the song that's playing, and how it stands.
                 if let track = model.player.current {
@@ -1980,7 +2021,7 @@ struct PageView: View {
                 isActive: active)
         case .videos:
             SongList(
-                source: .videos, title: "Videos",
+                source: .videos, title: "Music Videos",
                 empty: model.keepDownloadsSeparate
                     ? "Saved videos are on the Downloads page. Settings → Plugins → Downloads "
                         + "(All Library) lists them here instead."
@@ -2234,17 +2275,12 @@ private struct StatusFooter: View {
         VStack(alignment: .leading, spacing: 3) {
             if model.profiles.profiles.count > 1 {
                 // Whose music this is, once there's more than one person. Click to switch.
-                OpenSettings {
+                OpenSettings(at: "profile") {
                     Label(model.profiles.current.name, systemImage: "person.crop.circle")
                         .font(.callout.weight(.medium))
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        UserDefaults.standard.set("profile", forKey: SettingsView.tabKey)
-                    }
-                )
-                .help("The profile in use. Click to switch (Settings → Profiles).")
+                .help("The profile in use. Click to switch (Settings → Profile).")
                 .padding(.bottom, 3)
             }
             if let use = model.dailyUse {
@@ -2252,8 +2288,10 @@ private struct StatusFooter: View {
                     .padding(.bottom, 3)
             }
             Text("\(model.library.tracks.count.formatted()) songs")
-            if let status = model.status, status.waitingForReview > 0 {
-                Text("\(status.waitingForReview.formatted()) waiting for review")
+            // As many as the sidebar's Not Identified Yet has.
+            let unidentified = model.library.unconfirmed.count
+            if unidentified > 0 {
+                Text("\(unidentified.formatted()) not identified yet")
                     .foregroundStyle(.secondary)
             }
             if let version = model.engineVersion {
@@ -2654,7 +2692,7 @@ extension View {
     }
 }
 
-/// What can be dropped on a playlist in the sidebar (`DraggedSongs.songs`): downloads by their ids
+/// What can be dropped on a playlist in the sidebar, or on Favourites (`DraggedSongs.songs`): downloads by their ids
 /// (every one picked on the Downloads page), any other song by its file.
 private struct DroppedSong: Transferable {
     let what: DraggedSongs.Dropped

@@ -459,10 +459,12 @@ struct SongActions: View {
             }
         }
         Divider()
+        // A file put in the library by hand has no mark of the app's to remember it by.
+        let unmarked = songs.allSatisfy { $0.trackId == nil }
         if songs.allSatisfy(model.isFavourite) {
             Button("Remove from Favourites") { model.setFavourite(songs, false) }
         } else {
-            Button("Add to Favourites") { model.setFavourite(songs, true) }
+            Button("Add to Favourites") { model.setFavourite(songs, true) }.disabled(unmarked)
         }
         Menu("Add to Playlist") {
             ForEach(model.listening.playlists) { playlist in
@@ -471,6 +473,7 @@ struct SongActions: View {
             if !model.listening.playlists.isEmpty { Divider() }
             Button("New Playlist…") { model.newPlaylist(with: songs) }
         }
+        .disabled(unmarked)
     }
 }
 

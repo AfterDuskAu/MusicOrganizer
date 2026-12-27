@@ -173,8 +173,11 @@ public struct FolderCopy: Equatable, Sendable {
     /// Songs found for certain: they come in with their official details, keeping the
     /// owner's own file's sound.
     public var found: Int
-    /// The rest, which come in under their own names and wait in Review.
+    /// The rest, which come in under their own names.
     public var ownNames: Int
+    /// How many of those are listed under Not Identified Yet (one the owner has said is an only copy
+    /// isn't).
+    public var notIdentified: Int
     /// Songs the library has already, which are only linked to it.
     public var already: Int
     /// Files of a kind the library doesn't take (a WAV, an AIFF, a WebM).
@@ -185,12 +188,13 @@ public struct FolderCopy: Equatable, Sendable {
 
     public init(
         songs: Int = 0, unreadable: Int = 0, planId: String = "", found: Int = 0,
-        ownNames: Int = 0, already: Int = 0, cantCome: Int = 0, megabytes: Double = 0,
+        ownNames: Int = 0, notIdentified: Int = 0, already: Int = 0, cantCome: Int = 0, megabytes: Double = 0,
         roomMegabytes: Double? = nil
     ) {
         self.roomMegabytes = roomMegabytes
         (self.songs, self.unreadable, self.planId) = (songs, unreadable, planId)
         (self.found, self.ownNames, self.already) = (found, ownNames, already)
+        self.notIdentified = notIdentified
         (self.cantCome, self.megabytes) = (cantCome, megabytes)
     }
 
@@ -206,6 +210,7 @@ public struct FolderCopy: Equatable, Sendable {
             songs: count(summary["songs"]) + leftOut, unreadable: count(summary["unreadable"]),
             planId: planId, found: count(plan["with_details"]),
             ownNames: count(plan["adopts"]) + count(plan["unconfirmed"]),
+            notIdentified: count(plan["unconfirmed"]),
             // Those copied in when the folder was read before aren't in the plan (2026-12-25).
             already: count(plan["duplicates"]) + count(skipped["already_in_library"]) + count(summary["already"]),
             cantCome: count(plan["unsupported_format"]) + count(skipped["format_needs_a_download"])
@@ -229,7 +234,7 @@ public struct FolderCopy: Equatable, Sendable {
     public var copies: Int { found + ownNames }
 
     /// "120 songs read: 96 found, which come in with their details and keep your files' own
-    /// sound; 20 under their own names, waiting in Review; 4 you have already."
+    /// sound; 20 under their own names, to play now (18 of them in Not Identified Yet); 4 you have already."
     public var words: String {
         var parts: [String] = []
         if found > 0 {
@@ -237,7 +242,10 @@ public struct FolderCopy: Equatable, Sendable {
                 + "your files' own sound")
         }
         if ownNames > 0 {
-            parts.append("\(ownNames) under their own names, to play now and check in Review")
+            parts.append(
+                "\(ownNames) under their own names, to play now"
+                    + (notIdentified == 0 ? "" : notIdentified == ownNames
+                        ? ", in Not Identified Yet" : " (\(notIdentified) of them in Not Identified Yet)"))
         }
         if already > 0 { parts.append("\(already) you have already") }
         if cantCome > 0 {

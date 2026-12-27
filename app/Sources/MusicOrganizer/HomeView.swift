@@ -263,6 +263,7 @@ private struct HomeRow: View {
                 PagedCards(
                     items: found, width: 112, height: 176, canLoadMore: list.more,
                     loadingMore: list.working, loadMore: { Task { await load(adding: true) } },
+                    note: list.notRefreshed,
                     open: { model.open($0) }
                 ) { channel in
                     Button { model.open(channel) } label: { MediaCard(channel: channel) }
@@ -638,7 +639,10 @@ private struct HomeRow: View {
                 let marks = marks(of: items)
                 PagedCards(
                     items: items, width: 122, height: 250, canLoadMore: list.more && !stopped,
-                    loadingMore: list.working, loadMore: { Task { await load(adding: true) } },
+                    loadingMore: list.working,
+                    sorting: rated && model.titles.isWaiting(list.items, rules, languageToo: false),
+                    loadMore: { Task { await load(adding: true) } },
+                    note: list.notRefreshed ?? (stopped ? list.problem : nil),
                     open: { model.open(isAnime ? $0.asAnime : $0) }
                 ) { filmCard($0, marks: marks[$0.id] ?? CardMarks()) }
                 .task(id: [model.titles.asking(rules, languageToo: false)] + (rated ? list.items.map(\.id) : [])) {
@@ -835,7 +839,11 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
     /// There's more to fetch beyond `items`: the forward arrow stays, and asks for it.
     var canLoadMore = false
     var loadingMore = false
+    /// More has come, and which of it may show isn't known yet (a child's ratings): still awaited.
+    var sorting = false
     var loadMore: () -> Void = {}
+    /// Said under the row: what's here is from before (`MediaList.notRefreshed`).
+    var note: String?
     /// What a click on a card does: what Return does on the card the arrows' highlight
     /// is on (`CardKeys`).
     let open: (Item) -> Void
@@ -846,6 +854,11 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
     @State private var start = 0
     /// The forward arrow was clicked on the last page: go on when more has arrived.
     @State private var waiting = false
+    /// How many cards there were when the arrow asked for more, while that's awaited; and whether
+    /// it came back with none, though there may be some: said under the row (2026-12-27: the arrow
+    /// was clicked, and nothing happened).
+    @State private var askedAt: Int?
+    @State private var noneCame = false
 
     private static var gap: CGFloat { 16 }
     /// Room kept at each end of the row for its arrow. The arrows stand beside the cards,
@@ -854,6 +867,15 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
     private static var gutter: CGFloat { 44 }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            cards
+            if let said = noneCame ? "Nothing more came just now. The arrow asks again." : note {
+                Text(said).font(.callout).foregroundStyle(.secondary).padding(.leading, Self.gutter)
+            }
+        }
+    }
+
+    private var cards: some View {
         GeometryReader { room in
             let inner = room.size.width - 2 * Self.gutter
             let fits = HomePaging.fitting(inner, card: width, gap: Self.gap)
@@ -899,7 +921,10 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
                             page: { forward in
                                 if forward {
                                     guard hasNext else {
-                                        if canLoadMore, !loadingMore { loadMore() }
+                                        if canLoadMore {
+                                            (askedAt, noneCame) = (items.count, false)
+                                            if !loadingMore { loadMore() }
+                                        }
                                         return nil
                                     }
                                     start = from + fits
@@ -914,12 +939,16 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
                             }))
                 }
                 ZStack {
-                    if hasNext || canLoadMore {
+                    if askedAt != nil, loadingMore || sorting, !hasNext {
+                        ProgressView().controlSize(.small).help("Finding more…")
+                    } else if hasNext || canLoadMore {
                         arrow("chevron.right", loadingMore && !hasNext ? "Finding more…" : "More") {
                             if hasNext {
                                 start = from + fits
-                            } else if showing.count == fits {
-                                waiting = true  // nothing further is here yet: on when it is
+                            } else {
+                                // Nothing further is here yet: on when it is.
+                                if showing.count == fits { waiting = true }
+                                (askedAt, noneCame) = (items.count, false)
                             }
                             // (A page that isn't full just fills up as more arrives.)
                             // Near the end of what's here: the next stretch is asked for,
@@ -931,14 +960,18 @@ struct PagedCards<Item: Identifiable, Card: View>: View {
                 .frame(width: Self.gutter, height: height)
             }
             .onChange(of: items.count) { _, new in
+                if new > (askedAt ?? 0) { noneCame = false }
                 if waiting, new > from + fits {  // what was waited for has arrived
                     start = from + fits
                     waiting = false
                 }
                 if new <= from { start = max(new - fits, 0) }
             }
-            .onChange(of: loadingMore) { _, busy in
-                if !busy { waiting = false }  // it came back with nothing more
+            .onChange(of: loadingMore || sorting) { _, busy in
+                // Asked again, by the arrow or by ⌘R: what was said of the last time is over.
+                guard !busy else { return noneCame = false }
+                waiting = false  // it came back with nothing more
+                if let asked = askedAt { (askedAt, noneCame) = (nil, items.count <= asked && canLoadMore) }
             }
         }
         .frame(height: height)

@@ -141,9 +141,9 @@ def youtube_playlist_id(link: str, *, signed_in: bool = False) -> str:
     if text in PRIVATE_LISTS and not signed_in:
         raise UserError(
             "That's one of your account's own lists (Liked Music, Watch Later), which only "
-            "you can open, signed in. Set up your YouTube sign-in in Settings → Downloads "
-            "(Sign-In for Downloads), or put its songs in a playlist, set that to Unlisted, "
-            "and paste its link."
+            "you can open, signed in. Set up your YouTube sign-in in Settings → Plugins → "
+            "Downloads (Sign-In for Downloads), or put its songs in a playlist, set that to "
+            "Unlisted, and paste its link."
         )
     if not youtube.PLAYLIST_ID.fullmatch(text):
         raise UserError("That doesn't look like a playlist's link.")
@@ -200,8 +200,8 @@ def youtube_playlists() -> list[dict[str, Any]]:
     browser = _youtube_browser()
     if browser is None:
         raise SignInError(
-            "Your YouTube sign-in isn't set up. In Settings → Downloads, choose the browser "
-            "you're signed in to YouTube with: the same sign-in reads your playlists."
+            "Your YouTube sign-in isn't set up. In Settings → Plugins → Downloads, choose the "
+            "browser you're signed in to YouTube with: the same sign-in reads your playlists."
         )
     return [
         {"id": found["id"], "name": found["name"], "owner": None, "total": None,
@@ -215,7 +215,7 @@ def from_youtube_account(playlist_id: str) -> dict[str, Any]:
     sign-in: each video carries its id, and is looked for as Spotify's songs are."""
     browser = _youtube_browser()
     if browser is None:
-        raise SignInError("Your YouTube sign-in isn't set up (Settings → Downloads).")
+        raise SignInError("Your YouTube sign-in isn't set up (Settings → Plugins → Downloads).")
     name, tracks, more = youtube.account_playlist(browser, playlist_id.removeprefix("VL"))
     return {"source": "youtube", "name": name, "tracks": tracks, "more": more}
 

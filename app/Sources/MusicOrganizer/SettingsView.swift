@@ -583,14 +583,22 @@ private struct LegalSheet: View {
     }
 }
 
-/// What a click on "Open Settings…" or the cog wheel does: the Settings page, in the app.
+/// What a click on "Open Settings…" or the cog wheel does: the Settings page, in the app; at
+/// `part` of it when one is named (`AppModel.openSettings`), with that account's box open.
 struct OpenSettings<Label: View>: View {
+    var part: String?
+    var account: String?
     @Environment(AppModel.self) private var model
     @ViewBuilder let label: () -> Label
 
+    init(at part: String? = nil, account: String? = nil, @ViewBuilder label: @escaping () -> Label) {
+        (self.part, self.account, self.label) = (part, account, label)
+    }
+
     var body: some View {
         Button {
-            model.goTo = .settings
+            if let account { UserDefaults.standard.set(account, forKey: SettingsView.openAccountKey) }
+            if let part { model.openSettings(at: part) } else { model.goTo = .settings }
         } label: {
             label()
         }
@@ -994,7 +1002,7 @@ private struct DownloadSettings: View {
                     "On: Download Video always saves the video at its sharpest (up to 1080p), "
                         + "whatever size is playing. Off: it saves the size that's showing. "
                         + "Songs come at the quality chosen under Song Quality. How videos play "
-                        + "is set under Play Options.")
+                        + "is set under Player.")
             }
             SongQualitySection()
             Section {
@@ -1366,7 +1374,7 @@ private struct AccountSettings: View {
                 SideNote(
                     "For downloads when the service asks who's asking, your own playlists and "
                         + "Liked Music, and with Premium, songs at 256 kbps: sign in under "
-                        + "Downloads → Sign-In for Downloads. Age-restricted songs aren't built "
+                        + "Plugins → Downloads → Sign-In for Downloads. Age-restricted songs aren't built "
                         + "yet.")
             }
             account("Spotify", symbol: "music.note.list", state: spotifyState) { spotify }

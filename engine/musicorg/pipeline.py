@@ -4128,14 +4128,16 @@ def _premium_for_swap(error: type[UserError]) -> dict[str, Any]:
     sign_in = youtube_sign_in()
     if sign_in is None:
         raise error(
-            "Sign in to YouTube Music Premium first: Settings → Downloads → Sign-In for Downloads. "
-            "The swap downloads your songs again at 256 kbps, which only Premium gives."
+            "Sign in to YouTube Music Premium first: Settings → Plugins → Downloads → "
+            "Sign-In for Downloads. The swap downloads your songs again at 256 kbps, which only "
+            "Premium gives."
         )
     if sign_in.get("premium") is not True:
         raise error(
             "Premium wasn't found on your sign-in when it was last checked. Sign in with "
-            "your Premium account and check again in Settings → Downloads → Sign-In for Downloads: "
-            "the swap downloads your songs again at 256 kbps, which only Premium gives."
+            "your Premium account and check again in Settings → Plugins → Downloads → "
+            "Sign-In for Downloads: the swap downloads your songs again at 256 kbps, which only "
+            "Premium gives."
         )
     return sign_in
 

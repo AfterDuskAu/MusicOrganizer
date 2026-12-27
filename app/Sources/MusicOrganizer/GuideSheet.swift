@@ -28,6 +28,7 @@ struct GuideSheet: View {
     @State private var download = false
     @State private var count = 50
     @State private var otherCount = ""
+    @State private var notANumber = false
     /// What follows the three answers, stopped when the guide is closed.
     @State private var finding: Task<Void, Never>?
     @FocusState private var typing: Bool
@@ -116,8 +117,14 @@ struct GuideSheet: View {
             TextField("Other", text: $otherCount)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 70)
-                .onSubmit { if let number = Guided.count(from: otherCount) { find(number) } }
+                .onSubmit {
+                    if let number = Guided.count(from: otherCount) { find(number) } else { notANumber = true }
+                }
+                .onChange(of: otherCount) { notANumber = false }
                 .help("Any number from 1 to \(Guided.most)")
+            if notANumber {
+                Text("Type a number from 1 to \(Guided.most).").font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -186,7 +193,7 @@ struct GuideSheet: View {
     private func startOver() {
         wish = nil
         typed = ""
-        otherCount = ""
+        (otherCount, notANumber) = ("", false)
         step = .what
         typing = true
     }

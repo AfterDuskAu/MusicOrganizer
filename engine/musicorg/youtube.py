@@ -2274,7 +2274,7 @@ def _require_sign_in(ydl: Any, browser: str) -> None:
         raise SignInError(
             f"{name} isn't signed in to YouTube. Open music.youtube.com in {name} and sign in "
             "(for songs at 256 kbps, with the account that has YouTube Music Premium), then "
-            f"check again in Settings → Downloads.{keychain}"
+            f"check again in Settings → Plugins → Downloads.{keychain}"
         )
 
 
@@ -2682,7 +2682,7 @@ def _flat_signed_in(kind: str, key: str, url: str, browser: str, most: int) -> A
     by yt-dlp itself, through the shared limiter; in replay mode, the answer recorded for
     it. A browser with no sign-in to read is a `SignInError` in plain words."""
     if browser not in PREMIUM_BROWSERS:
-        raise SignInError("Set up your YouTube sign-in first, in Settings → Downloads.")
+        raise SignInError("Set up your YouTube sign-in first, in Settings → Plugins → Downloads.")
     replay = os.environ.get(REPLAY_ENV)
     if replay:
         return read_recording(Path(replay), kind, key)

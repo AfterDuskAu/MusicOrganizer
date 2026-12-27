@@ -74,14 +74,14 @@ final class ImportWaysTests: XCTestCase {
         XCTAssertEqual(
             found,
             FolderCopy(
-                songs: 120, unreadable: 1, planId: "p_1", found: 96, ownNames: 20, already: 4,
+                songs: 120, unreadable: 1, planId: "p_1", found: 96, ownNames: 20, notIdentified: 18, already: 4,
                 cantCome: 3, megabytes: 812.4))
         XCTAssertEqual(found.copies, 116)
         XCTAssertEqual(
             found.words,
             "120 songs in the folder: 96 found, which come in with their official details and "
-                + "keep your files' own sound; 20 under their own names, to play now and check in "
-                + "Review; 4 you have already; 3 of a kind the library doesn't take (such as WAV or "
+                + "keep your files' own sound; 20 under their own names, to play now (18 of "
+                + "them in Not Identified Yet); 4 you have already; 3 of a kind the library doesn't take (such as WAV or "
                 + "AIFF), left out; 1 that couldn't be read.")
         // Read again once some are in: those are the owner's already, though the plan hasn't them.
         let again = try XCTUnwrap(

@@ -155,7 +155,7 @@ struct ImportView: View {
             caption(
                 "The playlist has to be Public or Unlisted: nothing is signed in to. Your own "
                     + "playlists and Liked Music can be read once your sign-in is set up in "
-                    + "Settings → Downloads.")
+                    + "Settings → Plugins → Downloads.")
         }
     }
 
@@ -181,14 +181,7 @@ struct ImportView: View {
         } else {
             HStack(spacing: 10) {
                 Text("Spotify isn't signed in to yet.")
-                OpenSettings { Text("Open Settings…") }
-                    // Settings opens on its Accounts tab.
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            UserDefaults.standard.set("profile", forKey: SettingsView.tabKey)
-                            UserDefaults.standard.set(
-                                "Spotify", forKey: SettingsView.openAccountKey)
-                        })
+                OpenSettings(at: "profile", account: "Spotify") { Text("Open Settings…") }
                 Spacer(minLength: 0)
             }
             caption(
@@ -420,12 +413,7 @@ struct ImportView: View {
         } else {
             HStack(spacing: 10) {
                 Text("Last.fm isn't set up yet.")
-                OpenSettings { Text("Open Settings…") }
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            UserDefaults.standard.set("profile", forKey: SettingsView.tabKey)
-                            UserDefaults.standard.set("Last.fm", forKey: SettingsView.openAccountKey)
-                        })
+                OpenSettings(at: "profile", account: "Last.fm") { Text("Open Settings…") }
                 Spacer(minLength: 0)
             }
             caption(
@@ -553,9 +541,8 @@ struct ImportView: View {
                         : stands.failed > 0 ? "exclamationmark.triangle" : "checkmark.circle",
                     title: page.folderName,
                     text: stands.words
-                        + (page.someWaitInReview
-                            ? " Those under their own names wait in Review, where you can say what "
-                                + "they are." : "")
+                        + (page.someNotIdentified
+                            ? " Those that weren't found are in the sidebar's Not Identified Yet." : "")
                 ) {
                     if stands.isOver, stands.failed > 0, let folderPath = page.folderPath {
                         Button("Try Again") { page.readFolder(folderPath) }

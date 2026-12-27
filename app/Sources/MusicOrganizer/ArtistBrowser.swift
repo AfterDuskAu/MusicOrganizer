@@ -197,21 +197,21 @@ final class ArtistBrowser {
         }
     }
 
-    /// Open an album, EP or single: its songs, in a sheet.
+    /// Open an album, EP or single: its songs, in a sheet. The last one clicked is the one that opens.
     func open(_ release: ArtistRelease) {
-        guard openingAlbum == nil, let findAlbum else { return }
+        guard openingAlbum != release.browseId, let findAlbum else { return }
         let mine = run
         (openingAlbum, albumProblem) = (release.browseId, nil)
         Task {
             do {
                 let found = try await findAlbum(release.browseId)
-                guard mine == run else { return }
+                guard mine == run, openingAlbum == release.browseId else { return }
                 album = found
             } catch {
-                guard mine == run else { return }
+                guard mine == run, openingAlbum == release.browseId else { return }
                 albumProblem = "“\(release.title)” couldn't be opened: \(error.localizedDescription)"
             }
-            if mine == run { openingAlbum = nil }
+            openingAlbum = nil
         }
     }
 }

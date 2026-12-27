@@ -57,6 +57,7 @@ struct FindView: View {
     /// Where to start from: one thing, or several together (a playlist and a genre).
     @State private var choices: [FindChoice] = []
     @State private var otherCount = ""
+    @State private var notANumber = false
     /// The guided "What music would you like today?" is open.
     @State private var guiding = false
 
@@ -125,8 +126,9 @@ struct FindView: View {
                     TextField("Other", text: $otherCount)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 64)
-                        .onSubmit(takeOtherCount)
-                        .help("Any number from 1 to 500")
+                        .onSubmit { takeOtherCount() }
+                        .onChange(of: otherCount) { notANumber = false }
+                        .help("Any number from 1 to \(Guided.most)")
                     Spacer()
                     Button("Find", systemImage: "wand.and.stars", action: find)
                         .keyboardShortcut(.defaultAction)
@@ -149,6 +151,11 @@ struct FindView: View {
                         .disabled(page.working || onlyArtists)
                         .help("Start from other songs of yours")
                     }
+                }
+                if notANumber {
+                    Text("Type a number from 1 to \(Guided.most).")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .padding(.leading, 78)  // under the numbers
                 }
             }
             .padding(.horizontal, 20)
@@ -224,12 +231,7 @@ struct FindView: View {
         case .lastfm:
             if model.accounts?.lastfm?.connected != true {
                 Text("Last.fm isn't set up yet.").foregroundStyle(.secondary)
-                OpenSettings { Text("Open Settings…") }
-                    .simultaneousGesture(
-                        TapGesture().onEnded {
-                            UserDefaults.standard.set("profile", forKey: SettingsView.tabKey)
-                            UserDefaults.standard.set("Last.fm", forKey: SettingsView.openAccountKey)
-                        })
+                OpenSettings(at: "profile", account: "Last.fm") { Text("Open Settings…") }
             }
         case .mostPlayed, .topArtist, .library:
             EmptyView()
@@ -247,7 +249,7 @@ struct FindView: View {
     }
 
     private func find() {
-        takeOtherCount()
+        guard takeOtherCount() else { return }
         if let first = choices.first {
             (savedStart, savedArtist, savedGenre) = (first.start, first.artist, first.genre)
         }
@@ -262,11 +264,16 @@ struct FindView: View {
         model.downloadAutomatically(seeds, count: number)
     }
 
-    private func takeOtherCount() {
-        if let typed = Int(otherCount.trimmingCharacters(in: .whitespaces)) {
-            count = min(max(typed, 1), 500)
+    /// What's typed under Other, if anything. False, and said, when it isn't a number of songs.
+    @discardableResult
+    private func takeOtherCount() -> Bool {
+        guard !otherCount.allSatisfy(\.isWhitespace) else { return true }
+        guard let typed = Guided.count(from: otherCount) else {
+            notANumber = true
+            return false
         }
-        otherCount = ""
+        (count, otherCount) = (typed, "")
+        return true
     }
 }
 

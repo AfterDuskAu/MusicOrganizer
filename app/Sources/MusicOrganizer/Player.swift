@@ -381,6 +381,9 @@ final class Player {
         publishNowPlaying()
     }
 
+    /// Whether Next has somewhere to go: a song after this one, or a trailer to end.
+    var canGoNext: Bool { trailer != nil || queue.canAdvance }
+
     func next() {
         if trailer != nil { return endTrailer() }
         if let track = queue.advance() { start(track) }

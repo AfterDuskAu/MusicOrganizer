@@ -100,12 +100,13 @@ struct MusicOrganizerApp: App {
                     model.press(.toggle)
                 }
                 .keyboardShortcut("p")
+                .disabled(!film && model.player.current == nil)
                 Button(film ? "Next Episode" : "Next Song") { model.press(.next) }
                     .keyboardShortcut(.rightArrow)
-                    .disabled(film && model.nextEpisode == nil)
+                    .disabled(film ? model.nextEpisode == nil : !model.player.canGoNext)
                 Button(film ? "Previous Episode" : "Previous Song") { model.press(.previous) }
                     .keyboardShortcut(.leftArrow)
-                    .disabled(film && model.previousEpisode == nil)
+                    .disabled(film ? model.previousEpisode == nil : model.player.current == nil)
                 Divider()
                 Toggle("Shuffle", isOn: Binding(
                     get: { model.player.queue.shuffle }, set: { model.player.setShuffle($0) }))

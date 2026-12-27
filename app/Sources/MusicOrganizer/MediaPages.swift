@@ -335,6 +335,16 @@ struct MediaGrid: View {
                 }
             }
             .keepsItsPlace()
+            // Over the cards, not at their top: ⌘R may be pressed far down the page.
+            .overlay(alignment: .top) {
+                if let said = list.notRefreshed {
+                    Text(said).font(.callout)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                }
+            }
             // Asked again whenever a set arrives (even one whose titles are all left out) while
             // the end is still in sight.
             .task(id: "\(nearEnd)|\(items.count)|\(list.items.count)|\(list.working)|\(mayAskMore)|\(list.problem ?? "")") {
@@ -404,10 +414,12 @@ struct PluginsNote: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text(PluginLists.said(loaded: model.media.loaded, trouble: model.media.problem, of: of))
+            Text(
+                PluginLists.said(
+                    loaded: model.media.loaded, trouble: model.media.reading ? nil : model.media.problem, of: of))
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
             if model.media.problem != nil {
-                Button("Try Again") { Task { await model.media.load(model) } }
+                Button("Try Again") { Task { await model.media.load(model) } }.disabled(model.media.reading)
             }
         }
         .padding(40)
@@ -1212,11 +1224,7 @@ struct MovieFinderView: View {
                         : "None of your plugins lists anime. Add one that does in Settings → "
                             + "Plugins, and its lists show up here."
                 ) {
-                    OpenSettings { Text("Open Settings…") }
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                UserDefaults.standard.set("addons", forKey: SettingsView.tabKey)
-                            })
+                    OpenSettings(at: "addons") { Text("Open Settings…") }
                 }
             } else {
                 PluginsNote(of: Self.plural(kind))

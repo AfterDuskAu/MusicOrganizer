@@ -128,10 +128,13 @@ struct DownloadSignInSection: View {
         guard let connection = model.engineConnection else { return }
         problem = nil
         Task {
-            if let found = try? await connection.call(
-                "account.sign_out", ["service": "youtube"], as: AccountStatus.self)
-            {
+            do {
+                let found = try await connection.call(
+                    "account.sign_out", ["service": "youtube"], as: AccountStatus.self)
+                browser = ""  // or the menu would go on naming the one just forgotten
                 model.accountsChanged(found)
+            } catch {
+                problem = Wording.plain(error.localizedDescription)
             }
         }
     }

@@ -22,9 +22,11 @@ import os
 /// - `stretch=<column>@<points>`: the line after this column's heading dragged this far, as a
 ///   hand drags it (`stretch=title@-120`: the title narrower), and every width written out
 /// - `menu=<row>`: this row right-clicked; the menu's items are written out, and it isn't opened;
-///   `menu=<row>|<item>`: that item of it chosen, as a click on it does (`menu=1|Edit Details…`)
+///   `menu=<row>|<item>`: that item of it chosen, as a click on it does (`menu=1|Edit Details…`), one
+///   in a menu inside it by the way to it (`menu=1|Add to Playlist > Test`)
 /// - `fill=<n>|<words>`: these words put in place of what's in the nth box of the sheet that's up
 ///   (from 1, from the top), as typing over it does
+/// - `answer=<button>`: this button of the question that's up pressed ("Delete Playlist")
 /// - `dragover=<row>+<row>@<x>x<y>`: these rows of the song list held over this spot of the window, as
 ///   a drag by hand holds them (a playlist in the sidebar marks itself); `letgo`: dropped there
 /// - `gaps`: from here on, the silence between one song and the next written out, by the player's
@@ -135,6 +137,7 @@ import os
 /// - `importfolder=<path>`, `importcopy`: Import Playlists → Copy In Song Files' folder chosen, and
 ///   its Copy In button (only with a scratch library)
 /// - `nextsong`: Next pressed, wherever its button is (over a picture with the whole screen too)
+/// - `refresh`: File → Refresh (⌘R), for the page that's showing
 /// - `savevideo`: Download Video for the song that's playing, and what its button says (again: only that)
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
@@ -417,9 +420,21 @@ enum Bench {
             menu?.update()
             say("BENCH menu: " + (menu?.items.map { $0.isSeparatorItem ? "---" : $0.title } ?? ["none"]).joined(separator: " | "))
             if halves.count == 2 {
-                let place = menu?.indexOfItem(withTitle: halves[1]) ?? -1
-                if place >= 0 { menu?.performActionForItem(at: place) }
-                say("BENCH menu: \(halves[1]) \(place >= 0 ? "chosen" : "isn't there")")
+                // An item of a menu inside it is named by the way to it ("Add to Playlist > Test").
+                let path = halves[1].components(separatedBy: " > ")
+                var inside = menu
+                for name in path.dropLast() {
+                    inside = inside?.item(withTitle: name)?.submenu
+                    inside.map { $0.delegate?.menuNeedsUpdate?($0) }
+                    inside?.update()
+                }
+                let place = inside?.indexOfItem(withTitle: path.last ?? "") ?? -1
+                let off = place >= 0 && inside?.item(at: place)?.isEnabled == false
+                if place >= 0, !off { inside?.performActionForItem(at: place) }
+                say("BENCH menu: \(halves[1]) \(place < 0 ? "isn't there" : off ? "is greyed out" : "chosen")")
+                if place < 0, path.count > 1 {
+                    say("BENCH menu: in it: \(inside?.items.map(\.title).joined(separator: " | ") ?? "no such menu")")
+                }
             }
         case "heart":
             guard let row = Int(value), row < table.numberOfRows else { break }
@@ -500,6 +515,7 @@ enum Bench {
     private static func hold(_ drop: MadeUpDrop, over takers: [NSView]) {
         var asked: [String] = []
         held = nil
+        CarriedDownloads.board = drop.draggingPasteboard
         for view in takers.reversed() where held == nil {
             let says = view.draggingEntered(drop).union(view.draggingUpdated(drop))
             let its = view.convert(view.bounds, to: nil)
@@ -684,6 +700,25 @@ enum Bench {
             // With a sheet up, the spot is the sheet's own.
             guard spot.count == 2, let window = window?.attachedSheet ?? window else { return true }
             click(at: NSPoint(x: spot[0], y: window.frame.height - spot[1]), in: window)
+            return true
+        }
+        if name.hasPrefix("answer=") {
+            // macOS's own question ("Delete the playlist?") doesn't answer a made-up press, so its
+            // button is told it was pressed, as VoiceOver does it.
+            let wanted = String(name.dropFirst(7))
+            guard let sheet = window?.attachedSheet else {
+                say("BENCH answer: nothing is asked")
+                return true
+            }
+            var buttons: [NSButton] = []
+            func look(in view: NSView) {
+                if let button = view as? NSButton, !button.isHiddenOrHasHiddenAncestor { buttons.append(button) }
+                view.subviews.forEach(look(in:))
+            }
+            sheet.contentView.map(look(in:))
+            let button = buttons.first { $0.title == wanted }
+            say("BENCH answer: \(buttons.map(\.title)), \(button == nil ? "no \(wanted)" : "\(wanted) pressed")")
+            button?.performClick(nil)
             return true
         }
         if name.hasPrefix("fill=") {

@@ -191,21 +191,24 @@ SWAP_MISSES_TO_HOLD = 5
 NOT_AT_256 = (
     f"{SWAP_MISSES_TO_HOLD} songs in a row weren't offered at 256 kbps, so the swap is "
     "waiting: the account signed in may not have Premium any more. Check the sign-in in "
-    "Settings → Downloads → Sign-In for Downloads, and the swap carries on once it's found."
+    "Settings → Plugins → Downloads → Sign-In for Downloads, and the swap carries on once "
+    "it's found."
 )
 # Until when the downloads are made with the owner's YouTube sign-in, because the service
 # asked for one (2026-12-26: `_Runner._sign_in`).
 SIGNED_IN_UNTIL = "signed_in_until"
 SIGNED_IN_FOR = timedelta(hours=6)  # then one download asks without it again
-SIGN_IN_WOULD_HELP = "With a sign-in set up in Settings → Downloads, they'd go on without waiting."
+SIGN_IN_WOULD_HELP = (
+    "With a sign-in set up in Settings → Plugins → Downloads, they'd go on without waiting."
+)
 ASKED_AGAIN_SIGNED_IN = "The service asked for a sign-in, so this is asked for again with yours."
 SIGN_IN_WASNT_ENOUGH = (
     "The service still asked with your sign-in given. Another browser's may do, or it lifts by "
     "itself with time."
 )
 SIGN_IN_NEEDS_CHECKING = (
-    "The sign-in set up in Settings → Downloads couldn't be used when it was last checked: check "
-    "it again, or choose another browser."
+    "The sign-in set up in Settings → Plugins → Downloads couldn't be used when it was last "
+    "checked: check it again, or choose another browser."
 )
 SIGN_IN_GIVEN = "sign_in_given"  # the browser whose sign-in was given when YouTube still refused
 YOUTUBE_PAUSED_UNTIL = "youtube_paused_until"
@@ -225,7 +228,8 @@ ASKED_AFTER_THE_OTHERS = (
 )
 ONLY_THIS_ONE_TURNED_AWAY = (
     "The service wants to know who's asking each time this one's turn comes, though others "
-    "have come through. It may come with a sign-in (Settings → Downloads), or another day."
+    "have come through. It may come with a sign-in (Settings → Plugins → Downloads), or another "
+    "day."
 )
 ONLY_THIS_ONE_SIGNED_IN = (
     "The service wants to know who's asking each time this one's turn comes, even with your "

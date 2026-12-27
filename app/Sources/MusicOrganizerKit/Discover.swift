@@ -256,12 +256,10 @@ public enum Guided {
     public static let counts = [10, 25, 50, 100, 250]
     public static let most = 500
 
-    /// "250" → 250. Nil for anything that isn't a number from 1 to 500.
+    /// "250" → 250, and "1,000" → 500, the most at once. Nil for anything that isn't a number of songs.
     public static func count(from typed: String) -> Int? {
-        guard let number = Int(typed.trimmingCharacters(in: .whitespaces)),
-            (1...most).contains(number)
-        else { return nil }
-        return number
+        guard let number = Int(typed.filter { !$0.isWhitespace && $0 != "," }), number > 0 else { return nil }
+        return min(number, most)
     }
 
     /// "237 hip hop songs", "50 songs by Linkin Park and artists like them".

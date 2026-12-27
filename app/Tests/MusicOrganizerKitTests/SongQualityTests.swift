@@ -94,14 +94,14 @@ final class SongQualityTests: XCTestCase {
             QueueStatus.self,
             """
             {"state": "paused_by_youtube", "reason": "The service asked us to slow down",
-             "sign_in_note": "With a sign-in set up in Settings → Downloads, they'd go on without waiting.",
+             "sign_in_note": "With a sign-in set up in Settings → Plugins → Downloads, they'd go on without waiting.",
              "resume_at": "2026-12-26T15:25:00Z", "queued": 5, "running": 0, "daily_count": 0,
              "daily_cap": 250, "daily_resume_at": null}
             """)
         XCTAssertEqual(
             said.holdUp { _ in "1:25 am" },
             "The service wants to check this Mac isn't a bot, so downloads are resting until 1:25 am, "
-                + "then one tries again. With a sign-in set up in Settings → Downloads, they'd go on "
+                + "then one tries again. With a sign-in set up in Settings → Plugins → Downloads, they'd go on "
                 + "without waiting.")
         XCTAssertFalse(said.canResume)
         let plain = Wording.plain(answer: ["sign_in_note": "Safari isn't signed in to YouTube."])
@@ -214,18 +214,18 @@ final class SongQualityTests: XCTestCase {
         let said = Wording.plain(
             "Brave isn't signed in to YouTube. Open music.youtube.com in Brave and sign in (for songs "
                 + "at 256 kbps, with the account that has YouTube Music Premium), then check again in "
-                + "Settings → Downloads.")
+                + "Settings → Plugins → Downloads.")
         XCTAssertEqual(
             said,
             "Brave isn't signed in to the music service. Open the music service's website in Brave "
                 + "and sign in (for songs at 256 kbps, with the account that has Premium), then check "
-                + "again in Settings → Downloads.")
+                + "again in Settings → Plugins → Downloads.")
         XCTAssertEqual(
             Wording.plain("Bear Media couldn't read your YouTube sign-in from Safari (denied)."),
             "Bear Media couldn't read your sign-in from Safari (denied).")
         XCTAssertEqual(
-            Wording.plain("Sign in to YouTube Music Premium first: Settings → Downloads → Song Quality."),
-            "Sign in to Premium first: Settings → Downloads → Song Quality.")
+            Wording.plain("Sign in to YouTube Music Premium first: Settings → Plugins → Downloads → Song Quality."),
+            "Sign in to Premium first: Settings → Plugins → Downloads → Song Quality.")
         XCTAssertFalse(
             Wording.plain(
                 "Google Chrome is signed in to YouTube, but none of the 3 songs looked at was offered "
