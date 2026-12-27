@@ -412,6 +412,18 @@ struct SongActions: View {
         Button("Play Next") { model.player.queueNext(songs) }
         Button("Add to Queue") { model.player.queueLast(songs) }
         Divider()
+        // Downloads kept apart can be moved into the main library, and back. First of these, and by
+        // the name of the list they go to: as "Move to Library", further down, the owner couldn't
+        // find it (2026-12-27).
+        let downloads = songs.filter(\.isDownload)
+        if model.keepDownloadsSeparate, !downloads.isEmpty {
+            let ids = downloads.compactMap(\.trackId)
+            if downloads.allSatisfy(model.isMoved) {
+                Button("Move Back to Downloads") { model.moveDownloads(ids, toLibrary: false) }
+            } else {
+                Button(Library.moveIn(downloads)) { model.moveDownloads(ids, toLibrary: true) }
+            }
+        }
         if songs.count == 1, let only = songs.first {
             Button("Edit Details…") { model.editing = only }
             // The Artists page on this artist: the owner's side, and their page on YouTube Music.
@@ -421,16 +433,6 @@ struct SongActions: View {
                 album.id != on
             {
                 Button("Go to Album") { model.openedAlbum = album }
-            }
-        }
-        // Downloads kept under Discover can be moved into the main library, and back.
-        let downloads = songs.filter(\.isDownload)
-        if model.keepDownloadsSeparate, !downloads.isEmpty {
-            let ids = downloads.compactMap(\.trackId)
-            if downloads.allSatisfy(model.isMoved) {
-                Button("Move Back to Downloads") { model.moveDownloads(ids, toLibrary: false) }
-            } else {
-                Button("Move to Library") { model.moveDownloads(ids, toLibrary: true) }
             }
         }
         // Any song that's a file here can be pointed at in the Finder (one played

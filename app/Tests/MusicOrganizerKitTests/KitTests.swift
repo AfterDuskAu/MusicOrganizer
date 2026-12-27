@@ -103,6 +103,16 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Library.moreInDownloads(3), "3 more in Downloads")
     }
 
+    /// The right-click item that takes downloads into the main library says where they go
+    /// (2026-12-27: the owner couldn't find "Move to Library").
+    func testDownloadsMoveToTheListTheyGoTo() {
+        let song = Track(path: "Music/A/Singles/One.m4a", title: "One", artist: "A")
+        let video = Track(path: "Music/Videos/A - One.mp4", title: "One", artist: "A", video: true)
+        XCTAssertEqual(Library.moveIn([song]), "Move to Songs")
+        XCTAssertEqual(Library.moveIn([video]), "Move to Music Videos")
+        XCTAssertEqual(Library.moveIn([song, video]), "Move to Songs and Music Videos")
+    }
+
     func testDecodesTheEnginesTrack() throws {
         let json = """
             {"root": "/library", "tracks": [{"track_id": "t_1", "path": "Music/A/B (2020)/01 S.m4a",

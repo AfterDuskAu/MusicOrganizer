@@ -70,7 +70,7 @@ struct DownloadsByGenre: View {
                     model.keepDownloadsSeparate
                         ? "Downloaded songs and videos stay here, apart from your main library. To "
                             + "move some in, pick them (⌘-click or Shift-click for several), then "
-                            + "drag them onto Songs in the sidebar, or right-click → Move to Library."
+                            + "drag them onto Songs in the sidebar, or right-click → Move to Songs."
                         : "Downloaded songs are also in your main library, and videos in "
                             + "Music Videos (Settings → Plugins → Downloads)."
                 )
@@ -216,9 +216,9 @@ private struct DownloadRow: View {
         if track.trackId != nil, !ids.isEmpty {
             row.onDrag {
                 let carried = NSItemProvider()
-                // For the sidebar's Library and Downloads rows: which downloads these
-                // are. Kept to this app; no other is shown it.
-                carried.registerObject(DraggedSongs.text(of: ids) as NSString, visibility: .ownProcess)
+                // For the sidebar's rows: which downloads these are. Kept to this app; no
+                // other is shown it.
+                CarriedDownloads.begin(ids, in: carried)
                 // For the Finder and other apps (the owner, 2026-10-10): this line's own
                 // file. They're handed a copy, never the library's file itself.
                 if let file = track.file(in: model.root) {

@@ -40,6 +40,8 @@ import os
 ///   (with the unseen copy, which is never in front, that's a click on an app behind
 ///   another; it works the pages' own lines and buttons, but a song list's rows don't
 ///   answer a made-up press at all, in front or not); with a sheet up, a spot of the sheet's
+/// - `pull=<x>x<y>@<x>x<y>`: whatever is at the first spot dragged to the second and held there, for the
+///   pages SwiftUI draws (the Downloads page's lines); then `letgo`
 /// - `rightclick=<x>x<y>[|<item>]`: the right-click menu at this spot, written out without being shown,
 ///   and that item of it chosen
 /// - `double=<x>x<y>`: a double click at this spot, as one by hand arrives (a film's double
@@ -437,7 +439,7 @@ enum Bench {
                 table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) as? NSPasteboardItem
             }
             let files = carried.filter { $0.types.contains(.fileURL) }.count
-            let ids = carried.filter { $0.types.contains(.string) }.count
+            let ids = carried.filter { $0.types.contains(CarriedDownloads.mark) }.count
             let first = carried.first.map { item in
                 item.types.map { "\($0.rawValue) = \(item.string(forType: $0) ?? "?")" }.joined(separator: "; ")
             }
@@ -481,46 +483,92 @@ enum Bench {
             // Of this drag's own: a named one is the whole Mac's, and two copies looked at side by side
             // would carry each other's songs.
             let board = NSPasteboard.withUniqueName()
-            board.writeObjects(
-                halves[0].split(separator: "+").compactMap { Int($0) }
-                    .compactMap { table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) })
+            let dragged = halves[0].split(separator: "+").compactMap { Int($0) }
+            board.writeObjects(dragged.compactMap { table.dataSource?.tableView?(table, pasteboardWriterForRow: $0) })
+            // As macOS says when a drag by hand begins.
+            table.dataSource?.tableView?(
+                table, draggingSession: NSDraggingSession(), willBeginAt: .zero, forRowIndexes: IndexSet(dragged))
             let drop = MadeUpDrop(from: table, carrying: board, at: place)
-            var takers: [NSView] = []
-            func look(in view: NSView) {
-                guard !view.isHidden else { return }
-                if !view.registeredDraggedTypes.isEmpty, view.convert(view.bounds, to: nil).contains(place) {
-                    takers.append(view)
-                }
-                view.subviews.forEach(look(in:))
-            }
-            window.contentView?.superview.map(look(in:))
-            var asked: [String] = []
-            held = nil
-            for view in takers.reversed() where held == nil {
-                let says = view.draggingEntered(drop).union(view.draggingUpdated(drop))
-                let its = view.convert(view.bounds, to: nil)
-                asked.append(
-                    "\(type(of: view)), \(Int(its.width)) by \(Int(its.height)), \(says.isEmpty ? "no" : "yes")")
-                if says.isEmpty { view.draggingExited(drop) } else { held = (view, drop) }
-            }
-            say("BENCH dragover: \(asked.isEmpty ? "nothing there takes a drop" : asked.joined(separator: ", then "))")
+            hold(drop, over: takers(at: place, in: window))
         default:
             if let row = Int(value) { table.scrollRowToVisible(min(row, table.numberOfRows - 1)) }
         }
         return true
     }
 
-    /// What `dragover` holds, and over what, until `letgo`.
+    /// The first of `takers`, the frontmost first, to say yes to `drop` holds it until `letgo`.
+    private static func hold(_ drop: MadeUpDrop, over takers: [NSView]) {
+        var asked: [String] = []
+        held = nil
+        for view in takers.reversed() where held == nil {
+            let says = view.draggingEntered(drop).union(view.draggingUpdated(drop))
+            let its = view.convert(view.bounds, to: nil)
+            asked.append(
+                "\(type(of: view)), \(Int(its.width)) by \(Int(its.height)), \(says.isEmpty ? "no" : "yes")")
+            if says.isEmpty { view.draggingExited(drop) } else { held = (view, drop) }
+        }
+        say("BENCH dragover: \(asked.isEmpty ? "nothing there takes a drop" : asked.joined(separator: ", then "))")
+    }
+
+    /// Every view there that takes drops, the furthest back first.
+    private static func takers(at place: NSPoint, in window: NSWindow) -> [NSView] {
+        var takers: [NSView] = []
+        func look(in view: NSView) {
+            guard !view.isHidden else { return }
+            if !view.registeredDraggedTypes.isEmpty, view.convert(view.bounds, to: nil).contains(place) {
+                takers.append(view)
+            }
+            view.subviews.forEach(look(in:))
+        }
+        window.contentView?.superview.map(look(in:))
+        return takers
+    }
+
+    /// A drag caught as it begins, for `pull`: macOS would move the owner's own pointer's picture with
+    /// it, and end it only at a real let-go.
+    @MainActor private enum CaughtDrag {
+        private static var items: [any NSPasteboardWriting]?
+        /// What another app may do with it: a song's file is only ever to be copied.
+        private(set) static var outside = ""
+        private static let method = class_getInstanceMethod(
+            NSView.self, #selector(NSView.beginDraggingSession(with:event:source:)))
+        private static var own: IMP?
+
+        static func begin() {
+            guard let method, own == nil else { return }
+            items = nil
+            let catching: @convention(block) (NSView, NSArray, NSEvent, AnyObject) -> NSDraggingSession = {
+                _, dragged, _, source in
+                MainActor.assumeIsolated {
+                    let may = (source as? any NSDraggingSource)?
+                        .draggingSession(NSDraggingSession(), sourceOperationMaskFor: .outsideApplication)
+                    outside = may == .copy ? "copied only" : may.map { "more than copied (\($0.rawValue))" } ?? "unknown"
+                    items = dragged.compactMap { ($0 as? NSDraggingItem)?.item as? any NSPasteboardWriting }
+                }
+                return NSDraggingSession()
+            }
+            own = method_setImplementation(method, imp_implementationWithBlock(catching))
+        }
+
+        static func end() -> [any NSPasteboardWriting]? {
+            if let method, let own { method_setImplementation(method, own) }
+            own = nil
+            defer { items = nil }
+            return items
+        }
+    }
+
+    /// What `dragover` or `pull` holds, and over what, until `letgo`.
     private static var held: (over: NSView, drop: MadeUpDrop)?
 
     /// A drop no hand made, for the `move` and `dragover` steps: where it's from, where it is and
     /// what it carries are real, and nothing else about it is asked.
     private final class MadeUpDrop: NSObject, NSDraggingInfo {
-        private let table: NSTableView
+        private let table: NSView
         private let board: NSPasteboard
         private let place: NSPoint
 
-        init(from table: NSTableView, carrying board: NSPasteboard, at place: NSPoint = .zero) {
+        init(from table: NSView, carrying board: NSPasteboard, at place: NSPoint = .zero) {
             self.table = table
             self.board = board
             self.place = place
@@ -678,6 +726,44 @@ enum Bench {
                 view.concludeDragOperation(drop)
             }
             say("BENCH letgo: \(taken ? "taken" : "refused")")
+            return true
+        }
+        if name.hasPrefix("pull=") {
+            // Whatever is at the first spot pulled by the mouse to the second and held there, until
+            // `letgo` (`pull=700x255@80x100`): for the pages SwiftUI draws, whose drags no table gives.
+            // The drag is begun as by hand, and caught where macOS would take the pointer with it.
+            let spots = name.dropFirst(5).split(separator: "@")
+                .map { $0.split(separator: "x").compactMap { Double($0) } }
+            guard spots.count == 2, spots.allSatisfy({ $0.count == 2 }), let window else { return true }
+            let from = NSPoint(x: spots[0][0], y: window.frame.height - spots[0][1])
+            let to = NSPoint(x: spots[1][0], y: window.frame.height - spots[1][1])
+            CaughtDrag.begin()
+            for step in 0...8 {
+                let part = CGFloat(step) / 8
+                let at = NSPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05 * Double(step)) {
+                    MainActor.assumeIsolated {
+                        mouse(step == 0 ? .leftMouseDown : .leftMouseDragged, at: at, in: window)
+                            .map(window.sendEvent)
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                MainActor.assumeIsolated {
+                    let caught = CaughtDrag.end()
+                    mouse(.leftMouseUp, at: to, in: window).map(window.sendEvent)
+                    guard let caught, let content = window.contentView else {
+                        say("BENCH pull: nothing there can be dragged")
+                        return
+                    }
+                    let board = NSPasteboard.withUniqueName()
+                    board.writeObjects(caught)
+                    say(
+                        "BENCH pull: \(caught.count) carried, out of the app \(CaughtDrag.outside), as "
+                            + (board.types ?? []).map(\.rawValue).joined(separator: ", "))
+                    hold(MadeUpDrop(from: content, carrying: board, at: to), over: takers(at: to, in: window))
+                }
+            }
             return true
         }
         if name.hasPrefix("rightclick=") {

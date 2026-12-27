@@ -1064,10 +1064,13 @@ def test_the_sign_in_check_looks_at_up_to_three_songs_downloads_first(
 
 
 def test_an_ordinary_sign_in_ends_the_pause_that_asked_for_one(
-    lib: Library, monkeypatch: pytest.MonkeyPatch
+    lib: Library, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """2026-12-26, a new library whose first songs are waiting: they're what's looked at."""
+    """2026-12-26, a new library whose first songs are waiting: they're what's looked at.
+    And the log says which browser was tried and how it went (2026-12-27)."""
     import io
+
+    caplog.set_level("INFO", logger="musicorg")
 
     b = fileops.open_batch(lib, "download")
     waiting = {"action": "download", "params": {"video_id": VIDEO}}
@@ -1080,6 +1083,7 @@ def test_an_ordinary_sign_in_ends_the_pause_that_asked_for_one(
     asked: list[str] = []
     answers: list[Any] = [
         youtube.YouTubeRefusedError("YouTube turned the sign-in from Safari away just now."),
+        SignInError("Safari isn't signed in to YouTube."),
         {"premium": None, "offers_256": False, "offers_128": True},
     ]
 
@@ -1099,8 +1103,16 @@ def test_an_ordinary_sign_in_ends_the_pause_that_asked_for_one(
         with pytest.raises(youtube.YouTubeRefusedError):
             srv.account_connect({"service": "youtube", "browser": "safari"})
         assert srv.account_status({})["youtube"]["signed_in"] is False and started == []
+        with pytest.raises(SignInError):
+            srv.account_connect({"service": "youtube", "browser": "safari"})
         assert queue.status(lib.paths)["state"] == "paused_by_youtube"
         found = srv.account_connect({"service": "youtube", "browser": "safari"})["youtube"]
+        said = [r.getMessage() for r in caplog.records]
+        assert [line for line in said if line.startswith("account:")] == [
+            "account: the sign-in from Safari was turned away",
+            "account: no sign-in to use was found in Safari",
+            "account: the sign-in from Safari gets songs, and is used from now on",
+        ]
         assert (found["premium"], found["works"]) == (False, True)
         assert set(asked) == {VIDEO} and started == [True]
         assert queue.status(lib.paths)["state"] == "idle"

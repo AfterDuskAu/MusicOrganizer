@@ -1271,6 +1271,12 @@ public struct Library: Sendable {
         more > 0 ? "\(more.formatted()) more in Downloads" : nil
     }
 
+    /// What moves downloads into the main library's lists, by the name of the one they go to.
+    public static func moveIn(_ downloads: [Track]) -> String {
+        if downloads.allSatisfy(\.isVideo) { return "Move to Music Videos" }
+        return downloads.contains(where: \.isVideo) ? "Move to Songs and Music Videos" : "Move to Songs"
+    }
+
     public func albums(matching query: String) -> [Album] {
         let found = Set(search(query).map(\.folder))
         return albums.filter { found.contains($0.id) }

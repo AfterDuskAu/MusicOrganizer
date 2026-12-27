@@ -22,6 +22,17 @@ public enum DownloadSignIn {
         + "so downloads aren't held up by the question. Safari needs Full Disk Access for Bear "
         + "Media (System Settings → Privacy & Security)."
 
+    /// What the menu says until a browser is picked.
+    public static let noneChosen = "Choose a Browser"
+
+    /// The browser the menu stands at: the one in use, else the one the owner has picked, else
+    /// none (""). Never the first of the list by itself: from 26 to 27 December it stood at
+    /// Safari with nothing in use, and the owner took it that downloads were going through it.
+    public static func shown(_ signIn: AccountStatus.MusicService, picked: String) -> String {
+        if let inUse = signIn.browser { return inUse }
+        return signIn.browsers.contains { $0.id == picked } ? picked : ""
+    }
+
     /// Who's signed in, for the Accounts row and Settings → Downloads.
     public static func state(_ signIn: AccountStatus.MusicService?) -> String {
         guard let signIn else { return "" }

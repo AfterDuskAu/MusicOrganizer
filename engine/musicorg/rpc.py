@@ -3233,11 +3233,16 @@ class Server:
                 if (premium and works) or looked >= PREMIUM_CHECK_SONGS:
                     break
         except SignInError:
+            log.info("account: no sign-in to use was found in %s", name)
             self._sign_in_lost(browser)
+            raise
+        except youtube.YouTubeRefusedError:
+            log.info("account: the sign-in from %s was turned away", name)
             raise
         if looked == 0 and gone is not None:
             raise gone
         if not works:
+            log.info("account: the sign-in from %s was offered none of %d songs", name, looked)
             self._sign_in_lost(browser)
             raise RpcError(
                 USER_ERROR,
@@ -3247,6 +3252,7 @@ class Server:
             )
         save_account("youtube", {"browser": browser, "premium": premium, "works": True,
                                  "checked_at": _now()})  # fmt: skip
+        log.info("account: the sign-in from %s gets songs, and is used from now on", name)
         paths = self._library().paths
         go_on = queue.answer_with_sign_in(paths, browser)
         if premium and queue.lift_sign_in_hold(paths):

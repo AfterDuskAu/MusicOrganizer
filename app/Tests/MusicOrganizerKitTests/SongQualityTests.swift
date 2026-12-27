@@ -15,6 +15,21 @@ final class SongQualityTests: XCTestCase {
         "browsers": [{"id": "safari", "name": "Safari"}, {"id": "chrome", "name": "Chrome"}]
         """
 
+    /// 27 Dec 2026: with nothing in use the menu stood at Safari, the first of the list, and the
+    /// owner took it that downloads were going through Safari.
+    func testTheBrowserMenuNamesNoneUntilOneIsPicked() {
+        let two: [AccountStatus.MusicService.Browser] = [
+            .init(id: "safari", name: "Safari"), .init(id: "brave", name: "Brave"),
+        ]
+        let none = AccountStatus.MusicService(browsers: two)
+        XCTAssertEqual(DownloadSignIn.shown(none, picked: ""), "")
+        XCTAssertEqual(DownloadSignIn.shown(none, picked: "brave"), "brave")
+        XCTAssertEqual(DownloadSignIn.shown(none, picked: "netscape"), "")
+        let brave = AccountStatus.MusicService(signedIn: true, browser: "brave", browsers: two)
+        XCTAssertEqual(DownloadSignIn.shown(brave, picked: "safari"), "brave")
+        XCTAssertFalse(two.contains { $0.id.isEmpty })  // "" is the menu's own, for none
+    }
+
     func testTheSignInIsRead() throws {
         let status = try decode(
             AccountStatus.self,

@@ -75,6 +75,7 @@ struct DownloadSignInSection: View {
             }
         } else {
             Picker("Browser signed in to the music service", selection: $browser) {
+                Text(DownloadSignIn.noneChosen).tag("")
                 ForEach(signIn?.browsers ?? []) { choice in
                     Text(choice.name).tag(choice.id)
                 }
@@ -87,14 +88,10 @@ struct DownloadSignInSection: View {
         date.formatted(date: .abbreviated, time: .omitted)
     }
 
-    /// The browser to offer: the one signed in, else the first.
+    /// The browser the menu stands at: the one signed in, else the owner's pick, else none.
     private func pickBrowser(_ signIn: AccountStatus.MusicService?) {
         guard let signIn else { return }
-        if let chosen = signIn.browser {
-            browser = chosen
-        } else if browser.isEmpty || !signIn.browsers.contains(where: { $0.id == browser }) {
-            browser = signIn.browsers.first?.id ?? ""
-        }
+        browser = DownloadSignIn.shown(signIn, picked: browser)
     }
 
     /// The engine looks at a song or two with the browser's sign-in (it downloads nothing),

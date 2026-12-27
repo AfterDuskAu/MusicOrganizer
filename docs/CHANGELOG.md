@@ -6047,3 +6047,20 @@ and mended:
   - A song from SoundCloud that arrived between two of the service's refusals started their count again.
   - While look-ups wait for half an hour (three in a row not answered), a song from SoundCloud was taken for one the
     service had turned away. It waits with them, its try not counted, nor in the day's limit.
+
+2026-12-27, evening. **The sign-in for downloads, used for real, and its menu put right.** With the owner's browser
+chosen, the songs that had been turned away since Christmas Day came in, one after another. Until a browser is chosen,
+the menu now says "Choose a Browser": it stood at Safari, the first of the list, with nothing in use, and the owner took
+it that downloads were going through Safari. The engine's log says which browser was tried and how it went, by its name
+alone.
+
+2026-12-27, evening. **A download dragged onto Songs moves there again** (the owner: "now i cant even drag them to
+songs"). Since 10 October a line of the Downloads page has carried its song's file as well, for the Finder, as macOS's
+promise of a copy; and beside a promise, macOS gives SwiftUI's drop nothing else that's carried. So Songs, the other
+lists under Music, Downloads and the playlists took the drop with an empty list, and nothing moved or was said. The drag
+is now marked with a kind of the app's own and remembered as it begins (`CarriedDownloads`); the Finder is still only
+promised a copy (a plain file would have let it take the library's own). Several picked lines dropped on a playlist all
+go in, too. The right-click item is now "Move to Songs" (or Music Videos), first after the ones that play: as "Move to
+Library", further down, the owner couldn't find it. For whoever looks at the app: `pull=700x255@100x84` in the unseen
+copy begins a real drag from a page SwiftUI draws and holds it over a spot, for `letgo`; `dragover` had only tried the
+song lists, which AppKit draws and which make no promise.

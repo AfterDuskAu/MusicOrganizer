@@ -655,14 +655,14 @@ struct MainView: View {
             .contextMenu { rowMenu(entry, shown: shown, layout: layout) }
         if entry == .downloads {
             // Dragged back here, a download leaves the main library's lists.
-            plain.takesDrops(of: String.self) { ids in
-                model.moveDownloads(DraggedSongs.ids(in: ids), toLibrary: false)
+            plain.takesDrops(of: CarriedDownloads.self) { dropped in
+                model.moveDownloads(CarriedDownloads.ids(in: dropped), toLibrary: false)
                 return true
             }
         } else if entry.libraryName != nil, entry != .videos {
             // A download dragged onto one of Music's own lists moves into the main library.
-            plain.takesDrops(of: String.self) { ids in
-                model.moveDownloads(DraggedSongs.ids(in: ids), toLibrary: true)
+            plain.takesDrops(of: CarriedDownloads.self) { dropped in
+                model.moveDownloads(CarriedDownloads.ids(in: dropped), toLibrary: true)
                 return true
             }
         } else {
@@ -773,7 +773,7 @@ struct MainView: View {
                     // (2026-12-25); the row they'd go in is marked while they're over it.
                     .takesDrops(of: DroppedSong.self) { dropped in
                         let songs = DraggedSongs.songs(
-                            in: dropped.map(\.what), of: model.everything.tracks, root: model.root)
+                            in: DroppedSong.what(in: dropped), of: model.everything.tracks, root: model.root)
                         guard !songs.isEmpty, let playlist = model.playlist(id) else { return false }
                         model.add(songs, to: playlist)
                         return true
@@ -2654,13 +2654,21 @@ extension View {
     }
 }
 
-/// What can be dropped on a playlist in the sidebar (`DraggedSongs.songs`). A song's file is asked
-/// for first: a download's row carries its id beside it.
+/// What can be dropped on a playlist in the sidebar (`DraggedSongs.songs`): downloads by their ids
+/// (every one picked on the Downloads page), any other song by its file.
 private struct DroppedSong: Transferable {
     let what: DraggedSongs.Dropped
 
     static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: CarriedDownloads.kind) { data in
+            DroppedSong(what: .text(String(decoding: data, as: UTF8.self)))
+        }
         ProxyRepresentation(importing: { (file: URL) in DroppedSong(what: .file(file)) })
-        ProxyRepresentation(importing: { (ids: String) in DroppedSong(what: .text(ids)) })
+    }
+
+    /// What was let go of: a drag from the Downloads page says nothing for itself (`CarriedDownloads`).
+    @MainActor static func what(in dropped: [DroppedSong]) -> [DraggedSongs.Dropped] {
+        dropped.isEmpty
+            ? [.text(DraggedSongs.text(of: CarriedDownloads.ids(in: [])))] : dropped.map(\.what)
     }
 }

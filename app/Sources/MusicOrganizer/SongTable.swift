@@ -340,9 +340,19 @@ struct SongTable: NSViewRepresentable {
             if let file = track.file(in: list.model.root) {
                 carried.setString(file.absoluteString, forType: .fileURL)
             }
-            if track.isDownload, let id = track.trackId { carried.setString(id, forType: .string) }
+            if track.isDownload, let id = track.trackId { carried.setString(id, forType: CarriedDownloads.mark) }
             if list.reorder != nil { carried.setString(String(row), forType: SongTable.place) }
             return carried.types.isEmpty ? nil : carried
+        }
+
+        /// Which of the rows dragged are downloads, for the sidebar's rows (`CarriedDownloads`).
+        func tableView(
+            _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+            forRowIndexes rowIndexes: IndexSet
+        ) {
+            CarriedDownloads.begin(
+                rowIndexes.filter(rows.indices.contains).map { rows[$0].track }.filter(\.isDownload)
+                    .compactMap(\.trackId))
         }
 
         /// Rows of a playlist dragged to a new place in it (2026-10-11). Only rows of
