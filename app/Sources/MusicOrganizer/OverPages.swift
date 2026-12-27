@@ -93,6 +93,30 @@ extension View {
     }
 }
 
+/// A page that can be left open for days (2026-12-28), while it's the one on top: `cameBack` when the app comes
+/// forward or the page is shown again, `refresh` at ⌘R.
+private struct LeftOpen: ViewModifier {
+    let active: Bool
+    let cameBack: () -> Void
+    let refresh: () -> Void
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                if active { cameBack() }
+            }
+            .onChange(of: active) { if active { cameBack() } }
+            .onChange(of: model.refreshAsked) { if active { refresh() } }
+    }
+}
+
+extension View {
+    func leftOpen(active: Bool, cameBack: @escaping () -> Void = {}, refresh: @escaping () -> Void) -> some View {
+        modifier(LeftOpen(active: active, cameBack: cameBack, refresh: refresh))
+    }
+}
+
 /// One page of a trail.
 private struct OverPageView: View {
     let page: OverPage
@@ -112,9 +136,9 @@ private struct OverPageView: View {
             )
             .environment(\.picturesOnDisk, !apart)
         case .channel(let channel):
-            ChannelView(channel: channel, backHelp: "Back to \(backTo)", back: back)
+            ChannelView(channel: channel, active: active, backHelp: "Back to \(backTo)", back: back)
         case .genre(let genre, let kind):
-            GenrePage(kind: kind, genre: genre, backHelp: "Back to \(backTo)", back: back)
+            GenrePage(kind: kind, genre: genre, active: active, backHelp: "Back to \(backTo)", back: back)
         case .keptFolder(let key):
             if let card = model.keptShelf.all.first(where: { $0.key == key }) {
                 KeptFolderView(card: card, backHelp: "Back to \(backTo)", back: back)

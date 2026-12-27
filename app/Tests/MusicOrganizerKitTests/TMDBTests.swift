@@ -214,6 +214,17 @@ final class TMDBTests: XCTestCase {
         let gone = MediaDetails.Video(id: "tt4299972:9:1", title: "Gone", season: 9, episode: 1)
         XCTAssertTrue(again.keeping(season: 9, episode: gone, first: 3) == (3, gone))
         XCTAssertNil(tmdbOnly.keeping(season: nil, episode: nil, first: nil).season)
+
+        // What a page left open shows is asked for again once it's old, and at once when it was never read.
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func old(_ ago: TimeInterval, _ wait: TimeInterval) -> Bool {
+            MediaDetails.isOld(now.addingTimeInterval(-ago), after: wait, now: now)
+        }
+        XCTAssertTrue(MediaDetails.isOld(nil, after: MediaDetails.episodesFor, now: now))
+        XCTAssertFalse(old(5 * 3600, MediaDetails.episodesFor))
+        XCTAssertTrue(old(7 * 3600, MediaDetails.episodesFor))
+        XCTAssertFalse(old(9 * 60, MediaDetails.waysFor))
+        XCTAssertTrue(old(11 * 60, MediaDetails.waysFor))
         let search = try decoder.decode(TMDBFound.self, from: Data(#"""
             {"items": [{"id": "tt0137523", "type": "movie", "name": "Fight Club", "poster": null,
                         "poster_shape": "poster", "year": "1999", "rating": 8.4, "genres": ["Thriller"]}]}

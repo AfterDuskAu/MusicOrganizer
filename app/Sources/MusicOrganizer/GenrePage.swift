@@ -8,6 +8,8 @@ struct GenrePage: View {
     /// "movie", "series" or "anime": which Finder's lists.
     let kind: String
     let genre: String
+    /// The page on top, on the page of the sidebar that's showing.
+    let active: Bool
     let backHelp: String
     let back: () -> Void
     @Environment(AppModel.self) private var model
@@ -41,6 +43,7 @@ struct GenrePage: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .task(id: model.phase) { await model.media.load(model) }
+        .leftOpen(active: active) { list.askAgain() }
     }
 
     /// The list chosen in the Finder, by its place.

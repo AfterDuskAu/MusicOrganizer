@@ -1026,6 +1026,17 @@ extension MediaDetails {
         videos.isEmpty ? replacing(episodes) : self
     }
 
+    /// How long what a title's page left open shows is good for (2026-12-28, the iPad's rule): a series'
+    /// episodes, as long as a series is read by, and the ways to play something, whose addresses may not
+    /// last. Older, it's asked for again when the page is come back to.
+    public static let episodesFor: TimeInterval = 6 * 3600
+    public static let waysFor: TimeInterval = 600
+
+    /// `readAt` nil: never read (what shows was kept from before, or stands in for it), so it's asked at once.
+    public static func isOld(_ readAt: Date?, after wait: TimeInterval, now: Date = Date()) -> Bool {
+        readAt.map { now.timeIntervalSince($0) > wait } ?? true
+    }
+
     /// Where a series' page stands once its episodes have been read again (Try Again, 2026-12-28): the
     /// season showing, unless there's none of that number now, and the episode chosen as it's now
     /// listed. With no season showing yet, it opens at `first`.

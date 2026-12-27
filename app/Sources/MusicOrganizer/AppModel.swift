@@ -781,6 +781,13 @@ final class AppModel {
         try? await findEpisodes(of: series, apart: apart)
     }
 
+    /// A series' page left open: its episodes read now and taken in, which the page follows (2026-12-28).
+    func readAgain(_ series: MediaItem) async {
+        let profile = profiles.currentId
+        guard let found = await episodesToRead(series), profiles.currentId == profile else { return }
+        learn(series, episodes: found)
+    }
+
     /// The same, saying why when there are none to give: `hasNone` when nobody has the series, else
     /// the trouble there was. Empty when a plugin has it with no episode listed yet.
     private func findEpisodes(of series: MediaItem, apart: Bool = false) async throws -> [MediaDetails.Video] {
@@ -3344,6 +3351,7 @@ final class AppModel {
                 if page == .calendar { await readUploads(force: true) }
             }
         case .movies: Task { await lookAtKeptFilms() }
+        case .channels, .adultVideos: keptArrived += 1  // their folders read again
         default: break
         }
     }

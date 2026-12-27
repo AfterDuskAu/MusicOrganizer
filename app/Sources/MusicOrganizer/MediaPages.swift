@@ -583,14 +583,20 @@ struct VideoRow: View {
 /// read afresh each time. Follow keeps the channel under Videos → Channel.
 struct ChannelView: View {
     let channel: ChannelRef
+    /// The page on top, on the page of the sidebar that's showing.
+    let active: Bool
     /// Where Back goes ("Back to Home"), for its tooltip.
     var backHelp = "Back"
     let back: () -> Void
     @Environment(AppModel.self) private var model
     @State private var page: ChannelPage?
+    /// When its videos came: an hour old, they're read again when the page is come back to (2026-12-28).
+    @State private var readAt: Date?
     @State private var problem: String?
     /// Goes up with each Try Again.
     @State private var tries = 0
+    /// ⌘R asked for this reading: what goes wrong with it is said.
+    @State private var asked = false
 
     var body: some View {
         let followed = model.followedChannels.contains { $0.channelId == channel.channelId }
@@ -654,16 +660,27 @@ struct ChannelView: View {
             }
         }
         .task(id: "\(channel.channelId)|\(tries)") {
-            (page, problem) = (nil, nil)
+            problem = nil  // what it showed stays until the new list has come
+            defer { asked = false }
             do {
                 page = try await model.ask(
                     "channel.videos", ["channel_id": channel.channelId], as: ChannelPage.self)
+                readAt = Date()
                 // Its picture as it is today, for its card wherever that's shown.
                 model.rememberPicture(page?.thumbnail, of: channel.channelId)
             } catch {
+                guard !Task.isCancelled else { return }
                 problem = error.localizedDescription
+                if page != nil, asked { model.notice = error.localizedDescription }
             }
         }
+        .leftOpen(active: active, cameBack: freshen) { (asked, tries) = (true, tries + 1) }
+    }
+
+    /// Come back to: its videos are read again once they're an hour old, those showing staying meanwhile.
+    private func freshen() {
+        guard page != nil, MediaDetails.isOld(readAt, after: Bench.good(for: 3600)) else { return }
+        tries += 1
     }
 
     /// Play the channel's videos from one of them, carrying on down the list.
@@ -1451,6 +1468,11 @@ struct MovieView: View {
     @State private var waysGrew = false
     /// The asking the page is waiting for: what an earlier one still says isn't shown.
     @State private var waysAsked = UUID()
+    /// When the whole of the ways to play came, and the series' own episodes (nil: they haven't): old ones
+    /// are asked for again (`freshen`).
+    @State private var waysAt: Date?
+    @State private var episodesAt: Date?
+    @State private var freshening = false
     /// Every way to play is shown, not only the three of each quality (Show All).
     @State private var showsAllWays = false
     /// The torrents whose trackers have been asked who has them, for the page's one Play (`UsualWay`).
@@ -1629,13 +1651,13 @@ struct MovieView: View {
         .clipped()
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if active, !apart { Task { await model.lookAtKeptFilms() } }
-        }
+        .leftOpen(active: active, cameBack: comeBack, refresh: readAll)
+        // Read since elsewhere (the reading every six hours, the calendar's): shown here too.
+        .onChange(of: apart ? nil : model.seriesEpisodes[film.id]) { _, read in take(read) }
+        .onChange(of: model.readAgainRound) { freshen(ways: false) }
         // Only those on this Mac show, and one has come or gone: read again.
         .onChange(of: here?.files.count) { if offline { tries += 1 } }
         .onChange(of: model.episodeToChoose) { showAskedEpisode() }
-        .onChange(of: active) { showAskedEpisode() }
         .task(id: "\(film.id)|\(model.tmdbHasKey)|\(tries)") {
             // Read afresh (a TMDB key saved or removed while the page is open): nothing of the
             // last reading's trouble stays.
@@ -1659,7 +1681,7 @@ struct MovieView: View {
                 : nil
             // A film's ways to play, asked at once with its details (2026-12-23: after them until
             // then): the wait is the longer of the two, not both.
-            async let ways: Void = isSeries ? () : askWays(nil)
+            async let ways: Void = isSeries ? () : askFilmsWays()
             let read: Result<MediaDetails, Error>
             do {
                 read = .success(try await model.ask("addon.details", asked, as: MediaDetails.self))
@@ -1743,6 +1765,7 @@ struct MovieView: View {
                 // Its latest episode, for whether it's been watched. Never from only those on this Mac,
                 // nor from TMDB's in place of a plugin's that couldn't be asked (2026-12-28: the latest
                 // on this Mac was taken for the series' latest, and watched, gave it the green check).
+                episodesAt = offline || unanswered ? nil : Date()
                 if !apart, !offline, !unanswered, let details { model.learn(film, episodes: details.videos) }
             }
             await ways
@@ -1760,6 +1783,52 @@ struct MovieView: View {
     /// What the player goes on by, to the next episode or the one before: the series' own, not the next that
     /// happens to be on this Mac, wherever it's known (2026-12-28).
     private var goesOnBy: [MediaDetails.Video]? { (whole ?? details)?.videos }
+
+    /// The page is come back to: an episode asked for, the files there now, and what's old by then.
+    private func comeBack() {
+        showAskedEpisode()
+        if !apart { Task { await model.lookAtKeptFilms() } }
+        freshen()
+    }
+
+    /// ⌘R: this page read again, not only the list under it.
+    private func readAll() {
+        guard pageCame else { return }
+        tries += 1
+        guard isSeries else { return }  // a film's ways are asked for with it
+        if waysFailed { askForWays(again: true) } else { askRestAgain() }
+    }
+
+    /// A page left open, or come back to (2026-12-28, as on the iPad): the app runs for days, closed to the menu
+    /// bar, and the page kept what it opened with. A new episode wasn't on it with "+1" on the series' card,
+    /// Next Episode knew of none after, and the ways to play had gone stale. `ways` false: nobody has come to
+    /// it, it's only the hour's reading, so no plugin or tracker is asked about them.
+    private func freshen(ways: Bool = true) {
+        guard active, pageCame else { return }
+        if ways, allWays != nil, MediaDetails.isOld(waysAt, after: Bench.good(for: MediaDetails.waysFor)) {
+            askRestAgain(again: false)
+        }
+        guard isSeries, !apart, !freshening,
+            MediaDetails.isOld(episodesAt, after: Bench.good(for: MediaDetails.episodesFor))
+        else { return }
+        freshening = true
+        Task {
+            await model.readAgain(film)
+            if !offline, !standIn, model.seriesEpisodes[film.id] == details?.videos { episodesAt = Date() }
+            freshening = false
+        }
+    }
+
+    /// The series' episodes as they've just been read, in place of those showing; the season showing and the
+    /// episode chosen stay. A page that couldn't have them is read again, whole.
+    private func take(_ read: [MediaDetails.Video]?) {
+        guard pageCame, let read, !read.isEmpty, let shown = details, read != shown.videos else { return }
+        guard !offline, !standIn, !shown.videos.isEmpty else { return tries += 1 }
+        let now = shown.replacing(read)
+        (season, episode) = now.keeping(season: season, episode: episode, first: nil)
+        (details, episodesAt) = (now, Date())
+        if let here { model.keepDetails(now, of: here) }
+    }
 
     /// Marks episodes from the page's own menus; never by TMDB's numbering in place of the plugin's (`standIn`).
     private func mark(_ ids: [String], _ watched: Bool) {
@@ -2086,6 +2155,11 @@ struct MovieView: View {
         Task { await askWays(one, again: again) }
     }
 
+    /// A film's, as its page is read; read again, those here stay until the new ones have come.
+    private func askFilmsWays() async {
+        if let allWays, !allWays.ways.isEmpty { askRestAgain() } else { await askWays(nil, again: tries > 0) }
+    }
+
     private func forgetWays() {
         (streams, allWays, shortlisted) = (nil, nil, [])
         (waysFailed, askingWays, waysGrew, askingAgain) = (false, true, false, false)
@@ -2094,14 +2168,14 @@ struct MovieView: View {
     /// Try Again beside a plugin that couldn't answer while others did (2026-12-28, as on the iPad:
     /// only a page with nothing to play had one): the ways here stay as they are until the whole
     /// new answer is, and a plugin that still can't be asked keeps what it gave.
-    private func askRestAgain() {
+    private func askRestAgain(again: Bool = true) {
         guard !askingAgain, allWays != nil else { return }
         let (asking, one) = (waysAsked, episode)
         askingAgain = true
         Task {
             var whole: StreamsAnswer?
             try? await model.waysAsTheyCome(
-                type: film.type, id: one?.id ?? film.id, adult: apart, again: true
+                type: film.type, id: one?.id ?? film.id, adult: apart, again: again
             ) { told in
                 if let all = told.whole { whole = all }
             }
@@ -2111,7 +2185,8 @@ struct MovieView: View {
             let now = WaysComing.again(
                 whole, was: .init(shown: streams, whole: allWays), shown: shortlisted,
                 order: model.media.addons.map(\.id))
-            (self.streams, allWays, shortlisted) = (now.told.shown, now.told.whole, now.shown)
+            (self.streams, allWays, shortlisted, waysAt) = (now.told.shown, now.told.whole, now.shown, Date())
+            model.askWhoHas(now.told.shown.ways.map(\.stream))  // and who has each torrent by now
         }
     }
 
@@ -2132,7 +2207,7 @@ struct MovieView: View {
                 guard told.whole != nil || !told.shown.ways.isEmpty else { return }
                 shortlisted = told.shown.shortlist(after: shortlisted).map(\.id)
                 (streams, allWays, askingWays) = (told.shown, told.whole, false)
-                if told.whole == nil { waysGrew = true }
+                if told.whole == nil { waysGrew = true } else { waysAt = Date() }
             }
         } catch {
             guard !Task.isCancelled, waysAsked == asking, episode?.id == one?.id else { return }
@@ -2328,7 +2403,7 @@ struct MovieView: View {
                 // Once every plugin has answered or failed; with nothing to play at all, Try Again is above.
                 if allWays != nil, streams.someUnasked, !streams.couldNotAll {
                     HStack(spacing: 10) {
-                        Button("Try Again", action: askRestAgain).disabled(askingAgain)
+                        Button("Try Again") { askRestAgain() }.disabled(askingAgain)
                         if askingAgain { ProgressView().controlSize(.small) }
                     }
                 }

@@ -229,6 +229,11 @@ enum Bench {
             return Step(name: String(step), wait: 4)
         }
     static var isOn: Bool { !steps.isEmpty }
+    /// How long something is good for, or `MUSICORG_BENCH_OLD` seconds: hours needn't be waited to see it read again.
+    static func good(for wait: TimeInterval) -> TimeInterval {
+        guard isOn, let said = ProcessInfo.processInfo.environment["MUSICORG_BENCH_OLD"] else { return wait }
+        return Double(said) ?? wait
+    }
     /// The step to take next: the steps started again when a library has opened carry on from
     /// here (`RootView.bench`).
     static var nextStep = 0
