@@ -6095,6 +6095,19 @@ Library and its Undo, and Edit Details all did what they say. Put right:
   Not Identified Yet, and the count at the foot of the sidebar is that page's own (it was the engine's of source files
   still to be decided, 103 beside the page's 110); "Settings → Downloads" is Settings → Plugins → Downloads; Music
   Videos is headed by its own name.
+- Download on a second way to play a film or episode that's still arriving said nothing and fetched both, the second put
+  beside the first as "… (2)": nothing more is begun, and it's said which to stop first (`KeepTurns.arriving`), as on the
+  tablets, and a way that had failed is let go of as another begins, so it can't come back beside it. Only a way that's really begun is the usual one from then on.
+- Mark as Watched on a series with no episode out yet said it had marked every one. It says nothing was.
+- A film clicked on the calendar's General shows a spinner while its page is found; of two clicked, the second opens.
+- Several songs dragged onto a playlist together go in as their list had them (`DraggedSongs.ordered`): macOS hands them
+  over in whatever order it has them ready, and they went in either way round.
+
+**A check of the everyday clicks, before every new Mac app** (`scripts/check_clicks.py`, about a minute and a half): on
+a library of test tones, in a copy of the app that isn't seen, fourteen things are done by made-up drags and clicks
+(downloads moved into the library and back, playlists, hearts, a new order, Delete from Library and its Undo), and after
+each the library's own records are read. No test opened the app until now, so a drag that did nothing passed them all.
+It found the songs' order above the first time it was run, and the version with the dead drag fails eleven of them.
 
 For whoever looks at the app: `answer=<button>` in the unseen copy presses a button of macOS's own question, and
 `menu=` goes into an inner menu (`menu=0|Add to Playlist > Test`); `refresh` is ⌘R.

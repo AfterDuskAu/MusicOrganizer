@@ -28,6 +28,9 @@ struct CalendarView: View {
     @State private var filmDays: [String: ReleaseDays] = [:]
     @State private var filmDaysOn = ""
     @State private var filmDaysAsked: Set<String> = []
+    /// A release clicked, whose page is being found; another clicked meanwhile takes its place. Until
+    /// 2026-12-27 nothing showed it, and two clicked opened both.
+    @State private var opening: Task<Void, Never>?
 
     private var general: Bool { shows == "general" && model.tmdbHasKey }
     private var monthKey: String { String(format: "%04d-%02d", month.year, month.month) }
@@ -131,9 +134,11 @@ struct CalendarView: View {
             .onTapGesture(count: 2) { month = MonthGrid(containing: Date()) }
             .help("Double-click for this month")
             Spacer()
-            if model.readingSeries || model.readingUploads || (general && releases[monthKey] == nil && releasesProblem == nil) {
+            if opening != nil || model.readingSeries || model.readingUploads
+                || (general && releases[monthKey] == nil && releasesProblem == nil)
+            {
                 ProgressView().controlSize(.small)
-                    .help("Looking at your series and channels")
+                    .help(opening != nil ? "Finding its page" : "Looking at your series and channels")
             }
             Button {
                 month = month.moved(by: 1)
@@ -248,8 +253,13 @@ struct CalendarView: View {
     }
 
     private func open(_ entry: CalendarEntry) {
+        opening?.cancel()
+        opening = nil
         if let release = entry.release {
-            Task { await model.openFromTMDB(release.item) }
+            opening = Task {
+                await model.openFromTMDB(release.item)
+                if !Task.isCancelled { opening = nil }
+            }
         } else if let film = entry.film {
             model.open(film)
         } else if let series = entry.series, let episode = entry.episodeId {

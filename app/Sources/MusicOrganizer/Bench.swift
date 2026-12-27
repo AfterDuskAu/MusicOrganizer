@@ -138,6 +138,9 @@ import os
 ///   its Copy In button (only with a scratch library)
 /// - `nextsong`: Next pressed, wherever its button is (over a picture with the whole screen too)
 /// - `refresh`: File → Refresh (⌘R), for the page that's showing
+/// - `until=<name>`: goes on once a file of that name is in the folder `MUSICORG_BENCH_GO` names: the
+///   script that asked for the steps makes it when it has seen what the last one did
+///   (`scripts/check_clicks.py`; 20 seconds at most)
 /// - `savevideo`: Download Video for the song that's playing, and what its button says (again: only that)
 /// - `library`: the songs listed, which files aren't there, and what a rebuild of the index says
 /// - `playkept=<card name>`: that Videos → Movies/Series card's first file played, silently
@@ -330,6 +333,18 @@ enum Bench {
             String(format: "BENCH %@ %.0f ms, longest %.0f", name, total, longest)
                 + (drawn.isEmpty ? "" : "; drawn again: \(drawn)")
                 + (cost.isEmpty ? "" : "; work: \(cost)"))
+    }
+
+    /// `until=`: a slow disk is waited for, and a quick one isn't waited on.
+    static func waitForGo(_ name: String) async {
+        guard let folder = ProcessInfo.processInfo.environment["MUSICORG_BENCH_GO"] else {
+            return say("BENCH until: MUSICORG_BENCH_GO names no folder")
+        }
+        for _ in 0..<200 {
+            if FileManager.default.fileExists(atPath: "\(folder)/\(name)") { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        say("BENCH until: no word came for \(name)")
     }
 
     static func say(_ line: String) {

@@ -706,7 +706,7 @@ struct MainView: View {
     private func songs(in dropped: [DroppedSong]) -> [Track] {
         let found = DraggedSongs.songs(
             in: DroppedSong.what(in: dropped), of: model.everything.tracks, root: model.root)
-        let songs = found.filter { $0.trackId != nil }
+        let songs = DraggedSongs.ordered(found.filter { $0.trackId != nil }, asRows: CarriedDownloads.rows)
         if let first = found.first, songs.isEmpty {
             model.notice =
                 "“\(first.title)” was put in the library's folder by hand, so it can't have a heart or go in a playlist."
@@ -1337,6 +1337,8 @@ struct MainView: View {
             } else if step.name == "nextsong" {
                 // Next, as its button, a media key and the end of a full-screen picture's bar press it.
                 model.player.next()
+            } else if step.name.hasPrefix("until=") {
+                await Bench.waitForGo(String(step.name.dropFirst(6)))
             } else if step.name == "refresh" {
                 model.refresh()  // ⌘R
             } else if step.name == "savevideo" {

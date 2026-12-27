@@ -418,6 +418,18 @@ public struct SeriesProgress: Equatable, Sendable {
         out(in: videos, now: now).map(\.id)
     }
 
+    /// What a series' card's Mark as Watched, or Not Watched, says it did, for this many episodes. With
+    /// none out yet it marks nothing, and said it had marked every one (2026-12-27).
+    public static func markSaid(_ name: String, episodes: Int, watched: Bool) -> (title: String, text: String) {
+        guard episodes > 0 else {
+            return ("Nothing Was Marked", "No episode of \(name) is out yet, specials aside.")
+        }
+        return (
+            watched ? "Marked as Watched" : "Marked as Not Watched",
+            "Every episode of \(name) that's out. Edit → Undo puts it back as it was."
+        )
+    }
+
     /// An episode has been finished: if it's the series' latest, the owner is caught up.
     public mutating func finished(_ episodeId: String, of id: String) {
         guard series[id]?.latest == episodeId else { return }

@@ -345,14 +345,12 @@ struct SongTable: NSViewRepresentable {
             return carried.types.isEmpty ? nil : carried
         }
 
-        /// Which of the rows dragged are downloads, for the sidebar's rows (`CarriedDownloads`).
+        /// The rows dragged, and which are downloads, for the sidebar's rows (`CarriedDownloads`).
         func tableView(
             _ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
             forRowIndexes rowIndexes: IndexSet
         ) {
-            CarriedDownloads.begin(
-                rowIndexes.filter(rows.indices.contains).map { rows[$0].track }.filter(\.isDownload)
-                    .compactMap(\.trackId))
+            CarriedDownloads.begin(rowIndexes.filter(rows.indices.contains).map { rows[$0].track })
         }
 
         /// Rows of a playlist dragged to a new place in it (2026-10-11). Only rows of

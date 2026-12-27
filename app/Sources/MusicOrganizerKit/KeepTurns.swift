@@ -56,6 +56,32 @@ public enum KeepTurns {
         return status.isKeeping ? .coming(one, status) : .ended(one, status)
     }
 
+    /// Another way to play the same film or episode that's on its way, or waiting its turn
+    /// (2026-12-27: Download on a second way fetched both, and the second was put beside the first as
+    /// "… (2)"). One that's downloaded already is asked about by its file, not here.
+    public static func arriving(
+        beside way: PendingKeeps.Keep, listed: [PendingKeeps.Keep], waiting: [PendingKeeps.Keep],
+        statuses: [String: TorrentStatus]
+    ) -> PendingKeeps.Keep? {
+        listed.first { $0.isAnotherWay(than: way) && statuses[$0.slot]?.isKeeping ?? true }
+            ?? waiting.first { $0.isAnotherWay(than: way) }
+    }
+
+    /// The other ways of it that couldn't be downloaded, let go of as this one begins: one of them asked
+    /// for again (its Try Again, or by itself once the internet is back) would come beside it. Never one
+    /// of its own torrent, which the engine knows by its id alone.
+    public static func letGo(
+        for way: PendingKeeps.Keep, listed: [PendingKeeps.Keep], statuses: [String: TorrentStatus]
+    ) -> [PendingKeeps.Keep] {
+        listed.filter { $0.isAnotherWay(than: way) && $0.id != way.id && statuses[$0.slot]?.keepError != nil }
+    }
+
+    /// Said of it when Download is clicked on another way: the tablets' words.
+    public static func stillArriving(_ keep: PendingKeeps.Keep) -> String {
+        let quality = keep.wayQuality.map { " in \($0)" } ?? ""
+        return "\(keep.name) is still downloading\(quality): stop that first to download it another way."
+    }
+
     /// When a download asked for is fetched.
     public enum Turn: Equatable, Sendable {
         case now
@@ -121,6 +147,14 @@ extension PendingKeeps.Keep {
             return episode != nil || show == nil || title == other.title
         }
         return name.compare(other.name, options: .caseInsensitive) == .orderedSame
+    }
+
+    /// Whether the two are the same film or episode, by different ways to play. A film is known by its id:
+    /// two pages may name it differently ("Se7en", "Seven"), but a part of one goes by its own title.
+    func isAnotherWay(than other: PendingKeeps.Keep) -> Bool {
+        guard let film, let theirs = other.film, film.id == theirs.id, !isSame(as: other) else { return false }
+        guard season == other.season, episode == other.episode else { return false }
+        return episode != nil || title == other.title || (title == film.name && other.title == theirs.name)
     }
 
     /// What's said of it while it waits its turn.

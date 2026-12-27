@@ -2291,6 +2291,12 @@ final class RowSelectionTests: XCTestCase {
                 .file(root), .file(URL(fileURLWithPath: "/etc/hosts")), .text("words of another app")),
             [])
         XCTAssertEqual(DraggedSongs.songs(in: [.text("a")], of: [mine], root: nil), [])
+        // Several go in as their list had them, however macOS handed them over.
+        let other = Track(path: "Music/C/Three/3.m4a", title: "Three", trackId: "c")
+        let rows = [mine.path, got.path]
+        XCTAssertEqual(DraggedSongs.ordered([got, mine], asRows: rows).map(\.trackId), ["a", "b"])
+        XCTAssertEqual(DraggedSongs.ordered([other, got, mine], asRows: rows).map(\.trackId), ["a", "b", "c"])
+        XCTAssertEqual(DraggedSongs.ordered([got, other, mine], asRows: []).map(\.trackId), ["b", "c", "a"])
     }
 
     func testATablesColumnsKeepTheOrderTheyWereDraggedInto() {

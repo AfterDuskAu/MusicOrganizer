@@ -374,6 +374,9 @@ final class HomeWatchingTests: XCTestCase {
         // Mark as Watched: every episode out, not the special, not the one still to come.
         let every = SeriesProgress.everyOut(in: episodes, now: at(30))
         XCTAssertEqual(every, ["tt9:1:1", "tt9:1:2", "tt9:1:3"])
+        XCTAssertEqual(SeriesProgress.markSaid("Show", episodes: 3, watched: true).title, "Marked as Watched")
+        // None out yet: nothing is marked, and it doesn't say every one was.
+        XCTAssertEqual(SeriesProgress.markSaid("Show", episodes: 0, watched: true).title, "Nothing Was Marked")
         progress.marked(every, watched: true, of: "tt9", in: &finished, now: at(30))
         progress.learned("tt9", episodes: episodes, finished: finished, now: at(30), listed: true)
         // Watched, nothing new, nothing to carry on with (episode 2 was left part way before it

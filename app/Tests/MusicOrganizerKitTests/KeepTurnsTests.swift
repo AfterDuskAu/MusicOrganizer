@@ -53,6 +53,56 @@ final class KeepTurnsTests: XCTestCase {
         XCTAssertEqual(shown(one, failed).line, "Couldn't download it: No room.")
     }
 
+    func testAnotherWayOfOneStillArrivingIsntBegunBesideIt() {
+        let (one, other, next) = (episode(1), episode(1, hash: "cd"), episode(2, hash: "cd"))
+        func arriving(_ way: PendingKeeps.Keep, _ status: TorrentStatus?, waiting: [PendingKeeps.Keep] = [])
+            -> PendingKeeps.Keep?
+        {
+            KeepTurns.arriving(
+                beside: way, listed: [one], waiting: waiting, statuses: status.map { [one.slot: $0] } ?? [:])
+        }
+        XCTAssertEqual(arriving(other, coming()), one)
+        XCTAssertEqual(arriving(other, nil), one)  // not heard from yet
+        XCTAssertEqual(
+            KeepTurns.stillArriving(one),
+            "Made-up Show S01E01 is still downloading: stop that first to download it another way.")
+        // Its own way, another episode, and one that has ended either way: nothing's in the way.
+        XCTAssertNil(arriving(one, coming()))
+        XCTAssertNil(arriving(next, coming()))
+        XCTAssertNil(arriving(other, kept("/Scratch/a.mkv")))
+        // One that waits its turn counts too.
+        XCTAssertEqual(arriving(episode(2), nil, waiting: [next]), next)
+        // Two films; and a video that says no film (18+, a web page's) is never held back.
+        let (film, again) = (item("tt1", "Film"), item("tt2", "Film"))
+        func way(_ hash: String, _ of: MediaItem?) -> PendingKeeps.Keep {
+            PendingKeeps.Keep(infoHash: hash, trackers: [], apart: of == nil, of: of ?? film)
+        }
+        func beside(_ way: PendingKeeps.Keep, _ listed: PendingKeeps.Keep) -> PendingKeeps.Keep? {
+            KeepTurns.arriving(beside: way, listed: [listed], waiting: [], statuses: [:])
+        }
+        XCTAssertEqual(beside(way("b", film), way("a", film)), way("a", film))
+        XCTAssertNil(beside(way("b", again), way("a", film)))
+        XCTAssertNil(beside(way("b", nil), way("a", nil)))
+        XCTAssertEqual(beside(way("b", item("tt1", "F1lm")), way("a", film)), way("a", film))  // another page's name for it
+    }
+
+    func testAWayThatFailedIsLetGoOfAsAnotherBegins() {
+        let (one, other) = (episode(1), episode(1, hash: "cd"))
+        let failed = TorrentStatus(state: "failed", peers: 0, bytesPerSecond: 0, progress: 0, keepError: "No room.")
+        func letGo(_ way: PendingKeeps.Keep, _ status: TorrentStatus?) -> [PendingKeeps.Keep] {
+            KeepTurns.letGo(for: way, listed: [one], statuses: status.map { [one.slot: $0] } ?? [:])
+        }
+        XCTAssertEqual(letGo(other, failed), [one])
+        // Not itself, another episode's, one still coming or downloaded, or another file of its torrent.
+        XCTAssertEqual(letGo(one, failed), [])
+        XCTAssertEqual(letGo(episode(2, hash: "cd"), failed), [])
+        XCTAssertEqual(letGo(other, coming()), [])
+        XCTAssertEqual(letGo(other, kept("/Scratch/a.mkv")), [])
+        XCTAssertEqual(
+            KeepTurns.letGo(for: episode(1, file: 2), listed: [episode(1, file: 1)], statuses: [episode(1, file: 1).slot: failed]),
+            [])
+    }
+
     func testOneWaitingItsTurnSaysSo() {
         let (one, two) = (episode(1, file: 1), episode(2, file: 2))
         let shown = KeepTurns.shown(two, listed: [one], waiting: [two], statuses: [one.slot: coming()])

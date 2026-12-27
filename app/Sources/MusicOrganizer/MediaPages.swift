@@ -2167,10 +2167,8 @@ struct MovieView: View {
                                                 ? "; what has arrived is kept for two days, so Download carries on" : ""))
                                 } else {
                                     Button("Download", systemImage: "arrow.down.circle") {
-                                        if !apart { model.chose(way) }
                                         model.keepFilm(
-                                            stream, of: film, episode: episode,
-                                            year: details?.year ?? film.year, apart: apart, addon: way.addonId)
+                                            way, of: film, episode: episode, year: details?.year ?? film.year, apart: apart)
                                     }
                                     // One that failed can be asked for again.
                                     .disabled(shown?.isKept == true)

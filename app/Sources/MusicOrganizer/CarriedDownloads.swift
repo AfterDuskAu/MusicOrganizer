@@ -30,13 +30,19 @@ struct CarriedDownloads: Transferable {
     /// The downloads of the last drag begun, on the Downloads page or in a list of songs.
     @MainActor private static var begun: [String] = []
 
-    /// A drag of these begins in a list of songs, whose rows are marked already; none of them a
-    /// download, and none is remembered.
-    @MainActor static func begin(_ ids: [String]) { begun = ids }
+    /// The files of the rows of the last drag begun in a list of songs, as that list has them.
+    @MainActor private(set) static var rows: [String] = []
+
+    /// A drag of these rows begins in a list of songs: they're marked already, and the downloads among
+    /// them are remembered (none, when there are none).
+    @MainActor static func begin(_ songs: [Track]) {
+        begun = songs.filter(\.isDownload).compactMap(\.trackId)
+        rows = songs.map(\.path)
+    }
 
     /// A drag of these begins on the Downloads page: `carried` is marked with them.
     @MainActor static func begin(_ ids: [String], in carried: NSItemProvider) {
-        begun = ids
+        (begun, rows) = (ids, [])
         let text = DraggedSongs.text(of: ids)
         carried.registerDataRepresentation(forTypeIdentifier: kind.identifier, visibility: .ownProcess) { done in
             done(Data(text.utf8), nil)

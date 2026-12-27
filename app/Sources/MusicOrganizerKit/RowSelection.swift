@@ -173,4 +173,14 @@ public enum DraggedSongs {
             }
         }
     }
+
+    /// Those songs in the order their list had them, by the files of the rows that were dragged
+    /// (2026-12-27: macOS hands over several songs in whatever order it has them ready, so two dragged
+    /// onto a playlist went in either way round). Any that weren't among the rows come last, as they came.
+    public static func ordered(_ songs: [Track], asRows paths: [String]) -> [Track] {
+        let places = Dictionary(paths.enumerated().map { ($1, $0) }) { first, _ in first }
+        return songs.enumerated()
+            .sorted { (places[$0.element.path] ?? .max, $0.offset) < (places[$1.element.path] ?? .max, $1.offset) }
+            .map(\.element)
+    }
 }

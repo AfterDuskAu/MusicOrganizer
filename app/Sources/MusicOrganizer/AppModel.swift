@@ -1145,13 +1145,13 @@ final class AppModel {
                 notice = "\(series.name)'s episodes couldn't be found just now, so nothing was marked. Try again in a moment."
                 return
             }
-            markWatched(SeriesProgress.everyOut(in: episodes), watched, of: series)
+            let out = SeriesProgress.everyOut(in: episodes)
+            if !out.isEmpty { markWatched(out, watched, of: series) }
             // Its latest episode and its new ones, worked out again with these marks.
             learn(series, episodes: episodes)
             // Said as what it is (2026-12-23: it was under "That didn't work").
-            info = Info(
-                title: watched ? "Marked as Watched" : "Marked as Not Watched",
-                text: "Every episode of \(series.name) that's out. Edit → Undo puts it back as it was.")
+            let said = SeriesProgress.markSaid(series.name, episodes: out.count, watched: watched)
+            info = Info(title: said.title, text: said.text)
         }
     }
 
@@ -5075,22 +5075,32 @@ final class AppModel {
     /// (2026-10-17) downloaded from a plugin's web address. The engine files it by what
     /// it is: a movie loose in the Movies folder, a series' or an anime's episode in its
     /// show's folder there. `apart`: kept from the Finder for adults, in its 18+ folder.
+    /// While another way to play it is still arriving nothing is begun, which is said (2026-12-27, as on
+    /// the tablets); and only what's begun is the usual way from now on (`chose`).
     func keepFilm(
-        _ stream: MediaStream, of film: MediaItem, episode: MediaDetails.Video?, year: String?,
-        apart: Bool = false, addon: String? = nil
+        _ way: StreamsAnswer.Way, of film: MediaItem, episode: MediaDetails.Video?, year: String?, apart: Bool = false
     ) {
         // Settings → Downloads: made into a file phones and tablets play, unless switched off.
         let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
         guard
             let keep = PendingKeeps.Keep(
-                stream, convert: convert, apart: apart, of: film, part: episode, year: year)?.fromAddon(addon)
+                way.stream, convert: convert, apart: apart, of: film, part: episode, year: year)?.fromAddon(way.addonId)
         else { return }
-        // Here already: asked first (2026-12-23: a second one arrived beside it as "… (2)").
-        if !apart, let kept = keptFile(of: film, episode: episode) {
-            anotherCopy = AnotherCopy(keep: keep, file: kept)
+        if let other = stillArriving(beside: keep) {
+            info = Info(title: "Already Downloading", text: KeepTurns.stillArriving(other))
             return
         }
+        // Here already: asked first (2026-12-23: a second one arrived beside it as "… (2)").
+        if !apart, let kept = keptFile(of: film, episode: episode) {
+            anotherCopy = AnotherCopy(way: way, keep: keep, file: kept)
+            return
+        }
+        if !apart { chose(way) }
         take(keep)
+    }
+
+    private func stillArriving(beside keep: PendingKeeps.Keep) -> PendingKeeps.Keep? {
+        KeepTurns.arriving(beside: keep, listed: listedKeeps + adultKeeps, waiting: seasonWaiting, statuses: filmKeeps)
     }
 
     /// What a way to play on a page says of its own download, never another episode's of the same
@@ -5104,6 +5114,7 @@ final class AppModel {
     @discardableResult
     private func take(_ keep: PendingKeeps.Keep) -> Bool {
         guard !keepShown(keep).isComing else { return false }  // it's on its way already
+        for old in KeepTurns.letGo(for: keep, listed: listedKeeps + adultKeeps, statuses: filmKeeps) { dismissKeep(old) }
         // Asked for before, and ended: asked afresh.
         for old in listedKeeps + adultKeeps where old.isSame(as: keep) { filmKeeps[old.slot] = nil }
         var pending = PendingKeeps.load()
@@ -5160,6 +5171,7 @@ final class AppModel {
 
     /// Download clicked on something that's on this Mac already: asked about first.
     struct AnotherCopy {
+        let way: StreamsAnswer.Way
         let keep: PendingKeeps.Keep
         let file: KeptFile
 
@@ -5175,6 +5187,7 @@ final class AppModel {
     func downloadAnotherCopy() {
         guard let asked = anotherCopy else { return }
         anotherCopy = nil
+        chose(asked.way)
         take(asked.keep)
     }
 
@@ -5243,7 +5256,8 @@ final class AppModel {
                 if let ways, let way = SeasonDownload.way(in: ways, like: chosen),
                     let keep = PendingKeeps.Keep(way.stream, convert: convert, of: series, part: one, year: year)
                 {
-                    if take(keep) { waiting += 1 }
+                    // Not beside one the owner has asked for by another way since the season was.
+                    if stillArriving(beside: keep) == nil, take(keep) { waiting += 1 }
                     started += 1
                 } else {
                     missing.append(one)
@@ -5989,7 +6003,8 @@ final class AppModel {
     }
 
     /// A title TMDB gave by its own id ("tmdb:550": a person's film, the calendar's General)
-    /// opened on its page in its Finder, by its IMDb id, which the plugins know it by.
+    /// opened on its page in its Finder, by its IMDb id, which the plugins know it by. Cancelled (another
+    /// was clicked meanwhile), it opens nothing and says nothing.
     func openFromTMDB(_ item: MediaItem) async {
         // Over the page it was clicked on, even if another is showing by the time TMDB answers.
         let base = pageShowing
@@ -5999,6 +6014,7 @@ final class AppModel {
         }
         do {
             let found = try await ask("tmdb.imdb", ["type": item.type, "id": item.id], as: TMDBOpened.self)
+            guard !Task.isCancelled else { return }
             guard let id = found.id else {
                 notice = "TMDB doesn't know \(item.name) by the id the plugins use, so its page can't be opened."
                 return
@@ -6009,6 +6025,7 @@ final class AppModel {
                     year: item.year, rating: item.rating, genres: item.genres),
                 on: base)
         } catch {
+            guard !Task.isCancelled else { return }
             notice = error.localizedDescription
         }
     }
