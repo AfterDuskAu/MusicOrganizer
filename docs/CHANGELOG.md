@@ -6345,3 +6345,5 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **A short video watched to its end is watched.** How far it had got was noted every ten seconds and never at its end, so one of a minute could stay part way through.
 - **A channel with only short videos or live ones says so**, and so does one that's gone: both were told to check the internet connection.
 - A row on Home by two genres, one of which its list hasn't got, names only that one.
+
+**2026-12-29, 10:00. How the queue stands, quicker:** `queue.tally`, which the app asks as it opens since 28 December (is a run of Find Missing Lyrics or Covers still going?), took 25 seconds on the busy disk the first time the new version was opened, and the Downloads page waited behind it. It read every job there ever was, each with its plan. `queue.sqlite` has two more indexes now (`jobs_kind`, `jobs_batch_kind`), given to a queue made before them the first time it's opened for writing. Its version is the same, so an older engine opens it as before; if they can't be made (a full disk, another writer), it's only slower. The same answers on a copy of the owner's queue.

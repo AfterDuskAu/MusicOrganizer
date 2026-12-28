@@ -1052,6 +1052,13 @@ CREATE TABLE queue_meta (
     value TEXT
 );
 """
+# What `tally` is answered from (2026-12-29): how a kind of job stands was read out of every job
+# there ever was, plans and all, 25 s on the busy disk as the app opened. A queue made before
+# them is given them the next time it's opened for writing; only the time taken changes.
+_QUEUE_INDEXES = {
+    "jobs_kind": "CREATE INDEX IF NOT EXISTS jobs_kind ON jobs (kind)",
+    "jobs_batch_kind": "CREATE INDEX IF NOT EXISTS jobs_batch_kind ON jobs (batch_id, kind, state)",
+}
 _JOB_COLUMNS = ("id", "batch_id", "plan_id", "kind", "item_id", "payload_json", "state",
                 "attempts", "next_attempt_at", "last_error", "reason", "created_at",
                 "updated_at")  # fmt: skip
@@ -1104,6 +1111,7 @@ class QueueStore:
                     with conn:
                         conn.executescript(_QUEUE_TABLES)
                         conn.execute(f"PRAGMA user_version = {QUEUE_SCHEMA_VERSION}")
+                    self._add_indexes(conn)
                     return
         except sqlite3.DatabaseError as exc:
             raise _queue_damaged(self.path, exc) from exc
@@ -1112,6 +1120,23 @@ class QueueStore:
                 f"The library's queue ({self.path}) was made by a different version of Bear "
                 "Media. Update the engine to the version that made it."
             )
+        self._add_indexes(conn)
+
+    def _add_indexes(self, conn: sqlite3.Connection) -> None:
+        """The indexes a queue made before them hasn't. Without them it's only slower, so one
+        that can't be made now (a full disk, another writer) waits for the next time."""
+        try:
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+            missing = _QUEUE_INDEXES.keys() - {str(row["name"]) for row in rows}
+            if not missing:
+                return
+            # Read from the disk before anything is locked: another writer isn't kept waiting.
+            conn.execute("SELECT MAX(kind), MAX(batch_id), MAX(state) FROM jobs").fetchone()
+            for name in sorted(missing):
+                conn.execute(_QUEUE_INDEXES[name])
+            conn.commit()
+        except sqlite3.Error as exc:
+            log.info("index: the queue's new indexes wait for the next time (%s)", exc)
 
     def close(self) -> None:
         if self._conn is not None:

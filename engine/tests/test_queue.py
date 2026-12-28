@@ -10,12 +10,13 @@ import contextlib
 import errno
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import textwrap
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -25,7 +26,7 @@ from typing import Any
 import pytest
 import yt_dlp
 
-from musicorg import config, fileops, library, pipeline, queue, tools, youtube
+from musicorg import config, fileops, index, library, pipeline, queue, tools, youtube
 from musicorg.config import Config, save_account
 from musicorg.errors import (
     ConfigError,
@@ -166,6 +167,53 @@ def batch_ended(lib: Library, batch_id: str) -> bool:
 
 
 # ---- the happy path, the pace, the cap -------------------------------------------------
+
+
+def _read_by(lib: Library, sql: str, params: tuple[str, ...]) -> str:
+    """How SQLite says it answers: by an index, or by reading every job."""
+    with open_queue(lib.paths, write=False) as store:
+        return " ".join(
+            str(row["detail"]) for row in store._rows(f"EXPLAIN QUERY PLAN {sql}", params)
+        )
+
+
+def test_how_a_kind_stands_isnt_read_out_of_every_job(lib: Library) -> None:
+    """2026-12-29: `queue.tally`, asked as the app opens, took 25 s: every job there ever
+    was, its plan and all, came off the busy disk, and the Downloads page waited behind it."""
+    batch, _ = enqueue(lib, 3)
+    with sqlite3.connect(lib.paths.queue_file) as conn:  # a queue from before the indexes
+        conn.execute("DROP INDEX jobs_kind")
+        conn.execute("DROP INDEX jobs_batch_kind")
+    conn.close()
+    asked: list[tuple[str, tuple[str, ...]]] = []
+    with open_queue(lib.paths, write=False) as store:  # one only read stays as it is
+        before = store.tally("replace")
+        rows = store._rows
+
+        def noted(sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+            asked.append((sql, tuple(params)))
+            return rows(sql, params)
+
+        store._rows = noted  # type: ignore[method-assign]
+        store.tally("replace")
+    assert before == (batch, {"queued": 3}) and len(asked) == 2
+    assert "SCAN" in _read_by(lib, *asked[0])
+    with open_queue(lib.paths, write=True) as store:
+        assert store.tally("replace") == before and store.tally("swap") == (None, {})
+    assert "USING INDEX jobs_kind" in _read_by(lib, *asked[0])
+    assert "COVERING INDEX jobs_batch_kind" in _read_by(lib, *asked[1])
+
+
+def test_a_queue_that_cant_have_its_indexes_yet_still_opens(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They only make it quicker: a full disk or another writer isn't a damaged queue."""
+    batch, _ = enqueue(lib, 2)
+    monkeypatch.setitem(index._QUEUE_INDEXES, "jobs_none", "CREATE INDEX jobs_none ON nothing (x)")
+    with open_queue(lib.paths, write=True) as store:
+        assert store.tally("replace") == (batch, {"queued": 2})
+        store.set_meta("a", "b")
+        assert store.meta("a") == "b"
 
 
 def test_empty_queue(lib: Library, clock: FakeClock) -> None:
