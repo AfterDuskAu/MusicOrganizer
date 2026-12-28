@@ -426,6 +426,7 @@ private struct MovingSettings: View {
     var body: some View {
         let working = model.transfer?.working
         let last = model.transfer?.last
+        let busy = working != nil || model.transferStarting
         Form {
             Section("What to Take") {
                 ForEach(ProfileTransfer.parts, id: \.self) { part in
@@ -446,12 +447,13 @@ private struct MovingSettings: View {
                             }
                         }
                     }
+                    .disabled(busy)
                 }
             }
             Section("Export") {
                 LabeledContent("A copy of this profile, on a drive or in a folder you choose") {
                     Button("Export…") { model.exportProfile(parts: parts) }
-                        .disabled(parts.isEmpty || working != nil)
+                        .disabled(parts.isEmpty || busy)
                 }
                 if let left = model.profileContents?.parts["settings"]?.addonsLeftOut, !left.isEmpty {
                     SideNote(
@@ -471,12 +473,12 @@ private struct MovingSettings: View {
                 ) {
                     HStack {
                         if model.importFolder != nil {
-                            Button("Not This One") { model.forgetImport() }.disabled(working != nil)
+                            Button("Not This One") { model.forgetImport() }.disabled(busy)
                         }
                         Button(model.importFolder == nil ? "Choose an Export…" : "Choose Another…") {
                             model.chooseExportToImport(parts: parts)
                         }
-                        .disabled(working != nil)
+                        .disabled(busy)
                     }
                 }
                 if let preview = model.importPreview {
@@ -491,7 +493,7 @@ private struct MovingSettings: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Import Into “\(model.profiles.current.name)”") { model.importProfile(parts: parts) }
-                        .disabled(parts.isEmpty || working != nil)
+                        .disabled(parts.isEmpty || busy)
                 }
                 SideNote(
                     "An import adds to the profile in use: songs it has already are left out, "
@@ -540,7 +542,12 @@ private struct MovingSettings: View {
     @ViewBuilder
     private func ended(_ last: TransferStatus.Last) -> some View {
         if !last.ok {
-            Text(last.message ?? "It didn't work.").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(last.message ?? "It didn't work.").foregroundStyle(.orange)
+                // What an import had brought when it stopped (2026-12-29).
+                ForEach(last.summary?.lines(done: true) ?? [], id: \.self) { Text($0) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         } else if last.kind == "export", let folder = last.summary?.folder {
             LabeledContent("Exported to \((folder as NSString).lastPathComponent)") {
                 Button("Show in Finder") {

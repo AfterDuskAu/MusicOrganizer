@@ -436,6 +436,7 @@ final class PageBrowser {
     private func run(_ media: FoundMedia, choice: StreamChoice?, named: String, place: KeptPlace) async {
         guard let model else { return }
         var engineId: String?
+        var length: Double?  // how long the stream says it is
         do {
             let convert = UserDefaults.standard.object(forKey: TorrentStatus.convertKey) as? Bool ?? true
             var asked: [String: Any] = [
@@ -457,18 +458,21 @@ final class PageBrowser {
                     guard case .parts(let parts) = try HLSList.read(try await text(of: list, frame: media.frame), base: list) else {
                         throw StreamListError.notAList
                     }
-                    choice.video = parts.all
+                    (choice.video, choice.seconds) = (parts.all, parts.seconds)
                     if let audio = choice.audioList,
                         case .parts(let sound) = try HLSList.read(try await text(of: audio, frame: media.frame), base: audio)
                     {
                         choice.audio = sound.all
                     }
                 }
+                length = choice.seconds
                 try await sendParts(choice, of: media, engineId: started.id)
             }
             try Task.checkCancellation()
             say(media.id, "Putting it together…", progress: 1)
-            _ = try await model.ask("browser.done", ["id": started.id], as: FetchStatus.self)
+            var done: [String: Any] = ["id": started.id]
+            if let length, length > 0 { done["seconds"] = length }
+            _ = try await model.ask("browser.done", done, as: FetchStatus.self)
             while true {
                 let status = try await model.ask("stream.status", ["id": started.id], as: FetchStatus.self).asKeep
                 if !status.isKeeping {
@@ -482,12 +486,17 @@ final class PageBrowser {
             let stopped = Task.isCancelled || error is CancellationError
             say(media.id, stopped ? "Stopped." : "Couldn't save it: \(error.localizedDescription)",
                 running: false, failed: !stopped)
-            if let engineId {
+            if let engineId, let save = saves[media.id] {
                 Task { [weak self] in
                     let answer = try? await model.ask("stream.stop", ["id": engineId], as: KeepStopped.self)
                     // It had all come, and was being put in its folder: it's finished (2026-12-28: "Stopped."
-                    // was said of a film that turned up there).
-                    if stopped, answer?.finishing == true { self?.say(media.id, KeepStopped.said, running: false) }
+                    // was said of a film that turned up there). Said in Downloads though the window has been
+                    // shut, which is what stopped it (2026-12-29).
+                    guard stopped, answer?.finishing == true else { return }
+                    var now = save
+                    (now.line, now.progress, now.running, now.failed) = (KeepStopped.said, nil, false, false)
+                    self?.saves[media.id] = now
+                    model.noteBrowserSave(now)
                 }
             }
         }

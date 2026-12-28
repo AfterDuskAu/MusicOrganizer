@@ -269,6 +269,18 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.contains("nothing of yours is written over") })
         XCTAssertEqual(lines.last, "1 plugin would be added.")
         XCTAssertEqual(lines.count, 3)  // no line about films: there are none
+        // Files of the export's that couldn't be read are named (2026-12-29: one of them ended the import).
+        func left(_ names: [String]) throws -> String? {
+            let list = names.map { "\"\($0)\"" }.joined(separator: ",")
+            return try decoder.decode(TransferSummary.self, from: Data(#"{"unread":[\#(list)]}"#.utf8))
+                .lines(done: true).last
+        }
+        XCTAssertNil(try left([]))
+        XCTAssertEqual(
+            try left(["One.m4a"]), "1 of the export's files couldn't be read, so it was left out: One.m4a.")
+        XCTAssertEqual(
+            try left((1...7).map(String.init)),
+            "7 of the export's files couldn't be read, so they were left out: 1, 2, 3, 4, 5 and 2 more.")
     }
 
     func testAPartSaysWhatItAmountsTo() throws {

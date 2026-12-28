@@ -1262,7 +1262,7 @@ final class AppModel {
         let added = watchlist.add(plan.watchlist)
         watchlist.seeFirst()  // an import's titles say no time: followed from now (2026-12-20)
         keepWatchlist()
-        for (id, when) in plan.finished where !finished.contains(id) { finished.mark(id, watched: true, now: when) }
+        finished.take(imported: plan.finished)
         keepFinished()
         history.merge(plan.history)
         keepHistory()
@@ -3194,6 +3194,7 @@ final class AppModel {
         case .export: transfer?.working?.kind == "export"
         case .import: transfer?.working?.kind == "import"
         case .conversion: conversionNotes.values.contains { FilmConversion.isUnderWay($0) }
+        case .move: !movingFiles.isEmpty
         case .browserSave: browserSaves.contains { $0.running }
         case .playlist: importing.isBusy
         case .season: !seasonFinding.isEmpty
@@ -5251,23 +5252,34 @@ final class AppModel {
     /// it was left goes with it, and the lists look at their folders again.
     func moveMedia(_ file: VideoFiles.File, to place: KeptPlace) { moveMedia([file], to: place) }
 
+    /// Kept films on their way to another folder, by where they are (`moveMedia`): each row says so,
+    /// and nothing else is asked of one meanwhile.
+    private(set) var movingFiles: Set<String> = []
+
     /// Every file of a film's card (2026-12-28: only the first went, and its copy stayed behind). One
     /// that can't be moved doesn't keep the others.
     func moveMedia(_ files: [VideoFiles.File], to place: KeptPlace) {
         // Those that are there already stay as they are.
         let paths = files.map(\.url)
             .filter { KeptPlace.of($0, movies: moviesFolder, videos: videosFolder) != place }.map(\.path)
+        // Nor one that's on its way already: to another drive it's minutes (2026-12-29).
+            .filter { !movingFiles.contains($0) }
         guard !paths.isEmpty else { return }
+        movingFiles.formUnion(paths)
+        for path in paths { conversionNotes[path] = "Moving to \(place.name)…" }
         Task {
             var stayed: [KeptTrash.Stayed] = []
             for path in paths {
+                defer {
+                    movingFiles.remove(path)
+                    conversionNotes[path] = nil
+                }
                 do {
                     let moved = try await ask(
                         "media.move", ["path": path, "to": place.rawValue], as: MovedFile.self)
                     var places = FilmPositions.saved()
                     places.moved(from: path, to: moved.path)
                     places.save()
-                    conversionNotes[path] = nil
                 } catch {
                     stayed.append(KeptTrash.Stayed(path: path, why: error.localizedDescription))
                 }
@@ -7038,6 +7050,12 @@ final class AppModel {
     private(set) var importFolder: URL?
     private(set) var importPreview: TransferSummary?
     private(set) var transferProblem: String?
+    /// An export or an import was asked for, and the engine hasn't said yet that it's at it: its button
+    /// and the tick-boxes wait (2026-12-29: a second click was told an import was going already, in
+    /// place of how it was going).
+    private(set) var transferStarting = false
+    /// What was ticked for the import under way: one that stopped part way is looked at again by it.
+    @ObservationIgnored private var importParts: [String] = []
     @ObservationIgnored private var transferWatch: Task<Void, Never>?
     /// Goes up when the library or the profile changes: an answer asked for before is another's.
     @ObservationIgnored private var transferRound = 0
@@ -7053,7 +7071,7 @@ final class AppModel {
         if let kind = transfer?.working?.kind { notice = TransferStatus.cutOff(kind) }
         transferWatch?.cancel()
         (transferRound, previewRound) = (transferRound + 1, previewRound + 1)
-        (transfer, importPreview, transferProblem) = (nil, nil, nil)
+        (transfer, importPreview, transferProblem, transferStarting) = (nil, nil, nil, false)
     }
 
     func loadProfileContents() {
@@ -7075,6 +7093,7 @@ final class AppModel {
         // (`SettingsCarrier.pack`): whatever is waiting goes into them first (`Records`).
         saver.flush()
         let mine = transferRound
+        transferStarting = true
         Task {
             do {
                 _ = try await ask(
@@ -7086,7 +7105,7 @@ final class AppModel {
                 watchTransfer("export")
             } catch {
                 guard mine == transferRound else { return }
-                transferProblem = error.localizedDescription
+                (transferStarting, transferProblem) = (false, error.localizedDescription)
             }
         }
     }
@@ -7105,9 +7124,11 @@ final class AppModel {
     }
 
     /// What the chosen export would bring, with these parts ticked. Nothing is written.
-    func previewImport(parts: [String]) {
+    /// `afterStop`: of an import that stopped part way, whose own reason stays the one that's shown, with
+    /// Import there for the rest (2026-12-29: with its drive gone, it was said to be no export at all).
+    func previewImport(parts: [String], afterStop: Bool = false) {
         guard let folder = importFolder else { return }
-        (importPreview, transferProblem) = (nil, nil)
+        if !afterStop { (importPreview, transferProblem) = (nil, nil) }
         previewRound += 1
         guard !parts.isEmpty else { return }
         let mine = previewRound
@@ -7119,7 +7140,7 @@ final class AppModel {
                 guard mine == previewRound else { return }
                 importPreview = found
             } catch {
-                guard mine == previewRound else { return }
+                guard mine == previewRound, !afterStop else { return }
                 (importFolder, transferProblem) = (nil, error.localizedDescription)
             }
         }
@@ -7132,9 +7153,11 @@ final class AppModel {
 
     /// Bring the chosen export into this profile.
     func importProfile(parts: [String]) {
-        guard let folder = importFolder else { return }
+        guard let folder = importFolder, !transferStarting else { return }
         transferProblem = nil
+        previewRound += 1  // what it would bring, still being worked out, is no answer once it has come
         let mine = transferRound
+        (transferStarting, importParts) = (true, parts)
         Task {
             do {
                 _ = try await ask(
@@ -7143,7 +7166,7 @@ final class AppModel {
                 watchTransfer("import")
             } catch {
                 guard mine == transferRound else { return }
-                transferProblem = error.localizedDescription
+                (transferStarting, transferProblem) = (false, error.localizedDescription)
             }
         }
     }
@@ -7157,19 +7180,28 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 guard let said, !TransferStatus.wasCutOff(said) else {
                     // The engine stopped, and the export or import with it (2026-12-24).
-                    (transfer, transferProblem) = (nil, TransferStatus.cutOff(kind))
+                    (transfer, transferProblem, transferStarting) = (nil, TransferStatus.cutOff(kind), false)
                     return
                 }
-                transfer = said
+                (transfer, transferStarting) = (said, false)
                 if said.working == nil {
                     if let last = said.last, last.kind == "import" {
-                        if last.ok {
-                            await takeImportedSettings()
-                            (importFolder, importPreview) = (nil, nil)
-                        }
-                        // One that stopped part way brought some of it in all the same (2026-12-28).
+                        // One that stopped part way brought some of it in all the same (2026-12-28), what's
+                        // watched and the plugins among it (2026-12-29: they were left in the engine).
+                        await takeImportedSettings()
                         await reload()
                         await reloadListening()
+                        await loadFollowedChannels()
+                        if let added = last.summary?.addons, added > 0 {
+                            media.forget()
+                            await media.load(self)
+                        }
+                        guard !Task.isCancelled else { return }
+                        if last.ok {
+                            (importFolder, importPreview) = (nil, nil)
+                        } else {
+                            previewImport(parts: importParts, afterStop: true)  // what's left of it to bring
+                        }
                     }
                     loadProfileContents()
                     return

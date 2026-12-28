@@ -42,6 +42,17 @@ public struct GenreChoice: Equatable, Sendable {
         return nil
     }
 
+    /// A row of Home's genres, by the names the list it's asked of has for them (2026-12-29: a row put
+    /// there from one of TMDB's lists kept TMDB's names, a plugin's list was asked by one it hasn't,
+    /// and the row showed the whole Popular list under "Science Fiction"). Nil when the list hasn't
+    /// one of them. Two that are one genre there are asked as one.
+    public static func asked(_ genre: String, also: String, of offered: [String]) -> GenreChoice? {
+        guard let first = named(genre, in: offered) else { return nil }
+        guard !also.isEmpty else { return GenreChoice(genre: first) }
+        guard let second = named(also, in: offered) else { return nil }
+        return GenreChoice(genre: first, also: second == first ? "" : second)
+    }
+
     /// A list's own name for a genre: the same name, else the same words, else one that has it
     /// among its words ("Action & Adventure" for Action).
     private static func named(_ genre: String, in offered: [String]) -> String? {
@@ -105,6 +116,11 @@ public enum EmptyRow {
             if !goesOn { return ChildsProfile.nothingRated }
         }
         return problem ?? "Loading…"
+    }
+
+    /// A row by a genre (or two) that the plugins' list has no name for.
+    public static func noSuchGenre(_ genres: String) -> String {
+        "Your plugins' lists have no genre called \(genres), so there's nothing to show here."
     }
 
     /// Whether more of the list is asked for, as a Finder asks by itself: everything of it so far

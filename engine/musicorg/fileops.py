@@ -75,7 +75,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 import send2trash
 
@@ -90,6 +90,7 @@ from musicorg.errors import (
     NotFoundError,
     OutsideLibraryError,
     SourceChangedError,
+    SourceReadError,
     UndoError,
     UserError,
 )
@@ -1604,13 +1605,30 @@ def _copy_file(src: Path, dest: Path) -> str:
     """Copy `src` (opened read-only) to a new file `dest`, flushed to disk. Returns the
     SHA-256 of what was read."""
     digest = hashlib.sha256()
-    with open(src, "rb") as fin, open(dest, "xb") as fout:
-        while chunk := fin.read(_CHUNK):
+    with _reading(src) as fin, open(dest, "xb") as fout:
+        while chunk := _read_part(fin, src, _CHUNK):
             digest.update(chunk)
             fout.write(chunk)
         fout.flush()
         _sync_file(fout.fileno())
     return digest.hexdigest()
+
+
+def _reading(src: Path) -> BinaryIO:
+    """A file that's to be copied, opened: SourceReadError when it's the one that can't be."""
+    try:
+        return open(src, "rb")
+    except OSError as exc:
+        raise SourceReadError(f"{src.name} couldn't be read: {exc.strerror or exc}.") from exc
+
+
+def _read_part(file: BinaryIO, src: Path, size: int) -> bytes:
+    """The next part of a file being copied: SourceReadError when it can't be read, so that
+    it's told from a disk that's full (2026-12-29: one bad file ended a whole import)."""
+    try:
+        return file.read(size)
+    except OSError as exc:
+        raise SourceReadError(f"{src.name} couldn't be read: {exc.strerror or exc}.") from exc
 
 
 def _write_bytes_new(path: Path, data: bytes) -> None:
@@ -2644,8 +2662,8 @@ def keep_media(
         tmp = Path(tmp_name)
         placeholder: Path | None = None
         try:
-            with os.fdopen(fd, "wb") as out, source.open("rb") as film:
-                while chunk := film.read(4 * 1024 * 1024):
+            with os.fdopen(fd, "wb") as out, _reading(source) as film:
+                while chunk := _read_part(film, source, 4 * 1024 * 1024):
                     if should_stop is not None and should_stop():
                         raise FileOperationError(f"Keeping {clean} was stopped.")
                     out.write(chunk)
@@ -2728,8 +2746,10 @@ def trash_media(
     try:
         _send_to_trash(real)
     except Exception as exc:
+        log.warning("%s couldn't be moved to the Trash: %s", real, _describe(exc))
         raise FileOperationError(
-            f"Couldn't move {given.name} to the Trash: {_describe(exc)}. It's still where it was."
+            f"{given.name} couldn't be moved to the Trash: the disk it's on may not have one, or "
+            "may not let its files be changed. It's still where it was."
         ) from exc
     if os.path.lexists(real):
         raise FileOperationError(f"{given.name} is still there after moving it to the Trash.")
@@ -2744,6 +2764,7 @@ def move_media(
     videos_folder: Path,
     *,
     forbidden: Iterable[Path] = (),
+    should_stop: Callable[[], bool] | None = None,
 ) -> Path:
     """Move one film or video the owner chose into another of the places kept media goes
     (the owner, 2026-10-17: "right clicking on a downloaded movie/tv show, it can move to
@@ -2758,9 +2779,13 @@ def move_media(
     - Never overwrites: ` (2)`, ` (3)` ... if the name is taken there (reserve, then
       rename onto the reserved name).
     - Within one drive it's a rename, the file never copied. To another drive (the videos
-      folder may be on one) it's copied beside the reserved name, flushed, checked to be
-      the same size, renamed onto it, and only then is the one it came from sent to the
-      system Trash: never deleted outright.
+      folder may be on one) the room there is looked at, then it's copied whole to a hidden
+      temp file, flushed, checked to be the same size, and only then given its name; and
+      the one it came from sent to the system Trash: never deleted outright. (2026-12-29:
+      the name was reserved first, as `keep_media` did until 2026-11-10, and an engine that
+      stopped part way, minutes into a big film, left an empty file by the film's name.)
+    - `should_stop` is asked as it's copied: once it says so, what was copied goes, nothing
+      is left by the film's name there, and FileOperationError is raised.
     - The folders it leaves empty (a show's, a season's) are taken away, up to the Movies
       or videos folder, which never are; a folder with anything in it stays.
     - Not journaled, and needs no library lock: no library file is touched. The same menu
@@ -2823,7 +2848,8 @@ def move_media(
         try:
             _replace(real, placeholder)
         except CrossVolumeError:
-            _copy_across(real, placeholder)
+            _unlink_if_empty(placeholder)
+            placeholder = _copy_across(real, target, should_stop)
         except BaseException:
             _unlink_if_empty(placeholder)
             raise
@@ -2839,32 +2865,49 @@ def move_media(
     return there / placeholder.name
 
 
-def _copy_across(real: Path, placeholder: Path) -> None:
-    """`move_media` to another drive: a copy onto the reserved name, then the file it
-    came from to the Trash. Anything wrong, and the copy goes and the file stays."""
-    fd, tmp_name = tempfile.mkstemp(dir=placeholder.parent, prefix=".musicorg-", suffix=".tmp")
+def _copy_across(real: Path, target: Path, should_stop: Callable[[], bool] | None) -> Path:
+    """`move_media` to another drive: a whole copy, then its name there (returned), then the
+    file it came from to the Trash. Anything wrong, and the copy goes and the file stays."""
+    from musicorg import tools
+
+    full = tools.no_place_for(target.parent, real.stat().st_size)
+    if full is not None:
+        raise FileOperationError(full)
+
+    def go_on() -> None:
+        if should_stop is not None and should_stop():
+            raise FileOperationError(f"Moving {real.name} was stopped. It's still where it was.")
+
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".musicorg-", suffix=".tmp")
     tmp = Path(tmp_name)
+    placeholder: Path | None = None
     try:
-        with os.fdopen(fd, "wb") as out, real.open("rb") as film:
-            while chunk := film.read(4 * 1024 * 1024):
+        with os.fdopen(fd, "wb") as out, _reading(real) as film:
+            while chunk := _read_part(film, real, 4 * 1024 * 1024):
+                go_on()
                 out.write(chunk)
             out.flush()
             _sync_file(out.fileno())
+        go_on()
         if tmp.stat().st_size != real.stat().st_size:
             raise FileOperationError(f"The copy of {real.name} came out a different size.")
+        placeholder = _reserve(target)
         _replace(tmp, placeholder)
     except BaseException:
         tmp.unlink(missing_ok=True)
-        _unlink_if_empty(placeholder)
+        if placeholder is not None:
+            _unlink_if_empty(placeholder)
         raise
     try:
         _send_to_trash(real)
     except Exception as exc:
         placeholder.unlink(missing_ok=True)
+        log.warning("%s couldn't be moved to the Trash: %s", real, _describe(exc))
         raise FileOperationError(
-            f"{real.name} was copied, but couldn't be moved from where it was "
-            f"({_describe(exc)}), so the copy was taken away again."
+            f"{real.name} was copied, but the one it came from couldn't be moved to the Trash "
+            "(the disk it's on may not have one), so the copy was taken away again."
         ) from exc
+    return placeholder
 
 
 def _prune_media_folders(folder: Path, root: Path, roots: list[Path]) -> None:

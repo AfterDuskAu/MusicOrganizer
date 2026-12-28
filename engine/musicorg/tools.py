@@ -545,6 +545,12 @@ def _nearest(path: Path) -> Path:
     return path
 
 
+def disk_of(folder: Path) -> int:
+    """Which disk a folder is on, or will be once it's made: the same number for two on one
+    disk. OSError when it can't be told."""
+    return os.stat(_nearest(folder)).st_dev
+
+
 def room_in(folder: Path, size: int) -> bool:
     """Whether `folder`'s disk has room for `size` bytes, with a gigabyte to spare. When it
     can't be told, it's taken to have."""
@@ -554,10 +560,11 @@ def room_in(folder: Path, size: int) -> bool:
         return True
 
 
-def no_place_for(folder: Path, size: int) -> str | None:
+def no_place_for(folder: Path, size: int, *, converting: bool = False) -> str | None:
     """Words for a folder that can't take a film of `size` bytes just now, on a disk that isn't
     connected or hasn't the room, else None. Asked before a film is converted, which can take an
-    hour (2026-12-29: each try at one whose disk was away converted it first)."""
+    hour (2026-12-29: each try at one whose disk was away converted it first). `converting`:
+    `size` is what converting it takes there for a while (`convert.look_at_room`)."""
     if on_disk_away(folder):
         return (
             "The disk that folder is on isn't connected. Connect it, or choose another folder in "
@@ -569,6 +576,11 @@ def no_place_for(folder: Path, size: int) -> str | None:
         return None  # can't tell: a film that can't be written says so itself
     if free >= size:
         return None
+    if converting:
+        return (
+            f"There isn't room on that disk to convert it: {free / 1000**3:.1f} GB free, and it "
+            f"takes about {size / 1000**3:.1f} GB while it's done. Make some room, then try again."
+        )
     return (
         f"There isn't room on that disk: {free / 1000**3:.1f} GB free, and the film is "
         f"{size / 1000**3:.1f} GB. Make some room, then try again."

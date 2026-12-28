@@ -143,10 +143,10 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def film(target: Path, picture: tuple[str, ...] = ("-c:v", "libx264", "-pix_fmt", "yuv420p"),
-         sound: tuple[str, ...] = ("-c:a", "aac")) -> bytes:  # fmt: skip
+         sound: tuple[str, ...] = ("-c:a", "aac"), seconds: int = 2) -> bytes:  # fmt: skip
     command = [str(tools.require("ffmpeg")), "-nostdin", "-y", "-v", "error",
-               "-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=10",
-               "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+               "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=160x120:rate=10",
+               "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
                *picture, *sound, str(target)]  # fmt: skip
     subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
     return target.read_bytes()
@@ -746,6 +746,28 @@ def test_one_let_go_of_goes_after_its_two_days(
         os.utime(fetching.folder / name, (ago, ago))
     fetch.sweep(fetching.cache)
     assert left_in_cache() == []
+
+
+def test_one_with_no_room_to_convert_it_is_kept_as_it_came(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    looked: list[Path] = []
+
+    def no_room(size: int, wanted: Any, *, cache: Path, folder: Path) -> None:
+        looked.append(folder)
+        assert size == len(mp4)
+        raise convert.ConvertError("There isn't room on that disk to convert it.")
+
+    monkeypatch.setattr(convert, "plan", lambda *_: convert.Plan((), False, None))
+    monkeypatch.setattr(convert, "look_at_room", no_room)
+    monkeypatch.setattr(convert, "run", lambda *_, **__: pytest.fail("it was converted"))
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film", convert=True)
+    ended = waited(fetching, address + "/a.mp4")
+    assert Path(ended["kept_path"]).read_bytes() == mp4 and len(looked) == 1
+    assert ended["keep_note"].startswith("It was left as it arrived: There isn't room")
 
 
 def test_one_whose_disk_is_away_isnt_converted_first(

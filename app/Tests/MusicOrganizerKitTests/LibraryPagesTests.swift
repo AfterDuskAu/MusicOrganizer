@@ -211,6 +211,26 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertEqual(
             ended([("skipped", "a.lrc"), ("skipped", "b.lrc")]).words,
             "Undone, but for 2 songs changed or deleted since: they were left as they are.")
+        // What an earlier try took back, and a working file's place, aren't songs changed since (2026-12-29).
+        let again = UndoEnd([
+            "ok": true,
+            "summary": ["operations": [
+                ["status": "done", "path": "a.lrc"],
+                ["status": "skipped", "path": "b.lrc", "note": "Already undone (batch b_7)."],
+                ["status": "skipped", "path": "_Staging/b_1/c.m4a", "note": "Not there any more."],
+            ]],
+        ])
+        XCTAssertEqual(again, .done)
+        let half = UndoEnd([
+            "ok": false,
+            "error": "The undo stopped at Music/a.m4a: The disk is full. 3 operations were undone (as batch b_7). "
+                + "Once that's sorted out, run `musicorg undo b_1` again: it carries on where it stopped.",
+        ])
+        XCTAssertEqual(
+            half,
+            .failed(
+                "The undo stopped at Music/a.m4a: The disk is full. 3 changes were undone. Once that's sorted out, "
+                    + "undo it again: it carries on where it stopped."))
         let failed = run.undone(UndoEnd(["ok": false, "error": "The disk is full."]))
         XCTAssertEqual(failed.words, "It couldn't be undone: The disk is full.")
         XCTAssertEqual(failed.batch, "b_1")  // so it can be tried again

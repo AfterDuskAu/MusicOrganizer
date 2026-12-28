@@ -922,7 +922,7 @@ struct VideoFileRow: View {
             Text(file.name).lineLimit(1)
             Spacer()
             if let note = model.conversionNotes[file.url.path] {
-                Text(note).foregroundStyle(.secondary).lineLimit(1)
+                Text(note).foregroundStyle(.secondary).lineLimit(1).help(note)
             }
             Text(file.kind).foregroundStyle(.secondary)
             Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
@@ -934,13 +934,15 @@ struct VideoFileRow: View {
         .onTapGesture(count: 2) { model.playFilm(file.url, title: file.name, remembering: remembering) }
         .takesFirstClick()
         .contextMenu {
+            // On its way to another folder: nothing else is asked of it until it's there (2026-12-29).
+            let moving = model.movingFiles.contains(file.url.path)
             Button("Play") { model.playFilm(file.url, title: file.name, remembering: remembering) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
             Divider()
             if FilmConversion.isUnderWay(model.conversionNotes[file.url.path]) {
                 Button("Stop Converting") { model.stopConverting(file.url) }
             } else {
-                Button("Convert for Phones and Tablets") { model.convertFilm(file.url) }
+                Button("Convert for Phones and Tablets") { model.convertFilm(file.url) }.disabled(moving)
             }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
@@ -951,9 +953,10 @@ struct VideoFileRow: View {
                         .disabled(place == now)
                 }
             }
+            .disabled(moving)
             Divider()
             // The file itself, to the Trash, once the owner says yes (2026-10-17).
-            Button("Move to Trash…", role: .destructive) { model.trashingFile = file }
+            Button("Move to Trash…", role: .destructive) { model.trashingFile = file }.disabled(moving)
         }
     }
 }
@@ -2968,6 +2971,7 @@ struct MoviesSeriesView: View {
     private func menu(_ card: KeptShelf.Card) -> some View {
         // A child's profile kept to some ratings neither moves nor deletes what's here (2026-12-24).
         let rated = model.profiles.current.ratingsKept != nil
+        let moving = !card.isShow && card.files.contains { model.movingFiles.contains($0.file.url.path) }
         if card.isShow {
             Button("Open") { openPage(card) }
         } else if let file = card.files.first {
@@ -2982,7 +2986,7 @@ struct MoviesSeriesView: View {
             if FilmConversion.isUnderWay(model.conversionNotes[file.file.url.path]) {
                 Button("Stop Converting") { model.stopConverting(file.file.url) }
             } else {
-                Button("Convert for Phones and Tablets") { model.convertFilm(file.file.url) }
+                Button("Convert for Phones and Tablets") { model.convertFilm(file.file.url) }.disabled(moving)
             }
             // Into another of the folders kept films are in, should one have gone in the
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
@@ -2996,12 +3000,13 @@ struct MoviesSeriesView: View {
                             .disabled(now == [place])  // all of them there already
                     }
                 }
+                .disabled(moving)
             }
         }
         if !rated {
             Divider()
             // Its files themselves, to the Trash, once the owner says yes.
-            Button("Move to Trash…", role: .destructive) { model.trashingCard = card }
+            Button("Move to Trash…", role: .destructive) { model.trashingCard = card }.disabled(moving)
             if card.isShow {
                 // Only the ones watched (2026-12-23): worked out on the click.
                 Button("Move Watched Episodes to Trash…", role: .destructive) { model.askTrashWatched(card) }

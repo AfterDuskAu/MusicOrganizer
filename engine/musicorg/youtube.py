@@ -2915,9 +2915,13 @@ def _picture(info: dict[str, Any]) -> str | None:
     return found if isinstance(found, str) and found.startswith(("http://", "https://")) else None
 
 
+# yt-dlp's readers of any page at all, as `extractor_key` names them.
+PLAIN_PAGES = ("generic", "html5mediaembed")
+
+
 def _site(info: dict[str, Any], address: str) -> str | None:
     key = info.get("extractor_key") or info.get("ie_key")
-    if isinstance(key, str) and key and key.lower() not in ("generic", "html5mediaembed"):
+    if isinstance(key, str) and key and key.lower() not in PLAIN_PAGES:
         return key
     return _host(address).removeprefix("www.") or None
 
@@ -2964,8 +2968,38 @@ def _whole_video(info: dict[str, Any], address: str, item: int | None) -> dict[s
         "url": address, "item": item, "title": _text(info.get("title")),
         "duration_s": _seconds(info.get("duration")), "thumbnail": _picture(info),
         "site": _site(info, address), "qualities": page_qualities(info),
-        "service": None, "video_id": None,
+        "service": None, "video_id": None, "mark": page_mark(info),
     }  # fmt: skip
+
+
+def page_mark(info: dict[str, Any]) -> str:
+    """What tells a video from another at the same address or the same place on its page (a
+    "latest" page's changes): its site's id for it, its length and its title, a line each.
+    A page yt-dlp has no reader of its own for gives only the page's name for an id, so its
+    file's name stands there instead. The app gives it back (`page.keep`), and reads nothing
+    of it."""
+    id_ = info.get("id")
+    if str(info.get("extractor_key") or "").lower() in PLAIN_PAGES:
+        formats = [f for f in info.get("formats") or [] if isinstance(f, dict)]
+        media = formats[-1].get("url") if formats else info.get("url")
+        id_ = urlsplit(media).path.rpartition("/")[2] if isinstance(media, str) else None
+    length = _seconds(info.get("duration"))
+    said = (id_, None if length is None else round(length), _text(info.get("title")))
+    return "\n".join(" ".join(str(one).split())[:200] if one else "" for one in said)
+
+
+def same_page_video(one: Any, other: Any) -> bool:
+    """Whether two marks (`page_mark`) are one video's. It takes a good reason to say they
+    aren't, since a site may put things another way next time: another length (more than two
+    seconds), or an id and a title that are both others. With a mark missing, they are."""
+    marks = [mark.split("\n") if isinstance(mark, str) else [] for mark in (one, other)]
+    if any(len(mark) != 3 for mark in marks):
+        return True
+    (id_, length, title), (other_id, other_length, other_title) = marks
+    if length.isdigit() and other_length.isdigit() and abs(int(length) - int(other_length)) > 2:
+        return False
+    alike = [a == b for a, b in ((id_, other_id), (title, other_title)) if a and b]
+    return not alike or any(alike)
 
 
 def page_qualities(info: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3083,6 +3117,7 @@ def download_page_video(
     *,
     progress: PageProgress | None = None,
     should_stop: Callable[[], bool] = lambda: False,
+    mark: str | None = None,
 ) -> Path:
     """Download one video from a web page into `dest`, a folder `fetch` made for it in
     `fetched/` in the app's cache: yt-dlp writes nowhere else, its parts and anything
@@ -3095,7 +3130,9 @@ def download_page_video(
 
     Never YouTube's or SoundCloud's (YouTubeError: rule 8), never a live stream. It takes
     one turn of the shared rate limiter, and a failure never pauses the queue: it says
-    nothing of YouTube. `should_stop` is asked as it goes: PageStopped when it says so."""
+    nothing of YouTube. `should_stop` is asked as it goes: PageStopped when it says so.
+    `mark` is what the page's reading said of it (`page_mark`): another video there by now
+    isn't downloaded in its place (2026-12-29)."""
     address = page_address(url)
     if _is_service(None, address):
         raise YouTubeError("That's a YouTube or SoundCloud address: those are downloaded "
@@ -3168,6 +3205,8 @@ def download_page_video(
             if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
                 raise YouTubeError("That's a live stream, which goes on without end: it "
                                    "can't be downloaded.")  # fmt: skip
+            if not same_page_video(mark, page_mark(info)):
+                raise YouTubeError("That video isn't on the page any more. Look it up again.")
             done = ydl.process_ie_result(info, download=True)
     except (YouTubeError, ReplayMissError, ToolMissingError):
         raise

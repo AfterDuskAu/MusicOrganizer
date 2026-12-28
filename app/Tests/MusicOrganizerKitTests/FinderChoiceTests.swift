@@ -56,6 +56,21 @@ final class FinderChoiceTests: XCTestCase {
         XCTAssertNil(GenreChoice.opening("Drama", among: [years], first: 7))  // a list gone since
     }
 
+    /// A row put on Home from one of TMDB's lists, asked of a plugin's (2026-12-29: it was asked with no
+    /// genre at all, and showed the whole Popular list).
+    func testAHomeRowIsAskedByItsListsOwnGenres() {
+        let plugins = ["Action", "Sci-Fi", "Western", "War"]
+        XCTAssertEqual(
+            GenreChoice.asked("Science Fiction", also: "Action", of: plugins), GenreChoice(genre: "Sci-Fi", also: "Action"))
+        XCTAssertEqual(GenreChoice.asked("Western", also: "", of: plugins), GenreChoice(genre: "Western"))
+        XCTAssertNil(GenreChoice.asked("Music", also: "", of: plugins))
+        XCTAssertNil(GenreChoice.asked("Action", also: "Music", of: plugins))
+        // Two names for one of the list's: asked once.
+        XCTAssertEqual(
+            GenreChoice.asked("Science Fiction", also: "Sci-Fi", of: plugins), GenreChoice(genre: "Sci-Fi"))
+        XCTAssertTrue(EmptyRow.noSuchGenre("Music").contains("no genre called Music"))
+    }
+
     func testAGenresOwnNameComesBeforeOneThatOnlyHasIt() {
         let series = ["Action & Adventure", "Sci-Fi & Fantasy", "Fantasy", "Adventure"]
         XCTAssertEqual(GenreChoice.opening("fantasy", among: [series], first: nil)?.genre, "Fantasy")

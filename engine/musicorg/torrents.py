@@ -2808,6 +2808,10 @@ class Player:
             try:
                 wanted = convert.plan(joined.path.name, convert.streams_of(joined.path))
                 if wanted is not None:
+                    convert.look_at_room(
+                        joined.path.stat().st_size, wanted, cache=self.folder,
+                        folder=self.movies.joinpath(*folder),
+                    )  # fmt: skip
                     # ffmpeg writes this one file, in the films' cache folder.
                     made = self.folder / f".converting-{joined.info_hash}{convert.ENDING}"
                     joined.converting = 0.0
@@ -2818,6 +2822,8 @@ class Player:
 
                     convert.run(joined.path, made, wanted, progress=heard, should_stop=unwanted)
                     source = made
+                    if wanted.leaves_out_subtitles:
+                        joined.keep_note = convert.LEFT_OUT
             except MusicOrgError as exc:
                 if not unwanted():
                     # It's kept as it arrived instead, and the owner is told.

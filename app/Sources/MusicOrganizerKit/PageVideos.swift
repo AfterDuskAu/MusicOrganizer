@@ -34,11 +34,14 @@ public struct PageVideo: Decodable, Equatable, Hashable, Sendable, Identifiable 
     public let service: String?
     /// The music service's id for it, which the queue downloads.
     public let videoId: String?
+    /// What tells it from another at the same address (a "latest" page's changes): the engine's own,
+    /// given back when it's downloaded (2026-12-29).
+    public let mark: String?
 
     public init(
         url: String, item: Int? = nil, title: String? = nil, durationS: Double? = nil,
         thumbnail: String? = nil, site: String? = nil, qualities: [PageQuality]? = nil,
-        service: String? = nil, videoId: String? = nil
+        service: String? = nil, videoId: String? = nil, mark: String? = nil
     ) {
         self.url = url
         self.item = item
@@ -49,6 +52,7 @@ public struct PageVideo: Decodable, Equatable, Hashable, Sendable, Identifiable 
         self.qualities = qualities
         self.service = service
         self.videoId = videoId
+        self.mark = mark
     }
 
     public var id: String { "\(url)#\(item ?? 0)" }
@@ -94,7 +98,7 @@ public struct PageVideo: Decodable, Equatable, Hashable, Sendable, Identifiable 
             url: found.url, item: found.item, title: found.title ?? title,
             durationS: found.durationS ?? durationS, thumbnail: found.thumbnail ?? thumbnail,
             site: found.site ?? site, qualities: found.qualities, service: found.service,
-            videoId: found.videoId)
+            videoId: found.videoId, mark: found.mark)
     }
 }
 

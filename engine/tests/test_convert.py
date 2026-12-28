@@ -3,6 +3,8 @@ file, and ffmpeg really doing it on small films made here."""
 
 from __future__ import annotations
 
+import dataclasses
+import shutil
 import subprocess
 import sys
 import threading
@@ -93,6 +95,34 @@ def test_h265_under_a_name_apples_players_dont_know_is_repacked() -> None:
     # Another kind of picture has no such name to put right.
     fine = found(stream("video", "h264", 0, codec_tag_string="avc3"), stream("audio", "aac", 1))
     assert convert.plan("Film.mp4", fine) is None
+
+
+def test_subtitles_that_are_pictures_are_never_the_only_reason_and_are_told_of() -> None:
+    """2026-12-29: a film that played everywhere was repacked only to lose them, and a film
+    converted for another reason lost them with nothing said."""
+    picture = stream("video", "h264", 0, pix_fmt="yuv420p")
+    sound = stream("audio", "aac", 1)
+    drawn = stream("subtitle", "hdmv_pgs_subtitle", 2)
+    assert convert.plan("Film.mp4", found(picture, sound, drawn)) is None
+    wanted = convert.plan("Film.mkv", found(picture, sound, drawn))
+    assert wanted is not None and wanted.leaves_out_subtitles
+    words = stream("subtitle", "subrip", 2)
+    wanted = convert.plan("Film.mkv", found(picture, sound, words))
+    assert wanted is not None and not wanted.leaves_out_subtitles
+
+
+def test_a_picture_with_an_odd_side_is_made_an_even_one() -> None:
+    """2026-12-29: ffmpeg refused it, in its own words, and it was never converted."""
+    odd = convert.plan("A.webm", found(stream("video", "vp9", 0, width=853, height=480)))
+    even = convert.plan("A.webm", found(stream("video", "vp9", 0, width=854, height=480)))
+    assert odd is not None and even is not None
+    assert "scale=trunc(iw/2)*2:trunc(ih/2)*2" in odd.arguments and "-vf" not in even.arguments
+
+
+def test_a_copy_well_short_of_its_film_is_said_to_be() -> None:
+    assert convert.stops_short(80, 100) and not convert.stops_short(91, 100)
+    assert not convert.stops_short(0.5, 2)  # a clip of a moment
+    assert not convert.stops_short(None, 100) and not convert.stops_short(5, None)
 
 
 def test_a_file_with_no_picture_isnt_converted() -> None:
@@ -283,6 +313,33 @@ def test_a_film_that_cant_be_converted_is_kept_as_it_arrived(tmp_path: Path) -> 
     assert joined.keep_error is None and "left as it arrived" in (joined.keep_note or "")
 
 
+def test_a_film_that_cant_be_read_to_its_end_isnt_called_converted(tmp_path: Path) -> None:
+    """2026-12-29: ffmpeg wrote what it had read and said all was well."""
+    film = make(tmp_path / "film.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+                ["-c:a", "ac3"])  # fmt: skip
+    wanted = convert.plan(film.name, convert.streams_of(film))
+    assert wanted is not None
+    longer = dataclasses.replace(wanted, duration_s=60.0)  # what the whole of it was
+    with pytest.raises(convert.ConvertError, match="couldn't be read to its end"):
+        convert.run(film, tmp_path / "made.mp4", longer)
+
+
+def test_a_recording_with_its_adverts_cut_out_is_converted(tmp_path: Path) -> None:
+    """Its times jump where they were, and ffprobe counts the jump as part of its length."""
+    parts = []
+    for number, starts in enumerate(("0", "100")):
+        part = tmp_path / f"{number}.ts"
+        make(part, ["-c:v", "mpeg2video"], ["-c:a", "mp2", "-output_ts_offset", starts])
+        parts.append(part.read_bytes())
+    film = tmp_path / "A Recording.ts"
+    film.write_bytes(b"".join(parts))
+    wanted = convert.plan(film.name, convert.streams_of(film))
+    assert wanted is not None and not wanted.says_its_length
+    assert wanted.duration_s is not None and wanted.duration_s > 90
+    convert.run(film, tmp_path / "made.mp4", wanted)
+    assert (tmp_path / "made.mp4").stat().st_size > 0
+
+
 # ---- a film that's already kept (2026-10-08) ------------------------------------------------
 
 
@@ -328,6 +385,41 @@ def test_a_film_already_kept_gets_a_copy_beside_it(tmp_path: Path) -> None:
     # Again: the name is taken, so the next copy gets a number. Nothing is overwritten.
     _, again = converted(converter, film, [movies])
     assert again["saved"] == str(movies / "Old Films" / "The Film (2).mp4")
+
+
+def test_the_room_is_looked_at_before_a_film_is_converted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    movies = tmp_path / "Movies"
+    movies.mkdir()
+    film = make(movies / "The Film.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+                ["-c:a", "ac3"])  # fmt: skip
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=3))
+    ran: list[Any] = []
+    monkeypatch.setattr(convert, "run", lambda *args, **more: ran.append(args))
+    _, ended = converted(convert.Converter(tmp_path / "cache"), film, [movies])
+    assert "isn't room" in ended["error"] and ran == []
+    assert [p.name for p in movies.iterdir()] == ["The Film.mkv"]
+
+
+def test_a_film_repacked_on_its_own_disk_needs_room_for_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: one was looked for, and the second ran out of room an hour later."""
+    cache, movies = tmp_path / "cache", tmp_path / "Movies"
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=15 * 10**9))
+    repack = convert.Plan((), False, None)
+    remake = convert.Plan((), True, None)
+    with pytest.raises(convert.ConvertError, match="about 24.0 GB while it's done"):
+        convert.look_at_room(12 * 10**9, repack, cache=cache, folder=movies)
+    convert.look_at_room(7 * 10**9, repack, cache=cache, folder=movies)
+    convert.look_at_room(12 * 10**9, remake, cache=cache, folder=movies)  # it may be far smaller
+    with pytest.raises(convert.ConvertError):
+        convert.look_at_room(16 * 10**9, remake, cache=cache, folder=movies)
+    monkeypatch.setattr(tools, "disk_of", lambda folder: folder.name)  # each on a disk of its own
+    convert.look_at_room(12 * 10**9, repack, cache=cache, folder=movies)
 
 
 def test_only_a_film_in_the_kept_folders_is_converted(tmp_path: Path) -> None:

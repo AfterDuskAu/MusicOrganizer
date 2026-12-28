@@ -119,8 +119,8 @@ final class StremioImporter {
                 + "\(plan.moviesWatched) movies marked watched, and \(plan.history.count) titles in what "
                 + "you've watched (\(plan.partWay) to carry on with)."
             if plan.episodesUnread > 0 {
-                said += " The episodes of \(plan.episodesUnread) series couldn't be read from your "
-                    + "plugins just now; importing again later adds them."
+                said += " The episodes watched of \(plan.episodesUnread) series couldn't be matched with your "
+                    + "plugins' just now, so they weren't marked; importing again later may add them."
             }
             stage = .done(said)
         }

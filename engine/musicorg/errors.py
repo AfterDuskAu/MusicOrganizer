@@ -209,6 +209,11 @@ class FileOperationError(UserError):
     left half done."""
 
 
+class SourceReadError(FileOperationError):
+    """The file being copied is what couldn't be read (a bad patch of its disk, no
+    permission), not where it was going: the ones after it may well come."""
+
+
 class SourceChangedError(UserError):
     """A file outside the library changed while it was being copied in."""
 

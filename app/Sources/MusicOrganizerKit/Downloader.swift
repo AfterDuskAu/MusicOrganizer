@@ -166,7 +166,7 @@ public enum Downloader {
 /// What the engine can be at that starting it again would cut off for good, or leave half done. Update the
 /// Downloader waits for it, and says what for. (Downloads aren't here: they carry on by themselves.)
 public enum EngineWork: CaseIterable, Sendable {
-    case film, index, folder, lyrics, covers, undone, export, `import`, conversion, browserSave
+    case film, index, folder, lyrics, covers, undone, export, `import`, conversion, move, browserSave
     case playlist, season, pastedList, stremio
 
     public var waiting: String {
@@ -180,6 +180,7 @@ public enum EngineWork: CaseIterable, Sendable {
         case .export: "Waiting for the profile's export to finish"
         case .import: "Waiting for the profile's import to finish"
         case .conversion: "Waiting for a film to be converted"
+        case .move: "Waiting for a film to be moved"
         case .browserSave: "Waiting for a video to be saved from the browser window"
         case .playlist: "Waiting for a playlist's songs to be found"
         case .season: "Waiting for a season's episodes to be found"
@@ -205,6 +206,7 @@ public enum EngineWork: CaseIterable, Sendable {
             case .export: "This profile's export"
             case .import: "This profile's import"
             case .conversion: "Converting a film"
+            case .move: "Moving a film to another folder"
             case .browserSave: "Saving a video from the browser window"
             case .playlist: "Finding a playlist's songs"
             case .season: "Finding a season's episodes"

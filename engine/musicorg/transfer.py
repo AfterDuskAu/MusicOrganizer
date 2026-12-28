@@ -23,9 +23,13 @@ library that's open. Songs come in through `fileops.copy_in`, in one journaled b
 that undo takes back; a song the library has already (the same `MUSICORG_ID`) is left
 out, so importing twice adds nothing. Films and videos go where kept ones go
 (`fileops.keep_media`). The records are taken only by a library that has none of its
-own, so nobody's playlists or play counts are ever written over; and before anything else
+own, so nobody's playlists or play counts are ever written over; and before any file
 (2026-12-28: an import cut short at a film, a song played before it was tried again, and
-the library had plays of its own by then, so the playlists never came).
+the library had plays of its own by then, so the playlists never came). So are the add-ons
+and the app's settings, with the Watchlist and what's watched in them (2026-12-29: a full
+disk at a film, or one film that couldn't be read, and they never came, with nothing said):
+an import that stops says what it had brought (`ImportStoppedError`). A file of the export
+that can't be read is passed over and named, and nothing is begun without room for it.
 
 Everything written goes through `fileops` (the export by `make_export_folder` and
 `export_file`), `state` and `config`: this module writes nothing itself.
@@ -35,16 +39,26 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import threading
+import unicodedata
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
 from musicorg import addons, config, fileops, listening, naming, scan, state, tags, tools
-from musicorg.errors import MusicOrgError, UserError
+from musicorg.errors import (
+    IntegrityError,
+    MusicOrgError,
+    OutsideLibraryError,
+    SourceChangedError,
+    SourceReadError,
+    UserError,
+)
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -56,6 +70,17 @@ PARTS = ("music", "videos", "movies", "records", "settings")
 LEFT_OUT = ("sign-ins", "paired devices")
 VIDEO_ENDINGS = naming.KEPT_VIDEO_ENDINGS  # the same kinds the Movies folder lists
 AUDIO_ENDINGS = frozenset({".m4a", ".mp3", ".flac", ".ogg", ".opus"})
+# The trouble is this one file of the export's: the ones after it are brought all the same.
+ITS_OWN = (SourceReadError, SourceChangedError, IntegrityError)
+
+
+class ImportStoppedError(UserError):
+    """An import that stopped part way, with what it had brought (`summary`)."""
+
+    def __init__(self, message: str, summary: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.summary = summary
+
 
 # (how many are done, of how many, the one in hand)
 Tick = Callable[[int, int, str], None]
@@ -281,6 +306,10 @@ def read_export(folder: Path) -> dict[str, Any]:
     try:
         found = json.loads(mark.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if not Path(folder).is_dir():
+            raise UserError(
+                f"{Path(folder).name} can't be found. Is the drive it's on still connected?"
+            ) from None
         raise UserError(
             f"{Path(folder).name} isn't a Bear Media export (or one that didn't "
             "finish): it has no export.json. Choose the folder an export made."
@@ -319,17 +348,13 @@ def import_profile(
         "dry_run": dry_run,
         "left_out": manifest.get("left_out") or [],
     }
-    if "records" in wanted:
-        result["records"] = _take_records(lib, folder, dry_run=dry_run)
     in_music = _files(folder / naming.MUSIC_DIR)
     library_files = [
         (path, rel)
         for path, rel in in_music
         if ("videos" if _is_saved_video(rel) else "music") in wanted
     ]
-    result.update(
-        _bring_in(lib, library_files, dry_run=dry_run, tick=tick, should_stop=should_stop)
-    )
+    songs = _songs_to_bring(lib, library_files)
     folders = config.media_folders()
     kept: list[tuple[Path, PurePosixPath, Path]] = []
     if "movies" in wanted:
@@ -337,51 +362,123 @@ def import_profile(
         kept += [(p, rel, folders["movies"]) for p, rel in _videos_only(films)]
     if "videos" in wanted:
         kept += [(p, rel, folders["media"]) for p, rel in _videos_only(_files(folder / "Videos"))]
-    result["films"] = _keep(
-        lib, folder, kept, folders, dry_run=dry_run, tick=tick, should_stop=should_stop
-    )
+    films = _films_to_bring(kept)
+    if not dry_run:
+        _check_room(
+            [(lib.paths.music, path) for path, _ in songs.tracks + songs.beside]
+            + [(target.parent, path) for path, target in films]
+        )
+    if "records" in wanted:
+        result["records"] = _take_records(lib, folder, dry_run=dry_run)
     if "settings" in wanted:
         result["addons"] = _take_addons(folder, dry_run=dry_run)
         result["app"] = _read_json(folder / "settings" / "app.json")
+    unread: list[str] = []  # files of the export's that couldn't be read
+    try:
+        result.update(
+            _bring_in(
+                lib, folder, songs, unread, dry_run=dry_run, tick=tick, should_stop=should_stop
+            )
+        )
+        result["films"] = {
+            "brought": _keep(
+                lib, folder, films, folders, unread, dry_run=dry_run, tick=tick,
+                should_stop=should_stop,
+            ),
+            "already": len(kept) - len(films),
+        }  # fmt: skip
+    except (MusicOrgError, OSError, sqlite3.Error) as exc:
+        raise ImportStoppedError(str(exc), {**result, "unread": unread}) from exc
+    result["unread"] = unread
     return result
+
+
+def _check_room(coming: list[tuple[Path, Path]]) -> None:
+    """UserError when a disk hasn't the room for what's coming to it (each one's folder, and
+    the file): what an export asks before it's begun (2026-12-29: an import filled the
+    library's own disk, and stopped there)."""
+    disks: dict[int, tuple[Path, int]] = {}
+    for folder, path in coming:
+        if config.on_disk_away(folder):
+            continue  # the same: it isn't the start-up disk that's to take them
+        try:
+            disk, size = tools.disk_of(folder), path.stat().st_size
+        except OSError:
+            continue  # said when it's its turn
+        first, so_far = disks.get(disk, (folder, 0))
+        disks[disk] = (first, so_far + size)
+    for folder, size in disks.values():
+        if not tools.room_in(folder, size):
+            raise UserError(
+                f"There isn't room for that here: it takes about {_said_size(size)}, with a "
+                "gigabyte to spare. Make some room, or take less of the export. Nothing has "
+                "come in."
+            )
+
+
+def _still_there(export: Path) -> None:
+    """UserError when it's the export itself that has gone, and not one file of it that
+    can't be read."""
+    if not (export / fileops.EXPORT_MARK).is_file():
+        raise UserError(
+            "The export can't be read any more: is its drive still connected? What had come in "
+            "is here. Import it again for the rest."
+        )
+
+
+@dataclass
+class _Songs:
+    """What an import has to do with the songs of an export."""
+
+    tracks: list[File] = field(default_factory=list)
+    beside: list[File] = field(default_factory=list)  # covers and lyrics
+    unlisted: list[Path] = field(default_factory=list)  # here, from one cut short, in no list
+    already: int = 0
+
+
+def _songs_to_bring(lib: Library, files: list[File]) -> _Songs:
+    """Which songs and saved videos of an export the library hasn't got, by their
+    `MUSICORG_ID`, with the covers and lyrics beside them. Nothing is written."""
+    with open_index(lib.paths, write=False) as index:
+        have = {row.get("musicorg_id") for row in index.library_tracks()}
+    found = _Songs()
+    for path, rel in files:
+        if path.suffix.lower() not in AUDIO_ENDINGS | VIDEO_ENDINGS:
+            # A cover or lyrics file comes only where nothing of that name is there yet.
+            if not (lib.paths.music / rel).exists():
+                found.beside.append((path, rel))
+            continue
+        try:
+            track_id = tags.read_tags(path).musicorg_id
+        except (MusicOrgError, OSError):
+            track_id = None
+        if track_id is not None and track_id in have:
+            found.already += 1
+        elif _came_in_before(lib.paths.music / rel, path, track_id):
+            found.already += 1
+            found.unlisted.append(lib.paths.music / rel)
+        else:
+            found.tracks.append((path, rel))
+    return found
 
 
 def _bring_in(
     lib: Library,
-    files: list[File],
+    export: Path,
+    songs: _Songs,
+    unread: list[str],
     *,
     dry_run: bool,
     tick: Tick | None,
     should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Songs and saved videos into `Music/`, with the covers and lyrics beside them. One
-    the library has already, by its `MUSICORG_ID`, is left out. Each is in the library's
-    list as it lands (2026-12-28: they were put there after the last one, so an import cut
-    short left songs no list showed, and the next brought every one of them in again)."""
-    with open_index(lib.paths, write=False) as index:
-        have = {row.get("musicorg_id") for row in index.library_tracks()}
-    tracks: list[File] = []
-    unlisted: list[Path] = []  # here, from an import cut short, and in no list
-    beside: list[File] = []
-    already = 0
-    for path, rel in files:
-        if path.suffix.lower() not in AUDIO_ENDINGS | VIDEO_ENDINGS:
-            beside.append((path, rel))
-            continue
-        try:
-            track_id = tags.read_tags(path).musicorg_id
-        except MusicOrgError:
-            track_id = None
-        if track_id is not None and track_id in have:
-            already += 1
-        elif _came_in_before(lib.paths.music / rel, path, track_id):
-            already += 1
-            unlisted.append(lib.paths.music / rel)
-        else:
-            tracks.append((path, rel))
-    # A cover or lyrics file comes only where nothing of that name is there yet.
-    beside = [(path, rel) for path, rel in beside if not (lib.paths.music / rel).exists()]
-    summary = {"songs": {"brought": len(tracks), "already": already, "beside": len(beside)}}
+    """Songs and saved videos into `Music/`, with the covers and lyrics beside them. Each is
+    in the library's list as it lands (2026-12-28: they were put there after the last one, so
+    an import cut short left songs no list showed, and the next brought every one of them in
+    again). One that can't be read is passed over, and named in `unread`."""
+    tracks, beside, unlisted = songs.tracks, songs.beside, songs.unlisted
+    brought = {"brought": len(tracks), "already": songs.already, "beside": len(beside)}
+    summary: dict[str, Any] = {"songs": brought}
     if dry_run or not (tracks or beside or unlisted):
         return summary
     with open_index(lib.paths, write=True) as index:
@@ -391,7 +488,7 @@ def _bring_in(
         if not (tracks or beside):
             return summary
         with fileops.batch(lib, "import") as batch:
-            todo = tracks + beside
+            todo, came = tracks + beside, 0  # how many songs landed
             for done, (path, rel) in enumerate(todo):
                 if tick is not None:
                     tick(done, len(todo), path.name)
@@ -401,11 +498,17 @@ def _bring_in(
                     final = fileops.copy_in(batch, path, rel)
                     if scan.lists(lib, final):
                         index.put_library_tracks([scan.song_row(lib, final)])
+                    came += done < len(tracks)
+                except ITS_OWN:
+                    _still_there(export)
+                    log.warning("%s couldn't be read, and was left out", path, exc_info=True)
+                    unread.append(path.name)
+                    brought["brought" if done < len(tracks) else "beside"] -= 1
                 except (MusicOrgError, OSError, sqlite3.Error) as exc:
-                    if done == 0:
+                    if done == 0 or (tracks and came == 0):
                         raise
                     why = str(exc).rstrip(".")
-                    raise UserError(f"{why}. {_part_in(done, len(tracks))}") from exc
+                    raise UserError(f"{why}. {_part_in(came, len(tracks))}") from exc
             summary["batch_id"] = batch.batch_id
     return summary
 
@@ -423,38 +526,86 @@ def _came_in_before(here: Path, path: Path, track_id: str | None) -> bool:
         return False
 
 
-def _part_in(done: int, songs: int) -> str:
+def _part_in(came: int, songs: int) -> str:
     """What an import that stopped part way had brought."""
-    came = f"{done} of its {songs} songs" if done < songs else "Its songs"
-    return f"{came} had come in, and are in your library. Import it again for the rest."
+    which = f"{came} of its {songs} songs" if came < songs else "Its songs"
+    return f"{which} had come in, and are in your library. Import it again for the rest."
+
+
+def _films_to_bring(
+    files: list[tuple[Path, PurePosixPath, Path]],
+) -> list[tuple[Path, Path]]:
+    """Which films and videos of an export aren't in the folders kept ones go in, and where
+    each goes. One there already is left: of the same size, by its name as it's kept there,
+    a "(2)" after it or not (2026-12-29: one whose name was taken by another film came in
+    again as "(2)", "(3)" and so on at every import, and so did one with a "?" in it)."""
+    todo: list[tuple[Path, Path]] = []
+    for path, rel, root in files:
+        target = root / Path(*rel.parts)
+        if not _is_kept(target, path):
+            todo.append((path, target))
+    return todo
+
+
+def _nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def _is_kept(target: Path, path: Path) -> bool:
+    try:
+        size = path.stat().st_size
+        plain, stem = _nfc(target.stem), naming.safe_component(target.stem)
+        names = re.compile(
+            f"({re.escape(plain)}|{re.escape(stem)}( \\(\\d+\\))?){re.escape(target.suffix)}",
+            re.IGNORECASE,
+        )
+        return any(
+            names.fullmatch(_nfc(one.name)) and one.is_file() and one.stat().st_size == size
+            for one in (target.parent.iterdir() if target.parent.is_dir() else ())
+        )
+    except OSError:
+        return False
 
 
 def _keep(
     lib: Library,
     export: Path,
-    files: list[tuple[Path, PurePosixPath, Path]],
+    todo: list[tuple[Path, Path]],
     folders: dict[str, Path],
+    unread: list[str],
     *,
     dry_run: bool,
     tick: Tick | None = None,
     should_stop: Callable[[], bool] | None = None,
-) -> dict[str, int]:
-    """Films and videos back into the folders kept ones go in. One that's there already
-    (the same name and size) is left."""
-    todo: list[tuple[Path, Path]] = []
-    for path, rel, root in files:
-        target = root / Path(*rel.parts)
-        if not (target.is_file() and target.stat().st_size == path.stat().st_size):
-            todo.append((path, target))
-    for done, (path, target) in enumerate(() if dry_run else todo):
+) -> int:
+    """Films and videos back into the folders kept ones go in, and how many came. One that
+    can't be read is passed over, and named in `unread`."""
+    if dry_run:
+        return len(todo)
+    came = 0
+    for done, (path, target) in enumerate(todo):
         if tick is not None:  # (2026-12-24: the last song's name stood there all the while)
             tick(done, len(todo), path.name)
-        fileops.keep_media(
-            path, target.parent, target.name, cache=export,
-            allowed=[folders["movies"], folders["media"]], forbidden=[lib.root],
-            should_stop=should_stop,
-        )  # fmt: skip
-    return {"brought": len(todo), "already": len(files) - len(todo)}
+        try:
+            fileops.keep_media(
+                path, target.parent, target.name, cache=export,
+                allowed=[folders["movies"], folders["media"]], forbidden=[lib.root],
+                should_stop=should_stop,
+            )  # fmt: skip
+            came += 1
+        except (*ITS_OWN, OutsideLibraryError) as exc:
+            if isinstance(exc, OutsideLibraryError) and path.is_file():
+                raise  # its folder isn't one that films go in; not that the film has gone
+            _still_there(export)
+            log.warning("%s couldn't be read, and was left out", path, exc_info=True)
+            unread.append(path.name)
+        except (MusicOrgError, OSError) as exc:
+            why = str(exc).rstrip(".")
+            raise UserError(
+                f"{why}. {came} of its {len(todo)} films and videos had come in. Import it "
+                "again for the rest."
+            ) from exc
+    return came
 
 
 def _read_json(path: Path) -> Any:
@@ -490,7 +641,9 @@ def _came_from(theirs: dict[str, Any], mine: dict[str, Any]) -> bool:
 def _take_records(lib: Library, folder: Path, *, dry_run: bool) -> str:
     """The export's favourites, play counts, listening time, playlists and followed
     channels: taken whole by a library that has none of its own (`taken`), and left
-    alone by one that has (`kept_own`), so nothing is ever written over. One that has them
+    alone by one that has (`kept_own`), so nothing is ever written over. What such a library
+    may have all the same, the channels it follows and its deleted playlists among them, is
+    kept beside what comes (2026-12-29: it went, with nothing said). One that has them
     from this export already, by an import before, is said so (`here`). `none`: the export
     has no records."""
     found = _read_json(folder / "records" / "state.json")
@@ -502,8 +655,26 @@ def _take_records(lib: Library, folder: Path, *, dry_run: bool) -> str:
         return "here" if _came_from(theirs, mine) else "kept_own"
     if not dry_run:
         with state.edit(lib.paths.state_file) as st:
-            st.data[listening.KEY] = theirs
+            st.data[listening.KEY] = _joined(st.data.get(listening.KEY), theirs)
     return "taken"
+
+
+def _joined(mine: Any, theirs: dict[str, Any]) -> dict[str, Any]:
+    """The export's records with the library's own beside them: of one thing both have, the
+    library's."""
+    both = dict(theirs)
+    for key, kept in (mine if isinstance(mine, dict) else {}).items():
+        given = theirs.get(key)
+        if isinstance(kept, dict) and isinstance(given, dict):
+            both[key] = {**given, **kept}
+        elif isinstance(kept, list) and isinstance(given, list):
+            ids = {one.get("id") for one in kept if isinstance(one, dict)}
+            both[key] = kept + [
+                one for one in given if not (isinstance(one, dict) and one.get("id") in ids)
+            ]
+        else:
+            both[key] = kept
+    return both
 
 
 def _take_addons(folder: Path, *, dry_run: bool) -> int:
@@ -558,6 +729,10 @@ class Runner:
             def run() -> None:
                 try:
                     ended: dict[str, Any] = {"kind": kind, "ok": True, "summary": work(tick)}
+                except ImportStoppedError as exc:  # what it had brought is told of too
+                    ended = {
+                        "kind": kind, "ok": False, "message": str(exc), "summary": exc.summary,
+                    }  # fmt: skip
                 except MusicOrgError as exc:
                     ended = {"kind": kind, "ok": False, "message": str(exc)}
                 except Exception as exc:  # a fault of ours: said, not swallowed

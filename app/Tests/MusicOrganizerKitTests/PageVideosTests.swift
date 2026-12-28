@@ -76,6 +76,14 @@ final class PageVideosTests: XCTestCase {
         XCTAssertEqual(asked["title"] as? String, "Big Clip")
         XCTAssertEqual(asked["size"] as? Int, nil)  // the engine reckons its own
         XCTAssertNil(asked["info_hash"])
+        // Which video it was there goes back with it (2026-12-29); one read again has its new one.
+        XCTAssertNil(asked["mark"])
+        let marked = clip.read(PageVideo(url: clip.url, item: clip.item, title: clip.title, qualities: clip.qualities, mark: "a\n1\nB"))
+        let noted = PendingKeeps.Keep(page: marked, quality: quality, title: "Big Clip", place: .video)
+        XCTAssertEqual(noted.asked["mark"] as? String, "a\n1\nB")
+        XCTAssertEqual(noted.id, keep.id)
+        let kept = try JSONDecoder().decode(PendingKeeps.Keep.self, from: JSONEncoder().encode(noted))
+        XCTAssertEqual(kept, noted)
         XCTAssertEqual(keep.which["quality"] as? String, "v720+bestaudio/v720")
         XCTAssertEqual(keep.which["item"] as? Int, 2)
         // To 18+: kept apart, listed on Videos → 18+ only.

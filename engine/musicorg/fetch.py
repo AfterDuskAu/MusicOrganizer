@@ -250,6 +250,7 @@ class _Fetch:
     converting: float | None = None
     # A video from a web page (`keep_page`): its place on the page and its quality.
     page: tuple[int | None, str] | None = None
+    mark: str | None = None  # which video it was when it was chosen (`youtube.page_mark`)
     to_videos: bool = False  # kept in the videos folder, not the Movies folder
     # From the browser window (2026-10-18): what has arrived of each track, how far the
     # window says it has got, and when it last sent anything.
@@ -258,6 +259,7 @@ class _Fetch:
     told: float | None = None
     sent_at: float = field(default_factory=time.monotonic)
     received: bool = False
+    expected_s: float | None = None  # how long the stream it's sending says it is
     no_room: bool = False
     copying: bool = False  # it's going into its folder now: Stop lets it finish
     ended: bool = False
@@ -458,11 +460,14 @@ class Fetcher:
         folder: tuple[str, ...] = (),
         to_videos: bool = False,
         convert: bool = False,
+        mark: str | None = None,
     ) -> dict[str, Any]:
         """Download one video from a web page (its `item` there, in `quality`: as
         `youtube.page_videos` gave them) and keep it as `name`, in `folder` inside the
-        Movies folder, or in the videos folder (`to_videos`). Returns at once, with its
-        status, as `keep` does, and the same is true of asking again."""
+        Movies folder, or in the videos folder (`to_videos`). `mark` is that video's, as the
+        page's reading gave it: what came before of another video at the same address isn't
+        this one, and another that's there by now isn't downloaded for it. Returns at once,
+        with its status, as `keep` does, and the same is true of asking again."""
         url = youtube.page_address(url)
         if youtube._is_service(None, url):
             raise FetchError("That's a YouTube or SoundCloud address: those are downloaded "
@@ -479,7 +484,7 @@ class Fetcher:
             if job is not None and not job.ended:
                 return job.status()
             job = _Fetch(job_id, url, name.strip(), tuple(folder), convert, None,
-                         page=(item, quality), to_videos=to_videos)  # fmt: skip
+                         page=(item, quality), to_videos=to_videos, mark=mark)  # fmt: skip
             kept = self._kept_before(job)
             if kept is not None:
                 job.kept_path, job.ended, job.state = kept, True, COMPLETE
@@ -589,14 +594,33 @@ class Fetcher:
         if size and size > 0:
             job.size = size
 
-    def browser_done(self, which: str) -> dict[str, Any]:
+    def browser_done(self, which: str, *, seconds: float | None = None) -> dict[str, Any]:
         """The window has sent all of it: it's put together, checked, converted if that was
-        asked for, and kept, in a thread of its own. Returns at once with its status."""
+        asked for, and kept, in a thread of its own. `seconds`: how long the stream says it
+        is, which what's made of its pieces must be too. Returns at once with its status."""
         job = self._receiving(which)
+        job.expected_s = seconds if seconds and seconds > 0 else None
         job.received = True
         job.told = 1.0
         threading.Thread(target=self._run_browser, args=(job,), name="fetch", daemon=True).start()
         return job.status()
+
+    def _look_at_length(self, job: _Fetch, came: float | None) -> None:
+        """What was made of a stream's pieces, against how long the stream says it is
+        (2026-12-29: a list read wrongly, and a few seconds were kept as the film, with
+        nothing said). Less than half of it isn't kept; a part missing is said."""
+        whole = job.expected_s
+        if came is None or whole is None or not convert.stops_short(came, whole):
+            return
+        if came < whole / 2:
+            raise FetchError(
+                "Only a small part of that video came from the page, so it wasn't kept. Play it "
+                "there for a moment, then try again."
+            )
+        job.keep_note = (
+            f"It may not be all of it: {_minutes(came)} came, and the page says it's "
+            f"{_minutes(whole)} long."
+        )
 
     def _receiving(self, which: str) -> _Fetch:
         job = self._find(which)
@@ -648,6 +672,7 @@ class Fetcher:
                        *inputs, *maps, "-c", "copy", *kind, str(target)]  # fmt: skip
             said = self._run_ffmpeg(job, command)
             if said is None and target.is_file() and target.stat().st_size > 0:
+                self._look_at_length(job, _length_of(target))
                 return target
             fileops.forget_cached(target, cache=self.cache)
             log.info("fetch: joining a video as %s didn't work: %s", kind[-1], said)
@@ -763,10 +788,14 @@ class Fetcher:
             return None
         if not isinstance(note, dict) or note.get("url") != job.url:
             return None
+        if None not in (note.get("mark"), job.mark) and note["mark"] != job.mark:
+            return None  # another video was there then (2026-12-29: it was said to be this one)
         return note
 
     def _write_note(self, job: _Fetch, **more: Any) -> None:
         note = {"url": job.url, "have": job.have, "size": job.size, "at": time.time(), **more}
+        if job.mark is not None:
+            note["mark"] = job.mark
         fileops.write_fetched_note(self._files(job)[".json"], json.dumps(note), cache=self.cache)
 
     def _add_to_note(self, job: _Fetch, **more: Any) -> None:
@@ -941,10 +970,14 @@ class Fetcher:
         cache (`<id>.page/`), carried on from what arrived there before. The file."""
         assert job.page is not None
         item, quality = job.page
-        work = fileops.make_cached_folder(self.folder / f"{job.id}{PAGE_ENDING}", cache=self.cache)
-        fileops.touch_cached(work, cache=self.cache)
+        work = self.folder / f"{job.id}{PAGE_ENDING}"
         if self._note(job) is None:
+            if work.is_dir() and self._files(job)[".json"].is_file():
+                # What's in it came of another video at this address: not carried on from.
+                fileops.forget_cached_folder(work, cache=self.cache)
             self._write_note(job, page=[item, quality])
+        work = fileops.make_cached_folder(work, cache=self.cache)
+        fileops.touch_cached(work, cache=self.cache)
         root = self.videos if job.to_videos else self.movies
         roomy = False
 
@@ -962,7 +995,7 @@ class Fetcher:
 
         try:
             made = youtube.download_page_video(
-                job.url, item, quality, work, progress=heard,
+                job.url, item, quality, work, progress=heard, mark=job.mark,
                 should_stop=lambda: job.no_room or not self._going_on(job),
             )  # fmt: skip
         except Exception:
@@ -1219,6 +1252,10 @@ class Fetcher:
             try:
                 wanted = convert.plan(f"{job.name}{ending}", found)
                 if wanted is not None:
+                    convert.look_at_room(
+                        source.stat().st_size, wanted, cache=self.folder,
+                        folder=root.joinpath(*job.folder),
+                    )  # fmt: skip
                     made = self._files(job)[".converting.mp4"]
                     job.converting = 0.0
                     log.info("fetch: converting a downloaded film (%s)", wanted.about)
@@ -1232,6 +1269,8 @@ class Fetcher:
                         should_stop=lambda: not self._going_on(job),
                     )  # fmt: skip
                     kept_from, ending = made, convert.ENDING
+                    if wanted.leaves_out_subtitles:
+                        job.keep_note = f"{job.keep_note or ''} {convert.LEFT_OUT}".strip()
             except MusicOrgError as exc:
                 if not self._going_on(job):
                     self._half_made(made)
@@ -1291,6 +1330,22 @@ class Fetcher:
             if work.is_dir():
                 fileops.forget_cached_folder(work, cache=self.cache)
             fileops.forget_cached(self._files(job)[".json"], cache=self.cache)
+
+
+def _minutes(seconds: float) -> str:
+    whole = round(seconds)
+    if whole < 60:
+        return f"{whole} seconds"
+    return "1 minute" if whole < 90 else f"{round(whole / 60)} minutes"
+
+
+def _length_of(path: Path) -> float | None:
+    """How long a video is, in seconds, or None when it can't be told."""
+    try:
+        said = (convert.streams_of(path).get("format") or {}).get("duration")
+        return float(said) if said is not None else None
+    except (MusicOrgError, TypeError, ValueError):
+        return None
 
 
 def _same_folder(one: Path, other: Path) -> bool:

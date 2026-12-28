@@ -61,6 +61,17 @@ DEVICE_SOUND = frozenset({"aac"})
 TEXT_SUBTITLES = frozenset({"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"})
 PROBE_TIMEOUT_S = 60
 ENDING = ".mp4"
+LEAST_OF_IT = 0.9  # what's made must be this much of the film's length (as `fetch`'s)
+# The kinds of file that say in themselves how long they are (ffprobe's names for them). Of the
+# rest, a TV recording among them, ffprobe reckons it from the first time in it to the last: one
+# with its adverts cut out counts those too, and was read to its end long before (2026-12-29).
+SAYS_ITS_LENGTH = frozenset({"mov", "mp4", "matroska", "webm", "avi", "asf"})
+# Said of a film converted without subtitles it had (2026-12-29: they went without a word,
+# and the film as it came is let go of).
+LEFT_OUT = (
+    "Its subtitles are pictures, which phones and tablets can't show, so they were left out. "
+    "To keep films just as they come, switch the conversion off in Settings → Downloads."
+)
 NICE = "/usr/bin/nice"  # macOS and Linux: runs a program at a lower priority
 
 
@@ -75,6 +86,8 @@ class Plan:
     arguments: tuple[str, ...]  # between the input and the output
     remakes_picture: bool  # the slow kind
     duration_s: float | None
+    leaves_out_subtitles: bool = False  # ones that are pictures (`LEFT_OUT`)
+    says_its_length: bool = True  # and `duration_s` isn't a reckoning (`SAYS_ITS_LENGTH`)
 
     @property
     def about(self) -> str:
@@ -127,8 +140,8 @@ def plan(name: str, found: dict[str, Any]) -> Plan | None:
     box_fine = Path(name).suffix.lower() in DEVICE_BOXES and not (
         codec == "hevc" and picture.get("codec_tag_string") == "hev1"
     )
-    if picture_fine and sound_fine and box_fine and len(text_subtitles) == len(subtitles):
-        return None
+    if picture_fine and sound_fine and box_fine:
+        return None  # (subtitles that are pictures in it too: 2026-12-29, never only to lose them)
 
     arguments = ["-map", f"0:{picture['index']}"]
     if picture_fine:
@@ -137,6 +150,10 @@ def plan(name: str, found: dict[str, Any]) -> Plan | None:
             arguments += ["-tag:v", "hvc1"]  # the name Apple's players know H.265 by
     else:
         arguments += ["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"]
+        sides = (picture.get("width"), picture.get("height"))
+        if any(isinstance(side, int) and side % 2 for side in sides):
+            # H.264 like this is only ever an even number of dots each way (2026-12-29).
+            arguments += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
     for number, sound in enumerate(sounds):
         arguments += ["-map", f"0:{sound['index']}"]
         if sound.get("codec_name") in DEVICE_SOUND:
@@ -156,7 +173,12 @@ def plan(name: str, found: dict[str, Any]) -> Plan | None:
         duration = float(length) if length is not None else None
     except (TypeError, ValueError):
         duration = None
-    return Plan(tuple(arguments), not picture_fine, duration)
+    kinds = str((found.get("format") or {}).get("format_name") or "").split(",")
+    return Plan(
+        tuple(arguments), not picture_fine, duration,
+        leaves_out_subtitles=len(text_subtitles) < len(subtitles),
+        says_its_length=not SAYS_ITS_LENGTH.isdisjoint(kinds),
+    )  # fmt: skip
 
 
 def _at_low_priority(command: list[str]) -> tuple[list[str], dict[str, Any]]:
@@ -224,17 +246,20 @@ def run(
         raise ConvertError(f"The converter couldn't be started: {exc}") from exc
     assert process.stdout is not None
     said = Said(process)
+    reached: float | None = None
     try:
         for line in process.stdout:
             if should_stop is not None and should_stop():
                 process.kill()
                 raise ConvertError("Converting was stopped.")
             key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and progress is not None and wanted.duration_s:
+            if key == "out_time_us":
                 try:
-                    progress(min(max(int(value) / 1_000_000 / wanted.duration_s, 0.0), 1.0))
+                    reached = int(value) / 1_000_000
                 except ValueError:
-                    pass
+                    continue
+                if progress is not None and wanted.duration_s:
+                    progress(min(max(reached / wanted.duration_s, 0.0), 1.0))
         code = process.wait()
     finally:
         if process.poll() is None:
@@ -242,8 +267,36 @@ def run(
             process.wait()
     if code != 0:
         raise ConvertError(f"{source.name} couldn't be converted: {said.last()}")
+    if wanted.says_its_length and stops_short(reached, wanted.duration_s):
+        # A film that can't be read past some point ends there, and ffmpeg says all went well
+        # (2026-12-29: half a film was called converted, and the whole one let go of).
+        raise ConvertError(f"{source.name} couldn't be read to its end, so it wasn't converted.")
     if progress is not None:
         progress(1.0)
+
+
+def look_at_room(size: int, wanted: Plan, *, cache: Path, folder: Path) -> None:
+    """ConvertError when there isn't room to convert a film of `size` bytes (2026-12-29),
+    looked at before an hour's work on it: what's made of it is in `cache` first, and there
+    still as it's copied into `folder`, so on one disk it's there twice. A picture that's made
+    again may come out far smaller: that's only refused when the film itself wouldn't fit."""
+    try:
+        both = tools.disk_of(cache) == tools.disk_of(folder)
+    except OSError:
+        both = False
+    twice = both and not wanted.remakes_picture
+    for there in (cache, folder):
+        full = tools.no_place_for(there, size * 2 if twice else size, converting=True)
+        if full is not None:
+            raise ConvertError(full)
+
+
+def stops_short(made: float | None, whole: float | None) -> bool:
+    """Whether what was made, in seconds, is well short of the film's length. One that isn't
+    known is never said to be."""
+    if made is None or whole is None:
+        return False
+    return made < whole * LEAST_OF_IT and whole - made > 2
 
 
 @dataclass(frozen=True)
@@ -411,6 +464,7 @@ class Converter:
             if wanted is None:
                 raise ConvertError("Phones and tablets play it as it is now.")
             fileops.make_cached_folder(folder, cache=self.cache)
+            look_at_room(path.stat().st_size, wanted, cache=folder, folder=path.parent)
             name = hashlib.sha256(str(path).encode("utf-8", "surrogatepass")).hexdigest()[:16]
             made = folder / f".converting-{name}{ENDING}"
             log.info("Converting a kept film (%s).", wanted.about)
@@ -427,6 +481,8 @@ class Converter:
                 allowed=[top], forbidden=list(film.forbidden), should_stop=self._should_stop,
             )  # fmt: skip
             ended["saved"] = str(saved)
+            if wanted.leaves_out_subtitles:
+                ended["left_out_subtitles"] = True
         except (MusicOrgError, ValueError, OSError) as exc:
             if self._stop_this.is_set():
                 ended["stopped"] = True

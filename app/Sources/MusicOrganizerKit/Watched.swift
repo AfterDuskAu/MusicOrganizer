@@ -88,6 +88,13 @@ public struct Finished: Equatable, Sendable {
         return true
     }
 
+    /// Films and episodes an import brings, with when each was watched: as a sync's are, so what was
+    /// marked Not Watched here since then stays so (2026-12-29: an import marked it watched again).
+    public mutating func take(imported: [String: Date]) {
+        for (id, when) in imported { take(watched: id, at: when) }
+        trim()
+    }
+
     /// Marked Not Watched on another device at `at` (a sync): unmarked here if it was watched
     /// here before that, and remembered with that time either way (the later of two), so it
     /// carries on to the other devices. Watched here since (or at the same moment): it stays

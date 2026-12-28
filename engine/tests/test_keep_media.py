@@ -260,6 +260,26 @@ def test_one_whose_disk_is_away_isnt_converted_first(
     assert joined.saving is False
 
 
+def test_one_with_no_room_to_convert_it_is_kept_as_it_came(
+    places: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from musicorg import convert
+
+    def no_room(size: int, wanted: object, *, cache: Path, folder: Path) -> None:
+        raise convert.ConvertError("There isn't room on that disk to convert it.")
+
+    monkeypatch.setattr(convert, "streams_of", lambda path: {})
+    monkeypatch.setattr(convert, "plan", lambda *_: convert.Plan((), False, None))
+    monkeypatch.setattr(convert, "look_at_room", no_room)
+    monkeypatch.setattr(convert, "run", lambda *_, **__: pytest.fail("it was converted"))
+    player = torrents.Player(places["cache"].parent, movies=places["movies"])
+    joined = joined_film(places, player)
+    joined.keep_name, joined.convert = "Sintel", True
+    player._save_kept(joined)
+    assert joined.kept_path is not None and Path(joined.kept_path).is_file()
+    assert str(joined.keep_note).startswith("It was left as it arrived: There isn't room")
+
+
 def test_keeping_needs_somewhere_to_keep_and_a_name(places: dict[str, Path]) -> None:
     with pytest.raises(torrents.TorrentError):
         torrents.Player(places["cache"].parent).keep("ab" * 20, None, [], "Sintel")

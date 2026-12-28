@@ -118,6 +118,11 @@ public struct TransferSummary: Decodable, Sendable {
     public let records: String?
     public let addons: Int?
     public let batchId: String?
+    /// The export's files that couldn't be read, by name: the rest came in without them (2026-12-29).
+    public let unread: [String]?
+
+    /// Files that couldn't be read, named one by one.
+    public static let mostNamed = 5
 
     /// What an import brings, or brought, in plain words, a line for each kind.
     public func lines(done: Bool) -> [String] {
@@ -147,6 +152,14 @@ public struct TransferSummary: Decodable, Sendable {
         }
         if let addons, addons > 0 {
             said.append("\(addons) plugin\(addons == 1 ? "" : "s") \(done ? "were added" : "would be added").")
+        }
+        if let unread, !unread.isEmpty {
+            let named = unread.prefix(Self.mostNamed).joined(separator: ", ")
+            let more = unread.count - Self.mostNamed
+            said.append(
+                "\(unread.count.formatted()) of the export's files couldn't be read, so "
+                    + "\(unread.count == 1 ? "it was" : "they were") left out: \(named)"
+                    + (more > 0 ? " and \(more.formatted()) more." : "."))
         }
         return said
     }

@@ -110,6 +110,17 @@ final class RecordsCopyTests: XCTestCase {
         XCTAssertTrue(watched.contains("tt-watched-then"))
     }
 
+    /// 2026-12-29: every anime of Kitsu's was counted as one title.
+    func testEachAnimeOfADayIsCounted() throws {
+        let then = try scratch()
+        var done = Finished()
+        for id in ["kitsu:7442:1", "kitsu:7442:2", "kitsu:12", "tt1", "tt2:1:1", "tt2:1:2", "other:9:1"] {
+            done.mark(id, watched: true, now: at(10))
+        }
+        done.save(in: then)
+        XCTAssertEqual(RecordsCopy.summary(of: RecordsCopy.texts(from: then)).watched, 5)
+    }
+
     func testOnlyTheRecordsAnExportCarriesAreEverTakenFromACopy() throws {
         let back = try scratch()
         let put = RecordsCopy.put(["appLook": "warm", "accounts": "{}", Watchlist.key: "[]"], into: back)

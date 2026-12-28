@@ -89,9 +89,12 @@ public enum RecordsCopy {
 
     public static func summary(of texts: [String: String]) -> Summary {
         inScratch(texts) { copy in
-            // A film's id, or an episode's ("tt1:2:3"), counted as its title's.
+            // A film's id, or an episode's ("tt1:2:3"), counted as its title's. (Anime Kitsu's have a colon
+            // of their own, "kitsu:7442:2": until 2026-12-29 every anime was one title.)
             let days = Finished.saved(in: copy)?.days ?? [:]
-            let titles = Set(days.keys.map { $0.split(separator: ":").first.map(String.init) ?? $0 })
+            let titles = Set(days.keys.map {
+                UnnamedWatched.title(of: $0)?.id ?? $0.split(separator: ":").first.map(String.init) ?? $0
+            })
             return Summary(watchlist: Watchlist.saved(in: copy).items.count, watched: titles.count)
         }
     }

@@ -770,7 +770,12 @@ final class FilmPlayer {
             addSubtitlesBack()
         }
         if nothing != 0, duration == 0 {
-            problem = "This film couldn't be opened."
+            // Why, where it can be told: its disk was taken out, or it was deleted, since its page was
+            // read (2026-12-29: a downloaded video, or one on Videos → 18+, only said it couldn't be opened).
+            if problem == nil {
+                let gone = file.flatMap { FileManager.default.fileExists(atPath: $0) ? nil : FilmStart.fileGone($0) }
+                problem = gone ?? "This film couldn't be opened."
+            }
             buffering = false
         }
         // The film has played to its end (it stays on its last frame: `keep-open`). Only

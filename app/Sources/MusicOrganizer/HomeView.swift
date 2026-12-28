@@ -430,6 +430,14 @@ private struct HomeRow: View {
         }
     }
 
+    /// The row's genres by its list's own names, both empty for a row with none; nil when the list
+    /// hasn't got them (`GenreChoice.asked`).
+    private var genres: GenreChoice? {
+        guard let genre = section.genre, !genre.isEmpty else { return GenreChoice() }
+        guard let source else { return nil }
+        return GenreChoice.asked(genre, also: section.also ?? "", of: source.catalog.genres)
+    }
+
     @ViewBuilder
     private var films: some View {
         switch section.kind {
@@ -632,7 +640,9 @@ private struct HomeRow: View {
                         : "Loading…")
             } else if items.isEmpty {
                 let waiting = rated && model.titles.isWaiting(list.items, rules, languageToo: false)
-                let problem = rules.needsKey ?? list.problem
+                let named = [section.genre, section.also].compactMap { $0 }.filter { !$0.isEmpty }
+                let unlisted = hasList && genres == nil ? EmptyRow.noSuchGenre(named.joined(separator: " or ")) : nil
+                let problem = rules.needsKey ?? unlisted ?? list.problem
                 let readsOn = rated && EmptyRow.readsOn(
                     found: list.items.count, waiting: waiting, more: list.more, problem: problem)
                 note(
@@ -753,10 +763,10 @@ private struct HomeRow: View {
             await model.readSeries(model.ownSeries)
         case (.movies, let kind), (.series, let kind):
             guard !["continue", "recent", "favourites", "unwatched", "downloaded"].contains(kind) else { return }
-            guard let source else { return }
+            guard let source, let genres else { return }
             await lists.list(section.id).load(
                 model, addon: source.addon, catalog: source.catalog,
-                genre: source.catalog.genre(chosen: section.genre ?? ""), also: section.also ?? "",
+                genre: source.catalog.genre(chosen: genres.genre), also: genres.also,
                 adding: adding, whenOld: true)
         default:
             break
@@ -800,8 +810,10 @@ private struct HomeRow: View {
                 let source = model.media.catalogs(of: type).first(where: { $0.catalog.id == wanted })
             {
                 UserDefaults.standard.set("\(source.addon.id)|\(source.catalog.id)", forKey: "\(name)List")
-                UserDefaults.standard.set(section.genre ?? "", forKey: "\(name)Genre")
-                UserDefaults.standard.set(section.also ?? "", forKey: "\(name)Also")
+                let own = GenreChoice.asked(
+                    section.genre ?? "", also: section.also ?? "", of: source.catalog.genres)
+                UserDefaults.standard.set(own?.genre ?? "", forKey: "\(name)Genre")
+                UserDefaults.standard.set(own?.also ?? "", forKey: "\(name)Also")
             }
             let finder: SidebarItem = section.group == .series ? .seriesFinder : .movieFinder
             model.clickedInSidebar(finder)

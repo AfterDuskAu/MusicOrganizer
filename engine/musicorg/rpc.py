@@ -583,6 +583,8 @@ class Server:
             self._films_at_work, "A film is being downloaded or converted"
         )
         self._transfer = transfer.Runner()  # a profile's export or import under way
+        self._moving: set[str] = set()  # films on their way to another folder (`media.move`)
+        self._moved = threading.Condition()  # one of them has got there, or hasn't
         self._relay: relay.Relay | None = None  # long videos' playlists, if any were asked for
         # The watching's and the films' own lanes (`LANE_OF`), by name: each one's requests,
         # answered in the order they came by one thread, made when the first arrives.
@@ -914,6 +916,8 @@ class Server:
             self._fetcher.stop_all()  # nor any download from an address (what came is noted)
         if self._converter is not None:
             self._converter.stop()  # nor a film half converted
+        with self._moved:  # nor one half moved to another drive
+            self._moved.wait_for(lambda: not self._moving, timeout=IMPORT_STOP_S)
         if ((self._transfer.status()["working"]) or {}).get("kind") == "import":
             self._transfer.wait(IMPORT_STOP_S)  # nor one an import had half copied
         if self._relay is not None:
@@ -2169,6 +2173,7 @@ class Server:
         """Start converting one film or video in the Movies or the videos folder. The
         copy goes beside it as an MP4; the film itself is only read."""
         film = Path(need(params, "path", str))
+        self._not_moving(film)
         with self._converter_lock:
             if self._converter is None:
                 self._converter = convert.Converter(app_dirs().cache)
@@ -2228,13 +2233,15 @@ class Server:
             raise RpcError(USER_ERROR, "That isn't part of this profile.")
         self._not_converting(film)
         root = folders["media"] if kind == naming.KEPT_VIDEO else folders["movies"]
-        moved = fileops.move_media(
-            film,
-            root.joinpath(*naming.kept_move_place(kind, film.name)),
-            folders["movies"],
-            folders["media"],
-            forbidden=self._not_kept_media(),
-        )
+        with self._being_moved(film):
+            moved = fileops.move_media(
+                film,
+                root.joinpath(*naming.kept_move_place(kind, film.name)),
+                folders["movies"],
+                folders["media"],
+                forbidden=self._not_kept_media(),
+                should_stop=self.stopping.is_set,
+            )
         self._film_left(film)  # so no device leaves a second copy where it was
         return {"path": str(moved)}
 
@@ -2246,8 +2253,31 @@ class Server:
             return False
         return naming.kept_details(rel)["kind"] == naming.KEPT_ADULT
 
+    @contextmanager
+    def _being_moved(self, film: Path) -> Iterator[None]:
+        """A film on its way to another folder, minutes of it to another drive: refused to a
+        second move, the Trash and converting meanwhile, and waited for as the engine stops
+        (2026-12-29: clicked twice, it was copied twice)."""
+        which = os.path.realpath(film)
+        with self._moved:
+            if which in self._moving:
+                raise RpcError(USER_ERROR, f"{film.name} is being moved just now.")
+            self._moving.add(which)
+        try:
+            yield
+        finally:
+            with self._moved:
+                self._moving.discard(which)
+                self._moved.notify_all()
+
+    def _not_moving(self, film: Path) -> None:
+        with self._moved:
+            if os.path.realpath(film) in self._moving:
+                raise RpcError(USER_ERROR, f"{film.name} is being moved just now.")
+
     def _not_converting(self, film: Path) -> None:
-        """Refuse a film that's being converted just now (`media.convert`)."""
+        """Refuse a film that's being converted (`media.convert`) or moved just now."""
+        self._not_moving(film)
         if self._converter is not None and self._converter.is_converting(film):
             raise RpcError(
                 USER_ERROR,
@@ -2494,7 +2524,7 @@ class Server:
         name, folder, to_videos = self._saved_as(params, fetcher)
         return fetcher.keep_page(
             url, self._page_item(params), quality, name, folder=folder, to_videos=to_videos,
-            convert=bool(want(params, "convert", bool, False)),
+            convert=bool(want(params, "convert", bool, False)), mark=want(params, "mark", str),
         )  # fmt: skip
 
     def _saved_as(
@@ -2555,7 +2585,11 @@ class Server:
         return {}
 
     def browser_done(self, params: dict[str, Any]) -> dict[str, Any]:
-        return self._fetching().browser_done(need(params, "id", str))
+        seconds = params.get("seconds")
+        known = isinstance(seconds, int | float) and not isinstance(seconds, bool)
+        return self._fetching().browser_done(
+            need(params, "id", str), seconds=float(seconds) if known else None
+        )
 
     def stream_status(self, params: dict[str, Any]) -> dict[str, Any]:
         which = self._which_fetch(params)

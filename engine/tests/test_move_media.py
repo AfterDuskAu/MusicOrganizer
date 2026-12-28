@@ -7,13 +7,15 @@ test's own folders, and the Trash is the stand-in from conftest.py."""
 from __future__ import annotations
 
 import os
+import shutil
+import threading
 from pathlib import Path
 
 import pytest
 from conftest import FakeTrash
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
-from musicorg import fileops, naming, rpc
+from musicorg import fileops, naming, rpc, tools
 from musicorg.errors import (
     CrossVolumeError,
     FileOperationError,
@@ -222,6 +224,53 @@ def test_to_another_drive_a_trash_that_fails_takes_the_copy_away(
     assert list(places["videos"].iterdir()) == []
 
 
+def _drives_apart(places: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The film's folder and the others are on two drives."""
+    real_replace = fileops._replace
+    film = os.path.realpath(places["film"])
+
+    def across(src: Path, dst: Path) -> None:
+        if os.path.realpath(src) == film:
+            raise CrossVolumeError("they're on different drives")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fileops, "_replace", across)
+
+
+def test_to_another_drive_stopped_part_way_leaves_nothing_there(
+    places: dict[str, Path], fake_trash: FakeTrash, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: its name was reserved first, and an engine that stopped left an empty file
+    by the film's name, with a hidden copy beside it."""
+    _drives_apart(places, monkeypatch)
+    seen: list[list[str]] = []
+
+    def stop() -> bool:
+        seen.append([p.name for p in places["videos"].iterdir()])
+        return True
+
+    with pytest.raises(FileOperationError, match="was stopped. It's still where it was"):
+        move(places, places["film"], "video", should_stop=stop)
+    assert not any(name == places["film"].name for names in seen for name in names)
+    assert list(places["videos"].iterdir()) == [] and fake_trash.sent == []
+    assert places["film"].read_bytes() == b"picture and sound"
+
+
+def test_to_another_drive_with_no_room_isnt_begun(
+    places: dict[str, Path], fake_trash: FakeTrash, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drives_apart(places, monkeypatch)
+    usage = shutil.disk_usage(places["tmp"])
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=3))
+    with pytest.raises(FileOperationError, match="isn't room"):
+        move(places, places["film"], "video")
+    assert list(places["videos"].iterdir()) == [] and places["film"].exists()
+    monkeypatch.undo()
+    # Within one drive nothing more is taken, so its room isn't looked at.
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=3))
+    assert move(places, places["film"], "video").exists()
+
+
 def test_a_rename_that_fails_leaves_the_film_and_no_name_reserved(
     places: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -255,6 +304,61 @@ def test_media_move_by_its_path(opened: rpc.Server, tmp_path: Path) -> None:  # 
     assert clip == str(movies / "Clips" / film.name) and Path(clip).exists()
     assert code(opened, "media.move", path=str(film), to="movie") == rpc.NOT_FOUND
     assert "media.move" in rpc.SLOW_METHODS
+
+
+def test_a_film_being_moved_is_left_alone_by_everything_else(
+    opened: rpc.Server,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-29: Move To clicked again, minutes into a move to another drive, began a second
+    whole copy; and the engine stopping didn't wait for either."""
+    movies = tmp_path / "Films"
+    (movies / "Clips").mkdir(parents=True)
+    result(opened, "settings.set", movies_folder=str(movies), videos_folder=str(movies / "Clips"))
+    result(opened, "kids.set", on=False)
+    film = movies / "A Film (2020).mp4"
+    film.write_bytes(b"x")
+    begun, go, ended = threading.Event(), threading.Event(), threading.Event()
+
+    def slow(path: Path, folder: Path, *args: object, **more: object) -> Path:
+        begun.set()
+        should_stop = more["should_stop"]
+        while not go.wait(0.01):
+            if should_stop():  # type: ignore[operator]
+                ended.set()
+                raise FileOperationError("It was stopped.")
+        return folder / path.name
+
+    monkeypatch.setattr(fileops, "move_media", slow)
+    moving = threading.Thread(
+        target=lambda: opened.media_move({"path": str(film), "to": "video"}), daemon=True
+    )
+    moving.start()
+    assert begun.wait(30)
+    for method, more in (
+        ("media.move", {"to": "adult"}),
+        ("media.trash", {}),
+        ("media.convert", {}),
+    ):
+        with pytest.raises(rpc.RpcError, match="being moved just now"):
+            getattr(opened, method.replace(".", "_"))({"path": str(film), **more})
+    go.set()
+    moving.join(30)
+    assert film.exists() and not opened._moving  # it's any film's turn again
+
+    begun.clear()
+    go.clear()
+
+    def refused() -> None:
+        with pytest.raises(FileOperationError):
+            opened.media_move({"path": str(film), "to": "video"})
+
+    moving = threading.Thread(target=refused, daemon=True)
+    moving.start()
+    assert begun.wait(30)
+    opened.shutdown()
+    assert ended.is_set() and not opened._moving
 
 
 def test_media_move_nothing_for_adults_in_a_childs_profile(

@@ -164,11 +164,7 @@ public enum HLSList {
                 let value = line.dropFirst("#EXTINF:".count).split(separator: ",").first ?? ""
                 seconds += Double(value.trimmingCharacters(in: .whitespaces)) ?? 0
             } else if line.hasPrefix("#EXT-X-BYTERANGE:") {
-                let value = String(line.dropFirst("#EXT-X-BYTERANGE:".count))
-                let bits = value.split(separator: "@")
-                if let length = Int(bits[0]) {
-                    nextRange = (length, bits.count > 1 ? Int(bits[1]) : nil)
-                }
+                nextRange = span(String(line.dropFirst("#EXT-X-BYTERANGE:".count)))
             } else if line.hasPrefix("#EXT-X-ENDLIST") {
                 ended = true
             } else if line.hasPrefix("#EXT-X-PLAYLIST-TYPE:") {
@@ -190,12 +186,25 @@ public enum HLSList {
         return StreamParts(header: header, parts: found, seconds: seconds)
     }
 
+    /// `"length@offset"`, or `"length"` alone; nil for one that names nothing (2026-12-29: an empty one,
+    /// or one of no length, stopped the app).
+    private static func span(_ text: String) -> (length: Int, offset: Int?)? {
+        let bits = text.split(separator: "@", omittingEmptySubsequences: false)
+            .map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        guard let length = bits.first ?? nil, (1...mostBytes).contains(length) else { return nil }
+        guard bits.count > 1 else { return (length, nil) }
+        guard let offset = bits[1], (0...mostBytes).contains(offset) else { return nil }
+        return (length, offset)
+    }
+
+    /// More than any video is, so two of them are never too much for a number to hold.
+    private static let mostBytes = 1 << 44
+
     /// `"length@offset"` → the range it names.
     private static func range(_ text: String, after: Int) -> ClosedRange<Int>? {
-        let bits = text.split(separator: "@")
-        guard let length = Int(bits[0]), length > 0 else { return nil }
-        let first = bits.count > 1 ? Int(bits[1]) ?? after : after
-        return first...(first + length - 1)
+        guard let span = span(text) else { return nil }
+        let first = span.offset ?? after
+        return first...(first + span.length - 1)
     }
 
     /// An HLS tag's attributes, `NAME=value` or `NAME="value, with commas"`.
@@ -247,12 +256,14 @@ public enum DASHList {
             throw StreamListError.locked
         }
         let sound = sounds.max { ($0.bandwidth ?? 0) < ($1.bandwidth ?? 0) }
-        let soundParts = sound.map { $0.parts(seconds: reader.seconds) } ?? []
+        // The first period's own length, where there's a second one: its parts end there.
+        let length = reader.periodSeconds ?? reader.seconds
+        let soundParts = sound.map { $0.parts(seconds: length) } ?? []
         let choices = pictures.map { picture in
             StreamChoice(
                 id: picture.id + "@" + String(picture.bandwidth ?? 0), height: picture.height,
                 bandwidth: picture.bandwidth.map { $0 + (sound?.bandwidth ?? 0) },
-                video: picture.parts(seconds: reader.seconds), audio: soundParts,
+                video: picture.parts(seconds: length), audio: soundParts,
                 seconds: reader.seconds)
         }.filter { !$0.video.isEmpty }
         guard !choices.isEmpty else { throw StreamListError.empty }
@@ -315,9 +326,10 @@ public enum DASHList {
                 var number = template.startNumber
                 if !template.timeline.isEmpty {
                     var time = 0
-                    for entry in template.timeline {
+                    for (place, entry) in template.timeline.enumerated() {
                         if let t = entry.t { time = t }
-                        for _ in 0...max(entry.r, 0) {
+                        for _ in 0...repeats(entry, from: time, at: place, in: template, seconds: seconds) {
+                            guard found.count < Self.mostParts else { return found }
                             if let at = url(fill(media, number: number, time: time)) { found.append(StreamPart(url: at)) }
                             time += entry.d
                             number += 1
@@ -325,7 +337,7 @@ public enum DASHList {
                     }
                 } else if let duration = template.duration, duration > 0, let seconds, seconds > 0 {
                     let count = Int((seconds / (duration / template.timescale)).rounded(.up))
-                    for _ in 0..<min(count, 100_000) {
+                    for _ in 0..<min(count, Self.mostParts) {
                         if let at = url(fill(media, number: number, time: nil)) { found.append(StreamPart(url: at)) }
                         number += 1
                     }
@@ -337,6 +349,23 @@ public enum DASHList {
             }
             // One file holds the whole of it (SegmentBase, or a BaseURL alone).
             return [StreamPart(url: base)]
+        }
+
+        private static let mostParts = 100_000
+
+        /// How many more times a part of a timeline comes. Written as less than none (`r="-1"`), it's as
+        /// many as reach the next entry, or the end (2026-12-29: one was taken, and a few seconds were
+        /// kept as the film).
+        private func repeats(
+            _ entry: (t: Int?, d: Int, r: Int), from time: Int, at place: Int, in template: Template, seconds: Double?
+        ) -> Int {
+            guard entry.r < 0 else { return min(entry.r, Self.mostParts) }
+            guard entry.d > 0 else { return 0 }
+            let next = place + 1 < template.timeline.count ? template.timeline[place + 1].t : nil
+            let end = next.map(Double.init)
+                ?? Double(template.timeline[0].t ?? 0) + (seconds ?? 0) * template.timescale
+            let left = ((end - Double(time)) / Double(entry.d)).rounded(.up)
+            return Int(min(max(left - 1, 0), Double(Self.mostParts)))
         }
 
         /// A template's address with its `$…$` filled in.
@@ -378,6 +407,8 @@ public enum DASHList {
         var sawManifest = false
         var isLive = false
         var seconds: Double?
+        /// How long the period that's read is, when it says so, or the next one says when it begins.
+        var periodSeconds: Double?
         var representations: [Representation] = []
         /// Reading stopped at a second period (only the first is the video).
         var stoppedAtNextPeriod = false
@@ -413,8 +444,10 @@ public enum DASHList {
                 periods += 1
                 if periods > 1 {  // the first period is the video
                     stoppedAtNextPeriod = true
+                    if periodSeconds == nil { periodSeconds = DASHList.seconds(said["start"]) }
                     parser.abortParsing()
                 }
+                if periods == 1 { periodSeconds = DASHList.seconds(said["duration"]) }
                 if seconds == nil { seconds = DASHList.seconds(said["duration"]) }
                 marks.append(bases.count)
             case "AdaptationSet":

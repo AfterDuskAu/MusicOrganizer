@@ -288,6 +288,58 @@ def test_youtube_and_soundcloud_are_never_downloaded_here(tmp_path: Path) -> Non
         youtube.download_page_video(f"{NOWHERE}/a", None, "best", tmp_path)
 
 
+def test_which_video_a_mark_is_of() -> None:
+    same = youtube.same_page_video
+    news = {"id": "latest", "title": "Tonight's news", "duration": 610.4}
+    mark = youtube.page_mark(news)
+    assert same(mark, mark) and same(mark, None) and same(None, None)
+    assert same(mark, youtube.page_mark({**news, "id": "other"}))  # its site names it anew
+    assert same(mark, youtube.page_mark({**news, "title": "Tonight's News!"}))
+    assert not same(mark, youtube.page_mark({**news, "duration": 300}))
+    other = youtube.page_mark({"id": "b", "title": "Another", "duration": None})
+    assert not same(mark, other)
+    # A plain page's id is only its own name: its file's is the video's.
+    plain = {"id": "latest-1", "extractor_key": "HTML5MediaEmbed", "title": "The latest (1)"}
+    one = youtube.page_mark({**plain, "url": "https://example.org/v/monday.mp4?key=1"})
+    assert one == youtube.page_mark({**plain, "url": "https://example.org/v/monday.mp4?key=2"})
+    assert one != youtube.page_mark({**plain, "url": "https://example.org/v/tuesday.mp4?key=1"})
+
+
+def test_another_video_at_the_same_address_is_never_taken_for_the_one_before(
+    site: tuple[Site, str], clips: dict[str, bytes], tmp_path: Path
+) -> None:
+    """2026-12-29: a page whose video changes, downloaded from twice within two days, and the
+    second was said to be downloaded, under the first one's name, with nothing fetched."""
+    made, address = site
+    made.pages["/now.html"] = Page(ONE.encode(), "text/html", None)
+    page = f"{address}/now.html"
+    first = youtube.page_videos(page)["videos"][0]
+    quality = first["qualities"][0]["id"]
+    fetching = fetcher()
+    fetching.keep_page(page, first["item"], quality, "First", mark=first["mark"])
+    waited(fetching, fetch.page_id(page, first["item"], quality))
+
+    longer = ONE.replace("big.mp4", "long.mp4").replace("small.mp4", "long.mp4")
+    made.pages["/now.html"] = Page(
+        longer.replace("A Test Clip", "Another Clip").encode(), "text/html", None
+    )
+    made.pages["/long.mp4"] = Page(film(tmp_path / "long.mp4", seconds=6))
+    second = youtube.page_videos(page)["videos"][0]
+    assert second["mark"] != first["mark"]
+    asked = fetching.keep_page(page, second["item"], quality, "Second", mark=second["mark"])
+    assert asked["keeping"] and asked["kept_path"] is None
+    status = waited(fetching, asked["id"])
+    assert status["kept_path"] == str(movies() / "Second.mp4"), status
+    assert Path(status["kept_path"]).read_bytes() == made.pages["/long.mp4"].data
+    assert (movies() / "First.mp4").is_file()
+
+    # The one chosen before isn't there now: it's said, and nothing is kept for it.
+    with pytest.raises(YouTubeError, match="isn't on the page any more"):
+        work = cache() / "fetched" / "p-x.page"
+        work.mkdir(parents=True)
+        youtube.download_page_video(page, first["item"], quality, work, mark="x\n1\nGone")
+
+
 def test_a_page_download_stopped_leaves_what_came_for_next_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

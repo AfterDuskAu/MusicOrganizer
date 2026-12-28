@@ -271,6 +271,9 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
         /// it has no address of its own, and the quality chosen. `url` is the page's.
         public let item: Int?
         public let quality: String?
+        /// Which video it was when it was chosen there (`PageVideo.mark`). Nil in every keep before
+        /// 2026-12-29.
+        public internal(set) var mark: String?
         /// The film or series it was downloaded from the page of, so Videos → Movies/Series
         /// knows its file as that title once it's kept (2026-11-05: `KeptTitles`). Nil for
         /// one from the Finder for adults, a page's video, and every keep before then.
@@ -444,6 +447,7 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
                 infoHash: "", trackers: [], title: title, convert: convert,
                 apart: place == .adult, kind: place.rawValue, url: video.url,
                 size: quality.size, item: video.item, quality: quality.id)
+            mark = video.mark
         }
 
         /// What the engine is asked to keep it: `torrent.keep`, or `stream.keep` for a web
@@ -454,6 +458,7 @@ public struct PendingKeeps: Codable, Equatable, Sendable {
                 asked["url"] = url
                 asked["quality"] = quality
                 if let item { asked["item"] = item }
+                if let mark { asked["mark"] = mark }
             } else if let url {
                 asked["url"] = url
                 if let size { asked["size"] = size }

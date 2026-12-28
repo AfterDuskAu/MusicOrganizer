@@ -130,9 +130,10 @@ public enum StremioLibrary {
         }
 
         /// The watched episodes' ids among `videoIds` (the series' episodes in its
-        /// plugin's order). None when the last episode watched isn't among them.
-        public func episodes(in videoIds: [String]) -> [String] {
-            guard let at = videoIds.firstIndex(of: anchor) else { return [] }
+        /// plugin's order). Nil when the last episode watched isn't among them: nothing says then
+        /// which of them the others are.
+        public func episodes(in videoIds: [String]) -> [String]? {
+            guard let at = videoIds.firstIndex(of: anchor) else { return nil }
             let offset = anchorLength - at - 1
             return videoIds.indices.filter { isSet($0 + offset) }.map { videoIds[$0] }
         }
@@ -196,7 +197,8 @@ public enum StremioLibrary {
         public var partWay = 0
         /// Titles left out (other plugins, channels).
         public var leftOut = 0
-        /// Series whose watched episodes couldn't be lined up (their episodes couldn't be read).
+        /// Series whose watched episodes couldn't be lined up: their episodes couldn't be read, or
+        /// (2026-12-29: nothing was said of those) the last one watched isn't among them.
         public var episodesUnread = 0
 
         public init() {}
@@ -227,8 +229,7 @@ public enum StremioLibrary {
                     plan.moviesWatched += 1
                 }
             } else if let field = state.watched, let watched = Watched(field) {
-                if let videos = found?.videos, !videos.isEmpty {
-                    let episodes = watched.episodes(in: stremioOrder(videos))
+                if let videos = found?.videos, let episodes = watched.episodes(in: stremioOrder(videos)) {
                     for episode in episodes { plan.finished[episode] = when }
                     plan.episodesWatched += episodes.count
                     if !episodes.isEmpty { plan.seriesWithEpisodes += 1 }

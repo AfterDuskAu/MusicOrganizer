@@ -34,7 +34,7 @@ final class FilmMemoryTests: XCTestCase {
         // A has finished, B is under way, C was stopped (the engine knows nothing of it now).
         let said = FilmConversion(
             converting: .init(path: b, progress: 0.25, remakesPicture: false), waiting: [],
-            last: .init(path: a, saved: "/m/A.mp4", error: nil, stopped: nil))
+            last: .init(path: a, saved: "/m/A.mp4", error: nil, stopped: nil, leftOutSubtitles: nil))
         let notes = said.notes(over: old)
         XCTAssertEqual(notes[a], FilmConversion.convertedNote)
         XCTAssertEqual(notes[b], "Converting… 25%")
@@ -42,7 +42,13 @@ final class FilmMemoryTests: XCTestCase {
         XCTAssertEqual(notes[other], "Plays on phones and tablets already")
         XCTAssertTrue(said.isGoing)
         // B stopped by the owner: no note, and nothing going.
-        let stopped = FilmConversion(converting: nil, waiting: [], last: .init(path: b, saved: nil, error: nil, stopped: true))
+        let stopped = FilmConversion(converting: nil, waiting: [], last: .init(path: b, saved: nil, error: nil, stopped: true, leftOutSubtitles: nil))
+        // One whose subtitles are pictures says it hasn't got them (2026-12-29).
+        let without = FilmConversion(
+            converting: nil, waiting: [],
+            last: .init(path: b, saved: "/m/B.mp4", error: nil, stopped: nil, leftOutSubtitles: true))
+        XCTAssertEqual(without.notes(over: [b: "Converting… 99%"])[b], FilmConversion.withoutSubtitlesNote)
+        XCTAssertFalse(FilmConversion.isUnderWay(FilmConversion.withoutSubtitlesNote))
         XCTAssertNil(stopped.notes(over: notes)[b])
         XCTAssertFalse(stopped.isGoing)
         XCTAssertTrue(FilmConversion.isUnderWay(FilmConversion.waitingNote))

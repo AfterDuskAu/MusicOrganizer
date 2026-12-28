@@ -42,7 +42,7 @@ final class StremioLibraryTests: XCTestCase {
         let withSpecials = ["tt1:0:1", "tt1:0:2"] + ids
         XCTAssertEqual(written.episodes(in: withSpecials), ["tt1:1:1", "tt1:1:2", "tt1:1:4"])
         // The last one watched isn't in the list: nothing can be said.
-        XCTAssertEqual(written.episodes(in: ["tt1:2:1"]), [])
+        XCTAssertNil(written.episodes(in: ["tt1:2:1"]))
         XCTAssertNil(StremioLibrary.Watched("nonsense"))
     }
 
@@ -104,6 +104,29 @@ final class StremioLibraryTests: XCTestCase {
         XCTAssertEqual(plan.partWay, 2)  // the series and tt4; tt3 is past nine tenths
         // Without the series' episodes, its watched ones can't be lined up: said, not guessed.
         XCTAssertEqual(StremioLibrary.plan(all, details: [:]).episodesUnread, 1)
+        // Nor can they when the last one watched isn't among them (2026-12-29: that was passed over).
+        let other = StremioLibrary.plan(all, details: ["tt1": try series("tt1", [(1, 1), (1, 2)])])
+        XCTAssertEqual([other.episodesUnread, other.episodesWatched], [1, 0])
+        XCTAssertEqual(plan.episodesUnread, 0)
+    }
+
+    /// 2026-12-29: what was marked Not Watched here since came back as watched.
+    func testWhatWasMarkedNotWatchedSinceAnImportsWatchingStaysSo() {
+        let then = Date(timeIntervalSince1970: 1_000_000)
+        var finished = Finished()
+        finished.mark("tt1", watched: true, now: then)
+        finished.mark("tt1", watched: false, now: then.addingTimeInterval(500))
+        finished.mark("tt2", watched: true, now: then.addingTimeInterval(500))
+        finished.mark("tt3", watched: false, now: then.addingTimeInterval(-500))
+        finished.take(imported: ["tt1": then, "tt2": then, "tt3": then, "tt4": then])
+        XCTAssertEqual(Set(finished.days.keys), ["tt2", "tt3", "tt4"])
+        XCTAssertEqual(finished.days["tt2"], then.addingTimeInterval(500))
+        XCTAssertEqual(finished.days["tt4"], then)
+        // As many as are kept, and no more.
+        let many = Dictionary(uniqueKeysWithValues: (0..<Finished.most).map { ("m\($0)", then.addingTimeInterval(900)) })
+        finished.take(imported: many)
+        XCTAssertEqual(finished.days.count, Finished.most)
+        XCTAssertNil(finished.days["tt4"])
     }
 
     func testAnImportAddsToWhatsWatchedAndTakesNothingAway() {

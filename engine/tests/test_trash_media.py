@@ -175,8 +175,9 @@ def test_a_trash_that_fails_leaves_the_film(
         raise OSError("the Trash is on another drive")
 
     monkeypatch.setattr(fileops, "_send_to_trash", refuse)
-    with pytest.raises(FileOperationError, match="still where it was"):
+    with pytest.raises(FileOperationError, match="still where it was") as why:
         trash(places, places["film"])
+    assert "OSError" not in why.value.message
     assert places["film"].read_bytes() == b"picture and sound"
 
     # A Trash that says yes and leaves the file there is a failure too.

@@ -1449,18 +1449,30 @@ public enum UndoEnd: Equatable, Sendable {
         guard params["ok"] as? Bool == true else {
             let why = params["error"] as? String ?? "The engine didn't say why."
             // The engine's own sentence is about batches and what to type for them.
-            self = why.contains("renamed or moved by a later") ? .movedSince : .failed(why)
+            self = why.contains("renamed or moved by a later") ? .movedSince : .failed(Self.plain(why))
             return
         }
         let steps = (params["summary"] as? [String: Any])?["operations"] as? [[String: Any]] ?? []
-        // A song has two: its tags, and the lyrics file beside it. The album's picture isn't a song.
+        // A song has two: its tags, and the lyrics file beside it. The album's picture isn't a song. Nor is
+        // what an earlier try took back already, or a working file's place (2026-12-29: they were counted as
+        // songs changed since).
         let left = Set(
             steps.filter { $0["status"] as? String == "skipped" }
+                .filter { !($0["note"] as? String ?? "").hasPrefix("Already undone") }
+                .filter { !($0["path"] as? String ?? "").hasPrefix("_Staging/") }
                 .map { ($0["path"] as? String ?? "") as NSString }
                 .filter { $0.lastPathComponent != "cover.jpg" }
                 .map(\.deletingPathExtension)
         ).count
         self = left == 0 ? .done : .butFor(left)
+    }
+
+    /// The engine's sentence without its batches and what to type for them: the page has a button.
+    static func plain(_ why: String) -> String {
+        why.replacingOccurrences(of: #" \(as batch b_[^)]*\)"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"run `musicorg undo [^`]*` again"#, with: "undo it again", options: .regularExpression)
+            .replacingOccurrences(of: #"\b1 operations were undone"#, with: "1 change was undone", options: .regularExpression)
+            .replacingOccurrences(of: "operations were undone", with: "changes were undone")
     }
 
     /// What's said of one song's edit taken back (Edit → Undo): nothing when it was, since the song

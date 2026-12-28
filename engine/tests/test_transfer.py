@@ -25,7 +25,13 @@ from musicorg import (
     tools,
     transfer,
 )
-from musicorg.errors import FileOperationError, MusicOrgError, OutsideLibraryError, UserError
+from musicorg.errors import (
+    FileOperationError,
+    MusicOrgError,
+    OutsideLibraryError,
+    SourceReadError,
+    UserError,
+)
 from musicorg.index import Index, open_index
 from musicorg.library import Library
 
@@ -427,6 +433,223 @@ def test_an_import_cut_short_at_a_film_has_its_playlists(
         shown = listening.get(other)
         assert [p["name"] for p in shown["playlists"]] == ["Road Trip"]
         assert shown["favourites"] == [filled["ids"][0]]
+    finally:
+        other.close()
+
+
+def test_an_import_that_stops_has_brought_everything_that_isnt_a_file(
+    exported: Path, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: a full disk at a film, and the plugins, the Watchlist and what's watched
+    never came, with nothing said of them."""
+    (exported / "settings" / "addons.json").write_text(
+        json.dumps(
+            {"addons": [{"address": "https://a.test/manifest.json", "id": "a", "name": "A"}]}
+        )
+    )
+    config.save_addons([])
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    keep, left = fileops.keep_media, [1]
+
+    def full(*args: Any, **kw: Any) -> Path:
+        if not left:
+            raise FileOperationError("Couldn't keep it: No space left on device.")
+        left.pop()
+        return keep(*args, **kw)
+
+    monkeypatch.setattr(fileops, "keep_media", full)
+    other = another_library(tmp_path)
+    try:
+        runner = transfer.Runner()
+        runner.start(
+            "import",
+            lambda tick: transfer.import_profile(other, exported, parts=transfer.PARTS, tick=tick),
+        )
+        runner.wait(60)
+        last = runner.status()["last"]
+    finally:
+        other.close()
+    assert last is not None and last["ok"] is False
+    assert "1 of its 3 films and videos had come in" in last["message"]
+    came = last["summary"]
+    assert (came["app"], came["addons"], came["records"]) == ({"a": 1}, 1, "taken")
+    assert came["songs"]["brought"] == 2 and "films" not in came
+    assert [one["name"] for one in config.load_addons() or []] == ["A"]
+
+
+def test_a_file_of_an_export_that_cant_be_read_is_passed_over_and_named(
+    exported: Path, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: every import of it stopped there, and what came after never came."""
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    read, bad = fileops._read_part, ("01 One.m4a", "A Film (2020).mp4")
+
+    def damaged(file: Any, src: Path, size: int) -> bytes:
+        if src.name in bad:
+            raise SourceReadError(f"{src.name} couldn't be read: Input/output error.")
+        return read(file, src, size)
+
+    monkeypatch.setattr(fileops, "_read_part", damaged)
+    other = another_library(tmp_path)
+    try:
+        said = transfer.import_profile(other, exported, parts=transfer.PARTS)
+        assert said["unread"] == list(bad)
+        assert said["songs"] == {"brought": 1, "already": 0, "beside": 1}
+        assert said["films"] == {"brought": 2, "already": 0} and said["app"] == {"a": 1}
+        assert songs_here(other) == ["Band/Tunes (2020)/02 Two.m4a"]
+        assert files_in(folders["movies"]) == [
+            "Series/A Show/A Show S01E01.mkv", "Videos/A Talk.mp4",
+        ]  # fmt: skip
+        # The whole drive gone is another thing: it stops, and says so.
+        (exported / fileops.EXPORT_MARK).unlink()
+        with pytest.raises(UserError, match="drive still connected"):
+            transfer._keep(
+                other, exported, [(exported / "Movies" / bad[1], folders["movies"] / bad[1])],
+                folders, [], dry_run=False,
+            )  # fmt: skip
+    finally:
+        other.close()
+
+
+def test_a_file_that_cant_be_opened_is_told_from_a_place_that_cant_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(SourceReadError, match="nowhere.mp4 couldn't be read"):
+        fileops._reading(tmp_path / "nowhere.mp4")
+
+    class Bad:
+        def read(self, size: int) -> bytes:
+            raise OSError(5, "Input/output error")
+
+    with pytest.raises(SourceReadError, match="A.mp4 couldn't be read: Input/output error"):
+        fileops._read_part(Bad(), tmp_path / "A.mp4", 10)  # type: ignore[arg-type]
+
+
+def test_an_import_that_wouldnt_fit_isnt_begun(
+    exported: Path, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=10**9))
+    other = another_library(tmp_path)
+    try:
+        with pytest.raises(UserError, match="isn't room for that here.*Nothing has come in"):
+            transfer.import_profile(other, exported, parts=transfer.PARTS)
+        assert files_in(other.paths.music) == [] and files_in(folders["movies"]) == []
+        assert listening.get(other)["playlists"] == []
+        # What has no files needs no room, and what would come is still said.
+        assert transfer.import_profile(other, exported, parts=["records"])["records"] == "taken"
+        transfer.import_profile(other, exported, parts=transfer.PARTS, dry_run=True)
+    finally:
+        other.close()
+
+
+def test_films_whose_disk_is_away_need_no_room_here(
+    exported: Path, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: they were counted against the Mac's own disk, and nothing at all came."""
+    away = Path("/Volumes/No Such Disk/Movies")
+    looked: list[Path] = []
+
+    def room_in(folder: Path, size: int) -> bool:
+        looked.append(folder)
+        return size < 1000
+
+    monkeypatch.setattr(tools, "room_in", room_in)
+    big = tmp_path / "A Big Film.mp4"
+    big.write_bytes(b"x" * 5000)
+    transfer._check_room([(tmp_path, tmp_path / "gone"), (away, big)])
+    assert looked == []
+    with pytest.raises(UserError, match="isn't room for that here"):
+        transfer._check_room([(tmp_path, big)])
+
+
+def test_an_import_that_stops_counts_only_the_songs_that_came(
+    exported: Path, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: one that couldn't be read was counted among them."""
+    read, copy = fileops._read_part, fileops.copy_in
+
+    def damaged(file: Any, src: Path, size: int) -> bytes:
+        if src.name == "01 One.m4a":
+            raise SourceReadError(f"{src.name} couldn't be read: Input/output error.")
+        return read(file, src, size)
+
+    def full(batch: Any, src: Path, rel: Any) -> Path:
+        if src.suffix != ".m4a":
+            raise OSError(28, "No space left on device")
+        return copy(batch, src, rel)
+
+    monkeypatch.setattr(fileops, "_read_part", damaged)
+    monkeypatch.setattr(fileops, "copy_in", full)
+    other = another_library(tmp_path)
+    try:
+        with pytest.raises(
+            transfer.ImportStoppedError, match="1 of its 2 songs had come in"
+        ) as why:
+            transfer.import_profile(other, exported, parts=["music"])
+        assert why.value.summary["unread"] == ["01 One.m4a"]
+    finally:
+        other.close()
+
+
+def test_an_export_whose_drive_is_away_isnt_said_to_be_no_export(tmp_path: Path) -> None:
+    with pytest.raises(UserError, match="drive it's on still connected"):
+        transfer.read_export(tmp_path / "Unplugged" / "Export")
+    with pytest.raises(UserError, match="isn't a Bear Media export"):
+        transfer.read_export(tmp_path)
+
+
+def test_a_film_whose_name_was_taken_isnt_brought_in_again_and_again(
+    exported: Path, tmp_path: Path, app_home: Path
+) -> None:
+    """2026-12-29: it landed as "(2)", and the next import looked only at the plain name."""
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    (folders["movies"] / "A Film (2020).mp4").write_bytes(b"another film of that name")
+    (exported / "Movies" / "Who?.mp4").write_bytes(b"who")
+    other = another_library(tmp_path)
+    try:
+        first = transfer.import_profile(other, exported, parts=["movies"])
+        assert first["films"]["brought"] == 3
+        there = files_in(folders["movies"])
+        assert "A Film (2020) (2).mp4" in there and "Who_.mp4" in there
+        again = transfer.import_profile(other, exported, parts=["movies"])
+        assert again["films"] == {"brought": 0, "already": 3}
+        assert files_in(folders["movies"]) == there
+    finally:
+        other.close()
+
+
+def test_the_channels_a_library_follows_stay_when_an_exports_records_come(
+    exported: Path, tmp_path: Path
+) -> None:
+    """2026-12-29: a library with no song hearted, played or listed was taken for one with
+    nothing of its own, and the channels it follows went."""
+    mine, both, theirs = ("UC" + letter * 22 for letter in "abc")
+    note = exported / "records" / "state.json"
+    kept = json.loads(note.read_text())
+    kept[listening.KEY]["channels"] = {
+        theirs: {"name": "Theirs", "since": "2026-01-01T00:00:00Z"},
+        both: {"name": "An old name", "since": "2026-01-01T00:00:00Z"},
+    }
+    note.write_text(json.dumps(kept))
+    other = another_library(tmp_path)
+    try:
+        listening.follow(other, mine, True, name="Mine")
+        listening.follow(other, both, True, name="Both")
+        said = transfer.import_profile(other, exported, parts=["records"])
+        assert said["records"] == "taken"
+        names = {one["name"] for one in listening.followed(other)}
+        assert names == {"Mine", "Both", "Theirs"}
+        assert [p["name"] for p in listening.get(other)["playlists"]] == ["Road Trip"]
     finally:
         other.close()
 

@@ -156,6 +156,17 @@ final class BrowserFindingTests: XCTestCase {
         XCTAssertEqual(parts.seconds, 12.5, accuracy: 0.001)
     }
 
+    /// 2026-12-29: a range of no length, or an empty one, stopped the whole app.
+    func testARangeThatNamesNothingIsPassedOver() throws {
+        let base = URL(string: "https://cdn.example.test/v/index.m3u8")!
+        for said in ["0@720", "", "@", "x", "-5@0", "5@-9", "9223372036854775807@9223372036854775807"] {
+            let list = "#EXTM3U\n#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"\(said)\"\n#EXTINF:6,\n"
+                + "#EXT-X-BYTERANGE:\(said)\na.ts\n#EXT-X-ENDLIST\n"
+            guard case .parts(let parts) = try HLSList.read(list, base: base) else { return XCTFail(said) }
+            XCTAssertEqual(parts.all.map(\.range), [nil, nil], said)
+        }
+    }
+
     func testALockedOrLiveHLSIsNeverSaved() {
         let base = URL(string: "https://cdn.example.test/v/index.m3u8")!
         let locked = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n"
@@ -203,6 +214,39 @@ final class BrowserFindingTests: XCTestCase {
         XCTAssertEqual(choices[0].audio.map(\.url.lastPathComponent), ["a-init.m4s", "a--1.m4s", "a--2.m4s"])
         XCTAssertEqual(choices[0].seconds, 8)
         XCTAssertEqual(choices[0].bandwidth, 928_000)
+    }
+
+    /// 2026-12-29: `r="-1"` (as many as there's time for) was taken as one, and a few seconds of a film
+    /// were kept as all of it; and a first period's parts were asked for past its end.
+    func testADASHTimelineThatRepeatsToItsEnd() throws {
+        func parts(_ timeline: String, period: String = "", after: String = "", length: String = "PT20S") throws -> [String] {
+            let manifest = """
+                <MPD type="static" mediaPresentationDuration="\(length)"><Period\(period)>
+                <AdaptationSet mimeType="video/mp4">
+                <SegmentTemplate timescale="1000" \(timeline.isEmpty ? #"media="$Number$" duration="4000""# : #"media="$Time$""#)>\(timeline)</SegmentTemplate>
+                <Representation id="v" height="720"/></AdaptationSet></Period>\(after)</MPD>
+                """
+            return try DASHList.read(manifest, base: URL(string: "https://cdn.example.test/m.mpd")!)[0].video
+                .map(\.url.lastPathComponent)
+        }
+        func timeline(_ s: String) -> String { "<SegmentTimeline>\(s)</SegmentTimeline>" }
+        XCTAssertEqual(
+            try parts(timeline(#"<S t="0" d="4000" r="-1"/>"#)), ["0", "4000", "8000", "12000", "16000"])
+        // The last may be a short one; a start that isn't none counts from there.
+        XCTAssertEqual(
+            try parts(timeline(#"<S t="500" d="6000" r="-1"/>"#)), ["500", "6500", "12500", "18500"])
+        // Up to the next one that says when it is.
+        XCTAssertEqual(
+            try parts(timeline(#"<S t="0" d="4000" r="-1"/><S t="12000" d="8000"/>"#)), ["0", "4000", "8000", "12000"])
+        // One of no length, or a number past all reason: never on and on.
+        XCTAssertEqual(try parts(timeline(#"<S t="0" d="0" r="-1"/>"#)), ["0"])
+        XCTAssertEqual(try parts(timeline(#"<S t="0" d="1" r="9000000000"/>"#)).count, 100_000)
+        // Of two periods, the first's own time.
+        let advert = #"<Period start="PT8S"><AdaptationSet mimeType="video/mp4"/></Period>"#
+        XCTAssertEqual(try parts(timeline(#"<S t="0" d="4000" r="-1"/>"#), after: advert), ["0", "4000"])
+        XCTAssertEqual(try parts("", after: advert).count, 2)
+        XCTAssertEqual(try parts("", period: #" duration="PT12S""#, after: advert).count, 3)
+        XCTAssertEqual(try parts("").count, 5)
     }
 
     func testADASHWholeFileAndAListOfParts() throws {

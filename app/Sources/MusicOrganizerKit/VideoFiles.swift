@@ -93,6 +93,9 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
         public let error: String?
         /// The owner stopped it (`media.stop_converting`, 2026-12-23).
         public let stopped: Bool?
+        /// Its subtitles are pictures, which an MP4 for phones and tablets can't carry: the copy
+        /// hasn't got them (2026-12-29).
+        public let leftOutSubtitles: Bool?
     }
     public let converting: Now?
     /// Those waiting their turn, the next first (2026-12-23).
@@ -107,6 +110,7 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
     public static let waitingNote = "Waiting to convert"
     /// What it says once its copy is made.
     public static let convertedNote = "Converted: the MP4 is beside it"
+    public static let withoutSubtitlesNote = "Converted, without its subtitles (they're pictures): the MP4 is beside it"
 
     /// Whether a row's note says it's being converted or waiting to be (Stop Converting is offered).
     public static func isUnderWay(_ note: String?) -> Bool {
@@ -132,7 +136,9 @@ public struct FilmConversion: Decodable, Equatable, Sendable {
         var notes = old.filter { !Self.isUnderWay($0.value) }
         if let last, Self.isUnderWay(old[last.path]) {
             notes[last.path] =
-                last.stopped == true ? nil : last.saved != nil ? Self.convertedNote : (last.error ?? "Not converted")
+                last.stopped == true ? nil
+                : last.saved == nil ? (last.error ?? "Not converted")
+                : last.leftOutSubtitles == true ? Self.withoutSubtitlesNote : Self.convertedNote
         }
         for path in waiting ?? [] { notes[path] = Self.waitingNote }
         if let converting { notes[converting.path] = Self.note(progress: converting.progress) }

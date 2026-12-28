@@ -113,6 +113,33 @@ def test_a_whole_file_the_window_saved_where_it_was_told_is_kept_as_it_is(
     assert Path(status["kept_path"]).read_bytes() == made["mp4"]
 
 
+def test_a_few_seconds_of_a_stream_are_never_kept_as_all_of_it(
+    made: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: a stream's list read wrongly gave one of its parts, and that was kept."""
+    fetching = fetcher()
+    started = fetching.browser_start(PAGE, MEDIA, "Cut Short", to_videos=True)
+    send(fetching, started["id"], "video", made["ts"])
+    fetching.browser_done(started["id"], seconds=600)
+    status = waited(fetching, started["id"])
+    assert status["kept_path"] is None and "Only a small part" in status["keep_error"]
+    assert left_in_cache() == []
+    # More than half of it: kept, and what's missing is said. All of it: nothing is.
+    for name, seconds in (("Most", 1000), ("All", 610)):
+        with monkeypatch.context() as patched:
+            patched.setattr(fetch, "_length_of", lambda path: 600.0)
+            started = fetching.browser_start(PAGE, MEDIA, name, to_videos=True)
+            send(fetching, started["id"], "video", made["ts"])
+            fetching.browser_done(started["id"], seconds=seconds)
+            status = waited(fetching, started["id"])
+        assert status["kept_path"] == str(videos_folder() / f"{name}.mp4"), status
+        assert status["keep_note"] == (
+            "It may not be all of it: 10 minutes came, and the page says it's 17 minutes long."
+            if name == "Most"
+            else None
+        )
+
+
 def test_nothing_that_is_a_video_is_never_kept() -> None:
     fetching = fetcher()
     started = fetching.browser_start(PAGE, MEDIA, "Noise")
