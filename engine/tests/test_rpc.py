@@ -1724,6 +1724,35 @@ def test_how_fast_torrents_send_on_can_be_limited(opened: rpc.Server) -> None:
     opened._films = None
 
 
+def test_try_again_reads_the_apps_own_add_ons_that_couldnt_be(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from musicorg import addons
+
+    asked: list[str] = []
+
+    def http(url: str) -> Any:
+        asked.append(url)
+        raise addons.AddonError("It took too long to answer.")
+
+    monkeypatch.setattr(addons, "_http", http)
+    monkeypatch.setattr(addons, "_starting_missed", {})
+    config.save_addons([
+        {"id": "a.b", "name": "Films", "version": "1", "address": "https://x.invalid/manifest.json",
+         "base": "https://x.invalid", "types": [], "resources": [], "catalogs": [], "adult": False},
+    ], offered=list(addons.FIRST_STARTING))  # fmt: skip
+    assert result(opened, "addon.list")["unread"] == ["anime"] and len(asked) == 1
+    assert result(opened, "addon.list")["unread"] == ["anime"] and len(asked) == 1
+    monkeypatch.setattr(addons, "_slow_until", {"x.invalid": 9e9})
+    assert result(opened, "addon.list", again=True)["unread"] == ["anime"] and len(asked) == 2
+    assert not addons._slow_until  # Try Again gives each its whole time
+    # Every change to the list says it too, so the app never goes on by what it was before.
+    marked = result(opened, "addon.mark", addon_id="a.b", adult=False)
+    ordered = result(opened, "addon.order", addon_ids=["a.b"])
+    assert marked["unread"] == ordered["unread"] == ["anime"]
+    assert result(opened, "addon.remove", addon_id="a.b") == {"addons": [], "unread": ["anime"]}
+
+
 def test_a_childs_engine_hides_adults_only_add_ons(opened: rpc.Server) -> None:
     from musicorg import addons
 
@@ -1734,6 +1763,7 @@ def test_a_childs_engine_hides_adults_only_add_ons(opened: rpc.Server) -> None:
          "base": "https://y.invalid", "types": [], "resources": [], "catalogs": [], "adult": True},
     ], offered=list(addons.STARTING))  # fmt: skip
     assert [a["name"] for a in result(opened, "addon.list")["addons"]] == ["Films", "Grown"]
+    assert result(opened, "addon.list", again=True)["unread"] == []  # every one has been given
     assert result(opened, "addon.mark", addon_id="a.b", adult=True)["addons"][0]["adult"] is True
     result(opened, "addon.mark", addon_id="a.b", adult=False)
     result(opened, "kids.set", on=True)

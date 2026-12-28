@@ -480,6 +480,12 @@ def want(
     return value
 
 
+def _addons(listed: list[dict[str, Any]]) -> dict[str, Any]:
+    """The owner's add-ons, as every method that reads or changes the list answers, with what the
+    app's own that couldn't be read yet have lists of (`addons.unread`)."""
+    return {"addons": listed, "unread": addons.unread()}
+
+
 def _genre_reading(value: Any) -> dict[str, Any] | None:
     """`addon.catalog`'s `reading` (2026-11-11), as the last page's answer gave it: which
     genre's list a list by two genres is being read through (or none yet) and how many
@@ -1790,28 +1796,27 @@ class Server:
     # Lookups only: nothing is played, downloaded or written in the library.
 
     def addon_list(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"addons": addons.listed()}
+        return _addons(addons.listed(again=want(params, "again", bool) is True))
 
     def addon_add(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"addons": addons.add(need(params, "address", str))}
+        return _addons(addons.add(need(params, "address", str)))
 
     def addon_remove(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"addons": addons.remove(need(params, "addon_id", str))}
+        return _addons(addons.remove(need(params, "addon_id", str)))
 
     def addon_mark(self, params: dict[str, Any]) -> dict[str, Any]:
         """The owner's mark on an add-on: for adults only, or not."""
-        return {
-            "addons": addons.mark_adult(need(params, "addon_id", str), need(params, "adult", bool))
-        }
+        marked = addons.mark_adult(need(params, "addon_id", str), need(params, "adult", bool))
+        return _addons(marked)
 
     def addon_order(self, params: dict[str, Any]) -> dict[str, Any]:
         ids = need(params, "addon_ids", list)
         if not all(isinstance(one, str) for one in ids):
             raise RpcError(INVALID_PARAMS, "addon_ids should be a list of add-on ids.")
-        return {"addons": addons.reorder(ids)}
+        return _addons(addons.reorder(ids))
 
     def addon_restore(self, params: dict[str, Any]) -> dict[str, Any]:
-        return {"addons": addons.restore()}
+        return _addons(addons.restore())
 
     def addon_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         skip = want(params, "skip", int, 0) or 0

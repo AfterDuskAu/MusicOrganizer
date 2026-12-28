@@ -21,6 +21,8 @@ final class TitleFilter {
     private(set) var facts: [String: TitleFacts] = [:]
     /// Why the last answers didn't come, for the pages.
     private(set) var trouble: String?
+    /// The titles given up on for now, each with why: not known, which isn't "not rated".
+    private(set) var unknown = FactsUnknown()
     /// Which of a title's facts have been asked for: a fact not asked isn't known. Watched
     /// like the facts, so a page waiting on an answer is drawn again when it comes.
     private var asked: [String: Set<String>] = [:]
@@ -29,13 +31,15 @@ final class TitleFilter {
     @ObservationIgnored private var askers = 0
     /// Answers come, to be shown together (`show`): each one shown alone redrew a page of
     /// cards thirty times a second.
-    @ObservationIgnored private var heard: [(said: TitleFacts?, ask: FactsQueue.Ask)] = []
+    @ObservationIgnored private var heard: [(said: TitleFacts?, ask: FactsQueue.Ask, why: String?)] = []
     @ObservationIgnored private var showing = false
     /// How many titles have been answered about, or given up on, since the app opened.
     @ObservationIgnored private(set) var answers = 0
     /// Goes up when titles given up on may be asked about again: the pages showing look again.
     private(set) var again = 0
     @ObservationIgnored private var waitingAgain = false
+    /// More were given up on while the first were waited for: they've ten minutes of their own.
+    @ObservationIgnored private var moreGivenUp = false
     @ObservationIgnored private weak var model: AppModel?
 
     /// Questions out at once: the engine asks TMDB `TOGETHER` (eight) at a time.
@@ -60,6 +64,13 @@ final class TitleFilter {
 
     func isWaiting(_ items: [MediaItem], _ rules: TitleRules, languageToo: Bool) -> Bool {
         items.contains { decide($0, rules, languageToo: languageToo) == .waiting }
+    }
+
+    /// Why TMDB hasn't said what some of these are: it isn't answering, or gave no answer about one
+    /// (2026-12-28: pages said nothing in them was rated, or "Loading…" for as long as it was away).
+    func trouble(of items: [MediaItem], _ rules: TitleRules, languageToo: Bool) -> String? {
+        if isWaiting(items, rules, languageToo: languageToo) { return trouble }
+        return unknown.why(items.lazy.map(\.id), wanted: Set(rules.wanted(languageToo: languageToo)))
     }
 
     /// How many of these are still waiting for TMDB's word.
@@ -104,7 +115,7 @@ final class TitleFilter {
                     hear(said, one)
                 } else {
                     // TMDB couldn't be asked about it just now: again in a while.
-                    if !line.failed(one, counts: counts) { giveUp(one) }
+                    if !line.failed(one, counts: counts) { giveUp(one, FactsAnswer.silent) }
                     try? await Task.sleep(for: .seconds(counts ? 3 : 5))
                 }
             } catch {
@@ -114,21 +125,27 @@ final class TitleFilter {
                 // again once it's back, counted against nothing. An error the engine gave
                 // (the key turned away) counts.
                 let away = (error as? RPCError)?.code == RPCError.closed
-                if !line.failed(one, counts: !away) { giveUp(one) }
+                if !line.failed(one, counts: !away) { giveUp(one, words) }
                 try? await Task.sleep(for: .seconds(away ? 2 : 5))
             }
         }
     }
 
     /// Not known for now, so not shown; asked about again after ten minutes, by a page showing it.
-    private func giveUp(_ one: FactsQueue.Ask) {
-        hear(nil, one)
-        guard !waitingAgain else { return }
+    private func giveUp(_ one: FactsQueue.Ask, _ why: String) {
+        hear(nil, one, why)
+        guard !waitingAgain else {
+            moreGivenUp = true
+            return
+        }
         waitingAgain = true
         Task {
-            try? await Task.sleep(for: .seconds(FactsQueue.againAfter + 1))
+            repeat {
+                moreGivenUp = false
+                try? await Task.sleep(for: .seconds(FactsQueue.againAfter + 1))
+                again += 1
+            } while moreGivenUp
             waitingAgain = false
-            again += 1
         }
     }
 
@@ -140,8 +157,8 @@ final class TitleFilter {
 
     /// An answer, or a title given up on (nil: not known, so not shown), shown with the others
     /// that come in the next moment.
-    private func hear(_ said: TitleFacts?, _ ask: FactsQueue.Ask) {
-        heard.append((said, ask))
+    private func hear(_ said: TitleFacts?, _ ask: FactsQueue.Ask, _ why: String? = nil) {
+        heard.append((said, ask, why))
         guard !showing else { return }
         showing = true
         Task {
@@ -151,10 +168,17 @@ final class TitleFilter {
     }
 
     private func show() {
-        for (said, ask) in heard {
-            if let said { facts[ask.id] = FactsQueue.merged(facts[ask.id], said, fields: ask.fields) }
+        var now = unknown
+        for (said, ask, why) in heard {
+            if let said {
+                facts[ask.id] = FactsQueue.merged(facts[ask.id], said, fields: ask.fields)
+                now.answered(ask.id)
+            } else if let why {
+                now.gaveUp(ask.id, fields: ask.fields, known: asked[ask.id] ?? [], why: why)
+            }
             asked[ask.id, default: []].formUnion(ask.fields)
         }
+        if now != unknown { unknown = now }
         answers += heard.count
         heard.removeAll()
         showing = false
@@ -237,13 +261,18 @@ struct PersonView: View {
                 if let person {
                     let shown = person.credits.filter { titles.shows($0.item, rules, languageToo: false) }
                     Text("Films and Series").font(.title3.weight(.semibold)).heading()
+                    let trouble = titles.trouble(of: credits, rules, languageToo: false)
                     if titles.isWaiting(credits, rules, languageToo: false) {
-                        ProgressView().controlSize(.small)
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            if let trouble { Text(trouble).foregroundStyle(.secondary) }
+                        }
                     } else if shown.isEmpty {
                         Text(
                             person.credits.isEmpty
                                 ? "TMDB lists nothing they're in."
-                                : rules.needsKey ?? "Nothing they're in is rated for this profile.")
+                                : rules.needsKey ?? trouble.map(TitleRules.unknown)
+                                    ?? "Nothing they're in is rated for this profile.")
                             .foregroundStyle(.secondary)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 20)], spacing: 20) {

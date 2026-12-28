@@ -77,6 +77,9 @@ public struct Addon: Decodable, Identifiable, Hashable, Sendable {
 
 public struct AddonsAnswer: Decodable, Sendable {
     public let addons: [Addon]
+    /// What the app's own plugins that couldn't be read yet have lists of ("anime"): they aren't among
+    /// these (2026-12-28). Nil from an engine before then.
+    public let unread: [String]?
 }
 
 /// A film or a channel as a list shows it (the engine's Item).

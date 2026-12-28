@@ -615,7 +615,9 @@ private struct ArtistPageBody: View {
             if let problem = page.songsProblem {
                 Text(problem).font(.callout).foregroundStyle(.orange)
             }
-            if listed.isEmpty {
+            if listed.isEmpty, page.songsProblem != nil {
+                EmptyView()  // it's said above why they couldn't be had
+            } else if listed.isEmpty {
                 Text("The music service lists no songs for them.").foregroundStyle(.secondary)
             } else {
                 ArtistSongRows(songs: listed)

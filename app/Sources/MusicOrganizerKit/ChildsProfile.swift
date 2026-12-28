@@ -11,6 +11,8 @@ public struct Sifted<One> {
     public let left: Int
     /// Some are still being asked about.
     public let waiting: Bool
+    /// The titles that aren't shown, those still being asked about too.
+    public private(set) var unshown: [MediaItem] = []
 
     /// A profile that isn't kept to any: everything.
     public init(shown: [One], left: Int = 0, waiting: Bool = false) {
@@ -19,27 +21,33 @@ public struct Sifted<One> {
 
     /// `title`: the film or series each one is, nil (or one with no id) when no plugin knows it.
     public init(_ all: [One], title: (One) -> MediaItem?, decide: (MediaItem) -> TitleRules.Decision) {
-        var (shown, left, waiting) = ([One](), 0, false)
+        var (shown, left, waiting, unshown) = ([One](), 0, false, [MediaItem]())
         for one in all {
             guard let item = title(one), !item.id.isEmpty else {
                 left += 1
                 continue
             }
             switch decide(item) {
-            case .show: shown.append(one)
+            case .show:
+                shown.append(one)
+                continue
             case .hide: left += 1
             case .waiting: waiting = true
             }
+            unshown.append(item)
         }
         self.init(shown: shown, left: left, waiting: waiting)
+        self.unshown = unshown
     }
 
     /// Said where nothing of it is shown, though there is some; nil when there's none at all, which
-    /// the page says in its own words. `needsKey`: `TitleRules.needsKey`.
-    public func emptyNote(needsKey: String?) -> String? {
+    /// the page says in its own words. `needsKey`: `TitleRules.needsKey`. `trouble`: why TMDB couldn't
+    /// say what they're rated, which isn't that they aren't (2026-12-28).
+    public func emptyNote(needsKey: String?, trouble: String? = nil) -> String? {
         guard shown.isEmpty, waiting || left > 0 else { return nil }
         if let needsKey { return needsKey }
-        return waiting ? "Looking…" : ChildsProfile.nothingRated
+        if waiting { return trouble ?? "Looking…" }
+        return trouble.map(TitleRules.unknown) ?? ChildsProfile.nothingRated
     }
 }
 

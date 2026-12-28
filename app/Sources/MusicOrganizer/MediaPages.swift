@@ -226,7 +226,8 @@ struct MediaGrid: View {
     /// TMDB (`TitleFilter.lookingAhead`), so asking runs on across pages.
     var mayAskMore = true
     /// Said when nothing of the list is kept.
-    var noneKept = ""
+    /// (Worked out only when it's said: it goes through the whole list.)
+    var noneKept: () -> String = { "" }
     /// Why TMDB's answers aren't coming, said while they're waited for.
     var trouble: String?
     /// A film's or a series' card has its right-click menu (`TitleMenuItems`): not in the
@@ -303,7 +304,7 @@ struct MediaGrid: View {
                     .padding(40)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text(noneKept)
+                Text(noneKept())
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(40)
@@ -405,7 +406,7 @@ struct VideoExploreView: View {
                         model, addon: source.addon, catalog: source.catalog, genre: section.genre)
                 }
             } else {
-                PluginsNote(of: "channels")
+                PluginsNote(kind: "channel", of: "channels")
             }
         }
         .task(id: model.phase) { await media.load(model) }
@@ -418,17 +419,20 @@ struct VideoExploreView: View {
 struct PluginsNote: View {
     /// What the page would list: said once the plugins are read and none of them has it
     /// (2026-12-26: with the channels' plugin taken out, Explore said "Loading…" for good).
+    let kind: String
     var of: String?
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let unread = model.media.unread.contains(kind)
         VStack(spacing: 8) {
             Text(
                 PluginLists.said(
-                    loaded: model.media.loaded, trouble: model.media.reading ? nil : model.media.problem, of: of))
+                    loaded: model.media.loaded && !model.media.reading,
+                    trouble: model.media.reading ? nil : model.media.problem, unread: unread, of: of))
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
-            if model.media.problem != nil {
-                Button("Try Again") { Task { await model.media.load(model) } }.disabled(model.media.reading)
+            if model.media.problem != nil || unread {
+                Button("Try Again") { Task { await model.media.load(model, again: true) } }.disabled(model.media.reading)
             }
         }
         .padding(40)
@@ -1238,7 +1242,7 @@ struct MovieFinderView: View {
                         }
                     }
                 }
-            } else if apart, media.loaded {
+            } else if apart, media.loaded, isAdult || !media.unread.contains(kind) {
                 Message(
                     symbol: isAdult ? "eye.slash" : "sparkles.tv",
                     title: isAdult ? "No plugin for adults yet" : "No list of anime yet",
@@ -1253,7 +1257,7 @@ struct MovieFinderView: View {
                     OpenSettings(at: "addons") { Text("Open Settings…") }
                 }
             } else {
-                PluginsNote(of: Self.plural(kind))
+                PluginsNote(kind: kind, of: Self.plural(kind))
             }
         }
         // Never wider than the room it's given, whatever is in it: what doesn't fit is
@@ -1292,7 +1296,11 @@ struct MovieFinderView: View {
             } : nil
         let waiting = filtering && titles.isWaiting(list.items, rules, languageToo: languageToo)
         let ahead = Self.mayAskMore(of: list, rules: rules, titles: titles, languageToo: languageToo, filtering: filtering)
-        let none = Self.noneKept(showingWatched: showingWatched, rules: rules, trouble: titles.trouble)
+        let none = {
+            Self.noneKept(
+                showingWatched: showingWatched, rules: rules,
+                trouble: filtering ? titles.trouble(of: list.items, rules, languageToo: languageToo) : nil)
+        }
         return MediaGrid(
             list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none,
             trouble: titles.trouble, menu: !isAdult, anime: isAnime,
@@ -2179,6 +2187,10 @@ struct MovieView: View {
     }
 
     /// The ways to play what's chosen, asked for by a click: an episode's, or Try Again.
+    /// One of the app's own plugins that may have this film to play couldn't be read yet (2026-12-28).
+    /// (Of those, only films': a series never had one.)
+    private var oneIsUnread: Bool { !apart && !isSeries && model.media.unread.contains("movie") }
+
     private func askForWays() { askForWays(again: false) }
 
     private func askForWays(again: Bool) {
@@ -2234,6 +2246,10 @@ struct MovieView: View {
         let asking = UUID()
         waysAsked = asking
         forgetWays()
+        if again, oneIsUnread {
+            await model.media.load(model, again: true)
+            guard waysAsked == asking else { return }
+        }
         do {
             try await model.waysAsTheyCome(
                 type: film.type, id: one?.id ?? film.id, adult: apart, again: again
@@ -2326,6 +2342,9 @@ struct MovieView: View {
                     // Nothing to play it from, but not everybody answered: who didn't is under it.
                     Text("No way to play it was found, and some of your plugins couldn't be asked just now.")
                         .foregroundStyle(.secondary)
+                    Button("Try Again") { askForWays(again: true) }
+                } else if streams.ways.isEmpty, oneIsUnread {
+                    Text(PluginLists.unreadWays).foregroundStyle(.secondary)
                     Button("Try Again") { askForWays(again: true) }
                 } else if streams.ways.isEmpty {
                     Text(
@@ -2735,7 +2754,9 @@ struct MoviesSeriesView: View {
         let titles = decide == nil ? [] : every.all.map(\.item) + model.deviceFilms.waiting.flatMap { $0.films.map(\.film.card) }
         // A series' page opens over the shelf (`OverPages`), which stays scrolled where it
         // was; an episode's ✕ comes back to the series' page there.
-        shelfPage(shelf, devices: devices, left: shelfLeft + devicesLeft, waiting: shelfWaiting || devicesWaiting)
+        shelfPage(
+            shelf, devices: devices, left: shelfLeft + devicesLeft, waiting: shelfWaiting || devicesWaiting,
+            trouble: model.ratingsTrouble(of: titles.compactMap { $0 }))
         .task(id: model.askingRatings(titles)) { model.lookAtRatings(of: titles) }
         // Looked at again whenever a film has just been kept, moved or binned, each time
         // the page is shown, and when the app comes back to the front (a film deleted in
@@ -2774,7 +2795,8 @@ struct MoviesSeriesView: View {
 
     @ViewBuilder
     private func shelfPage(
-        _ shelf: KeptShelf, devices: [(kind: String, films: [DeviceFilms.Waiting])], left: Int, waiting: Bool
+        _ shelf: KeptShelf, devices: [(kind: String, films: [DeviceFilms.Waiting])], left: Int, waiting: Bool,
+        trouble: String?
     ) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -2802,7 +2824,7 @@ struct MoviesSeriesView: View {
             if shelf.isEmpty && devices.isEmpty {
                 // Why there's nothing though there is some: a child's ratings (2026-12-24).
                 let why = Sifted<KeptShelf.Card>(shown: [], left: left, waiting: waiting)
-                    .emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
+                    .emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey, trouble: trouble)
                 Text(
                     !model.keptShelfLooked ? "Looking…"
                         : why
@@ -3049,6 +3071,7 @@ struct KeptFolderView: View {
     let card: KeptShelf.Card
     var backHelp = "Back to Movies/Series"
     let back: () -> Void
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -3058,11 +3081,20 @@ struct KeptFolderView: View {
                     Text(card.name).font(.title2.weight(.semibold)).heading()
                     Text(card.line).foregroundStyle(.secondary)
                 }
-                Text(
-                    "None of your plugins has a series of this name, so its page can't be shown. "
-                        + "Here are its files: double-click one to play it.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                let (why, asksAgain) = model.whyFilesOnly(card)
+                HStack(spacing: 12) {
+                    Text((card.item == nil ? why : "Its page has been found.") + " Here are its files: double-click one to play it.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if let item = card.item {
+                        Button("Open Its Page") {
+                            back()
+                            model.openOver(.title(item, apart: false, fromShelf: true))
+                        }
+                    } else if asksAgain {
+                        Button("Try Again") { model.lookForKeptAgain() }
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

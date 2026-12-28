@@ -494,12 +494,15 @@ def test_a_starting_add_on_that_cant_be_reached_is_tried_again_next_time(
     # What answered is kept (2026-12-24: nothing was, and every list and page read all four
     # again first), and the one that didn't is asked again a few minutes later, not each time.
     assert config.addons_offered() == [one for one in addons.STARTING if CHANNELS not in one]
+    assert addons.unread() == ["channel"]  # so a page doesn't say nobody has its lists
     asked.clear()
     assert [one["name"] for one in addons.listed()] == three and asked == []
-    monkeypatch.setattr(addons, "STARTING_AGAIN_S", 0.0)
     monkeypatch.setitem(ANSWERS, f"{CHANNELS}/manifest.json", "channels-manifest.json")
-    assert [one["name"] for one in addons.listed()] == [*three, "YouTube"]
+    assert [one["name"] for one in addons.listed()] == three and asked == []
+    # …unless the owner clicks Try Again.
+    assert [one["name"] for one in addons.listed(again=True)] == [*three, "YouTube"]
     assert asked == [f"{CHANNELS}/manifest.json"]
+    assert addons.unread() == []
     assert sorted(config.addons_offered() or []) == sorted(addons.STARTING)
 
 
@@ -511,9 +514,53 @@ def test_with_no_starting_add_on_answering_nothing_is_kept(
     ANSWERS.clear()
     try:
         assert addons.listed() == [] and config.load_addons() is None
+        assert addons.unread() == ["anime", "channel", "movie", "series"]
     finally:
         ANSWERS.update(answers)
     assert len(addons.listed()) == len(addons.STARTING)
+
+
+def test_one_added_before_any_of_the_apps_own_was_read_doesnt_keep_them_out(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], tmp_path: Path
+) -> None:
+    """A first start offline, then a plugin of the owner's added: the app's own three were taken
+    as given already, and never came (2026-12-28)."""
+    mine = tmp_path / "mine.json"
+    manifest = {"id": "org.mine", "name": "Mine", "version": "1", "types": ["movie"],
+                "resources": ["stream"], "catalogs": []}  # fmt: skip
+    mine.write_text(json.dumps(manifest), encoding="utf-8")
+    with monkeypatch.context() as offline:
+        for address in addons.STARTING:
+            offline.delitem(ANSWERS, address)
+        offline.setitem(ANSWERS, "https://mine.invalid/manifest.json", str(mine))
+        added = addons.add("https://mine.invalid/manifest.json")
+        assert [one["name"] for one in added] == ["Mine"]
+        assert addons.unread() == ["anime", "channel", "movie", "series"]
+    assert [one["name"] for one in addons.listed(again=True)] == [
+        "Mine", "Cinemeta", "YouTube", "Public Domain Movies", "Anime Kitsu",
+    ]  # fmt: skip
+    assert addons.unread() == []
+
+
+def test_a_list_changed_while_one_couldnt_be_read_is_given_as_it_is_now(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """Try Again on one that isn't answering takes seconds: the owner took the others out
+    meanwhile, and the answer brought them back on the page."""
+    monkeypatch.delitem(ANSWERS, f"{CHANNELS}/manifest.json")
+    addons.listed()
+    real = addons._http
+
+    def slowly(url: str) -> Any:
+        if url.startswith(CHANNELS):
+            for one in config.load_addons() or []:
+                addons.remove(one["id"])
+        return real(url)
+
+    monkeypatch.setattr(addons, "_http", slowly)
+    asked.clear()
+    assert addons.listed(again=True) == []
+    assert asked == [f"{CHANNELS}/manifest.json"]  # taking one out didn't wait for it too
 
 
 def test_a_change_made_while_one_is_read_is_kept(
@@ -1045,6 +1092,7 @@ def test_a_new_starting_add_on_that_cant_be_reached_is_tried_next_time(
     monkeypatch.delitem(ANSWERS, f"{KITSU}/manifest.json")
     assert [one["name"] for one in addons.listed()] == ["Cinemeta"]
     assert config.addons_offered() is None  # not given one yet
+    assert addons.unread() == ["anime"]  # the first three, one taken out, had been
     asked.clear()
     assert [one["name"] for one in addons.listed()] == ["Cinemeta"] and asked == []
     monkeypatch.setitem(ANSWERS, f"{KITSU}/manifest.json", answer)

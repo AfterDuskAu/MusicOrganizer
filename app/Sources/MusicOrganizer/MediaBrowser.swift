@@ -232,17 +232,21 @@ final class MediaList {
         var found: [[MediaItem]] = []
         for list in lists { if let items = await list.value { found.append(items) } }
         guard end(ticket, showing: wanted) else { return }
-        if again, found.isEmpty {  // the plugins couldn't be reached: what's here stays
+        let ranked = Recommending.rank(found, taste: taste, leavingOut: model.isLeftOutOfRecommended)
+        let missed = ListAsked.of(shown: ranked.count, answered: found.count, asked: lists.count) == .failed
+        // The plugins, or some of them, couldn't be reached: what's here stays, while any of it would show.
+        if again, missed, items.contains(where: { !model.isLeftOutOfRecommended($0.id) }) {
             if byHand { notRefreshed = Self.fromBefore }
             return
         }
         if !found.isEmpty { shownAt = Date() }
-        let ranked = Recommending.rank(found, taste: taste, leavingOut: model.isLeftOutOfRecommended)
         items = anime ? ranked.map(\.asAnime) : ranked
         (more, cursor, reading) = (false, items.count, nil)
         if items.isEmpty {
-            failed = found.isEmpty
-            problem = found.isEmpty ? "The plugins couldn't be reached just now." : "Nothing new to suggest just now."
+            failed = missed
+            problem = !missed ? "Nothing new to suggest just now."
+                : found.isEmpty ? "The plugins couldn't be reached just now."
+                : "Some of the lists this is made from couldn't be read just now."
         }
     }
 
@@ -252,11 +256,16 @@ final class MediaList {
     /// plugins', each title once.
     func search(_ model: AppModel, type: String, words: String) async {
         let wanted = "search|\(type)|\(words)"
+        let byHand = wantsFresh
         guard let ticket = begin(wanted) else { return }
         (items, cursor, more, reading) = ([], 0, false, nil)
+        // Try Again, or the internet is back: one of the app's own plugins that couldn't be read, and may
+        // have it, is read first. The search alone would only have said so again.
+        if byHand, model.media.unread.contains(type) { await model.media.load(model, again: true) }
         let asksTMDB = model.tmdbHasKey && ["movie", "series"].contains(type)
-        async let fromTMDB: [MediaItem] = asksTMDB
-            ? ((try? await model.ask("tmdb.search", ["type": type, "query": words], as: TMDBFound.self))?.items ?? [])
+        // Nil: TMDB couldn't be asked, which isn't that it has none.
+        async let fromTMDB: [MediaItem]? = asksTMDB
+            ? (try? await model.ask("tmdb.search", ["type": type, "query": words], as: TMDBFound.self))?.items
             : []
         let answer: Result<MediaSearchAnswer, Error>
         do {
@@ -265,16 +274,17 @@ final class MediaList {
         } catch {
             answer = .failure(error)
         }
-        let first = await fromTMDB
+        let theirs = await fromTMDB
         guard end(ticket, showing: wanted) else { return }
+        let first = theirs ?? []
         let known = Set(first.map(\.id))
         switch answer {
         case .success(let found):
             items = first + found.items.filter { !known.contains($0.id) }
             if items.isEmpty {
-                failed = !found.problems.isEmpty
-                problem = found.problems.first.map { "\($0.addon): \($0.message)" }
-                    ?? "Nothing was found for “\(words)”."
+                (problem, failed) = NothingFound.said(
+                    words: words, problems: found.problems, tmdbAnswered: theirs != nil,
+                    unread: model.media.unread.contains(type))
             }
         case .failure(let error):
             // The plugins couldn't be asked: what TMDB found, if anything.
@@ -307,30 +317,58 @@ final class MediaBrowser {
     @ObservationIgnored private var askingGenres = false
     /// The plugins' list is being read, for the first time or by Try Again.
     private(set) var reading = false
+    /// What the app's own plugins that couldn't be read yet have lists of ("anime"), so a page of
+    /// those doesn't say there are none (2026-12-28).
+    private(set) var unread: Set<String> = []
+    /// The reading under way: whoever asks meanwhile waits for that one.
+    @ObservationIgnored private var underWay: Task<Void, Never>?
+    /// Goes up as another profile is taken into use: an answer to the last one's isn't wanted.
+    @ObservationIgnored private var profile = 0
+    /// Goes up with each change to the list: one read meanwhile may be from before it.
+    @ObservationIgnored private var changes = 0
 
     /// Another profile is in use now: its add-ons are read afresh (a child's profile
     /// isn't given the ones for adults only), and nothing the last one had open stays.
     func forget() {
-        (addons, problem, loaded) = ([], nil, false)
+        profile += 1
+        (underWay, reading) = (nil, false)
+        (addons, problem, loaded, unread) = ([], nil, false, [])
         for list in lists { list.reset() }
     }
 
     /// The Finders' and Explore's lists.
     var lists: [MediaList] { [channels, films, series, anime, adult] }
 
-    func load(_ model: AppModel) async {
-        if !loaded {
-            reading = true
-            defer { reading = false }
-            do {
-                addons = try await model.ask("addon.list", [:], as: AddonsAnswer.self).addons
-                problem = addons.isEmpty ? "The lists couldn't be reached. Check the internet connection." : nil
-                loaded = !addons.isEmpty
-            } catch {
-                problem = error.localizedDescription
-            }
+    /// `again`: by Try Again, or with the internet back: one of the app's own plugins that couldn't be
+    /// read is asked for once more.
+    func load(_ model: AppModel, again: Bool = false) async {
+        if let underWay {
+            await underWay.value
+        } else if !loaded || (again && !unread.isEmpty) {
+            let reading = Task { await read(model, again: again, for: profile) }
+            (underWay, self.reading) = (reading, true)
+            await reading.value
         }
         await readTMDBGenres(model)
+    }
+
+    private func read(_ model: AppModel, again: Bool, for mine: Int) async {
+        defer { if profile == mine { (underWay, reading) = (nil, false) } }
+        do {
+            var before = changes
+            var answer = try await model.ask("addon.list", again ? ["again": true] : [:], as: AddonsAnswer.self)
+            // Changed in Settings meanwhile: as it is now, never as it was before that.
+            while before != changes {
+                before = changes
+                answer = try await model.ask("addon.list", [:], as: AddonsAnswer.self)
+            }
+            guard profile == mine else { return }
+            (addons, unread) = (answer.addons, Set(answer.unread ?? []))
+            problem = addons.isEmpty ? "The lists couldn't be reached. Check the internet connection." : nil
+            loaded = !addons.isEmpty
+        } catch {
+            if profile == mine, !loaded { problem = error.localizedDescription }
+        }
     }
 
     /// TMDB's genres, for its lists' genre menus (2026-11-11), asked of the engine (which asks
@@ -348,8 +386,12 @@ final class MediaBrowser {
     /// order, put the app's own back): the engine answers with the list as it now is.
     /// Returns what went wrong, in the engine's words, or nil.
     func change(_ model: AppModel, _ method: String, _ asked: [String: Any] = [:]) async -> String? {
+        let mine = profile
         do {
-            addons = try await model.ask(method, asked, as: AddonsAnswer.self).addons
+            let answer = try await model.ask(method, asked, as: AddonsAnswer.self)
+            guard profile == mine else { return nil }
+            changes += 1
+            (addons, unread) = (answer.addons, answer.unread.map(Set.init) ?? unread)
             (loaded, problem) = (true, nil)
             return nil
         } catch {

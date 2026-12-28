@@ -100,6 +100,13 @@ STARTING = (
     "https://caching.stremio.net/publicdomainmovies.now.sh/manifest.json",
     "https://anime-kitsu.strem.fun/manifest.json",
 )
+# What each of them has lists of, for saying which lists may be missing while it hasn't been read.
+STARTING_KINDS = {
+    STARTING[0]: ("movie", "series"),
+    STARTING[1]: ("channel",),
+    STARTING[2]: ("movie",),
+    STARTING[3]: ("anime",),
+}
 # The ones every list kept before "offered" was written down had already been given.
 FIRST_STARTING = STARTING[:3]
 # Genres an add-on may offer that the app's lists don't: this is a family's app, with
@@ -1151,12 +1158,29 @@ def _file_at(url: str, addon: dict[str, Any], late: float) -> bytes:
 # ---- the owner's list of add-ons ---------------------------------------------------------
 
 
-def listed() -> list[dict[str, Any]]:
+def listed(*, again: bool = False) -> list[dict[str, Any]]:
     """The owner's add-ons, in their order. The first time, the app's own few are
     fetched and kept; one of those that can't be reached is left out for now, and tried
-    again a few minutes later (`_with_new_ones`)."""
-
+    again a few minutes later (`_with_new_ones`), or at once with `again` (Try Again)."""
+    if again:
+        _starting_missed.clear()
+        ask_in_full()
     return _shown(_everything())
+
+
+def unread() -> list[str]:
+    """What the app's own add-ons that couldn't be read yet have lists of ("anime"), those that
+    have never been in the owner's list (2026-12-28: a page said none of them had a kind of list,
+    when the one that does hadn't been read)."""
+    from musicorg import config
+
+    offered: Iterable[str] | None = config.addons_offered()
+    if offered is None:
+        offered = () if config.load_addons() is None else FIRST_STARTING
+    return sorted({
+        kind for address in STARTING if address not in offered
+        for kind in STARTING_KINDS.get(address, ())
+    })  # fmt: skip
 
 
 _for_child = False
@@ -1204,13 +1228,18 @@ def _starting(addresses: Iterable[str]) -> dict[str, dict[str, Any]]:
     """These of the app's own add-ons, read at once: the ones that answered, by address."""
     from musicorg import config
 
-    asked = list(addresses)
+    asked, kept_in = list(addresses), str(config.addons_path())
+    # Missed from the moment it's asked: nothing else that needs the list meanwhile (a plugin
+    # taken out, a page) asks it too, and waits for it (2026-12-28).
+    for address in asked:
+        _starting_missed[(kept_in, address)] = time.monotonic()
     found = {}
     for address, answer in zip(asked, _at_once(asked, load), strict=True):
         if isinstance(answer, AddonError):
             log.warning("A starting add-on couldn't be read: %s", answer.message)
-            _starting_missed[(str(config.addons_path()), address)] = time.monotonic()
+            _starting_missed[(kept_in, address)] = time.monotonic()
         else:
+            _starting_missed.pop((kept_in, address), None)
             found[address] = answer
     return found
 
@@ -1251,7 +1280,9 @@ def _with_new_ones(saved: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return saved
     found = _starting(due)
     if not there and not found:
-        return saved
+        # Reading them took seconds: the list as it is now, not as it was before.
+        now_kept = config.load_addons()
+        return saved if now_kept is None else now_kept
     return _put_in(found, offered=[*offered, *there, *found])
 
 
@@ -1265,7 +1296,9 @@ def add(text: str) -> list[dict[str, Any]]:
     each asked at its own address. Until then the second took the first's place."""
     from musicorg import config
 
+    ask_in_full()  # the owner's click, as Try Again is
     fresh = load(text)
+    never = config.load_addons() is None
     if _for_child and is_adult(fresh):
         raise AddonError("That add-on is for adults only, and this is a child's profile.")
     current = _everything()
@@ -1279,7 +1312,11 @@ def add(text: str) -> list[dict[str, Any]]:
         current = [fresh if one is there else one for one in current]
     else:
         current.append(fresh)
-    config.save_addons(current)
+    # Added before any of the app's own could be read: none of those has been given yet
+    # (2026-12-28: a list with nothing said of them is one from before that was written down, so
+    # the first three were taken as given, and never came).
+    none_given = never and config.addons_offered() is None
+    config.save_addons(current, offered=[] if none_given else None)
     return _shown(current)
 
 
@@ -1358,6 +1395,7 @@ def reorder(addon_ids: list[str]) -> list[dict[str, Any]]:
 def restore() -> list[dict[str, Any]]:
     """Put back whichever of the app's own starting add-ons isn't in the owner's list,
     after the ones that are. One that can't be reached says so."""
+    ask_in_full()
     current = _everything()
     have = {base_of(one["address"]) for one in current}
     missing = [address for address in STARTING if base_of(manifest_address(address)) not in have]

@@ -29,13 +29,18 @@ final class ChildsProfileTests: XCTestCase {
         XCTAssertEqual(sifted.left, 4)
         XCTAssertTrue(sifted.waiting, "tt4 isn't shown while it's asked about, nor counted")
         XCTAssertNil(sifted.emptyNote(needsKey: nil), "something is shown")
+        XCTAssertEqual(sifted.unshown.map(\.id), ["tt2", "tt3", "tt4"], "those a reason is looked for")
         XCTAssertEqual(Sifted(shown: all).shown.count, 6, "anyone else's profile")
     }
 
     func testAnEmptyRowSaysWhy() {
-        func note(_ ids: [String], key: String? = nil) -> String? {
-            Sifted(ids.map { title($0) }, title: { $0 }, decide: decide).emptyNote(needsKey: key)
+        func note(_ ids: [String], key: String? = nil, trouble: String? = nil) -> String? {
+            Sifted(ids.map { title($0) }, title: { $0 }, decide: decide).emptyNote(needsKey: key, trouble: trouble)
         }
+        // TMDB couldn't say what they're rated (2026-12-28): said, while it's asked and after.
+        XCTAssertEqual(note(["tt4"], trouble: "TMDB is away."), "TMDB is away.")
+        XCTAssertEqual(note(["tt2"], trouble: "TMDB is away."), TitleRules.unknown("TMDB is away."))
+        XCTAssertEqual(note(["tt2"], key: "Needs a key.", trouble: "TMDB is away."), "Needs a key.")
         XCTAssertNil(note([]), "the row's own words")
         XCTAssertEqual(note(["tt2"]), "Nothing here is rated for this profile.")
         XCTAssertEqual(note(["tt2", "tt4"]), "Looking…")

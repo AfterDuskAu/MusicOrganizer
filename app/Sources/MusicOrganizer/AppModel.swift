@@ -297,6 +297,14 @@ final class AppModel {
     @ObservationIgnored private var keptTitles = KeptTitles.load()
     @ObservationIgnored private var keptFiles: [KeptFile] = []
     @ObservationIgnored private var lookingUpKept = false
+    /// The cards whose title couldn't be looked for just now, somebody who may have it not having
+    /// answered: when. Looked for again an hour later (`.distantPast`: at the next look at the folder), with
+    /// the internet back, or by Try Again.
+    @ObservationIgnored private var keptUnasked: [String: Date] = [:]
+    /// Goes up as the look-up of one ends: the page saying why it has no title waits on this.
+    private var keptAnswers = 0
+    /// Those looked for already in the look-up under way.
+    @ObservationIgnored private var keptAsked: Set<String> = []
     /// How many looks at the Movies folder have begun: only the latest one's files are kept.
     @ObservationIgnored private var keptLooks = 0
     /// The Movies and videos folders `keptShelf` was last made from (`mediaFolders`).
@@ -318,6 +326,10 @@ final class AppModel {
         var another: StreamsAnswer.Way?
         /// Try Another Way was clicked, and that way is being opened.
         var trying = false
+        /// A plugin couldn't be asked, and may have one: Try Again looks once more (2026-12-28).
+        var unsure = false
+        /// The way that didn't start is being tried once more (`trySameWayAgain`).
+        var sameAgain = false
     }
 
     private(set) var stuck: Stuck?
@@ -3220,7 +3232,8 @@ final class AppModel {
         lyricsTiming.internetIsBack()
         askForLyricsAgain()
         for list in media.lists { list.internetIsBack() }
-        Task { await media.load(self) }
+        Task { await media.load(self, again: true) }
+        if !keptUnasked.isEmpty { lookForKeptAgain() }
         askForMissedPictures()
         PictureTurns.shared.askAgain()
         carryOnKeeps()
@@ -3341,6 +3354,7 @@ final class AppModel {
 
     func refresh(_ page: SidebarItem) {
         Task { await reload(asked: true) }
+        if !media.unread.isEmpty { Task { await media.load(self, again: true) } }
         switch page {
         case .videoFinder: media.channels.askAgain()
         case .movieFinder: media.films.askAgain()
@@ -4659,10 +4673,12 @@ final class AppModel {
 
     /// Another way to play the film that won't start. `starts`: it starts by itself, the film having gone
     /// wrong with these words, if `FilmStart.startsAnother` has it so; nil: it's only offered.
-    private func lookForAnotherWay(_ starts: String? = nil) {
+    /// The player's Try Again asks with none, and `again`: a plugin that was slow is given its whole time.
+    func lookForAnotherWay(_ starts: String? = nil, again: Bool = false) {
         let mine = filmsOpened
         stuck?.looking = true
         stuck?.another = nil
+        stuck?.unsure = false
         // The episode, or the film, whose ways to play are asked for: the one in the player, whatever
         // has been asked for since (Next Episode's took its place here until 2026-12-24, and this film's
         // other way was then played, and marked watched, as that episode).
@@ -4676,11 +4692,14 @@ final class AppModel {
         }
         let like = NextEpisode.Played(addonId: started.episode?.played.addonId ?? "", quality: started.stream.quality)
         let tried = turn.tried.keys
+        let mayBeUnread = !started.apart && type == "movie"
         Task {
+            if again, mayBeUnread { await media.load(self, again: true) }
             // Asked as its page asks: of the plugins for adults only for one from the Finder
             // kept apart, and of the others for anything else.
             let ways = try? await ask(
-                "addon.streams", ["type": type, "id": id, "adult": started.apart], as: StreamsAnswer.self)
+                "addon.streams", ["type": type, "id": id, "adult": started.apart, "again": again],
+                as: StreamsAnswer.self)
             // A torrent its trackers have just said nobody has all of goes after any other.
             let nobodyHas: (MediaStream) -> Bool = { [swarmBook] stream in
                 stream.kind == "torrent" && stream.infoHash.flatMap { swarmBook.seeds(of: $0) } == 0
@@ -4688,6 +4707,7 @@ final class AppModel {
             let another = ways.flatMap { FilmStart.another(in: $0, tried: tried, like: like, passOver: nobodyHas) }
             guard filmsOpened == mine, stuck != nil else { return }
             stuck?.another = another
+            stuck?.unsure = ways?.someUnasked != false || (mayBeUnread && media.unread.contains("movie"))
             stuck?.looking = false
             // Without asking (Settings → Player, on as standard), unless it's from the Finder kept
             // apart, it had started, the trouble is this Mac's own (its internet included), five
@@ -4728,12 +4748,24 @@ final class AppModel {
         trying = FilmStart.trying(way, row: row, of: FilmStart.most(row: row, left: left))
     }
 
+    /// The player's Try Again when its words say so (`FilmStart.triesTheSameAgain`): the way that didn't
+    /// start, once more, this Mac's internet being what was wrong.
+    func trySameWayAgain() {
+        guard let started = turn.playing, let now = stuck, !now.trying else { return }
+        stuck?.trying = true
+        stuck?.sameAgain = true
+        play(
+            started.stream, title: started.title, watching: started.entry, episode: started.episode,
+            apart: started.apart, item: started.item, start: .byHand)
+    }
+
     /// The player's Try Another Way, after a film that didn't start: that way, as a click on
     /// Play beside it on the film's page would play it, but from where this one had got to, or at its
     /// beginning if this one was to start there (`FilmOpening`).
     func tryAnotherWay(start: StillWatching.Start = .byHand) {
         guard let started = turn.playing, let now = stuck, let way = now.another, !now.trying else { return }
         stuck?.trying = true
+        stuck?.sameAgain = false
         let episode = started.episode.map {
             EpisodeNow(
                 series: $0.series, episodeId: $0.episodeId,
@@ -4859,26 +4891,59 @@ final class AppModel {
         Task { await lookUpKeptTitles() }
     }
 
+    /// Why a series opens as a list of its files, and whether the plugins may be asked about it again.
+    func whyFilesOnly(_ card: KeptShelf.Card) -> (words: String, asksAgain: Bool) {
+        _ = keptAnswers  // drawn again when it's known
+        let unasked = keptUnasked[card.key] != nil
+        return (
+            keptTitles.whyFilesOnly(card.key, looking: !unasked),
+            unasked && keptTitles.shouldLookUp(card.key)
+        )
+    }
+
+    /// Those that couldn't be looked for are looked for now.
+    func lookForKeptAgain() {
+        keptAsked.subtract(keptUnasked.keys)
+        keptUnasked = [:]
+        keptAnswers += 1
+        Task {
+            await media.load(self, again: true)
+            await lookUpKeptTitles()
+        }
+    }
+
+    /// Not known, and neither looked for in vain this week nor asked about in vain this hour.
+    private func looksUp(_ key: String) -> Bool {
+        keptTitles.shouldLookUp(key) && (keptUnasked[key].map { Date().timeIntervalSince($0) > 3600 } ?? true)
+    }
+
     /// The plugin title of each card not known yet, looked for by its name (`addon.search`,
     /// which asks every plugin, one card at a time): kept once found; one none of them has
-    /// is looked for again a week later. A search that couldn't be asked is asked next time.
+    /// is looked for again a week later. A search that couldn't be asked, of all of them, is asked again
+    /// sooner (`keptUnasked`), and until then nobody is said not to have it.
     /// Cards that come while it's looking (the folder looked at again) are looked for too.
     private func lookUpKeptTitles() async {
         guard !lookingUpKept else { return }
         lookingUpKept = true
         defer { lookingUpKept = false }
-        var asked: Set<String> = []
+        keptAsked = []
+        // Which plugins there are is known first: with none read, none has it.
+        if !media.loaded { await media.load(self) }
         // A card not known yet, or (2026-12-23) one noted before it was said whether it's sure,
         // looked for once more to say (`KeptTitles.sure`, for paired video apps).
         while let card = keptShelf.all.first(where: {
-            !asked.contains($0.key)
-                && ($0.item == nil ? keptTitles.shouldLookUp($0.key) : keptTitles.needsCheck($0.key))
+            !keptAsked.contains($0.key)
+                && ($0.item == nil ? looksUp($0.key) : keptTitles.needsCheck($0.key))
         }) {
-            asked.insert(card.key)
+            keptAsked.insert(card.key)
+            defer { keptAnswers += 1 }
             guard
                 let found = try? await ask(
                     "addon.search", ["type": card.type, "query": card.searchWords], as: MediaSearchAnswer.self)
-            else { continue }
+            else {
+                if card.item == nil { keptUnasked[card.key] = .distantPast }
+                continue
+            }
             if card.item != nil {
                 guard found.problems.isEmpty || !found.items.isEmpty else { continue }
                 keptTitles.checked(card.key, found: found.items, for: card)
@@ -4891,10 +4956,13 @@ final class AppModel {
                 // Sure only when it's the one title of that name (a remake, two shows of one name).
                 keptTitles.note(
                     card.kind == "anime" ? item.asAnime : item, for: card.key, sure: Set(could.map(\.id)).count == 1)
-            } else if found.problems.isEmpty || !found.items.isEmpty {
-                // Every plugin answered (or some did), and none has it by that name.
+                keptUnasked[card.key] = nil
+            } else if found.problems.isEmpty, media.loaded, media.unread.isDisjoint(with: [card.type, card.kind]) {
+                // Every plugin answered, and none has it by that name.
                 keptTitles.notFound(card.key)
+                keptUnasked[card.key] = nil
             } else {
+                keptUnasked[card.key] = Date()
                 continue
             }
             keptTitles.save()
@@ -6121,6 +6189,13 @@ final class AppModel {
         let rules = titleRules(language: OriginalLanguage.all)
         guard rules.ratings != nil else { return [] }
         return [titles.asking(rules, languageToo: false)] + items.map { $0?.id ?? "" }
+    }
+
+    /// Why TMDB couldn't say what some of these are rated, where this profile goes by it.
+    func ratingsTrouble(of items: [MediaItem]) -> String? {
+        let rules = titleRules(language: OriginalLanguage.all)
+        guard rules.ratings != nil else { return nil }
+        return titles.trouble(of: items, rules, languageToo: false)
     }
 
     /// Have their ratings asked for, where this profile goes by them.

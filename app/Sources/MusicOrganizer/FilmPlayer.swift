@@ -968,13 +968,27 @@ struct FilmPlayerView: View {
             if stuck.trying || stuck.looking {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(stuck.trying ? model.trying ?? "Trying another way…" : "Looking for another way to play it…")
+                    Text(
+                        stuck.trying
+                            ? model.trying ?? (stuck.sameAgain ? "Trying it once more…" : "Trying another way…")
+                            : "Looking for another way to play it…")
                 }
                 .foregroundStyle(.white.opacity(0.8))
             } else if stuck.another == nil {
-                Text("No other way to play it was found.").foregroundStyle(.white.opacity(0.8))
+                Text(FilmStart.noOther(unsure: stuck.unsure)).multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.8))
             }
             HStack(spacing: 18) {
+                // Its words say to try again (this Mac's internet): the same way. Else a plugin couldn't
+                // be asked: another way is looked for once more.
+                let same = FilmStart.triesTheSameAgain(stuck.words)
+                if !stuck.trying, same || (stuck.unsure && stuck.another == nil && !stuck.looking) {
+                    Button { if same { model.trySameWayAgain() } else { model.lookForAnotherWay(again: true) } } label: {
+                        Text("Try Again").font(.body.weight(.semibold)).padding(.horizontal, 22).frame(height: 44)
+                    }
+                    .buttonStyle(SolidPictureButtonStyle())
+                    .help(same ? "Play it this way once more" : "Ask your plugins for another way once more")
+                }
                 if let another = stuck.another, !stuck.trying {
                     Button { model.tryAnotherWay() } label: {
                         VStack(spacing: 2) {

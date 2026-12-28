@@ -91,13 +91,19 @@ public enum EmptyRow {
     /// What it says. `loaded`: the plugins' own lists have been read (`trouble`: why they couldn't
     /// be); `hasList`: a plugin gives the row's; `problem`: why that list has nothing; `turnedAway`:
     /// it has titles, and this profile's ratings leave out every one so far; `goesOn`: more of them
-    /// are being asked for, or about.
+    /// are being asked for, or about. `unrated`: why TMDB couldn't say what they're rated (2026-12-28:
+    /// that was "Nothing here is rated for this profile.", or "Loading…" for as long as it was away).
+    /// `unread`: one of the app's own plugins with such lists hasn't been read yet.
     public static func said(
-        loaded: Bool, trouble: String?, hasList: Bool, problem: String?, turnedAway: Bool, goesOn: Bool
+        loaded: Bool, trouble: String?, hasList: Bool, problem: String?, turnedAway: Bool, goesOn: Bool,
+        unrated: String? = nil, unread: Bool = false
     ) -> String {
         guard loaded else { return trouble ?? "Loading…" }
-        guard hasList else { return "None of your plugins gives this list." }
-        if turnedAway, !goesOn, problem == nil { return "Nothing here is rated for this profile." }
+        guard hasList else { return unread ? PluginLists.unread : "None of your plugins gives this list." }
+        if turnedAway, problem == nil {
+            if let unrated { return goesOn ? unrated : TitleRules.unknown(unrated) }
+            if !goesOn { return ChildsProfile.nothingRated }
+        }
         return problem ?? "Loading…"
     }
 
@@ -156,11 +162,19 @@ public struct Askings: Equatable, Sendable {
 }
 
 /// What a page says in place of a list it hasn't got: why the plugins' lists couldn't be read, that
-/// they're being read, or, once they are, that none of them has what the page is for.
+/// they're being read, or, once they are, that none of them has what the page is for. `unread`: how
+/// many of the app's own plugins couldn't be read yet, one of which may (2026-12-28).
 public enum PluginLists {
-    public static func said(loaded: Bool, trouble: String?, of what: String?) -> String {
+    public static let unread =
+        "One of the plugins Bear Media starts with couldn't be read yet, and these lists may be its."
+    /// The same on a film's page with nothing to play it.
+    public static let unreadWays =
+        "No way to play it was found just now: one of the plugins Bear Media starts with couldn't be read yet."
+
+    public static func said(loaded: Bool, trouble: String?, unread: Bool = false, of what: String?) -> String {
         if let trouble { return trouble }
         guard loaded, let what else { return "Loading…" }
+        if unread { return Self.unread }
         return "None of your plugins lists \(what). Add one that does in Settings → Plugins."
     }
 }

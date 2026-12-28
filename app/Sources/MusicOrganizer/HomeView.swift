@@ -252,7 +252,9 @@ private struct HomeRow: View {
                 let looksOn = list.more && list.items.count < EmptyRow.mostLookedThrough
                 note(
                     source == nil
-                        ? PluginLists.said(loaded: model.media.loaded, trouble: model.media.problem, of: "channels")
+                        ? PluginLists.said(
+                            loaded: model.media.loaded, trouble: model.media.problem,
+                            unread: model.media.unread.contains("channel"), of: "channels")
                         : list.problem ?? (list.items.isEmpty || list.working || looksOn
                             ? "Finding channels…" : "You follow every channel your plugin lists."))
                     // Every one so far is followed: the next of the list.
@@ -357,7 +359,10 @@ private struct HomeRow: View {
 
     /// Why a row with something in it shows nothing in a child's profile kept to some ratings.
     private func leftOut<One>(_ sifted: Sifted<One>) -> String? {
-        sifted.emptyNote(needsKey: model.titleRules(language: OriginalLanguage.all).needsKey)
+        guard sifted.shown.isEmpty else { return nil }
+        return sifted.emptyNote(
+            needsKey: model.titleRules(language: OriginalLanguage.all).needsKey,
+            trouble: model.ratingsTrouble(of: sifted.unshown))
     }
 
     private func openKept(_ card: KeptShelf.Card) {
@@ -627,7 +632,9 @@ private struct HomeRow: View {
                     EmptyRow.said(
                         loaded: model.media.loaded, trouble: model.media.problem, hasList: hasList,
                         problem: problem, turnedAway: rated && !list.items.isEmpty,
-                        goesOn: waiting || readsOn || list.working))
+                        goesOn: waiting || readsOn || list.working,
+                        unrated: rated ? model.ratingsTrouble(of: list.items) : nil,
+                        unread: model.media.unread.contains(type)))
                     .task(id: [model.titles.asking(rules, languageToo: false)] + (rated ? list.items.map(\.id) : [])) {
                         if rated { model.titles.look(list.items, rules, languageToo: false, model: model) }
                     }
@@ -691,7 +698,10 @@ private struct HomeRow: View {
             model.followedChannels.map(\.channelId).joined(separator: ",")
         case (.moviesAndSeries, "liked"):
             "\(model.media.loaded)|\(likedAsks.map { "\($0.catalog.type):\($0.genre)" }.joined(separator: ","))"
-        default: "\(model.media.loaded)|\(isRecommended ? recommending?.genres.joined(separator: ",") ?? "" : "")"
+        default:
+            // (Its list too: one of a plugin that's only read now is asked for as it comes.)
+            "\(model.media.loaded)|\(source.map { "\($0.addon.id)|\($0.catalog.type)|\($0.catalog.id)" } ?? "")|"
+                + (isRecommended ? recommending?.genres.joined(separator: ",") ?? "" : "")
         }
     }
 

@@ -132,6 +132,8 @@ public struct FactsAnswer: Decodable, Sendable {
     public let unreached: [String]?
 
     public static let away = "TMDB couldn't be reached. Check the internet connection."
+    /// Reached, and it said nothing of a title, asked again and again.
+    public static let silent = "TMDB didn't answer about some of these."
 
     /// What the answer is to a question about one title: what's known, or (nil) whether not knowing
     /// counts as a try (`FactsQueue.failed`), being offline never counting.
@@ -226,10 +228,15 @@ public struct TitleRules: Equatable, Sendable {
     /// didn't come.
     public func noneKept(trouble: String?) -> String {
         if let needsKey { return needsKey }
-        if let trouble { return "\(trouble) What isn't known yet is left out; it's asked again in ten minutes." }
-        if ratings != nil { return "Nothing here is rated for this profile." }
+        if let trouble { return Self.unknown(trouble) }
+        if ratings != nil { return ChildsProfile.nothingRated }
         return "Nothing here was first made in \(OriginalLanguage.name(language)), as TMDB has it. "
             + "The choice is in Settings → Plugins → TMDB."
+    }
+
+    /// Said where titles are left out because TMDB couldn't say what they are, and why it couldn't.
+    public static func unknown(_ trouble: String) -> String {
+        "\(trouble) What isn't known yet is left out; it's asked again in ten minutes."
     }
 
     /// Whether a title is shown. `languageToo`: the page goes by the language chosen (Movie

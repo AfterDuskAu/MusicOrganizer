@@ -178,6 +178,19 @@ public enum FilmStart {
         return "That one couldn't play. Trying \(said.isEmpty ? "another way" : said)\(count)…"
     }
 
+    /// Said when there's no other way to offer. `unsure`: a plugin couldn't be asked, and may have one
+    /// (2026-12-28: with the internet gone, none was "found").
+    public static func noOther(unsure: Bool) -> String {
+        unsure
+            ? "No other way to play it was found just now: some of your plugins couldn't be asked."
+            : "No other way to play it was found."
+    }
+
+    /// Whether the way that didn't start is offered once more, by Try Again: what's wrong is this Mac's
+    /// internet, and the words say to try again (2026-12-28: only other ways could be tried, and with
+    /// none there was nothing to press but Back).
+    public static func triesTheSameAgain(_ words: String) -> Bool { words == noInternet }
+
     /// The way to play as the button that offers it says it: its quality and its plugin's
     /// name, "720p · <plugin>".
     public static func describe(_ way: StreamsAnswer.Way) -> String {

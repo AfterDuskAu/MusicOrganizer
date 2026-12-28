@@ -410,6 +410,18 @@ public struct KeptTitles: Codable, Equatable, Sendable {
         missed[key] = now
     }
 
+    /// Said over the files of a series whose title isn't known. `looking`: the plugins are being asked
+    /// for it now. None has it only once they've said so (2026-12-28: it was said while they were being
+    /// asked, and when they couldn't be).
+    public func whyFilesOnly(_ key: String, looking: Bool, now: Date = Date()) -> String {
+        guard shouldLookUp(key, now: now) else {
+            return "None of your plugins has a series of this name, so its page can't be shown."
+        }
+        return looking
+            ? "Looking for this series among your plugins…"
+            : "Your plugins couldn't be asked about this series just now, so its page can't be shown yet."
+    }
+
     /// Whether to look for this card's title by its name: not known, and not looked for
     /// in vain in the last week.
     public func shouldLookUp(_ key: String, now: Date = Date()) -> Bool {

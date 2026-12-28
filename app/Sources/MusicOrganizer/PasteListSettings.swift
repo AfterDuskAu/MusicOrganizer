@@ -476,7 +476,8 @@ final class PasteJob {
     /// its ratings allow is offered, as everywhere else.
     private static func look(_ line: PastedList.Line, with model: AppModel) async -> PastedList.Reading {
         let (first, answered) = await search(line.name, line: line, model: model)
-        // Nobody answered (no internet): said so, never "nothing was found by this name".
+        // Nobody answered (no internet), or not the one that knows the most: said so, never "nothing was
+        // found by this name".
         guard answered || !first.isEmpty else { return PastedList.unanswered(line) }
         var found = first
         // Nothing of that name: the line's number may be part of it ("Wonder Woman 1984").
@@ -486,19 +487,30 @@ final class PasteJob {
                 hasId: { $0.hasPrefix("tt") })
         }
         if model.titleRules(language: OriginalLanguage.all).ratings != nil {
+            let could = found
             found = await allowed(found, model: model)
+            // Left out because TMDB couldn't say what they're rated, or hasn't yet: not that there's none
+            // (2026-12-28).
+            let items = could.map(\.item)
+            let rules = model.titleRules(language: OriginalLanguage.all)
+            if found.isEmpty,
+                model.ratingsTrouble(of: items) != nil || model.titles.isWaiting(items, rules, languageToo: false)
+            {
+                return PastedList.unanswered(line)
+            }
         }
         return PastedList.reading(line, among: found)
     }
 
     /// Some words asked of TMDB and of every plugin, for the kinds the line may be. `answered`:
-    /// TMDB did, or a plugin; a search that failed isn't one that found nothing.
+    /// TMDB did or, without a key, a plugin; a search that failed isn't one that found nothing.
     private static func search(
         _ words: String, line: PastedList.Line, model: AppModel
     ) async -> (found: [PastedList.Found], answered: Bool) {
         let kinds = line.kind.map { [$0] } ?? ["movie", "series"]
         var all: [PastedList.Found] = []
         var answered = false
+        var missed = false
         for kind in kinds {
             let asksTMDB = model.tmdbHasKey
             async let fromTMDB: TMDBFound? = asksTMDB
@@ -508,6 +520,8 @@ final class PasteJob {
             let theirs = said?.items ?? []
             let mine = await fromTMDB
             if mine != nil || said.map({ $0.problems.isEmpty || !$0.items.isEmpty }) == true { answered = true }
+            // TMDB was asked and said nothing (2026-12-28), or the app's own plugin of these isn't read yet.
+            if asksTMDB ? mine == nil : model.media.unread.contains(kind) { missed = true }
             let talked = mine?.popularity ?? [:]
             let tmdb = (mine?.items ?? []).enumerated().map {
                 PastedList.Found($1, popularity: talked[$1.id], place: $0)
@@ -515,7 +529,7 @@ final class PasteJob {
             all += PastedList.together(tmdb: tmdb, plugins: theirs, hasId: { $0.hasPrefix("tt") })
         }
         var seen = Set<String>()
-        return (all.filter { seen.insert($0.item.id).inserted }, answered)
+        return (all.filter { seen.insert($0.item.id).inserted }, answered && !missed)
     }
 
     /// A child's profile: only what its Australian ratings allow, asked of TMDB through the

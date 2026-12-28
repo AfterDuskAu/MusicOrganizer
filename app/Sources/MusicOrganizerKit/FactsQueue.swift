@@ -101,3 +101,35 @@ public struct FactsQueue: Sendable {
             rating: fields.contains("rating") ? said.rating : known?.rating)
     }
 }
+
+/// The titles given up on for now, each with why, and which of its facts that is about (2026-12-28):
+/// what isn't known isn't "not rated", and a title whose rating is known isn't blamed on TMDB because
+/// its language never came.
+public struct FactsUnknown: Equatable, Sendable {
+    private struct Title: Equatable, Sendable {
+        var why: String
+        var fields: Set<String>
+    }
+    private var titles: [String: Title] = [:]
+
+    public init() {}
+
+    /// Given up on, asked for `fields`, those in `known` having been said before.
+    public mutating func gaveUp(_ id: String, fields: Set<String>, known: Set<String>, why: String) {
+        let missing = fields.subtracting(known).union(titles[id]?.fields ?? [])
+        guard !missing.isEmpty else { return }
+        titles[id] = Title(why: why, fields: missing)
+    }
+
+    /// Everything asked of it has been said.
+    public mutating func answered(_ id: String) { titles[id] = nil }
+
+    /// Why one of these isn't known, of what's `wanted`; nil when TMDB has answered for them all.
+    public func why(_ ids: some Sequence<String>, wanted: Set<String>) -> String? {
+        guard !titles.isEmpty else { return nil }
+        for id in ids {
+            if let title = titles[id], !title.fields.isDisjoint(with: wanted) { return title.why }
+        }
+        return nil
+    }
+}

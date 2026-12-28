@@ -68,20 +68,29 @@ final class FinderChoiceTests: XCTestCase {
     func testAnEmptyRowSaysWhy() {
         func said(
             loaded: Bool = true, trouble: String? = nil, hasList: Bool = true, problem: String? = nil,
-            turnedAway: Bool = false, goesOn: Bool = false
+            turnedAway: Bool = false, goesOn: Bool = false, unrated: String? = nil
         ) -> String {
             EmptyRow.said(
                 loaded: loaded, trouble: trouble, hasList: hasList, problem: problem, turnedAway: turnedAway,
-                goesOn: goesOn)
+                goesOn: goesOn, unrated: unrated)
         }
         XCTAssertEqual(said(), "Loading…")
         XCTAssertEqual(said(loaded: false, hasList: false), "Loading…")
         XCTAssertEqual(said(loaded: false, trouble: "No internet."), "No internet.")
         // No plugin gives it: said, where it was "Loading…" for good.
         XCTAssertEqual(said(hasList: false), "None of your plugins gives this list.")
+        // One of the app's own with such lists hasn't been read yet (2026-12-28).
+        XCTAssertEqual(
+            EmptyRow.said(
+                loaded: true, trouble: nil, hasList: false, problem: nil, turnedAway: false, goesOn: false,
+                unread: true), PluginLists.unread)
         XCTAssertEqual(said(problem: "Nothing was found."), "Nothing was found.")
         XCTAssertEqual(said(turnedAway: true, goesOn: true), "Loading…")
         XCTAssertEqual(said(turnedAway: true), "Nothing here is rated for this profile.")
+        // TMDB couldn't say what they're rated: that isn't that they aren't (2026-12-28).
+        XCTAssertEqual(said(turnedAway: true, goesOn: true, unrated: "TMDB is away."), "TMDB is away.")
+        XCTAssertEqual(said(turnedAway: true, unrated: "TMDB is away."), TitleRules.unknown("TMDB is away."))
+        XCTAssertEqual(said(problem: "Nothing was found.", turnedAway: true, unrated: "TMDB is away."), "Nothing was found.")
     }
 
     func testARowInAChildsProfileReadsOnAFewPages() {

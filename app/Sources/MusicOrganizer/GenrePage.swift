@@ -37,7 +37,7 @@ struct GenrePage: View {
             if let found {
                 grid(lists[found.list], genre: found.genre)
             } else {
-                PluginsNote()
+                PluginsNote(kind: kind)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
@@ -75,7 +75,11 @@ struct GenrePage: View {
             waiting: filtering && titles.isWaiting(list.items, rules, languageToo: !anime),
             mayAskMore: MovieFinderView.mayAskMore(
                 of: list, rules: rules, titles: titles, languageToo: !anime, filtering: filtering),
-            noneKept: MovieFinderView.noneKept(showingWatched: showingWatched, rules: rules, trouble: titles.trouble),
+            noneKept: {
+                MovieFinderView.noneKept(
+                    showingWatched: showingWatched, rules: rules,
+                    trouble: filtering ? titles.trouble(of: list.items, rules, languageToo: !anime) : nil)
+            },
             trouble: titles.trouble, menu: true, anime: anime,
             open: { model.open(anime ? $0.asAnime : $0) }
         ) {
