@@ -1586,8 +1586,13 @@ final class AppModel {
             guard profiles.currentId == profile else { return }
             found.append((channel, page?.videos))
         }
-        if channelNews.took(found, at: Date(), round: round) { saveChannelNews() }
+        let took = channelNews.took(found, at: Date(), round: round)
+        uploadsUnasked = !took
+        if took { saveChannelNews() }
     }
+
+    /// None of the channels could be asked the last time (2026-12-28: Home said nothing new was found).
+    private(set) var uploadsUnasked = false
 
     // MARK: what's watched, with a paired video app (2026-10-16)
 
@@ -2492,6 +2497,8 @@ final class AppModel {
     /// The downloads deleted from the library whose files were kept, newest first: the
     /// log in Settings → Deleted Items. Empty until that section has asked for it.
     private(set) var removedLog: [RemovedSong] = []
+    /// Whether the engine has answered for it yet (2026-12-28: an unread log said nothing had been deleted).
+    private(set) var removedLook = ListAsked.asking
     /// The ones being put back right now (their batches).
     private(set) var puttingBack: Set<String> = []
     private var removedAsked = false
@@ -3303,11 +3310,10 @@ final class AppModel {
     }
 
     /// The days the engine has a copy of this profile's records for, the newest first: Settings
-    /// → Profile, What Was Watched, on Another Day. Empty from an engine from before.
-    func recordsCopies() async -> [RecordsCopy.Copies.Day] {
-        guard let connection = engine?.connection else { return [] }
-        return (try? await connection.call(
-            "records.copies", ["profile": profiles.currentId], as: RecordsCopy.Copies.self))?.copies ?? []
+    /// → Profile, What Was Watched, on Another Day. Nil when it couldn't be asked (2026-12-28: the
+    /// page said no day had a copy).
+    func recordsCopies() async -> [RecordsCopy.Copies.Day]? {
+        (try? await ask("records.copies", ["profile": profiles.currentId], as: RecordsCopy.Copies.self))?.copies
     }
 
     /// One day's copy, as it was given.
@@ -3343,16 +3349,13 @@ final class AppModel {
         case .adultFinder: media.adult.askAgain()
         case .home:
             homeRefresh += 1
-            Task {
-                await readSeries(ownSeries, force: true)
-                await readUploads(force: true)
-            }
+            // Side by side (2026-12-28): the channels waited for every series to be read.
+            Task { await readSeries(ownSeries, force: true) }
+            Task { await readUploads(force: true) }
         case .watchlist, .calendar:
             if page == .calendar { calendarRefresh += 1 }
-            Task {
-                await readSeries(ownSeries, force: true)
-                if page == .calendar { await readUploads(force: true) }
-            }
+            Task { await readSeries(ownSeries, force: true) }
+            if page == .calendar { Task { await readUploads(force: true) } }
         case .movies: Task { await lookAtKeptFilms() }
         case .channels, .adultVideos: keptArrived += 1  // their folders read again
         default: break
@@ -5498,13 +5501,27 @@ final class AppModel {
         // A plugin's address that has run out is turned away for good: the plugin is asked once more
         // for its ways, and the one of the same quality taken (2026-12-23, the second audit). With
         // none, or the internet away, the same address is asked again, as before.
-        if PendingKeeps.Keep.hasRunOut(filmKeeps[keep.slot]?.keepError), keep.canAskAgain, let film = keep.film,
-            let connection = engine?.connection
+        if let ended = filmKeeps[keep.slot], PendingKeeps.Keep.hasRunOut(ended.keepError), keep.canAskAgain,
+            let film = keep.film, let connection = engine?.connection
         {
-            Task {
+            // Its row says "Finding it…" meanwhile, and it's this download that's under way (2026-12-28):
+            // a plugin can take many seconds, and nothing was seen to happen, a second click fetched it
+            // twice, its ✕ was undone by the answer, and one still being asked about as another profile
+            // was chosen was begun in that one's Downloads. Remembered first: the engine started again
+            // meanwhile (Update the Downloader), or the app quit, carries on with it.
+            var pending = PendingKeeps.load()
+            pending.add(keep)
+            pending.save()
+            let (id, slot) = (keep.id, keep.slot)
+            let ticket = keepTickets[id, default: 0] + 1
+            keepTickets[id] = ticket
+            filmKeeps[slot] = nil
+            filmKeepTasks[id] = Task {
                 let answer = try? await connection.call(
                     "addon.streams", ["type": film.type, "id": keep.partId ?? film.id, "adult": false],
                     as: StreamsAnswer.self)
+                guard !Task.isCancelled, keepTickets[id] == ticket else { return }
+                (filmKeepTasks[id], filmKeeps[slot]) = (nil, ended)
                 if let renewed = answer.flatMap(keep.renewed(by:)) {
                     stopKeepingFilm(keep)  // the old address: let go, and forgotten
                     startKeep(renewed)
@@ -6313,7 +6330,7 @@ final class AppModel {
         (sharing, sharingNote, deviceCode, justAdded, rebuilt) = (nil, nil, nil, nil, nil)
         pasting.reset()  // what was found went by the last profile's ratings
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
-        (removedLog, puttingBack, removedAsked) = ([], [], false)
+        (removedLog, puttingBack, removedAsked, removedLook) = ([], [], false, .asking)
         searchText = ""
         clearYouTubeSearch()
         libraryVersion += 1
@@ -6346,6 +6363,7 @@ final class AppModel {
         followWatchlist()
         (seriesEpisodes, relearned) = ([:], [:])
         channelNews = ChannelNews.load(from: channelNewsFile)  // the next profile's own
+        uploadsUnasked = false
         seriesRead += 1
         changedRecords()  // the next profile's: nothing worked out from the last one's holds
         recountWatched()
@@ -7035,6 +7053,9 @@ final class AppModel {
 
     /// A paired phone made a playlist, put a song in one, or said how long it has been
     /// listening: the playlists and listening time are read again.
+    /// Try Again beside the deleted playlists, which come with it.
+    func readListeningAgain() { Task { await reloadListening() } }
+
     private func reloadListening() async {
         guard let connection = engine?.connection,
             let found = try? await connection.call("listening.get", as: Listening.self)
@@ -7793,12 +7814,20 @@ final class AppModel {
     /// Ask the engine whether it's sharing, where, and which devices are paired.
     func loadSharing() {
         guard let connection = engine?.connection else { return }
+        sharingUnread = false
         Task {
             if let found = try? await connection.call("sharing.status", as: SharingStatus.self) {
                 sharingSaid(found)
+            } else if engine?.connection === connection {
+                sharingUnread = true
             }
         }
     }
+
+    /// Whether the paired devices are known (2026-12-28): until the engine has said, none is listed,
+    /// and "No device is paired yet." isn't so.
+    var devicesAsked: ListAsked { sharing != nil ? .answered : sharingUnread ? .failed : .asking }
+    private var sharingUnread = false
 
     /// Settings' switch was turned: the engine starts listening on the home network, or
     /// stops at once.
@@ -8668,13 +8697,11 @@ final class AppModel {
 
     // MARK: fixing a song by hand
 
-    /// The lyrics as the owner would edit them: the timed ones if there are any.
-    func lyricsText(for track: Track) async -> String {
-        guard let connection = engine?.connection, track.lyrics != .none,
-            let found = try? await connection.call(
-                "library.lyrics", ["path": track.path], as: TrackLyrics.self)
-        else { return "" }
-        return found.saved
+    /// The lyrics as the owner would edit them: the timed ones if there are any. Nil when they
+    /// couldn't be read, which is told from a song that has none (2026-12-28).
+    func lyricsText(for track: Track) async -> String? {
+        guard track.lyrics != .none else { return "" }
+        return (try? await ask("library.lyrics", ["path": track.path], as: TrackLyrics.self))?.saved
     }
 
     /// Look for timed lyrics for a song by its names (LRCLIB, then YouTube Music), for
@@ -8842,10 +8869,13 @@ final class AppModel {
     /// Ask the engine for the log again.
     func loadRemoved() {
         removedAsked = true
+        if removedLook == .failed { removedLook = .asking }
+        let profile = profiles.currentId
         Task {
-            if let found = try? await ask("library.removed", [:], as: RemovedAnswer.self) {
-                if removedLog != found.removed { removedLog = found.removed }
-            }
+            let found = try? await ask("library.removed", [:], as: RemovedAnswer.self)
+            guard profiles.currentId == profile else { return }
+            if let found, removedLog != found.removed { removedLog = found.removed }
+            removedLook = found == nil ? .failed : .answered
         }
     }
 

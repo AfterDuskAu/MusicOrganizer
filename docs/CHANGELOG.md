@@ -6204,3 +6204,10 @@ the copying began, so one the engine stopped in the middle of, or whose drive wa
 empty playlist left behind. It's tried again when that profile is next opened, into the playlist already made for it, three
 times at most; then it says to copy it once more, and the empty one goes (`PendingShare.afterFailing`). A profile chosen
 in the middle of it no longer shows the last one's playlists until its own are read.
+
+2026-12-28, midday. **Nothing is said to be empty before it's been looked at.**
+
+- **Try Again on a film's download whose plugin address had run out** asked the plugin for a new one with nothing to see, for as long as the plugin took. A second click could fetch the film twice, its ✕ was undone when the answer came, and one still being asked about when another profile was chosen began in that profile's Downloads. Its row now says "Finding it…" at once, its ✕ ends it, and it's remembered meanwhile.
+- **Settings' lists** (Deleted Items, the days' copies of what was watched, the paired devices) said there was nothing in them until the engine had answered, and for good when it couldn't. They say "Looking…", and "This couldn't be read just now." with Try Again (`ListAsked`).
+- **Home's new videos** said "Nothing new was found." when no channel could be asked, or when every new one had been watched already. Each is said as it is. The row of the ones not watched yet looks again when a channel is followed, as the other row did, and ⌘R reads the channels beside the series, not after all of them.
+- **Edit Details** showed an empty lyrics box when a song's lyrics couldn't be read, as if it had none. It says so, and leaves them as they are.

@@ -281,7 +281,10 @@ private struct HomeRow: View {
                         ? "The newest videos from the channels you follow show up here."
                         : "New videos from the channels you follow that you haven't watched show up here.")
             } else if videos.isEmpty {
-                note(model.readingUploads ? "Looking at your channels…" : "Nothing new was found.")
+                note(
+                    ChannelNews.noneSaid(
+                        reading: model.readingUploads, unasked: model.uploadsUnasked,
+                        allWatched: !model.newVideos.isEmpty))
             } else {
                 PagedCards(
                     items: videos, width: 208, height: 190,
@@ -684,7 +687,8 @@ private struct HomeRow: View {
     private var wantedKey: String {
         switch (section.group, section.kind) {
         case (.songs, "recommended"): "\(model.phase)"
-        case (.channels, "new"): model.followedChannels.map(\.channelId).joined(separator: ",")
+        case (.channels, "new"), (.channels, "unwatched"):
+            model.followedChannels.map(\.channelId).joined(separator: ",")
         case (.moviesAndSeries, "liked"):
             "\(model.media.loaded)|\(likedAsks.map { "\($0.catalog.type):\($0.genre)" }.joined(separator: ","))"
         default: "\(model.media.loaded)|\(isRecommended ? recommending?.genres.joined(separator: ",") ?? "" : "")"

@@ -1450,6 +1450,16 @@ struct MainView: View {
                 } else {
                     Bench.say("BENCH \(stopping ? "stopconvert" : "convert"): there's no \(name) in the Movies folder")
                 }
+            } else if step.name.hasPrefix("dropkeep=") {
+                // The ✕ beside a film's download, which leaves a click on a window that isn't in front.
+                let name = String(step.name.dropFirst("dropkeep=".count))
+                if let keep = model.listedKeeps.first(where: { $0.name == name }) {
+                    let going = model.filmKeeps[keep.slot]?.isKeeping ?? true
+                    if going { model.stopKeepingFilm(keep) } else { model.dismissKeep(keep) }
+                    Bench.say("BENCH dropkeep: \(going ? "stopped" : "taken off")")
+                } else {
+                    Bench.say("BENCH dropkeep: \(name) isn't listed")
+                }
             } else if step.name == "converting" {
                 // What each film's row says of its converting, and the films in the Movies folder.
                 let movies = model.moviesFolder

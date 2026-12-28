@@ -80,6 +80,16 @@ public struct ChannelNews: Codable, Equatable, Sendable {
         VideoSort.newest.arranged(Self.once(followed).flatMap { read[$0]?.videos.prefix(each) ?? [] })
     }
 
+    /// What Home's rows of new videos say with none to show. `unasked`: not one channel could be
+    /// asked. `allWatched`: there are new ones, every one of them watched or begun, on the row that
+    /// leaves those out.
+    public static func noneSaid(reading: Bool, unasked: Bool, allWatched: Bool) -> String {
+        if reading { return "Looking at your channels…" }
+        if allWatched { return "You've watched or started all the newest ones." }
+        return unasked
+            ? "Your channels couldn't be looked at just now. ⌘R looks again." : "Nothing new was found."
+    }
+
     static func once(_ ids: [String]) -> [String] {
         var seen = Set<String>()
         return ids.filter { seen.insert($0).inserted }

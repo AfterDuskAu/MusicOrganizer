@@ -158,6 +158,7 @@ import os
 /// - `recent=<kind>`: Home's Recently Watched of a kind (video, movie, series)
 /// - `convert=<file>`, `stopconvert=<file>`, `converting`: a film in the Movies folder converted, its
 ///   converting stopped, and what each row says (only a scratch Movies folder)
+/// - `dropkeep=<name>`: the ✕ beside this film's download in Downloads
 /// - `browserstop=<n>`: Stop beside one of the newest browser window's saves
 /// - `rebuildnow`: Settings → Downloads → Library index: Rebuild pressed (only a scratch library)
 /// - `sleep=<minutes>`, `sleep=episode`, `sleep=off`: the film player's moon menu

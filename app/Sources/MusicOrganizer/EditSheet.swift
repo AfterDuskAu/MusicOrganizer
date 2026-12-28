@@ -80,8 +80,10 @@ struct EditSheet: View {
                     .frame(height: 190)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
                     .disabled(lyricsAsLoaded == nil)
-                Text(lyricsNote ?? "Type or paste the words. Lines that start with a time, like "
-                    + "[01:23.45], light up as the song plays. Empty the box to remove the lyrics.")
+                Text(lyricsNote ?? (lyricsAsLoaded == nil
+                    ? "Reading this song's lyrics…"
+                    : "Type or paste the words. Lines that start with a time, like [01:23.45], light up "
+                        + "as the song plays. Empty the box to remove the lyrics."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -118,7 +120,12 @@ struct EditSheet: View {
             year = track.year.map(String.init) ?? ""
             number = track.track.map(String.init) ?? ""
             explicit = track.explicit
-            let text = await model.lyricsText(for: track)
+            guard let text = await model.lyricsText(for: track) else {
+                // An empty box read as a song with no lyrics, and words typed in it took their place.
+                lyricsNote = "This song's lyrics couldn't be read just now, so they stay as they are. "
+                    + "Close this and open it again to change them."
+                return
+            }
             lyrics = text
             lyricsAsLoaded = text
         }

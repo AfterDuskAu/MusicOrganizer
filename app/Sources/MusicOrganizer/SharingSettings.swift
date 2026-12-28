@@ -91,7 +91,9 @@ struct SharingSettings: View {
                 if let devices = status?.devices, !devices.isEmpty {
                     ForEach(devices) { device in row(device) }
                 } else {
-                    Text("No device is paired yet.").foregroundStyle(.secondary)
+                    NothingListed(asked: model.devicesAsked, none: "No device is paired yet.") {
+                        model.loadSharing()
+                    }
                 }
                 if let said = model.justAdded { Label(said, systemImage: "checkmark.circle") }
                 Button("Add a Device…", systemImage: "plus") { model.addDevice() }

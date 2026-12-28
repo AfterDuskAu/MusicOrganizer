@@ -266,6 +266,24 @@ private struct SettingsPart: View {
     }
 }
 
+/// A list in Settings with nothing in it: whether it's still being asked for, couldn't be read (with a
+/// button to ask again), or is really empty (`ListAsked`, 2026-12-28).
+struct NothingListed: View {
+    let asked: ListAsked
+    let none: String
+    let again: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(asked.said(none: none)).foregroundStyle(.secondary)
+            if asked == .failed {
+                Spacer()
+                Button("Try Again", action: again)
+            }
+        }
+    }
+}
+
 /// Settings → Profile → What Was Watched, on Another Day (the owner's yes, 2026-12-23, to "A daily
 /// copy of the Watchlist and what's watched"): the days the engine keeps a copy of this profile's
 /// records for (the newest seven), each with how many were on the Watchlist and watched; one
@@ -275,6 +293,7 @@ private struct SettingsPart: View {
 private struct AnotherDaySettings: View {
     @Environment(AppModel.self) private var model
     @State private var days: [RecordsCopy.Copies.Day]?
+    @State private var asked = ListAsked.asking
     /// What each day held, read when the part is shown. (Its copy itself is read again to be added.)
     @State private var held: [String: RecordsCopy.Summary] = [:]
     /// Days whose copy couldn't be read: their button is greyed out, and it's said why.
@@ -288,7 +307,7 @@ private struct AnotherDaySettings: View {
             Section {
                 if let days {
                     if days.isEmpty {
-                        Text("No day has a copy yet.").foregroundStyle(.secondary)
+                        NothingListed(asked: asked, none: "No day has a copy yet.", again: lookAgain)
                     }
                     ForEach(days) { day in
                         LabeledContent {
@@ -307,8 +326,13 @@ private struct AnotherDaySettings: View {
                             }
                         }
                     }
+                    if !days.isEmpty, asked == .failed {
+                        NothingListed(asked: asked, none: "", again: lookAgain)
+                    } else if !unread.isEmpty {
+                        Button("Try Again", action: lookAgain).disabled(asked == .asking)
+                    }
                 } else {
-                    ProgressView().controlSize(.small)
+                    NothingListed(asked: asked, none: "", again: lookAgain)
                 }
                 if let said { Text(said).foregroundStyle(.secondary) }
                 SideNote(
@@ -341,8 +365,13 @@ private struct AnotherDaySettings: View {
 
     /// The days, then what each held, worked out from its copy away from the window.
     private func look() async {
-        let found = await model.recordsCopies()
-        days = found
+        asked = .asking
+        guard let found = await model.recordsCopies() else {
+            if !Task.isCancelled { asked = .failed }
+            return
+        }
+        (days, asked) = (found, .answered)
+        unread.formIntersection(found.map(\.day))
         for day in found where held[day.day] == nil {
             guard let texts = try? await model.recordsCopy(of: day.day) else {
                 unread.insert(day.day)
@@ -353,6 +382,8 @@ private struct AnotherDaySettings: View {
             held[day.day] = summary
         }
     }
+
+    private func lookAgain() { Task { await look() } }
 
     private func add(_ day: String) async {
         adding = true
@@ -1680,11 +1711,14 @@ private struct DeletedItemsSettings: View {
 
     var body: some View {
         let log = model.removedLog
-        let playlists = model.listening.deletedPlaylists ?? []
+        let known = model.listening.deletedPlaylists
+        let playlists = known ?? []
         Form {
             Section("Deleted from Your Library, Still on This Mac") {
                 if log.isEmpty {
-                    Text("Nothing has been deleted this way yet.").foregroundStyle(.secondary)
+                    NothingListed(asked: model.removedLook, none: "Nothing has been deleted this way yet.") {
+                        model.loadRemoved()
+                    }
                 }
                 ForEach(log) { entry in
                     row(entry)
@@ -1699,7 +1733,11 @@ private struct DeletedItemsSettings: View {
             }
             Section("Deleted Playlists") {
                 if playlists.isEmpty {
-                    Text("No playlist has been deleted yet.").foregroundStyle(.secondary)
+                    NothingListed(
+                        asked: known == nil ? .failed : .answered, none: "No playlist has been deleted yet."
+                    ) {
+                        model.readListeningAgain()
+                    }
                 }
                 ForEach(playlists) { playlist in
                     row(playlist)
