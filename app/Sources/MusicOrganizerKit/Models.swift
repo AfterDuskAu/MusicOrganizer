@@ -689,6 +689,14 @@ public struct MovedAnswer: Decodable, Sendable {
 
 /// One of the owner's downloads that hasn't arrived (`queue.downloads`): waiting its
 /// turn, downloading, or ended without the song.
+extension [PendingDownload] {
+    /// The download of this id: the song's (or a music video's), or the one kept as a video, which is
+    /// another download though its id can be the same.
+    public func of(_ videoId: String, kept: Bool) -> [PendingDownload] {
+        filter { $0.videoId == videoId && ($0.kept ?? false) == kept }
+    }
+}
+
 public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
     public let jobId: Int
     public let state: String

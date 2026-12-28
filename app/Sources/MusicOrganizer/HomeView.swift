@@ -640,8 +640,8 @@ private struct HomeRow: View {
                         : "Loading…")
             } else if items.isEmpty {
                 let waiting = rated && model.titles.isWaiting(list.items, rules, languageToo: false)
-                let named = [section.genre, section.also].compactMap { $0 }.filter { !$0.isEmpty }
-                let unlisted = hasList && genres == nil ? EmptyRow.noSuchGenre(named.joined(separator: " or ")) : nil
+                let unlisted = hasList && genres == nil
+                    ? EmptyRow.noSuchGenre(section.genre, also: section.also, of: source?.catalog.genres ?? []) : nil
                 let problem = rules.needsKey ?? unlisted ?? list.problem
                 let readsOn = rated && EmptyRow.readsOn(
                     found: list.items.count, waiting: waiting, more: list.more, problem: problem)

@@ -111,6 +111,10 @@ final class Player {
     @ObservationIgnored var onVideoChange: ((ShowingVideo?) -> Void)?
     /// A song played to its end (not skipped): that's what counts as a play.
     @ObservationIgnored var onFinished: ((Track) -> Void)?
+    /// Where something about to start from its beginning was left, in seconds (0: from the beginning).
+    @ObservationIgnored var placeLeft: ((Track) -> Double)?
+    /// These were asked for as songs, not as videos played as themselves.
+    @ObservationIgnored var onSongsAsked: (([Track]) -> Void)?
     /// The queue played to its end: this was its last song.
     @ObservationIgnored var onRanOut: ((Track) -> Void)?
     /// A trailer is over, and the songs are back.
@@ -240,7 +244,9 @@ final class Player {
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
-    func play(_ tracks: [Track], startAt index: Int = 0) {
+    /// `asVideos`: a channel's videos, or ones found, played as themselves (`AppModel.playVideos`).
+    func play(_ tracks: [Track], startAt index: Int = 0, asVideos: Bool = false) {
+        if !asVideos { onSongsAsked?(tracks) }
         playsAsked += 1
         dropTrailer()
         queue.play(tracks, startAt: index)
@@ -285,12 +291,14 @@ final class Player {
     /// Play Next: play these after the song that's playing (and after others put there the
     /// same way). With nothing playing, they play now.
     func queueNext(_ tracks: [Track]) {
+        onSongsAsked?(tracks)
         if tracks.isEmpty { return }
         queue.queueNext(tracks) ? goOnIfRunOut() : play(tracks)
     }
 
     /// Add to Queue: play these after everything that's to come.
     func queueLast(_ tracks: [Track]) {
+        onSongsAsked?(tracks)
         if tracks.isEmpty { return }
         queue.queueLast(tracks) ? goOnIfRunOut() : play(tracks)
     }
@@ -647,6 +655,7 @@ final class Player {
         _ track: Track?, at position: Double = 0, byItself: Bool = false, passedOver why: String? = nil
     ) {
         guard let track else { return }
+        let position = position > 0 ? position : placeLeft?(track) ?? 0
         passing.starting(byItself: byItself)
         passedOver = why
         if videoOn, !playerPageOpen() { videoOn = false }

@@ -578,7 +578,7 @@ struct VideoRow: View {
         .contextMenu {
             Button("Play", action: play)
             Button("Download") { model.keepVideo(video.result) }
-                .disabled(model.downloadState(of: video.videoId) == .working)
+                .disabled(model.downloadState(of: video.videoId, kept: true) == .working)
         }
     }
 }

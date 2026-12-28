@@ -2508,10 +2508,12 @@ final class AppModel {
 
     /// Every ten seconds: where the video that's playing has got to (a video played as
     /// itself, from a channel or Video Finder; never a song).
-    private func notePlace() {
+    private func notePlace(ended: Bool = false) {
         guard let track = player.current, let id = track.videoId, exactVideos.contains(id),
-            !passing.contains(id), player.isPlaying, player.clock.duration > 0
+            !passing.contains(id), ended || player.isPlaying, player.clock.duration > 0
         else { return }
+        // Its end is noted too (2026-12-29: a short one, last noted up to ten seconds before, stayed part way).
+        defer { if ended { foldPlaceNow() } }
         // In passing: into the history once a minute (`foldPlaceNow`), not every ten seconds.
         notePlaceNow(
             PlaceNow(profile: profiles.currentId, id: id, episodeId: nil, seconds: player.clock.time,
@@ -2809,7 +2811,14 @@ final class AppModel {
             lyrics.follow(time)
         }
         player.onVideoChange = { [weak self] showing in self?.showLyrics(forVideo: showing) }
-        player.onFinished = { [weak self] track in self?.countPlay(of: track) }
+        player.onFinished = { [weak self] track in
+            self?.notePlace(ended: true)
+            self?.countPlay(of: track)
+        }
+        // Played as a video before, and as a song now, by the same id: it's a song (2026-12-29: it stayed a
+        // video until the app was opened again, in Home's Continue Watching and begun part way).
+        player.onSongsAsked = { [weak self] songs in self?.exactVideos.subtract(songs.compactMap(\.videoId)) }
+        player.placeLeft = { [weak self] track in self?.placeLeft(of: track) ?? 0 }
         // The last song of the queue has been played too: Played Already (2026-12-28: it stayed in the
         // Queue until another song was played).
         player.onRanOut = { [weak self] track in self?.playedFromQueue(track) }
@@ -6013,33 +6022,23 @@ final class AppModel {
         } else {
             passing.formUnion(videos.map(\.videoId))
         }
-        // Left part way before (2026-12-23, the second audit): it goes on from there, wherever it's
-        // clicked, as from Home's Continue Watching. Past nine tenths it starts afresh.
-        let left = remember && !apart && videos.indices.contains(index)
-            ? history.entries.first { $0.id == videos[index].videoId && $0.kind == .video && $0.isUnfinished }
-            : nil
         if asTrailer, videos.indices.contains(index) {
             playerPageShowing = true
             wantsBigPlayer = true
             player.playTrailer(videos[index].track)
             return
         }
-        player.play(videos.map(\.track), startAt: index)
-        if let left { goOn(with: left.id, at: left.seconds) }
+        player.play(videos.map(\.track), startAt: index, asVideos: true)
     }
 
-    /// A video just started is moved on to where it was left, once the player says it has begun.
-    private func goOn(with videoId: String, at seconds: Double) {
-        Task {
-            for _ in 0..<60 {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard player.current?.videoId == videoId else { continue }
-                if player.isPlaying, player.clock.duration > 0 {
-                    if player.clock.time < seconds - 5 { player.seek(to: seconds) }
-                    return
-                }
-            }
-        }
+    /// Left part way before (2026-12-23, the second audit): a video goes on from there, wherever it's
+    /// clicked, and whenever its turn comes in a list (2026-12-29). Never a song, a trailer, or one from
+    /// the Finder kept apart.
+    private func placeLeft(of track: Track) -> Double {
+        guard let id = track.videoId, exactVideos.contains(id), !passing.contains(id), !apartVideos.contains(id)
+        else { return 0 }
+        if placeNow?.id == id { foldPlaceNow() }
+        return history.placeToGoOn(id)
     }
 
     /// How far through each video played as itself it got, 0 to 1, for the lists of videos (their
@@ -6303,11 +6302,18 @@ final class AppModel {
     func setChild(_ id: String, _ isChild: Bool) {
         profiles.setChild(id, isChild)
         saveProfiles()
-        let again = id == profiles.currentId ? putAwayFoundSongs() : {}
+        let current = id == profiles.currentId
+        let again = current ? putAwayFoundSongs() : {}
         Task {
             await applyKids()
             again()
             await loadFollowedChannels()  // they aren't in a child's (`showsVideos`)
+            // The plugins are another list for a child (never one for adults), and so are the downloads
+            // carried on (2026-12-29: both stayed as they were until the app was opened again).
+            guard current, id == profiles.currentId else { return }
+            media.forget()
+            await media.load(self)
+            carryOnKeeps()
         }
     }
 
@@ -8503,18 +8509,23 @@ final class AppModel {
     }
 
     /// What a Download or Save Video button should say about this video id.
-    func downloadState(of videoId: String) -> DownloadState? {
-        if starting.contains(videoId) { return .working }
-        if let found = pending.first(where: { $0.videoId == videoId }) {
+    /// `kept`: the download into the videos folder, not the song's (`isOwnVideo`): the two have one id,
+    /// and are two downloads (2026-12-29: Download Both fetched only the song, and said it of the video).
+    func downloadState(of videoId: String, kept: Bool = false) -> DownloadState? {
+        if starting.contains(Self.asked(videoId, kept: kept)) { return .working }
+        if let found = pending.of(videoId, kept: kept).first {
             return found.isActive ? .working : .failed(found.problem ?? "It didn't work.")
         }
-        return startProblems[videoId].map(DownloadState.failed)
+        return startProblems[Self.asked(videoId, kept: kept)].map(DownloadState.failed)
     }
+
+    /// What `starting` and `startProblems` know a download by.
+    private static func asked(_ videoId: String, kept: Bool) -> String { kept ? "kept \(videoId)" : videoId }
 
     /// What a button says while its song or video is on its way: "Downloading… 42%"
     /// once the engine can say how far along it is.
-    func downloadNote(of videoId: String, saving: Bool = false) -> String {
-        if let found = pending.first(where: { $0.videoId == videoId && $0.isActive }) {
+    func downloadNote(of videoId: String, saving: Bool = false, kept: Bool = false) -> String {
+        if let found = pending.of(videoId, kept: kept).first(where: \.isActive) {
             if let percent = found.percent {
                 return percent >= 100 ? "Finishing…" : "\(saving ? "Saving" : "Downloading")… \(percent)%"
             }
@@ -8527,12 +8538,14 @@ final class AppModel {
     /// Downloads until it arrives. One that can't even be queued isn't in Downloads, so its
     /// button says why (`downloadState`), or, asked from a page with none, a box (`saysWhy`).
     private func startDownload(_ videoId: String, _ options: [String: Any], saysWhy: Bool = false) {
-        guard downloadState(of: videoId) != .working, let connection = engine?.connection
+        let kept = options["media"] != nil
+        guard downloadState(of: videoId, kept: kept) != .working, let connection = engine?.connection
         else { return }
+        let asked = Self.asked(videoId, kept: kept)
         suggestAgain([videoId])
-        starting.insert(videoId)
-        startProblems[videoId] = nil
-        let ended = pending.filter { $0.videoId == videoId && !$0.isActive }
+        starting.insert(asked)
+        startProblems[asked] = nil
+        let ended = pending.of(videoId, kept: kept).filter { !$0.isActive }
         Task {
             do {
                 let again = options["video_ids"] == nil ? false : try await triedAgain(ended, connection)
@@ -8550,14 +8563,14 @@ final class AppModel {
                     }
                 }
             } catch {
-                startProblems[videoId] = error.localizedDescription
+                startProblems[asked] = error.localizedDescription
                 if saysWhy { notice = error.localizedDescription }
                 // What went wrong in full, never which song (2026-12-21: six tries left
                 // nothing to go by).
                 Self.downloadLog.error("a download wasn't started: \(String(describing: error), privacy: .public)")
             }
             await refreshDownloads()
-            starting.remove(videoId)
+            starting.remove(asked)
             watchDownloads()
         }
     }
@@ -8744,11 +8757,16 @@ final class AppModel {
         if let why = noVideoFor[track.id] { return .unavailable(why) }
         let showing = player.current?.id == track.id ? player.video?.source.videoId : nil
         if showing == nil, let why = videoProblems[track.id] { return .failed(why) }
-        guard let videoId = showing ?? videoFor[track.id] else { return .ready }
+        // A channel's video is itself, whether its picture is showing or only its sound plays, and is
+        // kept in the videos folder, whether its sound is in the library or not.
+        let own = isOwnVideo(track.videoId)
+        guard let videoId = own ? track.videoId : showing ?? videoFor[track.id] else { return .ready }
         if everything.savedVideoIDs.contains(videoId) { return .saved }
-        if everything.songIDs.contains(videoId) { return .unavailable("It's in your library already, as a song.") }
-        switch downloadState(of: videoId) {
-        case .working: return .working(downloadNote(of: videoId, saving: true))
+        if !own, everything.songIDs.contains(videoId) {
+            return .unavailable("It's in your library already, as a song.")
+        }
+        switch downloadState(of: videoId, kept: own) {
+        case .working: return .working(downloadNote(of: videoId, saving: true, kept: own))
         case .failed(let why): return .failed(why)
         case nil: return .ready
         }

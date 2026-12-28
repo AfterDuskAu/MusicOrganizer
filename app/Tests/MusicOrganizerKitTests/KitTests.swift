@@ -216,6 +216,17 @@ final class LibraryTests: XCTestCase {
                        SidebarChoice.write(SidebarChoice.all))
     }
 
+    /// A channel's video kept in the videos folder and the song of it have one id, and are two
+    /// downloads (2026-12-29: Download Both said the song's progress of the video, and never asked for it).
+    func testASongsDownloadIsntTheKeptVideosOfTheSameId() {
+        let song = PendingDownload(jobId: 1, state: "running", videoId: "a")
+        let kept = PendingDownload(jobId: 2, state: "queued", videoId: "a", video: true, kept: true)
+        XCTAssertEqual([song].of("a", kept: true), [])
+        XCTAssertEqual([song, kept].of("a", kept: true), [kept])
+        XCTAssertEqual([kept, song].of("a", kept: false), [song])
+        XCTAssertEqual([song, kept].of("b", kept: false), [])
+    }
+
     func testUnfinishedDownloads() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

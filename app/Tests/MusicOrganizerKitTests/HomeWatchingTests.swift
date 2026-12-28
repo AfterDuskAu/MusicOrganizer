@@ -53,6 +53,21 @@ final class HomeWatchingTests: XCTestCase {
         XCTAssertEqual(history.entries.first?.seconds, 0)
     }
 
+    /// Clicked, by Next, or after the one before (2026-12-29): its place is looked up whenever its turn comes.
+    func testAVideoWhoseTurnComesGoesOnFromWhereItWasLeft() {
+        var history = WatchHistory()
+        history.watched(WatchHistory.Entry(id: "v1", kind: .video, name: "A Podcast", length: 7200))
+        XCTAssertEqual(history.placeToGoOn("v1"), 0)
+        history.place("v1", seconds: 3600, length: 7200)
+        XCTAssertEqual(history.placeToGoOn("v1"), 3600)
+        XCTAssertEqual(history.placeToGoOn("v2"), 0)
+        history.place("v1", seconds: 7000, length: 7200)  // watched: from its beginning
+        XCTAssertEqual(history.placeToGoOn("v1"), 0)
+        // A film's place is the film player's own to give.
+        history.watched(film("tt1", seconds: 1500, length: 6000))
+        XCTAssertEqual(history.placeToGoOn("tt1"), 0)
+    }
+
     func testBegunIsPastAQuarter() {
         var history = WatchHistory()
         history.watched(film("quarter", seconds: 1500, length: 6000))

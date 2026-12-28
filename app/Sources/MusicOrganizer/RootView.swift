@@ -1456,6 +1456,25 @@ struct MainView: View {
                 await Bench.waitForGo(String(step.name.dropFirst(6)))
             } else if step.name == "refresh" {
                 model.refresh()  // ⌘R
+            } else if step.name.hasPrefix("videos=") || step.name.hasPrefix("foundsongs=") {
+                model.player.volume = 0
+                let asked = step.name.split(separator: "=", maxSplits: 1).last ?? ""
+                let found = asked.split(separator: "|").map { $0.split(separator: "@").map(String.init) }
+                    .filter { $0.count == 3 }
+                    .map { SearchResult(videoId: $0[0], title: $0[1], artists: ["A Channel"], durationS: Double($0[2])) }
+                if step.name.hasPrefix("videos=") {
+                    model.playVideos(found, startAt: 0)
+                } else {
+                    model.player.play(found.map(\.track))
+                }
+            } else if step.name == "saveboth" {
+                if let track = model.player.current {
+                    if model.songState(of: track) == .ready { model.downloadSongOf(track) }
+                    if model.videoState(of: track) == .ready { model.downloadVideoOf(track) }
+                    try? await Task.sleep(for: .seconds(4))
+                    Bench.say(
+                        "BENCH saveboth: song \(model.songState(of: track)), video \(model.videoState(of: track))")
+                }
             } else if step.name == "savevideo" {
                 // Download Video on the big player, for the song that's playing, and how it stands.
                 if let track = model.player.current {
@@ -1787,6 +1806,12 @@ struct MainView: View {
                     let shown = model.recentlyWatched(kind).map { "\($0.episodeId ?? $0.id) at \(Int($0.seconds)) s" }
                     Bench.say("BENCH recent: \(shown)")
                 }
+            } else if step.name.hasPrefix("child="), let id = model.root.map({ UnseenCopy.isScratch($0.path) }) == true
+                ? String(step.name.dropFirst(6)) : nil, let profile = model.profiles.profile(id)
+            {
+                model.setChild(id, !profile.isChild)
+                try? await Task.sleep(for: .seconds(3))
+                Bench.say("BENCH child: \(!profile.isChild), plugins \(model.media.addons.map(\.name))")
             } else if step.name.hasPrefix("rating=") {
                 // A child's profile's rating ticked or unticked, as Settings → Profile does:
                 // `rating=kid+PG`.

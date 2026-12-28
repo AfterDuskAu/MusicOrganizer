@@ -140,6 +140,9 @@ import os
 ///   `songlast=<title>`: Play Next and Add to Queue in its menu; `songend`: the one playing moved to a
 ///   second before its end; `songcover=<title>@<picture>`: Edit Details' Choose Cover and Save, and
 ///   `songdelete=<title>`: Delete from Library, after the owner's yes (both only with a scratch library)
+/// - `videos=<id>@<name>@<seconds>|…`: these videos played as themselves, silently, from the first, as a
+///   channel's page plays its own; `foundsongs=…`: the same as songs, as Music Finder does; `savevideo` and `saveboth`: the big player's Download Video and
+///   Download Both, for what's playing, and how each stands
 /// - `nextsong`: Next pressed, wherever its button is (over a picture with the whole screen too)
 /// - `refresh`: File → Refresh (⌘R), for the page that's showing
 /// - `until=<name>`: goes on once a file of that name is in the folder `MUSICORG_BENCH_GO` names: the
@@ -179,6 +182,8 @@ import os
 ///   Watchlist, as a pasted list's are
 /// - `pastetext=<line>|<line>…`: these lines put in Paste a List's Mark as Watched box
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
+/// - `child=<profile id>`: that profile made a child's, or not one any more, as Settings → Profile does,
+///   and the plugins then listed (only with a scratch library)
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
 /// - `profile=<id>`: another profile switched to, as Settings → Profile does (only one whose

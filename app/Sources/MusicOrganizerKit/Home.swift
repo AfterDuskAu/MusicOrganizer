@@ -397,6 +397,13 @@ public struct WatchHistory: Equatable, Sendable {
 
     public mutating func forget(_ id: String) { entries.removeAll { $0.id == id } }
 
+    /// Where a video left part way goes on from whenever its turn comes: clicked, by Next, or by itself
+    /// after the one before (2026-12-29: only the one clicked did, and an hour into a podcast was
+    /// written over ten seconds after its turn came). 0 with no place, or past nine tenths.
+    public func placeToGoOn(_ id: String) -> Double {
+        entries.first { $0.id == id && $0.kind == .video && $0.isUnfinished }?.seconds ?? 0
+    }
+
     /// Past this much of something, it has been begun in earnest: the owner's mark
     /// (2026-10-12) for what still counts as not watched.
     public static let begun = 0.25

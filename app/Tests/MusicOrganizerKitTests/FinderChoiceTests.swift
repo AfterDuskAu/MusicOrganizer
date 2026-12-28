@@ -68,7 +68,10 @@ final class FinderChoiceTests: XCTestCase {
         // Two names for one of the list's: asked once.
         XCTAssertEqual(
             GenreChoice.asked("Science Fiction", also: "Sci-Fi", of: plugins), GenreChoice(genre: "Sci-Fi"))
-        XCTAssertTrue(EmptyRow.noSuchGenre("Music").contains("no genre called Music"))
+        XCTAssertTrue(
+            EmptyRow.noSuchGenre("Action", also: "Music", of: plugins).contains("no genre called Music, so"))
+        XCTAssertTrue(
+            EmptyRow.noSuchGenre("News", also: "Music", of: plugins).contains("called News or Music, so"))
     }
 
     func testAGenresOwnNameComesBeforeOneThatOnlyHasIt() {

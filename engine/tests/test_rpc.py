@@ -1406,6 +1406,11 @@ def test_stream_jobs_and_the_new_plan_kinds(
         wanted = {"video_id": "abcdefghijk", "title": "A match", "height": height}
         kept = result(opened, "plan.create", kind="download", options={"media": [wanted]})
         assert kept["summary"]["kept"] == 1, height
+    # A video's song and the video itself, by one id, are two downloads (Download Both).
+    both = {"video_ids": ["abcdefghijk"], "media": [wanted]}
+    planned = result(opened, "plan.create", kind="download", options=both)
+    made = result(opened, "plan.get", plan_id=planned["plan_id"])["plan"]["operations"]
+    assert [op["action"] for op in made] == ["download", "keep_video"]
     for height in (0, 49, 1921, 720.0, "720", True, None):
         sized = {"videos": [{"video_id": "abcdefghijk", "height": height}]}
         assert code(opened, "plan.create", kind="download", options=sized) == rpc.USER_ERROR

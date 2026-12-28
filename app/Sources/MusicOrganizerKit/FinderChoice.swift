@@ -118,9 +118,13 @@ public enum EmptyRow {
         return problem ?? "Loading…"
     }
 
-    /// A row by a genre (or two) that the plugins' list has no name for.
-    public static func noSuchGenre(_ genres: String) -> String {
-        "Your plugins' lists have no genre called \(genres), so there's nothing to show here."
+    /// A row by a genre (or two) that the plugins' list (`offered`) has no name for: only what's missing
+    /// is named.
+    public static func noSuchGenre(_ genre: String?, also: String?, of offered: [String]) -> String {
+        let missing = [genre, also].compactMap { $0 }
+            .filter { !$0.isEmpty && GenreChoice.asked($0, also: "", of: offered) == nil }
+        return "Your plugins' lists have no genre called \(missing.joined(separator: " or ")), so there's "
+            + "nothing to show here."
     }
 
     /// Whether more of the list is asked for, as a Finder asks by itself: everything of it so far

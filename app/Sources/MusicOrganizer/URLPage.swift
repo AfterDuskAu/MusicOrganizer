@@ -160,7 +160,7 @@ struct PageVideosView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             if let videoId = video.videoId {
-                let working = model.downloadState(of: videoId) == .working
+                let working = model.downloadState(of: videoId, kept: true) == .working
                 Button(working ? "Downloading…" : "Download") {
                     model.keepVideo(
                         SearchResult(
