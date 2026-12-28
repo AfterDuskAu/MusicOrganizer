@@ -6305,3 +6305,20 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **Sync by Tapping at the end of the song:** −5 s cleared every line, and a tap was a line at 0:00 (`TapTimes`). Repeat is off while it's used.
 - **A song from an artist's Top Songs** had no lyrics: it's listed without its length, which tells published words apart. The player's is used.
 - **What's New with the music service's answers unreadable** asked about every starting song in turn, for up to 25 minutes, then said none of them could be found. It stops after six in a row and says it isn't answering. Find does too when it had only one thing to ask, where it said there's no such artist.
+
+2026-12-29. **The app left open for days, and every setting, menu and key:** fourteen, from two readings and a second reader's corrections.
+
+- **A phone that synced while the library's drive was unplugged** lost its plays, hearts and listening for good (they were answered as taken), and was given a list with nothing in it. It's told the library isn't there, and keeps them (`sharing._must_be_here`).
+- **A film that arrived with the Movies disk full or away** was forgotten, and what had arrived was deleted a day later. It stays in Downloads, saying so, and is put in its folder by Try Again or when the app is next opened (`keep_waits`), without its address being asked again or its season's others going first, and before it's converted, not after. One from a web address stays a month.
+- **The internet going for two minutes** ended a film's download from a web address, and the address was blamed. Once some of it has come, it's waited for, twelve hours at most, its row says so, and the Mac may sleep meanwhile (`fetch.OFFLINE_WAIT_S`, `unreached`).
+- **A video for a videos folder whose disk is full or away** was fetched whole five times, each counted towards the day. Nothing is fetched now, it says why, and the songs after it don't wait (`queue.no_room_for_videos`).
+- **A film whose connection was lost while it played** could only be tried another way, or not at all. Try Again plays the same way from where it was (`FilmStart.lost`).
+- **A film paused while it was being found** started another way by itself, aloud, when its own couldn't be played. It's only offered now (`FilmStart.startsAnother`).
+- **A film from a disk that went away** stayed on its last picture. It says the disk isn't connected (`FilmStart.fileGone`).
+- **Series read while this Mac's clock was ahead** weren't read again until that day came (`SeriesProgress.isDue`).
+- **Bear Media's browser window** never got a space typed in a web page: it played and paused the music. Its keys are its page's now. In a sheet or a question, the space bar no longer plays the music either.
+- **⌘← and ⌘→ while typing** changed the song. They move the cursor (`ArrowKeys.isFields`).
+- **Settings… (⌘,) over a film** opened under it, unseen, and shutting the film came back to Settings. It's greyed out there.
+- **Right-click, Play with several songs picked** played the list from the first of them. It plays those songs (`PickedSongs.toPlay`).
+- **A profile's export** left eleven choices behind, with nothing said: the films' language, subtitles' size and box, Clearer Voices, lyrics timing themselves, where downloads go, the original language, the lists' columns, a Finder's Watched switch and the Music rows of the sidebar.
+- **The sound's level and the videos' picture size** stayed the last profile's after a switch, until the app was reopened. And Settings says which things are the same for every profile (the plugins, song quality, upload speed, and where movies and videos are kept), as Remove beside a plugin does.

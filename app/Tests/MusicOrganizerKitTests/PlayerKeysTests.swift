@@ -83,6 +83,15 @@ final class PlayerKeysTests: XCTestCase {
     func testAFieldASheetAndTheSpaceBarAreNeverTheArrows() {
         let playing = place { $0.somethingPlaying = true; $0.watching = true }
         XCTAssertEqual(ArrowKeys.owner(of: .playPause, at: playing), .theirs)
+        XCTAssertTrue(ArrowKeys.takesSpace(at: playing))
+        XCTAssertFalse(ArrowKeys.takesSpace(at: place { $0.typing = true; $0.somethingPlaying = true }))
+        XCTAssertFalse(ArrowKeys.takesSpace(at: place { $0.elsewhere = true; $0.watching = true }))
+        // ⌘← and ⌘→ while typing are the field's, and nothing else of ⌘'s is.
+        XCTAssertTrue(ArrowKeys.isFields(keyCode: 123, commandAlone: true, typing: true))
+        XCTAssertTrue(ArrowKeys.isFields(keyCode: 124, commandAlone: true, typing: true))
+        XCTAssertFalse(ArrowKeys.isFields(keyCode: 124, commandAlone: true, typing: false))
+        XCTAssertFalse(ArrowKeys.isFields(keyCode: 124, commandAlone: false, typing: true))
+        XCTAssertFalse(ArrowKeys.isFields(keyCode: 35, commandAlone: true, typing: true))
         XCTAssertEqual(ArrowKeys.owner(of: .forward, at: place { $0.typing = true; $0.watching = true }), .theirs)
         XCTAssertEqual(ArrowKeys.owner(of: .louder, at: place { $0.elsewhere = true; $0.watching = true }), .theirs)
     }

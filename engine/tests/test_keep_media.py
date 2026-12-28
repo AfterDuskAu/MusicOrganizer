@@ -221,6 +221,45 @@ def test_a_film_that_cant_be_saved_says_why(places: dict[str, Path]) -> None:
     assert joined.wanted is False and joined.status()["keep_error"] == joined.keep_error
 
 
+def test_a_film_its_folder_cant_take_waits(
+    places: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: it was forgotten, and all that had arrived was deleted a day later."""
+
+    def full(*_: object, **__: object) -> Path:
+        raise FileOperationError("No space left on the disk.")
+
+    player = torrents.Player(places["cache"].parent, movies=places["movies"])
+    joined = joined_film(places, player)
+    joined.keep_name, joined.playing = "Sintel", False
+    assert joined.status()["keep_waits"] is False
+    monkeypatch.setattr(fileops, "keep_media", full)
+    player._save_kept(joined)
+    assert joined.status()["keep_waits"] is True
+    assert joined.info_hash not in player._joined  # left, and what arrived is still here
+    said = player.status(joined.info_hash)
+    assert (said["keep_error"], said["keep_waits"]) == ("No space left on the disk.", True)
+    assert joined.path is not None and joined.path.is_file()
+
+
+def test_one_whose_disk_is_away_isnt_converted_first(
+    places: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from musicorg import convert, tools
+
+    def converted(*_: object, **__: object) -> None:
+        raise AssertionError("it was converted for a folder that isn't there")
+
+    monkeypatch.setattr(convert, "streams_of", converted)
+    monkeypatch.setattr(tools, "on_disk_away", lambda folder: True)
+    player = torrents.Player(places["cache"].parent, movies=places["movies"])
+    joined = joined_film(places, player)
+    joined.keep_name, joined.convert = "Sintel", True
+    player._save_kept(joined)
+    assert joined.keep_waits is True and "isn't connected" in str(joined.keep_error)
+    assert joined.saving is False
+
+
 def test_keeping_needs_somewhere_to_keep_and_a_name(places: dict[str, Path]) -> None:
     with pytest.raises(torrents.TorrentError):
         torrents.Player(places["cache"].parent).keep("ab" * 20, None, [], "Sintel")

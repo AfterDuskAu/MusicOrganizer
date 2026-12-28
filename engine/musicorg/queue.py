@@ -102,7 +102,13 @@ from pathlib import Path
 from typing import Any
 
 from musicorg import fileops, tools, youtube
-from musicorg.config import Config, load_download_times, save_download_times, youtube_sign_in
+from musicorg.config import (
+    Config,
+    load_download_times,
+    on_disk_away,
+    save_download_times,
+    youtube_sign_in,
+)
 from musicorg.errors import (
     ConfigError,
     DailyLimitError,
@@ -113,6 +119,7 @@ from musicorg.errors import (
     OfflineError,
     SignInError,
     UserError,
+    VideosFolderError,
     VideoUnavailableError,
     YouTubeBlockedError,
     YouTubePausedError,
@@ -792,6 +799,8 @@ class _Runner:
                 self._network_ok(job)
                 self._retry(job, attempts, exc.message)
                 self._failed_alike(job, kind, exc.message)
+        except VideosFolderError as exc:  # (no reason for the songs after it to wait)
+            self._retry(job, attempts, exc.message)
         except MusicOrgError as exc:
             self._retry(job, attempts, exc.message)
             self._failed_alike(job, kind, exc.message)
@@ -2048,6 +2057,25 @@ def _no_room(root: Path) -> str | None:
         f"The drive that holds the library is full: {free / 1000**3:.1f} GB free, and "
         "downloads and songs copied in need at least 1 GB. They carry on by themselves once "
         "there's room."
+    )
+
+
+def no_room_for_videos(folder: Path) -> str | None:
+    """Words for a videos folder that can't be written just now, on a disk that isn't connected
+    or one that's full, else None. Asked before a video is fetched (2026-12-29: each was fetched
+    whole five times over, and counted towards the day's limit each time)."""
+    if on_disk_away(folder):
+        return (
+            "The disk your videos folder is on isn't connected. Connect it, or choose another "
+            "folder in Settings → Downloads, then try again."
+        )
+    there = next((one for one in (folder, *folder.parents) if one.is_dir()), folder)
+    free = _free_bytes(there)
+    if free is None or free >= ROOM_TO_DOWNLOAD:
+        return None
+    return (
+        f"The drive that holds your videos folder is full: {free / 1000**3:.1f} GB free, and a "
+        "video needs at least 1 GB."
     )
 
 

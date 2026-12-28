@@ -26,8 +26,8 @@ from conftest import LOOPBACK
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 from test_sharing_video import Connection
 
-from musicorg import config, convert, fetch, fileops, naming, rpc, tools
-from musicorg.errors import OutsideLibraryError, ReplayMissError, UserError
+from musicorg import config, convert, fetch, fileops, naming, rpc, tools, youtube
+from musicorg.errors import FileOperationError, OutsideLibraryError, ReplayMissError, UserError
 
 # ---- a made-up plugin's web server ---------------------------------------------------------
 
@@ -665,6 +665,137 @@ def test_an_address_that_isnt_there_says_so(site: tuple[Site, str]) -> None:
     fetching.keep(address + "/gone.mp4", "A Film")
     ended = waited(fetching, address + "/gone.mp4")
     assert "HTTP 404" in ended["keep_error"] and LOOPBACK in ended["keep_error"]
+
+
+def test_the_internet_going_part_way_is_waited_for(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: two minutes of it ended the download, and the address was blamed."""
+    import requests
+
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    served.cut_after["/a.mp4"] = len(mp4) // 2
+    monkeypatch.setattr(fetch, "OFFLINE_WAIT_S", 0.01)
+    monkeypatch.setattr(fetch, "PART_BYTES", 1024)
+    get, missed = requests.Session.get, [0]
+
+    def going(self: Any, url: str, **how: Any) -> Any:
+        if "Range" in how["headers"] and missed[0] < len(fetch.TRY_WAITS_S) + 3:
+            missed[0] += 1
+            raise requests.ConnectionError("Failed to resolve 'films.example'")
+        return get(self, url, **how)
+
+    monkeypatch.setattr(requests.Session, "get", going)
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film")
+    ended = waited(fetching, address + "/a.mp4")
+    assert missed[0] == len(fetch.TRY_WAITS_S) + 3
+    assert ended["keep_error"] is None and (movies() / "A Film.mp4").read_bytes() == mp4
+
+
+def test_a_film_its_folder_cant_take_waits_and_isnt_fetched_again(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    keep = fileops.keep_media
+
+    def full(*_: Any, **__: Any) -> Any:
+        raise FileOperationError("The disk is full.")
+
+    monkeypatch.setattr(fileops, "keep_media", full)
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film")
+    ended = waited(fetching, address + "/a.mp4")
+    assert (ended["keep_error"], ended["keep_waits"]) == ("The disk is full.", True)
+    # It stays, long past the two days, whichever engine looks.
+    job = fetch.fetch_id(address + "/a.mp4")
+    ago = time.time() - 5 * 24 * 3600
+    for name in left_in_cache():
+        os.utime(fetching.folder / name, (ago, ago))
+    assert fetch.sweep(fetching.cache) == 0 and f"{job}.part" in left_in_cache()
+    # Its address has run out since, and it isn't asked: all of the film is here.
+    asked = len(served.asked)
+    del served.pages["/a.mp4"]
+    monkeypatch.setattr(fileops, "keep_media", keep)
+    again = fetcher()  # the app opened again
+    again.keep(address + "/a.mp4", "A Film")
+    ended = waited(again, address + "/a.mp4")
+    assert ended["keep_error"] is None and ended["keep_waits"] is False
+    assert (movies() / "A Film.mp4").read_bytes() == mp4
+    assert len(served.asked) == asked
+
+
+def test_one_let_go_of_goes_after_its_two_days(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+
+    def full(*_: Any, **__: Any) -> Any:
+        raise FileOperationError("The disk is full.")
+
+    monkeypatch.setattr(fileops, "keep_media", full)
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film")
+    waited(fetching, address + "/a.mp4")
+    assert fetching.stop(address + "/a.mp4") is False
+    ago = time.time() - 5 * 24 * 3600
+    for name in left_in_cache():
+        os.utime(fetching.folder / name, (ago, ago))
+    fetch.sweep(fetching.cache)
+    assert left_in_cache() == []
+
+
+def test_one_whose_disk_is_away_isnt_converted_first(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+
+    def converted(*_: Any, **__: Any) -> Any:
+        raise AssertionError("it was converted for a folder that isn't there")
+
+    monkeypatch.setattr(convert, "plan", converted)
+    monkeypatch.setattr(tools, "on_disk_away", lambda folder: True)
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film", convert=True)
+    ended = waited(fetching, address + "/a.mp4")
+    assert "isn't connected" in ended["keep_error"] and ended["keep_waits"] is True
+
+
+def test_an_address_that_cant_be_reached_while_others_can_is_given_up_on(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import requests
+
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    served.cut_after["/a.mp4"] = len(mp4) // 2
+    monkeypatch.setattr(fetch, "OFFLINE_WAIT_S", 0.05)
+    monkeypatch.setattr(fetch, "TRY_WAITS_S", (0.01, 0.01))
+    monkeypatch.setattr(fetch, "PART_BYTES", 1024)
+    get = requests.Session.get
+
+    def gone(self: Any, url: str, **how: Any) -> Any:
+        if "Range" in how["headers"]:
+            raise requests.ConnectionError("Failed to resolve 'films.example'")
+        return get(self, url, **how)
+
+    monkeypatch.setattr(requests.Session, "get", gone)
+    fetching = fetcher()
+    fetching.keep(address + "/a.mp4", "A Film")
+    until = time.monotonic() + 10
+    while not fetching.status(address + "/a.mp4")["unreached"] and time.monotonic() < until:
+        time.sleep(0.01)
+    now = fetching.status(address + "/a.mp4")
+    assert now["unreached"] is True and now["keeping"] is True
+    assert fetching.busy() is False  # the computer may sleep meanwhile
+    youtube.limiter().reached += 1  # the internet is there: something else answered
+    ended = waited(fetching, address + "/a.mp4")
+    assert "isn't sending the film" in ended["keep_error"] and ended["unreached"] is False
+    assert fetching.busy() is None
 
 
 def test_a_film_needs_room_on_this_mac(

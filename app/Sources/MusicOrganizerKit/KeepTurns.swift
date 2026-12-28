@@ -93,11 +93,14 @@ public enum KeepTurns {
     }
 
     /// `underWay`: another film of its torrent is being downloaded. `waiting`: what waits already.
-    /// `askedBefore`: its torrent has been downloaded from since the engine started.
+    /// `askedBefore`: its torrent has been downloaded from since the engine started. `allHere`: it's
+    /// all here, and only couldn't be put in its folder (2026-12-29: its Try Again sent it behind the
+    /// season's others, and what had arrived of it went with the first of those).
     public static func turn(
-        of keep: PendingKeeps.Keep, underWay: Bool, waiting: [PendingKeeps.Keep], askedBefore: Bool
+        of keep: PendingKeeps.Keep, underWay: Bool, waiting: [PendingKeeps.Keep], askedBefore: Bool,
+        allHere: Bool = false
     ) -> Turn {
-        guard !keep.isAddress else { return .now }
+        guard !keep.isAddress, !allHere else { return .now }
         if underWay || waiting.contains(where: { $0.infoHash == keep.infoHash && !$0.isSame(as: keep) }) {
             return .waits
         }

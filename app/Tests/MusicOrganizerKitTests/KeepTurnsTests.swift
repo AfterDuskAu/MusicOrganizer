@@ -5,6 +5,37 @@ import XCTest
 /// Several downloads from one torrent (2026-12-24): which one a page shows, which waits its turn,
 /// what Downloads lists as one follows another, and one whose file has gone. Every name is made up.
 final class KeepTurnsTests: XCTestCase {
+    /// 2026-12-29: a film all here that couldn't be put in its folder was forgotten, and deleted a day later.
+    func testOneThatCouldntBePutInItsFolderStaysRemembered() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func status(_ more: String) throws -> TorrentStatus {
+            let text = #"{"state":"finished","peers":0,"bytes_per_second":0,"progress":1"# + more + "}"
+            return try decoder.decode(TorrentStatus.self, from: Data(text.utf8))
+        }
+        let waits = try status(#","keep_error":"The disk is full.","keep_waits":true"#)
+        XCTAssertTrue(waits.staysPending(isAddress: false, online: true))
+        XCTAssertEqual(waits.keepLine, "It's all here, but couldn't be put in its folder: The disk is full.")
+        let failed = try status(#","keep_error":"That isn't a film.","keep_waits":false"#)
+        XCTAssertFalse(failed.staysPending(isAddress: false, online: true))
+        XCTAssertFalse(failed.staysPending(isAddress: false, online: false))
+        XCTAssertFalse(failed.staysPending(isAddress: true, online: true))
+        XCTAssertTrue(failed.staysPending(isAddress: true, online: false))  // its address, with no internet
+        XCTAssertFalse(try status(#","kept_path":"/M/Film.mp4""#).staysPending(isAddress: true, online: false))
+        // One from a web address says so too, and that its address can't be reached.
+        func fetched(_ more: String) throws -> TorrentStatus {
+            let text = #"{"id":"a","state":"fetching","bytes":4,"size":10,"bytes_per_second":0,"progress":0.45"# + more + "}"
+            return try decoder.decode(FetchStatus.self, from: Data(text.utf8)).asKeep
+        }
+        XCTAssertTrue(
+            try fetched(#","keeping":false,"keep_error":"The disk is full.","keep_waits":true"#)
+                .staysPending(isAddress: true, online: true))
+        XCTAssertEqual(
+            try fetched(#","keeping":true,"unreached":true"#).keepLine,
+            "Downloading: 45% here. It can't be reached just now, and carries on by itself once it can.")
+        XCTAssertTrue(try fetched(#","keeping":true,"unreached":true"#).isKeeping)
+    }
+
     private let show = MediaItem(
         id: "tt0000001", type: "series", name: "Made-up Show", poster: nil, posterShape: "poster", year: "2023",
         rating: nil, genres: [])
@@ -149,6 +180,9 @@ final class KeepTurnsTests: XCTestCase {
         XCTAssertEqual(turn(two), .now)
         XCTAssertEqual(turn(two, underWay: true, before: true), .waits)
         XCTAssertEqual(turn(two, waiting: [one], before: true), .waits)
+        // One that's all here, and only couldn't be put in its folder, is before the rest.
+        XCTAssertEqual(
+            KeepTurns.turn(of: two, underWay: false, waiting: [one], askedBefore: true, allHere: true), .now)
         XCTAssertEqual(turn(two, waiting: [episode(1, hash: "cd")]), .now)
         // The one before it has ended: the engine may still have it, so the torrent is left first.
         XCTAssertEqual(turn(two, before: true), .onceLeft)

@@ -123,6 +123,17 @@ public enum ArrowKeys {
     ///   a row the keys can't get past, and left or right steps into the cards.
     /// - Anywhere else they're the player's whenever something is playing. With nothing
     ///   playing they're left alone, and move through the sidebar as macOS has it.
+    /// Whether the space bar plays and pauses: not while typing, nor in a sheet or a question, where it
+    /// presses the button that has the keyboard (2026-12-29: the music's was taken there all the same).
+    public static func takesSpace(at place: Place) -> Bool { !place.typing && !place.elsewhere }
+
+    /// ⌘← and ⌘→ while typing go to the line's start and its end, as everywhere on a Mac. They're Previous
+    /// Song and Next Song in the menus too, which are asked before a field is: the song changed under what
+    /// was being typed, and the cursor stayed where it was (2026-12-29).
+    public static func isFields(keyCode: UInt16, commandAlone: Bool, typing: Bool) -> Bool {
+        typing && commandAlone && (keyCode == 123 || keyCode == 124)
+    }
+
     public static func owner(of key: PlayerKey, at place: Place) -> Owner {
         guard key != .playPause, !place.typing, !place.elsewhere else { return .theirs }
         if place.watching { return .player }

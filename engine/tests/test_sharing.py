@@ -28,7 +28,7 @@ from conftest import LOOPBACK
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
 from musicorg import browse, config, library, listening, naming, rpc, scan, sharing, tags, tools
-from musicorg.errors import ConfigError
+from musicorg.errors import ConfigError, StateError
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -1292,6 +1292,30 @@ def test_a_song_put_in_a_playlist_on_a_phone(share: sharing.Share, filled: Libra
     again = did("playlist_add", playlist=lists["Evening"], track=tracks["Song"])
     assert tell(share, key, again) == ids(again)
     assert playlists(filled) == [MORNING, ("Evening", [OTHER_ID, SONG_ID])]
+
+
+def test_a_library_that_isnt_there_takes_nothing_and_lists_nothing(
+    share: sharing.Share, filled: Library
+) -> None:
+    """2026-12-29: with its drive unplugged, a phone's plays and hearts were answered as taken
+    and lost, and it was given a list with nothing in it."""
+    key = paired(share)
+    tracks, _ = named(share, key)
+    played = did("played", track=tracks["Song"])
+    before = listening.get(filled)["plays"][SONG_ID]["count"]
+    away = filled.root.with_name("away")
+    filled.root.rename(away)
+    try:
+        with pytest.raises(StateError):
+            share.take([played])
+        with pytest.raises(StateError):
+            share.make_list()
+        assert not filled.root.exists()  # nothing is made in its place
+    finally:
+        away.rename(filled.root)
+    assert share.make_list()["tracks"]
+    assert tell(share, key, played) == ids(played)
+    assert listening.get(filled)["plays"][SONG_ID]["count"] == before + 1  # it counts once
 
 
 def test_a_change_that_arrives_twice_is_taken_once(share: sharing.Share, filled: Library) -> None:

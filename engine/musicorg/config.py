@@ -104,6 +104,13 @@ def default_media_folders() -> dict[str, Path]:
     return {"movies": movies, "media": movies / "Videos"}
 
 
+def on_disk_away(folder: Path) -> bool:
+    """Whether a folder is on another disk ("/Volumes/<disk>/…") that isn't connected: the
+    app's own rule (`KeptShelf.onDiskAway`)."""
+    parts = folder.parts
+    return len(parts) > 2 and parts[1] == "Volumes" and not Path(*parts[:3]).exists()
+
+
 def media_folders() -> dict[str, Path]:
     """Where films (`movies`) and videos that aren't music (`media`) the owner keeps are
     put, outside the library: the folders chosen in the app's Settings → Downloads

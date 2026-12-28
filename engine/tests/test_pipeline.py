@@ -5665,6 +5665,27 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return found
 
 
+def test_a_video_isnt_fetched_for_a_folder_that_isnt_there(
+    lib: Library, index: Index, videos: FakeVideoDownloads, home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-29: with its disk unplugged, or full, each was fetched whole five times over."""
+    plan = pipeline.plan_download(lib, index, [], media=[KEPT])
+    away = Path("/Volumes/A disk that isn't here/Videos")
+    folders = pipeline.media_folders
+    monkeypatch.setattr(pipeline, "media_folders", lambda: {**folders(), "media": away})
+    pipeline.apply(lib, index, plan.plan_id)
+    run_queue(lib)
+    (job,) = jobs(lib)
+    assert job["state"] in ("queued", "failed") and "isn't connected" in job["last_error"]
+    assert videos.calls == []
+    with open_queue(lib.paths, write=False) as store:
+        assert store.meta(queue.SAME_FAILURES) is None  # nor do the songs after it wait
+    monkeypatch.setattr(pipeline, "media_folders", folders)
+    monkeypatch.setattr(queue, "_free_bytes", lambda root: 5)
+    assert "is full" in (queue.no_room_for_videos(folders()["media"]) or "")
+
+
 def test_a_video_whose_name_is_anothers_by_now_isnt_here(
     lib: Library, index: Index, videos: FakeVideoDownloads, home: Path,
     monkeypatch: pytest.MonkeyPatch,

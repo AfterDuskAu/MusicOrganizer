@@ -47,6 +47,10 @@ class StateError(UserError):
     """The library's state.json can't be read or saved."""
 
 
+class VideosFolderError(UserError):
+    """The folder videos are kept in can't be written just now: its disk is full or away."""
+
+
 class PathTooLongError(UserError):
     """A library path can't be made to fit Windows' path length limit."""
 

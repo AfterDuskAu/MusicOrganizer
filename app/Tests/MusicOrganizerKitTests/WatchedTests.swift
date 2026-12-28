@@ -132,6 +132,8 @@ final class WatchedTests: XCTestCase {
         // Read again in a day: due only after the time given.
         XCTAssertFalse(progress.isDue("s", every: 86_400 * 2, now: day("2026-10-17")))
         XCTAssertTrue(progress.isDue("s", every: 3600, now: day("2026-10-17")))
+        // This Mac's clock was ahead when it was read, and has been put right.
+        XCTAssertTrue(progress.isDue("s", every: 86_400 * 2, now: day("2026-10-01")))
         XCTAssertTrue(progress.isDue("other", every: 3600))
     }
 

@@ -1141,11 +1141,13 @@ private struct ProfileSettingsTab: View {
                 }
                 SideNote(
                     "Each profile has its own music, downloads, playlists, favourites, sign-ins "
-                        + "and settings, in a library folder of its own, so nobody's music is "
+                        + "and most settings, in a library folder of its own, so nobody's music is "
                         + "mixed with anyone else's. Switching deletes nothing: a profile is "
                         + "exactly as it was left when you switch back, and downloads it was "
                         + "still waiting for carry on then. The daily download limit is shared, "
-                        + "because the service counts the computer, not the person.")
+                        + "because the service counts the computer, not the person. The plugins, the "
+                        + "song quality, the upload speed and where movies and videos are kept are "
+                        + "the same for every profile too.")
             }
             AccountSettings()
         }
@@ -1902,7 +1904,9 @@ private struct AddonSettings: View {
         ) { addon in
             Button("Remove", role: .destructive) { change("addon.remove", ["addon_id": addon.id]) }
         } message: { _ in
-            Text("Its lists go from Movie Finder and Explore. It can be added again by its address.")
+            Text(
+                "Its lists go from Movie Finder and Explore, in every profile on this Mac. It can be added "
+                    + "again by its address.")
         }
     }
 

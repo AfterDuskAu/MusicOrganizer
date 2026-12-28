@@ -947,9 +947,11 @@ enum Bench {
                 "return": (36, "\r"), "esc": (53, "\u{1B}"),
                 "f": (3, "f"), "m": (46, "m"), "s": (1, "s"),
             ]
-            guard let (code, letter) = keys[String(name.dropFirst(4))], let window,
+            // "key=cmd+left": with ⌘ held.
+            let command = name.hasPrefix("key=cmd+")
+            guard let (code, letter) = keys[String(name.dropFirst(command ? 8 : 4))], let window,
                 let press = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [],
+                    with: .keyDown, location: .zero, modifierFlags: command ? [.command] : [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false,
                     keyCode: code)

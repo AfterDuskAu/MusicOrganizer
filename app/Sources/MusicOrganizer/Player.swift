@@ -590,6 +590,13 @@ final class Player {
         }
     }
 
+    /// The sound's level and the picture's size as this profile left them: another's stayed until the
+    /// app was reopened (2026-12-29).
+    func readSettings() {
+        videoPreference = Self.savedPreference()
+        if !Snapshot.isOn { volume = UserDefaults.standard.object(forKey: "volume") as? Float ?? 1 }
+    }
+
     private static func savedPreference() -> VideoPreference? {
         UserDefaults.standard.data(forKey: "videoPreference").flatMap {
             try? JSONDecoder().decode(VideoPreference.self, from: $0)

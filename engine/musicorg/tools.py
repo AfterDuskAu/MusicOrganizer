@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from musicorg.config import Config, config_path
+from musicorg.config import Config, config_path, on_disk_away
 from musicorg.errors import ToolMissingError
 
 log = logging.getLogger(__name__)
@@ -552,6 +552,27 @@ def room_in(folder: Path, size: int) -> bool:
         return shutil.disk_usage(_nearest(folder)).free >= size + ROOM_TO_SPARE
     except OSError:
         return True
+
+
+def no_place_for(folder: Path, size: int) -> str | None:
+    """Words for a folder that can't take a film of `size` bytes just now, on a disk that isn't
+    connected or hasn't the room, else None. Asked before a film is converted, which can take an
+    hour (2026-12-29: each try at one whose disk was away converted it first)."""
+    if on_disk_away(folder):
+        return (
+            "The disk that folder is on isn't connected. Connect it, or choose another folder in "
+            "Settings → Downloads, then try again."
+        )
+    try:
+        free = shutil.disk_usage(_nearest(folder)).free
+    except OSError:
+        return None  # can't tell: a film that can't be written says so itself
+    if free >= size:
+        return None
+    return (
+        f"There isn't room on that disk: {free / 1000**3:.1f} GB free, and the film is "
+        f"{size / 1000**3:.1f} GB. Make some room, then try again."
+    )
 
 
 def room_for(coming: int, size: int, cache: Path, movies: Path) -> bool:

@@ -211,7 +211,11 @@ private struct DownloadRow: View {
             }
         )
         .takesFirstClick()
-        .contextMenu { SongActions(songs: acting, play: play).environment(model) }
+        .contextMenu {
+            // Several picked: those, as the rest of the menu (`PickedSongs`).
+            SongActions(songs: acting, play: acting.count > 1 ? { model.player.play(acting) } : play)
+                .environment(model)
+        }
         let ids = acting.compactMap(\.trackId)
         if track.trackId != nil, !ids.isEmpty {
             row.onDrag {

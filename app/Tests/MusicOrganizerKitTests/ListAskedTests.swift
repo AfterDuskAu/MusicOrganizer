@@ -56,7 +56,10 @@ final class ListAskedTests: XCTestCase {
         XCTAssertTrue(FilmStart.noOther(unsure: true).contains("couldn't be asked"))
         // Its words say to try again: it can be, whatever other ways there are.
         XCTAssertTrue(FilmStart.triesTheSameAgain(FilmStart.noInternet))
+        XCTAssertTrue(FilmStart.triesTheSameAgain(FilmStart.lost))
         XCTAssertFalse(FilmStart.triesTheSameAgain(FilmStart.nobody))
+        XCTAssertTrue(FilmStart.fileGone("/Volumes/A disk that isn't here/Film.mp4").contains("isn't connected"))
+        XCTAssertFalse(FilmStart.fileGone("/Users/someone/Movies/Film.mp4").contains("disk"))
     }
 
     /// A series in the Movies folder with no page: why, by what the plugins have said of it.

@@ -256,6 +256,8 @@ struct SettingsCommand: View {
         let _ = MainWindowNet.keep(openWindow)
         Button("Settings…") { model.goTo = .settings }
             .keyboardShortcut(",")
+            // It opened under the film, unseen, and shutting the film came back to it (2026-12-29).
+            .disabled(model.film.isOpen || model.pictureFullScreen)
     }
 }
 

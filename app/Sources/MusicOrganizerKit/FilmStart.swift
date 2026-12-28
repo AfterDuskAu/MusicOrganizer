@@ -155,9 +155,13 @@ public enum FilmStart {
     /// Whether the next way (`another`) starts by itself after one that couldn't play, `already`
     /// having done so in a row. Not when what's wrong is this Mac's own, its internet or its files,
     /// where no other way would play either: that's said, and Try Another Way is the owner's to
-    /// press. (Nor in the Finder kept apart, nor once the player or the app was left: the app's.)
-    public static func startsAnother(_ words: String, already: Int, online: Bool = true) -> Bool {
-        online && already < byThemselves
+    /// press. Nor when the film was `paused` while it was being found (2026-12-29): the next way started
+    /// by itself, aloud, with nobody there perhaps. (Nor in the Finder kept apart, nor once the player
+    /// or the app was left: the app's.)
+    public static func startsAnother(
+        _ words: String, already: Int, online: Bool = true, paused: Bool = false
+    ) -> Bool {
+        online && !paused && already < byThemselves
             && ![unreadable, noInternet, playerCouldntStart, playerCouldntDraw].contains(words)
     }
 
@@ -188,8 +192,20 @@ public enum FilmStart {
 
     /// Whether the way that didn't start is offered once more, by Try Again: what's wrong is this Mac's
     /// internet, and the words say to try again (2026-12-28: only other ways could be tried, and with
-    /// none there was nothing to press but Back).
-    public static func triesTheSameAgain(_ words: String) -> Bool { words == noInternet }
+    /// none there was nothing to press but Back). Or it was playing until the connection went (`lost`,
+    /// 2026-12-29): with the internet back, the way that played is the one that plays.
+    public static func triesTheSameAgain(_ words: String) -> Bool { [noInternet, lost].contains(words) }
+
+    /// A film that was playing, and couldn't be opened again where it stopped for three minutes.
+    public static let lost = "The connection to this film was lost, and it couldn't be opened again."
+
+    /// A file that stopped part way because it isn't there any more, by its path (2026-12-29: the last
+    /// picture stayed, with nothing said).
+    public static func fileGone(_ path: String) -> String {
+        KeptShelf.onDiskAway(URL(fileURLWithPath: path))
+            ? "The disk this film is on isn't connected any more. Connect it, then play it again."
+            : "This film's file isn't where it was any more."
+    }
 
     /// The way to play as the button that offers it says it: its quality and its plugin's
     /// name, "720p · <plugin>".

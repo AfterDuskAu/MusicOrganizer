@@ -144,6 +144,7 @@ from musicorg.errors import (
     MusicOrgError,
     NotFoundError,
     ProfileRemovedError,
+    StateError,
     UserError,
 )
 from musicorg.index import open_index
@@ -704,11 +705,12 @@ def kept_media(
     return found
 
 
-def on_disk_away(folder: Path) -> bool:
-    """Whether a folder is on another disk ("/Volumes/<disk>/…") that isn't connected: the
-    app's own rule (`KeptShelf.onDiskAway`)."""
-    parts = folder.parts
-    return len(parts) > 2 and parts[1] == "Volumes" and not Path(*parts[:3]).exists()
+def _must_be_here(lib: Library) -> None:
+    """The library's own folder is there. With its drive unplugged, its records read as none and
+    its songs as gone: a phone's hearts, plays and listening were answered as taken and lost for
+    good, and it was given an empty list to copy (2026-12-29)."""
+    if not lib.paths.state_file.parent.is_dir():
+        raise StateError("The library's folder isn't there. Is its drive connected?")
 
 
 def _is_films_away(exc: Exception) -> bool:
@@ -738,6 +740,7 @@ def the_list(
     main library come from `listening`. A file's details come from the index when the
     file hasn't changed since they were read; otherwise the file's tags are read now
     and kept in `remembered`, so that's done once."""
+    _must_be_here(lib)
     heard = listening.get(lib)
     favourites = set(heard["favourites"])
     moved = set(heard["library"])
@@ -956,6 +959,7 @@ def take_changes(lib: Library, sent: list[Any]) -> tuple[list[str], dict[str, An
     """
     with open_index(lib.paths, write=False) as index:
         rows = index.library_tracks()
+    _must_be_here(lib)  # (after the songs were read: they say nothing if it went before)
     # The way back from the list's ids to the library's own.
     songs = {_name("t", row["musicorg_id"]): row["musicorg_id"] for row in rows
              if isinstance(row.get("musicorg_id"), str) and row["musicorg_id"]}  # fmt: skip
@@ -2220,7 +2224,7 @@ def device_films() -> list[dict[str, Any]]:
     for it (`wanted`), and how much of it has arrived while it's being sent (`arriving`,
     0 to 1). Only devices still paired. Only looked at."""
     movies = config.media_folders()["movies"]
-    if on_disk_away(movies):
+    if config.on_disk_away(movies):
         return []  # which of them are here can't be told, and none could be kept (2026-12-28)
     uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
     paired = {
@@ -2264,7 +2268,7 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
     its next sync, and sends it. False when that device hasn't said it has that film; a
     UserError when it couldn't be kept if it came (2026-12-28: it waited for ever)."""
     movies = config.media_folders()["movies"]
-    if want and on_disk_away(movies):
+    if want and config.on_disk_away(movies):
         raise UserError(
             "Your Movies folder is on a disk that isn't connected. Connect it, then choose Get It "
             "again."
@@ -2963,7 +2967,7 @@ class Share:
         without the videos folder's. The files it names are remembered, to be given out
         to a device of any profile when they're asked for."""
         # A folder that can't be looked in just now isn't an empty one (2026-12-28).
-        if on_disk_away(config.media_folders()["movies"]):
+        if config.on_disk_away(config.media_folders()["movies"]):
             raise UserError(FILMS_AWAY)
         # Never the videos folder's, and never a film for adults (2026-10-17): the 18+
         # folder is for a phone player that asks for it, not for a video app.
@@ -3021,7 +3025,7 @@ class Share:
         )  # fmt: skip
         if not name:
             raise WatchingError(400, "That title can't be made into a file's name.")
-        if on_disk_away(movies):
+        if config.on_disk_away(movies):
             return 500, refusal("unavailable", FILMS_AWAY)
         profile, device = owner
         # The same film from the same device is the same upload, so a retry carries on.
@@ -3424,7 +3428,7 @@ class _Handler(BaseHTTPRequestHandler):
                     shared = share.file(file_id, device["id"])
                 if shared is None and share.films:
                     shared = share.film_file(file_id)
-                away = shared is not None and on_disk_away(shared.path)
+                away = shared is not None and config.on_disk_away(shared.path)
             except (MusicOrgError, OSError) as exc:
                 shared, away = None, _is_films_away(exc)
             if away:  # not gone: a video app deletes what it has of a film that is (2026-12-28)

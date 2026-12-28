@@ -929,6 +929,9 @@ class _Joined:
     keep_folder: tuple[str, ...] = ()
     kept_path: str | None = None
     keep_error: str | None = None
+    # It's all here and couldn't be put in its folder (a full disk, or one that isn't
+    # connected): the app asks again, and what arrived is spared meanwhile (2026-12-29).
+    keep_waits: bool = False
     playing: bool = True  # False once the player has let go but the film is still wanted
     # Kept as a file phones and tablets play (Settings → Downloads): converted first if
     # it isn't one. While that's being done, how far along it is, 0 to 1.
@@ -1777,6 +1780,7 @@ class _Joined:
         # The same film again: only if the file it was kept as has gone (moved, or binned).
         if other or (self.kept_path is not None and not Path(self.kept_path).is_file()):
             self.keep_name = self.kept_path = self.keep_error = self.keep_note = None
+            self.keep_waits = False
 
     @property
     def wanted(self) -> bool:
@@ -1830,6 +1834,7 @@ class _Joined:
             "keeping": self.keep_name is not None and self.kept_path is None,
             "kept_path": self.kept_path,
             "keep_error": self.keep_error,
+            "keep_waits": self.keep_waits,
             "keep_note": self.keep_note,
             "converting": self.converting,
             "state": state,
@@ -1860,7 +1865,8 @@ def refused_status(info_hash: str, why: str, *, kept: bool) -> dict[str, Any]:
     why it couldn't be (`keep_error`), so its line in Downloads says so."""
     return {
         "info_hash": info_hash, "refused": why, "keeping": False, "kept_path": None,
-        "keep_error": why if kept else None, "keep_note": None, "converting": None,
+        "keep_error": why if kept else None, "keep_waits": False, "keep_note": None,
+        "converting": None,
         "state": "refused", "name": None, "bytes": None, "peers": 0, "seeds": 0,
         "swarm_seeds": 0, "swarm_peers": 0, "answered": 0, "trackers_answered": 0,
         "bytes_per_second": 0, "progress": 0.0,
@@ -1874,7 +1880,7 @@ def ended_status(joined: _Joined) -> dict[str, Any]:
     return {
         "info_hash": joined.info_hash, "refused": None, "keeping": False,
         "kept_path": joined.kept_path, "keep_error": joined.keep_error,
-        "keep_note": joined.keep_note, "converting": None,
+        "keep_waits": joined.keep_waits, "keep_note": joined.keep_note, "converting": None,
         "state": "complete" if here else "failed", "name": joined.name or None,
         "bytes": joined.size or None, "peers": 0, "seeds": 0, "swarm_seeds": 0,
         "swarm_peers": 0, "answered": 0, "trackers_answered": 0, "bytes_per_second": 0,
@@ -2181,6 +2187,7 @@ class Player:
             # Under the lock it was joined under (2026-12-25: the player letting go of the
             # episode before, in between, left the torrent, and nothing was kept).
             joined.keep_name, joined.keep_error, joined.convert = name.strip(), None, convert
+            joined.keep_waits = False
             joined.keep_folder = tuple(folder)
             found.append(joined)
 
@@ -2762,7 +2769,7 @@ class Player:
         """A film that's being kept and has all arrived: copy it into the Movies
         folder, converted first if that was asked for and it needs it. `fileops` does
         the writing; it never overwrites."""
-        from musicorg import convert, fileops
+        from musicorg import convert, fileops, tools
         from musicorg.errors import MusicOrgError
 
         assert joined.path is not None and self.movies is not None
@@ -2787,6 +2794,15 @@ class Player:
                 # (2026-12-22): it's kept once it's all here (`_close_idle`).
                 joined.saving = False
                 return
+        full = tools.no_place_for(
+            self.movies.joinpath(*folder),
+            joined.path.stat().st_size if joined.path.is_file() else 0,
+        )
+        if full is not None:  # (before it's converted: that can take an hour)
+            joined.keep_waits, joined.keep_error, joined.saving = True, full, False
+            log.warning("A film couldn't be kept: %s", full)
+            self.close(joined.info_hash, unwatched=True)
+            return
         source, made = joined.path, None
         if joined.convert:
             try:
@@ -2829,6 +2845,7 @@ class Player:
             joined.kept_path = str(saved)
         except (MusicOrgError, ValueError) as exc:
             if not self._stopping.is_set():
+                joined.keep_waits = isinstance(exc, MusicOrgError)
                 joined.keep_error = getattr(exc, "message", None) or str(exc)
                 log.warning("A film couldn't be kept: %s", joined.keep_error)
         if made is not None:

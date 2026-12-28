@@ -374,7 +374,9 @@ struct SongList: View {
         let picked = rows.filter { ids.contains($0.id) }
         if let first = picked.first, let index = rows.firstIndex(where: { $0.id == first.id }) {
             SongActions(songs: picked.map(\.track)) {
-                model.player.play(rows.map(\.track), startAt: index)
+                let places = rows.indices.filter { ids.contains(rows[$0].id) }
+                guard let wanted = PickedSongs.toPlay(rows.map(\.track), picked: places) else { return }
+                model.player.play(wanted.songs, startAt: wanted.startAt)
             }
             .environment(model)
             if let playlist, playlist.trackIds.count == total + missing {
@@ -653,9 +655,11 @@ private struct AlbumSongs: View {
         }
         .contextMenu(forSelectionType: Track.ID.self) { ids in
             // The menu every list of songs has.
-            if let index = index(of: ids) {
+            if index(of: ids) != nil {
                 SongActions(songs: album.tracks.filter { ids.contains($0.id) }, on: album.id) {
-                    model.player.play(album.tracks, startAt: index)
+                    let places = album.tracks.indices.filter { ids.contains(album.tracks[$0].id) }
+                    guard let wanted = PickedSongs.toPlay(album.tracks, picked: places) else { return }
+                    model.player.play(wanted.songs, startAt: wanted.startAt)
                 }
                 .environment(model)
             }

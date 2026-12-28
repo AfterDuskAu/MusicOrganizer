@@ -136,4 +136,13 @@ final class SongMenuTests: XCTestCase {
         XCTAssertTrue(ProfileSettings.belongsToProfile(NotSuggested.key))
         XCTAssertTrue(SettingsCarrier.carried.contains(NotSuggested.key))
     }
+
+    func testPlayWithSeveralPickedPlaysThose() {
+        let songs = ["a", "b", "c", "d", "e"]
+        XCTAssertEqual(PickedSongs.toPlay(songs, picked: [4, 1, 9])?.songs, ["b", "e"])
+        XCTAssertEqual(PickedSongs.toPlay(songs, picked: [4, 1])?.startAt, 0)
+        XCTAssertEqual(PickedSongs.toPlay(songs, picked: [2])?.songs, songs)  // one: the list from there on
+        XCTAssertEqual(PickedSongs.toPlay(songs, picked: [2])?.startAt, 2)
+        XCTAssertNil(PickedSongs.toPlay(songs, picked: []))
+    }
 }

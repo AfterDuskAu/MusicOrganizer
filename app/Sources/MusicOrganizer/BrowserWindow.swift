@@ -20,13 +20,16 @@ import WebKit
 /// no cookies, no sign-ins (a private store of its own).
 @MainActor
 final class BrowserWindowController: NSObject, NSWindowDelegate {
+    /// A kind of its own, so the app's keys are told from its page's (`AppModel.installSpaceBar`).
+    final class Window: NSWindow {}
+
     let browser: PageBrowser
     let window: NSWindow
     var closed: (() -> Void)?
 
     init(model: AppModel, start: URL) {
         browser = PageBrowser(model: model)
-        window = NSWindow(
+        window = Window(
             contentRect: NSRect(x: 0, y: 0, width: 1320, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
             defer: false)

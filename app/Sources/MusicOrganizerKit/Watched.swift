@@ -542,7 +542,8 @@ public struct SeriesProgress: Equatable, Sendable {
         if let newest = known.newest, now.timeIntervalSince(newest) > Self.endedAfter {
             wait = max(interval, Self.endedEvery - Self.spread(id))
         }
-        return now.timeIntervalSince(known.read) > wait
+        // Read at a time still to come: this Mac's clock was ahead and has been put right (2026-12-29).
+        return known.read > now || now.timeIntervalSince(known.read) > wait
     }
 
     /// Whether an episode that was still to come when the series was last read is out by now: read at

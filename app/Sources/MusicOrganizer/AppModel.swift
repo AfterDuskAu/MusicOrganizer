@@ -4822,11 +4822,12 @@ final class AppModel {
             stuck?.looking = false
             // Without asking (Settings → Player, on as standard), unless it's from the Finder kept
             // apart, it had started, the trouble is this Mac's own (its internet included), five
-            // have already, the app is out of sight, the moon has gone off, or another episode is on
-            // its way (Next Episode pressed since).
+            // have already, it was paused, the app is out of sight, the moon has gone off, or another
+            // episode is on its way (Next Episode pressed since).
             if let another, let ways, let starts, !started.apart, Self.triesAnotherWayByItself, !isAway,
                 !asleep, !findingNextEpisode,
-                FilmStart.startsAnother(starts, already: movedOn, online: online.reachable)
+                FilmStart.startsAnother(
+                    starts, already: movedOn, online: online.reachable, paused: film.paused)
             {
                 moveOn(another, left: FilmStart.ways(in: ways, tried: tried).count - 1)
             }
@@ -5431,12 +5432,14 @@ final class AppModel {
         guard !keepShown(keep).isComing else { return false }  // it's on its way already
         for old in KeepTurns.letGo(for: keep, listed: listedKeeps + adultKeeps, statuses: filmKeeps) { dismissKeep(old) }
         // Asked for before, and ended: asked afresh.
-        for old in listedKeeps + adultKeeps where old.isSame(as: keep) { filmKeeps[old.slot] = nil }
+        let before = (listedKeeps + adultKeeps).filter { $0.isSame(as: keep) }
+        let allHere = before.contains { filmKeeps[$0.slot]?.keepWaits == true }
+        for old in before { filmKeeps[old.slot] = nil }
         var pending = PendingKeeps.load()
         let remembered = pending.keeps.contains { $0.isSame(as: keep) }  // one that couldn't be asked about
         let turn = KeepTurns.turn(
             of: keep, underWay: torrentUnderWay(keep.infoHash) && !remembered, waiting: seasonWaiting,
-            askedBefore: keptFrom.contains(keep.infoHash))
+            askedBefore: keptFrom.contains(keep.infoHash), allHere: allHere)
         guard turn != .now else {
             startKeep(keep)
             return false
@@ -5663,9 +5666,9 @@ final class AppModel {
                     guard keepTickets[id] == ticket else { return }
                     filmKeeps[slot] = status
                 }
-                // One from a web address given up on with the internet away: it's asked for again
-                // when that's back (`carryOnKeeps`), as one that couldn't be asked about is.
-                if keep.isAddress, status.keepError != nil, !online.reachable { return }
+                // Asked for again when the internet is back, by its Try Again, and as the app opens
+                // (`carryOnKeeps`), as one that couldn't be asked about is.
+                if status.staysPending(isAddress: keep.isAddress, online: online.reachable) { return }
                 // It's in the Movies folder now (or couldn't be put there): done with.
                 var pending = PendingKeeps.load()
                 pending.remove(id)
@@ -6629,8 +6632,8 @@ final class AppModel {
         (watchingGiven, watchingLook) = ([:], nil)  // the next engine is given everything afresh
         leaveKeeps()
         for key in Array(pageChanges.keys) { forgetPageChange(key) }
-        keepDownloadsSeparate =
-            UserDefaults.standard.object(forKey: "keepDownloadsSeparate") as? Bool ?? true
+        player.readSettings()
+        film.readSettings()
         youtubeQueue = Self.savedYouTubeQueue()  // the next profile's own
         youtubePlayed = Self.savedResults(Self.youtubePlayedKey)
         lastTrack = nil
@@ -6655,6 +6658,8 @@ final class AppModel {
     /// import kept a copy of its own, which had left out Home's layout and the channels'
     /// pictures, so those showed what was there before the import until the app was reopened.
     private func readRecords() {
+        keepDownloadsSeparate =
+            UserDefaults.standard.object(forKey: "keepDownloadsSeparate") as? Bool ?? true
         homeLayout = Self.keptHomeLayout()
         history = WatchHistory.saved()
         mediaFavourites = MediaFavourites.saved()
@@ -9694,9 +9699,24 @@ final class AppModel {
             // saw it once. A key with ⌘ is the menus', as ever (Quit).
             let loadingScreen = MainActor.assumeIsolated { self?.showingBear ?? false }
             if loadingScreen, !event.modifierFlags.contains(.command) { return nil }
+            // The browser window's keys are its page's (2026-12-29: a space typed in a web page's box
+            // played and paused the music, and never got there). What's typed there isn't known here,
+            // so ⌘← and ⌘→ are always the page's.
+            let browsing = event.window is BrowserWindowController.Window
+            let typing = event.window?.firstResponder is NSText
+            let commandAlone =
+                event.modifierFlags.intersection([.command, .option, .control, .shift]) == [.command]
+            if ArrowKeys.isFields(keyCode: event.keyCode, commandAlone: commandAlone, typing: typing || browsing),
+                let responder = event.window?.firstResponder
+            {
+                responder.keyDown(with: event)
+                return nil
+            }
+            if browsing { return event }
             // A sheet's or a panel's keys are its own (a file panel's arrows, say).
             let elsewhere = event.window?.isSheet == true || event.window is NSPanel
-            let typing = event.window?.firstResponder is NSText
+            // Up Next and its like are panels too, of macOS's own kind: space still pauses there.
+            let popover = event.window.map { NSStringFromClass(type(of: $0)).contains("Popover") } ?? false
             let list = Self.listWithKeyboard(in: event.window)
             let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
             // The film player's Esc, F, M and S (`FilmKey`, 2026-12-23): in its own window only, never
@@ -9748,7 +9768,9 @@ final class AppModel {
             // With ⌘, ⌥, ⌃ or Shift held it's something else's (⌘→ is Next Song).
             guard let key = PlayerKey(keyCode: event.keyCode), plain else { return event }
             let taken = MainActor.assumeIsolated {
-                self?.pressed(key, typing: typing, elsewhere: elsewhere, held: event.isARepeat, list: list)
+                self?.pressed(
+                    key, typing: typing, elsewhere: elsewhere && !(popover && key == .playPause),
+                    held: event.isARepeat, list: list)
                     ?? false
             }
             return taken ? nil : event
@@ -9782,7 +9804,7 @@ final class AppModel {
         }
         switch press {
         case .play, .pause, .toggle:
-            guard press.startsOrStops(playing: !film.paused) else { return }
+            guard stuck == nil, press.startsOrStops(playing: !film.paused) else { return }
             film.press(.playPause)
         case .next: if nextEpisode != nil { playNextEpisode() }
         case .previous: if previousEpisode != nil { playPreviousEpisode() }
@@ -9844,18 +9866,19 @@ final class AppModel {
             return true
         }
         guard !typing else { return false }
+        var place = ArrowKeys.Place()
+        place.elsewhere = elsewhere
         if key == .playPause {
+            guard ArrowKeys.takesSpace(at: place) else { return false }
             if film.isOpen {
-                guard !elsewhere else { return false }
-                if !held { film.press(key) }
+                // (Nothing to pause in one that won't start: pressed unseen, its next way would only be offered.)
+                if !held, stuck == nil { film.press(key) }
                 keyPresses += 1
             } else if !held {
                 player.toggle()
             }
             return true
         }
-        var place = ArrowKeys.Place()
-        place.elsewhere = elsewhere
         place.watching = film.isOpen || pictureFullScreen || playerPageShowing
         // A song put back from last time isn't playing yet: the arrows are the sidebar's.
         place.somethingPlaying = player.current != nil && !player.isPutBack

@@ -28,6 +28,15 @@ public enum PickedSongs {
             })
     }
 
+    /// What Play in a song's right-click menu plays: with several picked, those songs and no others, in
+    /// the list's order (2026-12-29: 3, 7 and 12 picked played 3, 4, 5…, while Play Next beside it took
+    /// the three); with one, the list from there on, as a double click does.
+    public static func toPlay<Song>(_ songs: [Song], picked places: [Int]) -> (songs: [Song], startAt: Int)? {
+        let picked = places.filter(songs.indices.contains).sorted()
+        guard let first = picked.first else { return nil }
+        return picked.count > 1 ? (picked.map { songs[$0] }, 0) : (songs, first)
+    }
+
     /// The same file, and not another song's that has taken its name.
     private static func isSame(_ one: Track, _ other: Track) -> Bool {
         one.path == other.path

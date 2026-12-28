@@ -71,12 +71,12 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 from urllib.parse import urlsplit
 
 from musicorg import convert, fileops, tools, youtube
-from musicorg.errors import MusicOrgError, ReplayMissError, UserError
+from musicorg.errors import FileOperationError, MusicOrgError, ReplayMissError, UserError
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ USER_AGENT = "musicorg"  # as the add-ons are asked (`addons`)
 # Fetch state (docs/ENGINE_API.md → Enums).
 FINDING, FETCHING, COMPLETE = "finding", "fetching", "complete"
 KEEP_S = 2 * 24 * 3600  # what arrived waits this long after it was last touched
+WAITS_KEEP_S = 30 * 24 * 3600  # one that's all here, and whose folder couldn't take it: a month
 SWEEP_EVERY_S = 600
 CONNECT_S = 15  # how long an address is given to answer at all...
 READ_S = 30  # ...and to send the next of the film, before it counts as cut off
@@ -92,6 +93,11 @@ READ_S = 30  # ...and to send the next of the film, before it counts as cut off
 # closed part way, or a cut, loses at most the part it was on.
 PART_BYTES = 8 * 1024 * 1024
 TRY_WAITS_S = (2, 5, 15, 30, 60)  # a cut-off fetch is asked again after these, then given up
+# With this computer's internet away nothing is counted against the address, once some of the film
+# has come from it: it's asked again every minute, for as long as an outage can last (2026-12-29:
+# two minutes without the internet ended a download left overnight, and the address was blamed).
+OFFLINE_WAIT_S = 60
+OFFLINE_FOR_S = 12 * 3600
 PROBE_S = 60  # how long ffprobe is given to read a playlist's length
 # A playlist's film (2026-12-24, `_Parts`): each of its parts is asked for this many times more
 # than ffmpeg asks of itself (five) when it doesn't come; ffmpeg is stopped when nothing at all
@@ -197,10 +203,28 @@ def sweep(cache: Path, skip: list[str] | tuple[str, ...] = ()) -> int:
     if not folder.is_dir():
         return 0
     try:
-        return fileops.sweep_cached(folder, cache=cache, older_than_s=KEEP_S, skip=skip)
+        return fileops.sweep_cached(
+            folder, cache=cache, older_than_s=KEEP_S, skip=[*skip, *_waiting(folder)]
+        )
     except (MusicOrgError, OSError) as exc:
         log.warning("fetch: films that stopped arriving couldn't be cleared: %s", exc)
         return 0
+
+
+def _waiting(folder: Path) -> list[str]:
+    """The files of the films that are all here and only couldn't be put in their folder (its disk
+    away, or full), by their notes: they stay a month (2026-12-29: all of one was deleted two days
+    later). Its ✕ in Downloads lets go of one sooner (`Fetcher.stop`)."""
+    names: list[str] = []
+    for path in folder.glob("*.json"):
+        try:
+            note = json.loads(path.read_text(encoding="utf-8"))
+            old = time.time() - path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if isinstance(note, dict) and note.get("waits") is True and old < WAITS_KEEP_S:
+            names += [f"{path.stem}{ending}" for ending in (*ENDINGS, PAGE_ENDING)]
+    return names
 
 
 @dataclass
@@ -220,6 +244,8 @@ class _Fetch:
     done_s: float = 0.0
     kept_path: str | None = None
     keep_error: str | None = None
+    keep_waits: bool = False  # all here, and its folder couldn't take it (`torrents`)
+    unreached: bool = False  # its address can't be reached just now, and it's waited for
     keep_note: str | None = None
     converting: float | None = None
     # A video from a web page (`keep_page`): its place on the page and its quality.
@@ -258,6 +284,8 @@ class _Fetch:
             "keeping": not self.ended,
             "kept_path": self.kept_path,
             "keep_error": self.keep_error,
+            "keep_waits": self.keep_waits,
+            "unreached": self.unreached and not self.ended,
             "keep_note": self.keep_note,
             "converting": self.converting,
         }
@@ -658,6 +686,9 @@ class Fetcher:
         job = self._find(which)
         if job is None:
             return False
+        if job.ended and job.keep_waits:  # it isn't waited with any more: two days, as any other
+            job.keep_waits = False
+            self._add_to_note(job, waits=False)
         with self._lock:
             if job.ended or job.copying:
                 return job.copying and not job.ended
@@ -674,15 +705,16 @@ class Fetcher:
 
     def busy(self) -> bool | None:
         """Whether anything is being fetched, joined or kept, for keeping the computer awake
-        (`tools.AwakeWhile`). One that gets nothing gives up by itself within minutes; one
+        (`tools.AwakeWhile`). One that gets nothing gives up by itself within minutes, but
+        for one waiting for the internet, which the computer may sleep through (False); one
         from a browser window that has gone quiet doesn't count."""
         now = time.monotonic()
-        at_work = any(
-            not job.ended
+        at_work = [
+            job for job in list(self._jobs.values())
+            if not job.ended
             and (not job.browser or job.received or now - job.sent_at < BROWSER_QUIET_S)
-            for job in list(self._jobs.values())
-        )
-        return True if at_work else None
+        ]  # fmt: skip
+        return any(not job.unreached for job in at_work) if at_work else None
 
     def stop_all(self) -> None:
         """The engine is stopping: every fetch stops at once, and what arrived of each is
@@ -716,7 +748,7 @@ class Fetcher:
         """(Holding `_lock`.) The newest fetches that ended are kept for the app to ask
         about; older ones are forgotten."""
         self._jobs[job.id] = job
-        ended = [one for one in self._jobs.values() if one.ended]
+        ended = [one for one in self._jobs.values() if one.ended and not one.keep_waits]
         for old in ended[: max(len(ended) - FINISHED_KEPT, 0)]:
             self._jobs.pop(old.id, None)
 
@@ -736,6 +768,39 @@ class Fetcher:
     def _write_note(self, job: _Fetch, **more: Any) -> None:
         note = {"url": job.url, "have": job.have, "size": job.size, "at": time.time(), **more}
         fileops.write_fetched_note(self._files(job)[".json"], json.dumps(note), cache=self.cache)
+
+    def _add_to_note(self, job: _Fetch, **more: Any) -> None:
+        """More said in a fetch's note, whatever else it says left as it is. Not being able to
+        write it stops nothing."""
+        note = self._note(job) or {"url": job.url, "have": job.have, "size": job.size}
+        try:
+            fileops.write_fetched_note(
+                self._files(job)[".json"], json.dumps({**note, "at": time.time(), **more}),
+                cache=self.cache,
+            )  # fmt: skip
+        except (MusicOrgError, OSError) as exc:
+            log.warning("fetch: a film's note couldn't be written: %s", exc)
+
+    def _all_here(self, job: _Fetch) -> Path | None:
+        """Where the film is when all of it came before, and it only couldn't be put in its
+        folder: its address isn't asked again (2026-12-29: one that had run out since, or no
+        internet, lost a film that was all here, and a playlist's was joined all over again)."""
+        note = self._note(job)
+        whole = note.get("whole") if note else None
+        if not isinstance(whole, dict) or not isinstance(whole.get("file"), str):
+            return None
+        source = self.folder / whole["file"]
+        mine = {path.name for path in self._files(job).values()} | {f"{job.id}{PAGE_ENDING}"}
+        if PurePath(whole["file"]).parts[:1] == () or PurePath(whole["file"]).parts[0] not in mine:
+            return None
+        try:
+            if not source.is_file() or source.stat().st_size != whole.get("size"):
+                return None
+        except OSError:
+            return None
+        job.size = whole["size"]
+        job.heard(job.size)
+        return source
 
     def _kept_before(self, job: _Fetch) -> str | None:
         """Where this address's film was kept within its two days, if it's still there, and
@@ -758,13 +823,20 @@ class Fetcher:
         try:
             fileops.make_cached_folder(self.folder, cache=self.cache)
             self.sweep()
-            if job.page is not None:
+            source = self._all_here(job)
+            if source is not None:
+                log.info("fetch: a film that was all here is put in its folder")
+            elif job.page is not None:
                 log.info("fetch: downloading a video from a web page")
                 source = self._fetch_page(job)
             else:
                 log.info("fetch: downloading a film from a plugin's address")
                 source = self._fetch(job, host)
             job.state = COMPLETE
+            self._add_to_note(
+                job, whole={"file": source.relative_to(self.folder).as_posix(),
+                            "size": source.stat().st_size},
+            )  # fmt: skip
             self._keep(job, source)
         except _Stopped:
             log.info("fetch: a film's download was stopped; what arrived stays its two days")
@@ -772,6 +844,9 @@ class Fetcher:
             job.keep_error = exc.message
             log.warning("fetch: a film couldn't be downloaded: %s", exc.message)
         except MusicOrgError as exc:
+            job.keep_waits = job.state == COMPLETE
+            if job.keep_waits:
+                self._add_to_note(job, waits=True)
             job.keep_error = exc.message
             log.warning("fetch: a film couldn't be kept: %s", exc.message)
         except Exception as exc:
@@ -804,6 +879,8 @@ class Fetcher:
             job.size = note.get("size") if isinstance(note.get("size"), int) else None
             validator = note.get("validator") if isinstance(note.get("validator"), str) else None
         tries, roomy = 0, False
+        offline_since: float | None = None
+        got_out = 0  # what else had been reached when it first couldn't be (`youtube.limiter`)
         session = requests.Session()
         try:
             while True:
@@ -814,15 +891,16 @@ class Fetcher:
                     headers["Range"] = f"bytes={job.have}-"
                     if validator:
                         headers["If-Range"] = validator
-                before = job.have
+                before, offline = job.have, False
                 try:
                     response = session.get(
                         job.url, headers=headers, stream=True, timeout=(CONNECT_S, READ_S)
                     )
-                except requests.RequestException:
-                    response = None
+                except requests.RequestException as exc:
+                    response, offline = None, youtube.is_offline(exc)
                 answer = _Answer()
                 if response is not None:
+                    job.unreached = False
                     with response:
                         answer = self._answered(job, response, host, roomy)
                         if answer.reading is not None:
@@ -835,8 +913,19 @@ class Fetcher:
                 if not self._going_on(job):
                     raise _Stopped
                 if job.have > before:
-                    tries = 0  # cut off after more came: carried on at once from there
+                    # Cut off after more came: carried on at once from there.
+                    tries, offline_since = 0, None
                     continue
+                if offline and job.have > 0:
+                    if offline_since is None:
+                        offline_since, got_out = time.monotonic(), youtube.limiter().reached
+                    # Something else answered since: it's this address that can't be reached.
+                    if (time.monotonic() - offline_since < OFFLINE_FOR_S
+                            and youtube.limiter().reached == got_out):  # fmt: skip
+                        job.unreached = True
+                        self._wait(job, OFFLINE_WAIT_S)
+                        continue
+                job.unreached = False
                 tries += 1  # nothing came: asked again after a while, a few times
                 if tries > len(TRY_WAITS_S):
                     raise FetchError(
@@ -1114,6 +1203,9 @@ class Fetcher:
         if not pictures:
             self._let_go(job)
             raise FetchError("What that address gave isn't a film: nothing was kept.")
+        full = tools.no_place_for(root.joinpath(*job.folder), source.stat().st_size)
+        if full is not None:  # (before it's converted: that can take an hour)
+            raise FileOperationError(full)
         # A playlist's parts were joined into an MP4; a file keeps the kind it is.
         if source == self._files(job)[".hls.mp4"]:
             ending = ".mp4"

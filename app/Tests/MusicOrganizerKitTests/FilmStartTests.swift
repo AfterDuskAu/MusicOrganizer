@@ -320,6 +320,12 @@ final class FilmStartTests: XCTestCase {
         XCTAssertFalse(FilmStart.startsAnother(FilmStart.noAnswer, already: 0, online: false))
     }
 
+    /// One left paused while it was being found: the next way started by itself, aloud.
+    func testNoOtherWayStartsByItselfOnceTheFilmWasPaused() {
+        XCTAssertFalse(FilmStart.startsAnother(FilmStart.nobody, already: 0, paused: true))
+        XCTAssertTrue(FilmStart.startsAnother(FilmStart.nobody, already: 0, paused: false))
+    }
+
     func testTheWordsSayWhichIsTriedAndOutOfHowMany() {
         let ways = answer([("a", [torrent("1", "720p"), torrent("2", nil)])])
         let first = ways.ways[0]

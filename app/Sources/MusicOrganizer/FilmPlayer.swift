@@ -32,6 +32,8 @@ final class FilmPlayer {
             if !Snapshot.isOn { UserDefaults.standard.set(volume, forKey: Self.volumeKey) }
         }
     }
+    /// As the profile that's open now left it (2026-12-29).
+    func readSettings() { volume = Self.firstVolume }
     private static let volumeKey = "filmVolume"
     private static var firstVolume: Double {
         if Snapshot.isOn { return 0 }
@@ -72,6 +74,8 @@ final class FilmPlayer {
     @ObservationIgnored private var coming: (location: String, options: [String], since: Date, tried: Date)?
     /// The first try at opening it again failed: said under the spinner.
     private(set) var connectionLost = false
+    /// The file that's playing, by its path; nil for a film from a torrent or the web.
+    @ObservationIgnored private var file: String?
     /// Hears that it couldn't be opened again in all that time, in words for the owner: the app
     /// lets it go and offers another way to play it (`AppModel.giveUp`).
     @ObservationIgnored var onLost: ((String) -> Void)?
@@ -160,6 +164,7 @@ final class FilmPlayer {
         }
         let location = address.isFileURL ? address.path : address.absoluteString
         (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
+        file = address.isFileURL ? location : nil
         command(["loadfile", location])
         clock = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.look() }
@@ -638,7 +643,7 @@ final class FilmPlayer {
         if Date().timeIntervalSince(now.since) > 180 {
             coming = nil
             Self.log.notice("A film from a web address couldn't be opened again in three minutes")
-            let words = "The connection to this film was lost, and it couldn't be opened again."
+            let words = FilmStart.lost
             if let onLost { onLost(words) } else { (problem, buffering) = (words, false) }
         } else if Date().timeIntervalSince(now.tried) >= 10 {
             coming?.tried = Date()
@@ -785,8 +790,13 @@ final class FilmPlayer {
             ended = true
             remember()
             onEnded?()
-        } else if atEnd != 0, duration > 0, !nearItsEnd, !ended, let streamed {
-            reopen(streamed)
+        } else if atEnd != 0, duration > 0, !nearItsEnd, !ended {
+            if let streamed {
+                reopen(streamed)
+            } else if problem == nil, let file, !FileManager.default.fileExists(atPath: file) {
+                remember()  // its place, for when the disk is back
+                problem = FilmStart.fileGone(file)
+            }
         }
         // Once a second: its tracks (they arrive with the film). Every ten: where it is.
         looks += 1

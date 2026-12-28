@@ -166,6 +166,11 @@ public enum SettingsCarrier {
         "torrentUploadSpeed", NextEpisode.key, FilmStart.byItselfKey, MusicSearchSource.key, "musicFinderTab", "sidebarHidden",
         SidebarLayout.key,
         HomeLayout.key, "songColumnOrder", ColumnWidths.key, MostCount.key,
+        // Left out until 2026-12-29, with nothing said of it. (`sidebarSeen` goes with `sidebarLibrary`:
+        // without it a row taken out of the sidebar is taken for a new one, and put back.)
+        FilmLanguage.key, SubtitleLook.sizeKey, SubtitleLook.boxKey, ClearerVoices.key, LyricsTiming.key,
+        "keepDownloadsSeparate", OriginalLanguage.key, "songColumns", WatchedShown.key, "sidebarLibrary",
+        "sidebarSeen",
     ]
     /// What the app remembers of what's been watched and liked.
     public static let records = [

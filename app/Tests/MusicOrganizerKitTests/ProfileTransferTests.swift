@@ -3,6 +3,24 @@ import XCTest
 @testable import MusicOrganizerKit
 
 final class ProfileTransferTests: XCTestCase {
+    /// 2026-12-29: eleven choices were left behind, with the page saying they came.
+    func testEveryChoiceInSettingsGoesAlong() throws {
+        let (a, b) = ("org.musicorganizer.test-\(UUID().uuidString)", "org.musicorganizer.test-\(UUID().uuidString)")
+        let (here, there) = (try XCTUnwrap(UserDefaults(suiteName: a)), try XCTUnwrap(UserDefaults(suiteName: b)))
+        defer { here.removePersistentDomain(forName: a); there.removePersistentDomain(forName: b) }
+        let words = [FilmLanguage.key, SubtitleLook.sizeKey, OriginalLanguage.key, "sidebarLibrary", "sidebarSeen"]
+        let switches = [
+            SubtitleLook.boxKey, ClearerVoices.key, LyricsTiming.key, "keepDownloadsSeparate", WatchedShown.key,
+        ]
+        for key in words { here.set("chosen", forKey: key) }
+        for key in switches { here.set(false, forKey: key) }
+        here.set(Data("[1]".utf8), forKey: "songColumns")
+        SettingsCarrier.unpack(SettingsCarrier.pack(from: here), into: there)
+        for key in words { XCTAssertEqual(there.string(forKey: key), "chosen", key) }
+        for key in switches { XCTAssertEqual(there.object(forKey: key) as? Bool, false, key) }
+        XCTAssertEqual(there.data(forKey: "songColumns"), Data("[1]".utf8))
+    }
+
     private func scratch() throws -> UserDefaults {
         try XCTUnwrap(UserDefaults(suiteName: "transfer-test-\(UUID().uuidString)"))
     }

@@ -99,12 +99,13 @@ from musicorg.errors import (
     SignInError,
     UndoError,
     UserError,
+    VideosFolderError,
     YouTubeBlockedError,
     YouTubeError,
 )
 from musicorg.index import Index, open_index, open_queue
 from musicorg.library import Library
-from musicorg.queue import JobContext, Outcome
+from musicorg.queue import JobContext, Outcome, no_room_for_videos
 from musicorg.youtube import Candidate
 
 log = logging.getLogger(__name__)
@@ -2528,11 +2529,14 @@ def _keep_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
     video_id = str(op.params["video_id"])
     wanted = op.params["candidate"]
     height = int(op.params["height"])
+    folder = media_folders()["media"]
+    full = no_room_for_videos(folder)
+    if full is not None:
+        raise VideosFolderError(full)
     path, info = ctx.download_video(video_id, height, at_most=True)
     problem = _check_kept_video(path, info, wanted.get("duration_s"), height)
     if problem is not None:
         return Outcome.needs_review(*problem)
-    folder = media_folders()["media"]
     with open_index(ctx.lib.paths, write=False) as index:
         sources = list(scan.source_folders(ctx.lib, index).values())
     name = str(wanted.get("title") or "")

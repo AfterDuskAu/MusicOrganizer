@@ -479,12 +479,16 @@ public struct FetchStatus: Decodable, Equatable, Sendable {
     public let keepError: String?
     public let keepNote: String?
     public let converting: Double?
+    /// All of it is here, and it couldn't be put in its folder; and its address can't be reached just
+    /// now (2026-12-29; an older engine says neither).
+    public let keepWaits: Bool?
+    public let unreached: Bool?
 
     public var asKeep: TorrentStatus {
         TorrentStatus(
             state: state, peers: 0, bytesPerSecond: bytesPerSecond, progress: progress,
             keeping: keeping, keptPath: keptPath, keepError: keepError, keepNote: keepNote,
-            converting: converting)
+            converting: converting, keepWaits: keepWaits, unreached: unreached)
     }
 }
 
@@ -522,6 +526,12 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
     public let keptPath: String?
     /// Why a film couldn't be kept.
     public let keepError: String?
+    /// All of it has arrived, and it couldn't be put in its folder (a disk that's full or isn't
+    /// connected): what arrived stays, and it's tried again (2026-12-29; an older engine doesn't say).
+    public let keepWaits: Bool?
+    /// A film from a web address that can't be reached just now, the internet away most likely: it's
+    /// waited for (2026-12-29).
+    public let unreached: Bool?
     /// Something to know about how it was kept ("It was kept as it arrived: …").
     public let keepNote: String?
     /// While a kept film is being made into one phones and tablets play: how far, 0 to 1.
@@ -533,6 +543,14 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
     /// How many of its trackers have ever answered (2026-12-21; an older engine doesn't say).
     public let trackersAnswered: Int?
 
+    /// Whether a download that has ended stays remembered, to be asked for again (`PendingKeeps`), with
+    /// what arrived of it kept: it couldn't be put in its folder yet (2026-12-29: it was forgotten, and
+    /// the gigabytes that had arrived were deleted a day later), or it's from a web address, given up on
+    /// with the internet away.
+    public func staysPending(isAddress: Bool, online: Bool) -> Bool {
+        keepError != nil && (keepWaits == true || (isAddress && !online))
+    }
+
     /// Settings → Downloads: a kept film is converted for phones and tablets (on as standard).
     public static let convertKey = "convertKeptFilms"
 
@@ -541,8 +559,10 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
         keptPath: String? = nil, keepError: String? = nil, keepNote: String? = nil,
         converting: Double? = nil, seeds: Int? = nil, swarmSeeds: Int? = nil,
         swarmPeers: Int? = nil, answered: Int? = nil, refused: String? = nil,
-        trackersAnswered: Int? = nil
+        trackersAnswered: Int? = nil, keepWaits: Bool? = nil, unreached: Bool? = nil
     ) {
+        self.keepWaits = keepWaits
+        self.unreached = unreached
         self.refused = refused
         self.trackersAnswered = trackersAnswered
         self.answered = answered
@@ -565,7 +585,10 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
     /// app's word for it was "Keep" until 2026-10-12, when the owner chose "Download";
     /// the code and the engine still say keep.)
     public var keepLine: String? {
-        if let keepError { return "Couldn't download it: \(keepError)" }
+        if let keepError {
+            return keepWaits == true
+                ? "It's all here, but couldn't be put in its folder: \(keepError)" : "Couldn't download it: \(keepError)"
+        }
         if let keptPath {
             let path = keptPath as NSString
             let kept = "Downloaded to \(Self.place(of: keptPath)) as “\(path.lastPathComponent)”"
@@ -575,6 +598,9 @@ public struct TorrentStatus: Decodable, Equatable, Sendable {
         if let converting {
             return "Converting it for phones and tablets: \(Int(converting * 100))%. "
                 + "It carries on while the app is open, and picks up again when it's reopened."
+        }
+        if unreached == true {
+            return "Downloading: \(Int(progress * 100))% here. It can't be reached just now, and carries on by itself once it can."
         }
         if state == "finding" { return "Downloading: finding the film…" }
         if state == "checking" { return "Downloading: checking what's here…" }
