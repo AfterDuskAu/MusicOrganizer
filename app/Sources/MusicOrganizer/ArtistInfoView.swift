@@ -47,7 +47,7 @@ struct ArtistsPage: View {
                     MineList(query: page.query) { page.open(name: $0.name) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     Divider()
-                    DiscoverList(page: page)
+                    DiscoverList(page: page, count: whatsNewCount)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -85,11 +85,11 @@ struct ArtistsPage: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("An artist's name", text: $page.query)
                     .textFieldStyle(.plain)
-                    .onSubmit { page.search() }
+                    .onSubmit { model.lookUpArtist() }
                 if page.searching {
                     ProgressView().controlSize(.small)
                 } else {
-                    Button("Look Up") { page.search() }
+                    Button("Look Up") { model.lookUpArtist() }
                         .controlSize(.small)
                         .disabled(page.query.trimmingCharacters(in: .whitespaces).isEmpty)
                         .help("Narrow your artists to this, and ask the music service who goes by it")
@@ -150,10 +150,12 @@ private struct MineList: View {
 
     var body: some View {
         let wanted = fold(query.trimmingCharacters(in: .whitespaces))
-        let artists = model.artists.filter { wanted.isEmpty || fold($0.name).contains(wanted) }
+        // All of them: narrowed by this page's own box, never by the library's search bar, which isn't on
+        // this page (2026-12-28).
+        let artists = model.library.artists.filter { wanted.isEmpty || fold($0.name).contains(wanted) }
         if artists.isEmpty {
             Text(
-                model.artists.isEmpty
+                model.library.artists.isEmpty
                     ? "No artists in your library yet."
                     : "None of your artists is called that."
             )
@@ -182,6 +184,8 @@ private struct MineList: View {
 /// Discover: the artists behind What's New's picks, or the ones a search found.
 private struct DiscoverList: View {
     let page: ArtistBrowser
+    /// How many songs What's New finds.
+    let count: Int
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -201,6 +205,11 @@ private struct DiscoverList: View {
                 rows(behind)
             } else if model.whatsNew.working {
                 waiting("Finding the artists behind What's New…")
+            } else if let problem = model.whatsNew.problem {
+                TryAgainNote(problem: problem) { model.whatsNew.find([.library], count: count) }
+                    .multilineTextAlignment(.center)
+                    .padding(30)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 note(
                     "The artists behind What's New show here. Type a name above and Look Up to "

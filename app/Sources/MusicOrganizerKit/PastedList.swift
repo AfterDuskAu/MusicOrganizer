@@ -529,6 +529,16 @@ public enum PastedList {
         return lines.filter { !looked.contains($0.id) }
     }
 
+    /// The lines typed in the box since the list in it was looked for, as they were typed: they were never
+    /// looked for, so they stay (2026-12-28).
+    public static func typedSince(_ now: String, was then: String) -> String {
+        func each(_ text: String) -> [String] {
+            text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        let there = Set(each(then))
+        return each(now).filter { !there.contains($0) }.joined(separator: "\n")
+    }
+
     /// What's left in the box: those lines as they were pasted, in the order they were.
     public static func leftOverText(_ left: [Reading], notLookedFor: [Line] = []) -> String {
         (left.map(\.line) + notLookedFor).sorted { $0.id < $1.id }.map(\.text).joined(separator: "\n")

@@ -80,6 +80,13 @@ final class PageVideosTests: XCTestCase {
         XCTAssertEqual(keep.which["item"] as? Int, 2)
         // To 18+: kept apart, listed on Videos → 18+ only.
         let adult = PendingKeeps.Keep(page: clip, quality: quality, title: "A", place: .adult)
+        // Asked for again to go elsewhere while it's on its way: where it's going is said (2026-12-28).
+        XCTAssertEqual([keep.place, adult.place], [.video, .adult])
+        XCTAssertNil(keep.alreadyGoing(elsewhereThan: .video))
+        XCTAssertTrue(
+            keep.alreadyGoing(elsewhereThan: .series)?.hasPrefix(
+                "It's on its way to Videos. To have it in Series, stop it on the Downloads page first") ?? false)
+        XCTAssertTrue(adult.alreadyGoing(elsewhereThan: .video)?.contains("stop it on Videos → 18+ first") ?? false)
         XCTAssertTrue(adult.isApart)
         XCTAssertEqual(adult.asked["kind"] as? String, "adult")
         XCTAssertEqual(adult.placeName, "Movies")

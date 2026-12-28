@@ -1466,6 +1466,30 @@ def test_settings(opened: rpc.Server) -> None:
     assert result(opened, "settings.set", daily_cap=500)["daily_cap"] == 500  # the most
 
 
+def test_a_higher_daily_limit_starts_the_downloads_the_old_one_stopped(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: they waited for the next day, whatever Settings said by then."""
+    ran = threading.Event()
+
+    def run(lib: object, **_: object) -> queue.RunResult:
+        ran.set()
+        return queue.RunResult("empty", "Empty.")
+
+    monkeypatch.setattr(queue, "run", run)
+    result(opened, "settings.set", song_quality="128")  # not for anything else set there
+    wait_queue(opened)
+    assert not ran.is_set()
+    result(opened, "settings.set", daily_cap=300)
+    assert ran.wait(5)
+    wait_queue(opened)
+
+
+def test_the_daily_limit_can_be_set_with_no_library_open(server: rpc.Server) -> None:
+    result(server, "engine.hello", client="x")
+    assert result(server, "settings.set", daily_cap=300)["daily_cap"] == 300
+
+
 def test_lyrics_for_a_song_played_from_youtube(
     opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1979,7 +2003,7 @@ def test_every_failed_download_can_be_tried_again_at_once(
     opened: rpc.Server, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`queue.retry` with `failed`: each from its own job, in one new batch, and the queue
-    is started. Ones that need review stay as they are."""
+    is started. Those that need review too (2026-12-28: they stayed as they were)."""
     started: list[int] = []
     monkeypatch.setattr(opened, "start_queue", lambda: started.append(1))
     lib = opened._library()
@@ -1994,8 +2018,7 @@ def test_every_failed_download_can_be_tried_again_at_once(
             store.update_job(job_id, "2026-12-23T00:00:00Z", state=state)
     answer = result(opened, "queue.retry", failed=True)
     states = sorted((d["state"], d["video_id"]) for d in answer["downloads"])
-    assert states == [("needs_review", "vid00000002"), ("queued", "vid00000000"),
-                      ("queued", "vid00000001")]  # fmt: skip
+    assert states == [("queued", f"vid{n:08d}") for n in range(3)]
     assert started == [1]
     assert code(opened, "queue.retry", job_id=ids[0]) == rpc.NOT_FOUND  # cancelled now
     assert "queue.retry" in rpc.QUEUE_LANE

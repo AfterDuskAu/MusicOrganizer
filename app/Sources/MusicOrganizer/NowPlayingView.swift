@@ -220,6 +220,9 @@ private struct PlayerControls: View {
         let player = model.player
         if let note = player.videoNote {
             caption(note)
+            // And what Karaoke came to, under it (2026-12-28: with a note about the video there already, a
+            // click on Karaoke that found nothing seemed to do nothing).
+            if let said = model.lyricsNote { caption(said) }
         } else if player.videoWaits {
             HeldVideoNote(player: player)
         } else if let note = model.lyricsNote {

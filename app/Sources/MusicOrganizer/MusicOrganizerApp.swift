@@ -37,7 +37,15 @@ struct MusicOrganizerApp: App {
         let what = MenuBarSync.bearTakenOut(
             stays: staysInMenuBar, unseen: Snapshot.isOn, inMenuBar: model.inMenuBar)
         if what != .nothing { keepSyncing = false }
-        if what == .switchedOffAndQuits { DispatchQueue.main.async { NSApp.terminate(nil) } }
+        guard what == .switchedOffAndQuits else { return }
+        DispatchQueue.main.async {
+            // Not Now: the bear is put back, or there'd be nothing left to see of it.
+            guard model.goesAhead("Quit Bear Media now?", doing: "Quitting", button: "Quit Anyway") else {
+                keepSyncing = true
+                return
+            }
+            NSApp.terminate(nil)
+        }
     }
 
     var body: some Scene {
@@ -79,10 +87,10 @@ struct MusicOrganizerApp: App {
                 if staysInMenuBar {
                     Button("Close to the Menu Bar") { model.closeWindow(quitting: true) }
                         .keyboardShortcut("q")
-                    Button("Quit Bear Media Completely") { NSApp.terminate(nil) }
+                    Button("Quit Bear Media Completely") { model.quit() }
                         .keyboardShortcut("q", modifiers: [.command, .option])
                 } else {
-                    Button("Quit Bear Media") { NSApp.terminate(nil) }
+                    Button("Quit Bear Media") { model.quit() }
                         .keyboardShortcut("q")
                 }
             }

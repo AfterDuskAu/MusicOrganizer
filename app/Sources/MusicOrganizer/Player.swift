@@ -111,6 +111,8 @@ final class Player {
     @ObservationIgnored var onVideoChange: ((ShowingVideo?) -> Void)?
     /// A song played to its end (not skipped): that's what counts as a play.
     @ObservationIgnored var onFinished: ((Track) -> Void)?
+    /// The queue played to its end: this was its last song.
+    @ObservationIgnored var onRanOut: ((Track) -> Void)?
     /// A trailer is over, and the songs are back.
     @ObservationIgnored var onTrailerOver: (() -> Void)?
     /// So many seconds more were spent listening to a song (2026-10-10): time it was
@@ -283,12 +285,35 @@ final class Player {
     /// Play Next: play these after the song that's playing (and after others put there the
     /// same way). With nothing playing, they play now.
     func queueNext(_ tracks: [Track]) {
-        if !tracks.isEmpty, !queue.queueNext(tracks) { play(tracks) }
+        if tracks.isEmpty { return }
+        queue.queueNext(tracks) ? goOnIfRunOut() : play(tracks)
     }
 
     /// Add to Queue: play these after everything that's to come.
     func queueLast(_ tracks: [Track]) {
-        if !tracks.isEmpty, !queue.queueLast(tracks) { play(tracks) }
+        if tracks.isEmpty { return }
+        queue.queueLast(tracks) ? goOnIfRunOut() : play(tracks)
+    }
+
+    /// The queue had played to its end, so nothing is playing: what was just put in it plays now
+    /// (2026-12-28: nothing happened, and Play then played the last song again). A trailer that's on
+    /// plays out first.
+    private func goOnIfRunOut() {
+        guard queue.ranOut, trailer == nil, !isGoing, let track = queue.advance() else { return }
+        start(track)
+    }
+
+    /// These songs are about to go from the library: when the one playing is one of them, the music
+    /// goes on with the next that stays (2026-12-28: it stopped, and Up Next was emptied), paused if it
+    /// was paused, and stops when there's none.
+    func goOn(without going: Set<String>) {
+        guard let current, going.contains(current.path) else { return }
+        guard let next = queue.advance(toNext: { !going.contains($0.path) }) else { return stop() }
+        // By itself: one whose file has gone already is passed over, as in any queue.
+        if isGoing { return start(next, byItself: true) }
+        let rest = queue
+        letGo()
+        putBack(rest, at: 0)
     }
 
     /// The Queue button pressed again: the song doesn't come next after all.
@@ -322,6 +347,28 @@ final class Player {
         clock.time = seconds
         clock.duration = track.durationS ?? 0
         onTrackChange?(track)
+    }
+
+    /// What's in the player, for something that borrows it (Sync by Tapping).
+    struct Lent {
+        let queue: PlayQueue
+        let seconds: Double
+    }
+    /// Borrowed: what was in it hasn't been played to its end, and comes back.
+    private(set) var isLent = false
+
+    /// Lent out, with what's in it now, if anything is.
+    func lend() -> Lent? {
+        isLent = true
+        return current == nil ? nil : Lent(queue: queue, seconds: placeToKeep)
+    }
+
+    /// The borrowed player given back: what was in it is there again, paused; nothing, when nothing was.
+    func takeBack(_ lent: Lent?) {
+        dropTrailer()
+        letGo()
+        if let lent { putBack(lent.queue, at: lent.seconds) }
+        isLent = false
     }
 
     /// How far into the song it is, for keeping: a place in the song, when it's its video
@@ -371,10 +418,12 @@ final class Player {
         } else if audio.currentItem == nil || audio.currentItem?.status == .failed {
             // Put back from last time, or it never got going (YouTube refused it): asked for
             // afresh, from where it was.
+            queue.playsAgain()
             start(current, at: clock.time)
             return
         } else {
             lastFrame = Date()
+            queue.playsAgain()
             audio.play()
             isPlaying = true
         }
@@ -429,6 +478,7 @@ final class Player {
     func stop() {
         dropTrailer()
         letGo()
+        isLent = false  // the library's going, and what borrowed it with it
     }
 
     /// Nothing in the player any more.
@@ -975,6 +1025,11 @@ final class Player {
         publishCover(of: track)
     }
 
+    /// The song playing has another cover: the menu bar's Now Playing is given that one.
+    func coverChanged() {
+        if let current, !isPutBack { publishCover(of: current) }
+    }
+
     /// The song's cover, for the menu bar's Now Playing, once it's been read.
     private func publishCover(of track: Track) {
         Task {
@@ -1083,6 +1138,7 @@ final class Player {
             audio.seek(to: .zero)
             clock.time = 0
             publishNowPlaying()
+            if let current { onRanOut?(current) }
         }
     }
 

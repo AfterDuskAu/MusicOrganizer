@@ -864,10 +864,7 @@ struct FilmPlayerView: View {
                     .overlay(alignment: .topLeading) {
                         if fullScreen {
                             FullScreenWindowButtons(
-                                close: {
-                                    close()
-                                    model.closeWindow()  // to the menu bar, with the bear there
-                                },
+                                close: { model.closeWindow { close() } },  // to the menu bar, with the bear there
                                 minimise: { if let window = film.surface.window { model.minimise(window) } },
                                 leave: { film.surface.window?.toggleFullScreen(nil) }
                             )

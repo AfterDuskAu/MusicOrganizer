@@ -819,6 +819,8 @@ struct ChannelsView: View {
     /// (`AppModel.videosFolder`).
     @State private var kept: [VideoFiles.File] = []
     @State private var looked = false
+    /// Its folder is on a disk that isn't connected.
+    @State private var away = false
     /// Goes up when the app comes back to the front: the Finder may have changed the folder.
     @State private var backInFront = 0
 
@@ -876,10 +878,12 @@ struct ChannelsView: View {
             .padding(.vertical, 10)
             if kept.isEmpty {
                 Text(
-                    looked
-                        ? "Videos you download show up here. Right-click a video and choose Download."
-                        : "Looking…")
+                    !looked ? "Looking…"
+                        : away ? KeptShelf.away(model.videosFolder, named: "Videos")
+                            : "Videos you download show up here. Right-click a video and choose Download.")
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(kept) { VideoFileRow(file: $0) }
@@ -892,7 +896,9 @@ struct ChannelsView: View {
         .task(id: "\(model.keptArrived) \(model.videosFolder?.path ?? "") \(isActive) \(backInFront)") {
             guard isActive else { return }
             let folder = model.videosFolder
-            kept = await Task.detached { folder.map(VideoFiles.inside) ?? [] }.value
+            (kept, away) = await Task.detached {
+                (folder.map(VideoFiles.inside) ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
+            }.value
             looked = true
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1298,8 +1304,8 @@ struct MovieFinderView: View {
         let ahead = Self.mayAskMore(of: list, rules: rules, titles: titles, languageToo: languageToo, filtering: filtering)
         let none = {
             Self.noneKept(
-                showingWatched: showingWatched, rules: rules,
-                trouble: filtering ? titles.trouble(of: list.items, rules, languageToo: languageToo) : nil)
+                of: list.items, model, showingWatched: showingWatched, rules: rules, languageToo: languageToo,
+                filtering: filtering)
         }
         return MediaGrid(
             list: list, width: 140, keep: keep, waiting: waiting, mayAskMore: ahead, noneKept: none,
@@ -1327,9 +1333,17 @@ struct MovieFinderView: View {
             && titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead
     }
 
-    /// Why a list with titles in it shows none of them.
-    static func noneKept(showingWatched: Bool, rules: TitleRules, trouble: String?) -> String {
-        !showingWatched && rules.needsKey == nil ? WatchedShown.allWatched : rules.noneKept(trouble: trouble)
+    /// Why a list with titles in it shows none of them. That they've all been watched is said only when
+    /// they have, else it goes by those that haven't (2026-12-28: with the Watched switch off it was said
+    /// of films in another language, and of ones a child's profile may not see).
+    static func noneKept(
+        of items: [MediaItem], _ model: AppModel, showingWatched: Bool, rules: TitleRules, languageToo: Bool,
+        filtering: Bool
+    ) -> String {
+        let left = showingWatched ? items : items.filter { !model.isWatched($0.id) }
+        return rules.noneKept(
+            allWatched: left.isEmpty,
+            trouble: filtering ? model.titles.trouble(of: left, rules, languageToo: languageToo) : nil)
     }
 
     /// A film's or a series' page, opened over this Finder. Nothing opened from the Finder
@@ -2671,6 +2685,8 @@ struct MoviesView: View {
     @Environment(AppModel.self) private var model
     @State private var files: [VideoFiles.File] = []
     @State private var looked = false
+    /// Its folder is on a disk that isn't connected.
+    @State private var away = false
     /// Goes up when the app comes back to the front: the Finder may have changed the folder.
     @State private var backInFront = 0
 
@@ -2697,8 +2713,13 @@ struct MoviesView: View {
             Divider()
             FilmKeeps(adult: true)
             if count == 0 {
-                Text(!looked ? "Looking…" : "Nothing has been downloaded to the 18+ folder yet.")
+                Text(
+                    !looked ? "Looking…"
+                        : away ? KeptShelf.away(model.moviesFolder, named: "Movies")
+                            : "Nothing has been downloaded to the 18+ folder yet.")
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(40)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(files) { VideoFileRow(file: $0, remembering: false) }
@@ -2719,9 +2740,9 @@ struct MoviesView: View {
     /// Off the main thread: a big folder takes a moment to walk.
     private func look() async {
         let movies = model.moviesFolder
-        files = await Task.detached {
-            guard let movies else { return [] }
-            return VideoFiles.inside(VideoFiles.adultFolder(in: movies))
+        (files, away) = await Task.detached {
+            guard let movies else { return ([], false) }
+            return (VideoFiles.inside(VideoFiles.adultFolder(in: movies)), KeptShelf.onDiskAway(movies))
         }.value
         looked = true
     }
@@ -2829,8 +2850,7 @@ struct MoviesSeriesView: View {
                     !model.keptShelfLooked ? "Looking…"
                         : why
                             ?? (model.moviesOnDiskAway
-                                ? "Your Movies folder is on a disk that isn't connected (\(model.moviesFolder?.path ?? "")). "
-                                    + "Connect it, and what's in it shows up here."
+                                ? KeptShelf.away(model.moviesFolder, named: "Movies")
                                 : "There are no movies or series in your Movies folder yet. Download one from "
                                     + "its page in Movie Finder or Series Finder, and it shows up here.")
                 )
@@ -2966,10 +2986,12 @@ struct MoviesSeriesView: View {
             // wrong one (the owner, 2026-10-17). 18+ isn't offered in a child's profile.
             if !rated {
                 Menu("Move To") {
-                    let now = KeptPlace.of(file.file.url, movies: model.moviesFolder, videos: model.videosFolder)
+                    let now = Set(card.files.map {
+                        KeptPlace.of($0.file.url, movies: model.moviesFolder, videos: model.videosFolder)
+                    })
                     ForEach(KeptPlace.offered(isChild: model.profiles.current.isChild)) { place in
-                        Button(place.name) { model.moveMedia(file.file, to: place) }
-                            .disabled(place == now)
+                        Button(place.name) { model.moveMedia(card.files.map(\.file), to: place) }
+                            .disabled(now == [place])  // all of them there already
                     }
                 }
             }

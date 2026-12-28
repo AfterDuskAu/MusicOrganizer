@@ -256,6 +256,22 @@ def test_daily_cap_survives_a_restart(lib: Library, clock: FakeClock, yt: FakeYo
     assert under["daily_resume_at"] is None
 
 
+def test_a_daily_limit_changed_while_the_queue_runs_is_obeyed(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """2026-12-28: the limit was read once, as a run began, and a run can last for days."""
+    enqueue(lib, 5)
+    config.save_daily_cap(2)
+
+    def ended(job: dict[str, Any], state: str) -> None:
+        if len(yt.downloads) == 1:
+            config.save_daily_cap(3)
+
+    result = queue.run(lib, clock=clock.clock(), kinds=KINDS, ended=ended)
+    assert (result.stopped, len(yt.downloads)) == ("daily_cap", 3)
+    assert "3 downloads in 24 hours" in result.message
+
+
 def test_something_that_costs_youtube_a_download_counts_as_one(
     lib: Library, clock: FakeClock, yt: FakeYouTube
 ) -> None:
@@ -2024,6 +2040,21 @@ def test_a_download_with_no_batch_in_the_journal_says_so(
     (row,) = queue.downloads(lib.paths)
     assert "Try it again" in row["message"]
     assert len(queue.retry_downloads(lib, job_id=row["job_id"])) == 1
+
+
+def test_try_all_again_asks_for_every_download_that_ended(
+    lib: Library, clock: FakeClock, yt: FakeYouTube
+) -> None:
+    """2026-12-28: only those ended `failed` were asked for: one that went to review (another
+    length, say) stayed on the app's list, which had counted it."""
+    ends = {1: "failed", 2: "needs_review", 3: "done"}
+    _, ids = enqueue(lib, 4, kind="download")
+    with open_queue(lib.paths, write=True) as store:
+        for job_id, state in zip(ids, ends.values(), strict=False):
+            store.update_job(job_id, queue._iso(clock.now()), state=state)
+    assert len(queue.retry_downloads(lib)) == 2
+    states = [job["state"] for job in jobs(lib).values()]
+    assert states == ["cancelled", "cancelled", "done", "queued", "queued", "queued"]
 
 
 # ---- SoundCloud's songs in YouTube's pause (2026-12-27) ------------------------------------

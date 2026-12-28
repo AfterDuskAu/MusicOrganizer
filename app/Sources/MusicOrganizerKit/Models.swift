@@ -382,6 +382,20 @@ public struct PlanAnswer: Decodable, Sendable {
         /// number from 7 to 21 December 2026, no plan of a download could be read, and none
         /// was started.
         public let diskMb: Double?
+
+        /// A download with nothing to do: why, for its button (2026-12-28: it was the engine's own
+        /// word, "Nothing to do (not on youtube music).").
+        public var nothingToDo: String {
+            guard let why = skipped?.keys.sorted().first else { return "There's nothing to do." }
+            switch why {
+            case "not_on_youtube_music": return "The music service doesn't have it any more."
+            case "not_on_soundcloud": return "SoundCloud doesn't have it any more."
+            case "already_in_library": return "It's in your library already."
+            case "already_in_library_as_a_song": return "It's in your library already, as a song."
+            case "already_in_library_as_a_video": return "It's in your library already, as a video."
+            default: return "There's nothing to do (\(why.replacingOccurrences(of: "_", with: " ")))."
+            }
+        }
     }
     public let planId: String
     public let summary: Summary
@@ -594,6 +608,16 @@ public struct Playlist: Decodable, Identifiable, Hashable, Sendable {
     /// How many entries are a song's second (or third) time in the playlist.
     public var duplicates: Int { trackIds.count - Set(trackIds).count }
 
+    /// Under that question: what each button does, and the songs that can't go in at all (`PutInByHand`).
+    public static func alreadyAbout(already: Int, new: Int, leftOut: String?) -> String {
+        var said = "Add Again puts \(already == 1 ? "it" : "them") in a second time."
+        if new > 0 {
+            said = "Skip adds only the \(new) \(new == 1 ? "song that isn't" : "songs that aren't") there yet. "
+                + "Add Again puts every one in, the ones already there a second time."
+        }
+        return [said, leftOut].compactMap { $0 }.joined(separator: " ")
+    }
+
     /// What's asked before a song is put in a playlist a second time: "3 of these 10
     /// songs are already in “Road Trip”." Nil when none of them is.
     public static func alreadyQuestion(already: Int, of total: Int, in name: String) -> String? {
@@ -700,7 +724,6 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
     public var isActive: Bool { state == "queued" || state == "running" }
     public var isRunning: Bool { state == "running" }
     public var isKept: Bool { kept == true }
-    public var isFailed: Bool { state == "failed" }
     public var name: String { title ?? videoId ?? "Download" }
     /// What kind of download it is, for the list: "Song", "Video, 720p", and for one
     /// kept outside the library, "Video, up to 1080p · to Videos".
@@ -721,10 +744,18 @@ public struct PendingDownload: Decodable, Identifiable, Equatable, Sendable {
         return Int((min(max(progress, 0), 1) * 100).rounded(.down))
     }
 
+    /// Asked for once already, and to be tried again by itself: why it didn't come (2026-12-28: it said
+    /// it was waiting its turn, whatever had gone wrong).
+    public var tryingAgain: String? {
+        state == "queued" ? message?.replacingOccurrences(of: " Try again in a moment.", with: "") : nil
+    }
+
     /// What the list says while it's on its way: "Waiting its turn…", "Downloading…",
     /// "Downloading… 42%", and once it has all arrived, the work that's left.
     public var progressNote: String {
-        guard isRunning else { return "Waiting its turn…" }
+        guard isRunning else {
+            return tryingAgain.map { "It will be tried again by itself. \($0)" } ?? "Waiting its turn…"
+        }
         guard let percent else { return "Downloading…" }
         return percent >= 100 ? "Checking and naming it…" : "Downloading… \(percent)%"
     }
@@ -1110,6 +1141,11 @@ public struct Library: Sendable {
     private let byID: [String: Track]
     /// The YouTube videos the library's songs came from: "is this one mine already?"
     public let videoIDs: Set<String>
+    /// Those of them that are here as a saved video, not as a song: a song and its video have each its
+    /// own, now and then the same one.
+    public let savedVideoIDs: Set<String>
+    /// And those that are here as a song.
+    public let songIDs: Set<String>
 
     public static let empty = Library(tracks: [])
 
@@ -1160,7 +1196,9 @@ public struct Library: Sendable {
             if let id = track.trackId { ids[id] = track }
         }
         byID = ids
-        videoIDs = Set(tracks.compactMap(\.sourceId))
+        savedVideoIDs = Set(tracks.filter(\.isVideo).compactMap(\.sourceId))
+        songIDs = Set(tracks.filter { !$0.isVideo }.compactMap(\.sourceId))
+        videoIDs = savedVideoIDs.union(songIDs)
     }
 
     /// The songs with these ids, in that order; ids no longer in the library are left out.

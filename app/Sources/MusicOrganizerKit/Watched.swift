@@ -974,6 +974,14 @@ public struct CalendarEntry: Identifiable, Hashable, Sendable {
     /// open its page.
     public var film: MediaItem?
 
+    /// Said over the calendar when nobody could be asked what comes out (2026-12-28: a month opened with no
+    /// internet was empty, as if nothing did).
+    public static func unread(series: Bool, videos: Bool) -> String? {
+        guard series || videos else { return nil }
+        let who = series && videos ? "Your series and channels" : series ? "Your series" : "Your channels"
+        return "\(who) couldn't be looked at just now, so days may be missing. ⌘R looks again."
+    }
+
     /// Every episode of a series that has a time, each on its day.
     public static func episodes(
         of series: MediaItem, _ videos: [MediaDetails.Video], in timeZone: TimeZone = .current

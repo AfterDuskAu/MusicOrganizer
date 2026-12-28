@@ -257,7 +257,7 @@ def test_a_film_for_adults_is_kept_in_the_18_folder(
         assert code(opened, "stream.keep", url=url + "?again", **wrong) == rpc.INVALID_PARAMS
     assert code(opened, "stream.status") == rpc.INVALID_PARAMS
     assert code(opened, "stream.status", url=address + "/never") == rpc.USER_ERROR
-    assert result(opened, "stream.stop", url=address + "/never") == {}
+    assert result(opened, "stream.stop", url=address + "/never") == {"finishing": False}
 
 
 def test_a_film_cut_off_carries_on_from_where_it_got_to(site: tuple[Site, str], mp4: bytes) -> None:
@@ -572,6 +572,32 @@ def test_stop_ends_a_download_being_converted(
     assert not movies().exists() or list(movies().iterdir()) == []
     # What arrived stays its two days; the half-made copy doesn't.
     assert left_in_cache() == [f"{job.id}.json", f"{job.id}.part"]
+
+
+def test_a_film_stopped_as_its_put_in_its_folder_is_said_to_be_kept(
+    site: tuple[Site, str], mp4: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: it's finished, and nothing said so: the app showed "Stopped." of a film that
+    turned up."""
+    copying, stopped, real = threading.Event(), threading.Event(), fileops._sync_file
+    fetching = fetcher()
+
+    def slowly(fd: int) -> None:
+        if fetching._find(url) is not None and fetching._find(url).copying:  # type: ignore[union-attr]
+            copying.set()
+            stopped.wait(10)
+        real(fd)
+
+    monkeypatch.setattr(fileops, "_sync_file", slowly)
+    served, address = site
+    served.pages["/a.mp4"] = Page(mp4)
+    url = address + "/a.mp4"
+    fetching.keep(url, "A Film")
+    assert copying.wait(20)
+    assert fetching.stop(url) is True
+    stopped.set()
+    assert waited(fetching, url)["kept_path"] == str(movies() / "A Film.mp4")
+    assert fetching.stop(url) is False  # there's nothing more to finish
 
 
 def test_a_film_being_copied_as_the_engine_stops_leaves_nothing_behind(

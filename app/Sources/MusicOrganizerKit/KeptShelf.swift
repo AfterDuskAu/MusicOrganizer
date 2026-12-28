@@ -314,6 +314,12 @@ extension KeptShelf {
         return !exists("/Volumes/" + parts[2])
     }
 
+    /// Said in place of "nothing here yet" then.
+    public static func away(_ folder: URL?, named name: String) -> String {
+        "Your \(name) folder is on a disk that isn't connected (\(folder?.path ?? "")). "
+            + "Connect it, and what's in it shows up here."
+    }
+
     /// Which title each film here is, for paired video apps (`sharing.film_titles`, 2026-12-23):
     /// every file of a card whose title is sure (`KeptTitles.sure`), with the title's own id (a
     /// series' for an episode). The shelf never has the 18+ folder or the videos folder in it.

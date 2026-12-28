@@ -80,6 +80,12 @@ final class TMDBTests: XCTestCase {
             TitleRules(ratings: ["G"]).noneKept(trouble: "TMDB is away."),
             "TMDB is away. What isn't known yet is left out; it's asked again in ten minutes.")
         XCTAssertTrue(TitleRules(language: "en").noneKept(trouble: nil).hasPrefix("Nothing here was first made in English"))
+        // With the Watched switch off, that they're all watched only when they are (2026-12-28), and never
+        // for a child's profile with no key, where the switch would show nothing.
+        XCTAssertEqual(TitleRules(language: "en").noneKept(allWatched: true, trouble: nil), WatchedShown.allWatched)
+        XCTAssertEqual(TitleRules().noneKept(allWatched: true, trouble: nil), WatchedShown.allWatched)
+        let child = TitleRules.of(language: "en", ratings: ["G"], key: false)
+        XCTAssertEqual(child.noneKept(allWatched: true, trouble: nil), child.needsKey)
     }
 
     func testAChildsProfileIsKeptToTheRatingsTickedAndOnlyAChilds() throws {

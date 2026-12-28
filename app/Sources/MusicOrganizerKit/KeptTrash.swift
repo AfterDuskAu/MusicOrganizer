@@ -58,14 +58,14 @@ public enum KeptTrash {
         public init(path: String, why: String) { (self.path, self.why) = (path, why) }
     }
 
-    /// What's said when some of `count` files stayed; nil when they all went.
-    public static func said(_ stayed: [Stayed], of count: Int) -> String? {
+    /// What's said when some of `count` files stayed; nil when they all went. `went`: where to.
+    public static func said(_ stayed: [Stayed], of count: Int, went place: String = "to the Trash") -> String? {
         guard let first = stayed.first else { return nil }
         guard count > 1 else { return first.why }
         let went = count - stayed.count
         let start = went == 0
-            ? "None of the \(count) files went to the Trash."
-            : "\(went) of the \(count) files went to the Trash. \(stayed.count == 1 ? "This one" : "These") stayed:"
+            ? "None of the \(count) files went \(place)."
+            : "\(went) of the \(count) files went \(place). \(stayed.count == 1 ? "This one" : "These") stayed:"
         var lines = [start] + stayed.prefix(5).map { "“\(($0.path as NSString).lastPathComponent)”: \($0.why)" }
         if stayed.count > 5 { lines.append("And \(stayed.count - 5) more.") }
         return lines.joined(separator: "\n")

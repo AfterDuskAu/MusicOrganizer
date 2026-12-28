@@ -128,14 +128,17 @@ public struct SidebarLayout: Equatable, Sendable {
         sections[at].rows = kept
     }
 
-    /// A row one place up (-1) or down (+1) in its section.
-    public mutating func nudge(_ row: String, by step: Int) {
+    /// A row one place up (-1) or down (+1) in its section, past the ones this profile hasn't (`offered`:
+    /// a child's hasn't them all, and a row changed places with one that isn't there: 2026-12-28).
+    public mutating func nudge(_ row: String, by step: Int, offered: (String) -> Bool = { _ in true }) {
         guard let at = sections.firstIndex(where: { $0.rows.contains(row) }),
             let index = sections[at].rows.firstIndex(of: row)
         else { return }
-        let target = index + step
-        guard sections[at].rows.indices.contains(target) else { return }
-        sections[at].rows.swapAt(index, target)
+        var target = index + step
+        while sections[at].rows.indices.contains(target), !offered(sections[at].rows[target]) { target += step }
+        guard step != 0, sections[at].rows.indices.contains(target) else { return }
+        sections[at].rows.remove(at: index)
+        sections[at].rows.insert(row, at: target)
     }
 
     /// A section one place up (-1) or down (+1).

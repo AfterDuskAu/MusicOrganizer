@@ -1752,6 +1752,10 @@ class Server:
         cap = want(params, "daily_cap", int)
         if cap is not None:
             save_daily_cap(cap)  # config.py does its own writing (rule 3)
+            # Downloads the old limit had stopped go on with a higher one (2026-12-28: they
+            # waited for the next day, or for something else to start the queue).
+            if self.lib is not None:
+                self.start_queue()
         quality = want(params, "song_quality", str)
         if quality is not None:
             save_song_quality(quality)
@@ -2400,9 +2404,9 @@ class Server:
         """A film that was being kept isn't any more. Nothing in the Movies folder is
         touched: nothing of it was there yet."""
         info_hash = need(params, "info_hash", str)
-        if self._films is not None:
-            self._films.stop_keeping(info_hash, playing=want(params, "playing", bool) is True)
-        return {}
+        playing = want(params, "playing", bool) is True
+        films = self._films
+        return {"finishing": films is not None and films.stop_keeping(info_hash, playing=playing)}
 
     def torrent_stop(self, params: dict[str, Any]) -> dict[str, Any]:
         info_hash = want(params, "info_hash", str)
@@ -2563,9 +2567,7 @@ class Server:
         """The owner has changed their mind about a download. What arrived stays in the
         app's cache for two days, so Download pressed again carries on from there."""
         which = self._which_fetch(params)
-        if self._fetcher is not None:
-            self._fetcher.stop(which)
-        return {}
+        return {"finishing": self._fetcher is not None and self._fetcher.stop(which)}
 
     # -- methods: TMDB, with the owner's own key (2026-11-05) --
 
@@ -2993,7 +2995,7 @@ class Server:
         return {"downloads": queue.downloads(lib.paths)}
 
     def queue_retry(self, params: dict[str, Any]) -> dict[str, Any]:
-        """One of the owner's downloads tried again, or every failed one (2026-12-23), each
+        """One of the owner's downloads tried again, or every one that ended (2026-12-23), each
         from the old job's own operation."""
         lib = self._library()
         if want(params, "failed", bool, False):

@@ -364,8 +364,10 @@ final class MediaBrowser {
             }
             guard profile == mine else { return }
             (addons, unread) = (answer.addons, Set(answer.unread ?? []))
-            problem = addons.isEmpty ? "The lists couldn't be reached. Check the internet connection." : nil
-            loaded = !addons.isEmpty
+            // An empty list is one the owner emptied, unless some of the app's own couldn't be read
+            // (2026-12-28: every page said the lists couldn't be reached, for good).
+            loaded = !addons.isEmpty || answer.unread?.isEmpty == true
+            problem = loaded ? nil : "The lists couldn't be reached. Check the internet connection."
         } catch {
             if profile == mine, !loaded { problem = error.localizedDescription }
         }

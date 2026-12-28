@@ -225,9 +225,10 @@ public struct TitleRules: Equatable, Sendable {
     }
 
     /// Said by a Finder when its whole list is left out by these; `trouble`: why TMDB's last answers
-    /// didn't come.
-    public func noneKept(trouble: String?) -> String {
+    /// didn't come. `allWatched`: every title in it is watched, with the Watched switch off.
+    public func noneKept(allWatched: Bool = false, trouble: String?) -> String {
         if let needsKey { return needsKey }
+        if allWatched { return WatchedShown.allWatched }
         if let trouble { return Self.unknown(trouble) }
         if ratings != nil { return ChildsProfile.nothingRated }
         return "Nothing here was first made in \(OriginalLanguage.name(language)), as TMDB has it. "

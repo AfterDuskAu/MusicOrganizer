@@ -202,11 +202,12 @@ final class SongQualityTests: XCTestCase {
         XCTAssertTrue(SongQuality.isSwapping(going))
         XCTAssertFalse(SongQuality.isSwapping(over) || SongQuality.isSwapping(nil))
 
-        // Waiting for the sign-in: said, and not that it carries on by itself.
+        // Waiting for the sign-in, or for the owner's Resume (why is said under it): not that it carries
+        // on by itself, nor that it's the sign-in when it isn't (2026-12-28).
         let held = try decode(
             QueueTally.self,
             #"{"batch_id": "b_1", "total": 150, "states": {"done": 40, "queued": 110}, "held": "Brave isn't signed in to YouTube."}"#)
-        XCTAssertEqual(SongQuality.progress(held), "Swapping: 40 of 150 songs done. It's waiting for the sign-in.")
+        XCTAssertEqual(SongQuality.progress(held), "Swapping: 40 of 150 songs done. The rest are waiting.")
         XCTAssertNil(try decode(QueueTally.self, #"{"batch_id": null, "total": 0, "states": {}}"#).held)
     }
 

@@ -203,5 +203,9 @@ final class KeepTurnsTests: XCTestCase {
             KeptTrash.said(Array(repeating: busy, count: 7), of: 7)?.hasSuffix("And 2 more.") ?? false)
         XCTAssertTrue(
             KeptTrash.said([busy, busy], of: 2)?.hasPrefix("None of the 2 files went to the Trash.") ?? false)
+        // Move To, of a film and its copy (2026-12-28).
+        XCTAssertTrue(
+            KeptTrash.said([busy], of: 2, went: "to Series")?.hasPrefix("1 of the 2 files went to Series. This one stayed:")
+                ?? false)
     }
 }

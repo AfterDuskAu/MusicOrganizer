@@ -94,6 +94,11 @@ struct HomeView: View {
             }
         }
         .task(id: model.phase) { await model.media.load(model) }
+        // The Finder may have changed the Movies folder meanwhile (as Videos → Movies/Series looks again).
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard isActive, sections.contains(where: { $0.kind == "downloaded" && $0.group != .channels }) else { return }
+            Task { await model.lookAtKeptFilms() }
+        }
         // The rows asked again: what couldn't be had, when the internet is back; all of them by ⌘R.
         .onChange(of: model.internetBack) { lists.internetIsBack() }
         .onChange(of: model.homeRefresh) { lists.askAgain() }
@@ -522,7 +527,9 @@ private struct HomeRow: View {
                 if cards.isEmpty {
                     note(
                         leftOut(sifted)
-                            ?? (model.keptShelfLooked ? "What you download shows up here." : "Looking…"))
+                            ?? (!model.keptShelfLooked ? "Looking…"
+                                : model.moviesOnDiskAway ? KeptShelf.away(model.moviesFolder, named: "Movies")
+                                    : "What you download shows up here."))
                 } else {
                     PagedCards(items: cards, width: 122, height: 250, open: { openKept($0) }) { card in
                         Button { openKept(card) } label: { KeptCard(card: card) }
@@ -1105,11 +1112,17 @@ private struct DownloadedVideoCards: View {
     @Environment(AppModel.self) private var model
     @State private var files: [VideoFiles.File] = []
     @State private var looked = false
+    /// Its folder is on a disk that isn't connected.
+    @State private var away = false
+    /// Goes up when the app comes back to the front: the Finder may have changed the folder.
+    @State private var backInFront = 0
 
     var body: some View {
         Group {
             if files.isEmpty {
-                Text(looked ? "Videos you download show up here." : "Looking…")
+                Text(
+                    !looked ? "Looking…"
+                        : away ? KeptShelf.away(model.videosFolder, named: "Videos") : "Videos you download show up here.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 44)
@@ -1124,10 +1137,15 @@ private struct DownloadedVideoCards: View {
                 }
             }
         }
-        .task(id: "\(model.keptArrived) \(model.videosFolder?.path ?? "")") {
+        .task(id: "\(model.keptArrived) \(model.videosFolder?.path ?? "") \(backInFront)") {
             let folder = model.videosFolder
-            files = await Task.detached { folder.map(VideoFiles.inside) ?? [] }.value
+            (files, away) = await Task.detached {
+                (folder.map(VideoFiles.inside) ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
+            }.value
             looked = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            backInFront += 1
         }
     }
 }

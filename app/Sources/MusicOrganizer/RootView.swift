@@ -706,13 +706,13 @@ struct MainView: View {
     private func songs(in dropped: [DroppedSong]) -> [Track] {
         let found = DraggedSongs.songs(
             in: DroppedSong.what(in: dropped), of: model.everything.tracks, root: model.root)
-        let songs = DraggedSongs.ordered(found.filter { $0.trackId != nil }, asRows: CarriedDownloads.rows)
-        if let first = found.first, songs.isEmpty {
-            model.notice =
-                "“\(first.title)” was put in the library's folder by hand, so it can't have a heart or go in a playlist."
-        } else if songs.isEmpty {
-            model.notice = "Only songs from your library can be dropped there."
+        // One of them that can't go there is left out, and said, by what takes them (`sayLeftOut`).
+        guard found.isEmpty || found.contains(where: { $0.trackId != nil }) else {
+            model.sayLeftOut(of: found)
+            return []
         }
+        let songs = DraggedSongs.ordered(found, asRows: CarriedDownloads.rows)
+        if songs.isEmpty { model.notice = "Only songs from your library can be dropped there." }
         return songs
     }
 
@@ -960,19 +960,74 @@ struct MainView: View {
 
     /// Search lives behind this button, so no page carries a search field it isn't using.
     private var searchButton: some View {
-        Button {
-            if current == .songs {
-                model.searchAsked += 1
-            } else {
-                model.searching.toggle()
-                if model.searching { model.searchAsked += 1 }
-            }
-        } label: {
+        Button(action: askSearch) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(model.searching ? Color.accentColor : .primary)
+                .foregroundStyle(model.searching && searches == .library ? Color.accentColor : .primary)
         }
         .keyboardShortcut("f")
-        .help(model.searching && current != .songs ? "Close search" : "Search your library (⌘F)")
+        .help(searches.help(searching: searchBarShows))
+    }
+
+    /// The library's bar is open, and in sight: it's in the page, under an album opened from it.
+    private var searchBarShows: Bool {
+        model.searching && current != .songs && paths[current]?.isEmpty != false && !showNowPlaying
+    }
+
+    /// What there is to search on the page that's showing (`PageSearch`).
+    private var searches: PageSearch {
+        let search = PageSearch(page: current.key)
+        // Under a film's page, or an album's, a page's own box is out of sight.
+        if model.trail.isCovered(current) || (search == .own && paths[current]?.isEmpty == false) { return .none }
+        return search
+    }
+
+    /// ⌘F and the magnifying glass. The library's bar opens over a page of its songs; a page with a
+    /// search box of its own has the typing cursor put in that; from any other, it's Songs, with the
+    /// cursor in its bar. Until 2026-12-28 the library's bar opened over Home, Settings, the Calendar and
+    /// every Finder too, where what was typed searched nothing.
+    private func askSearch() {
+        // Nothing of the page's is in sight, and the keys are the film's (the button is only hidden then).
+        guard !model.film.isOpen, !model.pictureFullScreen, !model.showingBear else { return }
+        let (what, showed) = (searches, searchBarShows)
+        showNowPlaying = false
+        if what == .library, current != .songs {
+            paths[current] = nil  // an album opened from the page is over the bar
+            model.searchHere(!showed)
+            return
+        }
+        if what == .own, let window = MainWindowNet.mainWindow ?? NSApp.keyWindow, PageBox.focus(in: window) { return }
+        paths[.songs] = nil
+        model.searchSongs()
+    }
+
+    /// The `song…` steps (`Bench.songAsked`).
+    private func benchSong(_ what: String, _ title: String, _ file: String?) async {
+        let player = model.player
+        if what == "end" {
+            player.seek(to: max(0, player.clock.duration - 1))
+            return Bench.say("BENCH song end: “\(player.current?.title ?? "nothing")” a second before its end")
+        }
+        guard let track = model.everything.tracks.first(where: { $0.title == title }) else {
+            return Bench.say("BENCH song \(what): there's no song called “\(title)”")
+        }
+        let isScratch = model.root.map { UnseenCopy.isScratch($0.path) } ?? false
+        switch what {
+        case "play":
+            player.volume = 0
+            player.play([track])
+        case "next": player.queueNext([track])
+        case "last": player.queueLast([track])
+        case "delete" where isScratch: model.deleteDownloads([track], keepingFiles: true)
+        case "cover" where isScratch:
+            do {
+                try await model.saveEdit(
+                    of: track, changes: [:], lyrics: nil, coverFile: file.map { URL(fileURLWithPath: $0) })
+            } catch {
+                return Bench.say("BENCH song cover: \(error.localizedDescription)")
+            }
+        default: return Bench.say("BENCH song \(what): only with a scratch library")
+        }
+        Bench.say("BENCH song \(what): “\(track.title)”")
     }
 
     /// The library's songs `Bench`'s `picks` makes cards of, in the cards' order.
@@ -1017,6 +1072,14 @@ struct MainView: View {
                 let words = String(step.name.dropFirst(7))
                 model.searching = !words.isEmpty
                 model.searchText = words
+            } else if step.name == "find" {
+                // ⌘F, and where it went.
+                askSearch()
+                try? await Task.sleep(for: .seconds(1))
+                let typing = NSApp.windows.lazy.compactMap { PageBox.typing(in: $0) }.first
+                let open = searchBarShows && searches == .library
+                Bench.say("BENCH find: on \(current.key), the library's bar \(open ? "open" : "not open") over it, "
+                    + "the cursor in “\(typing ?? "nothing")”, the tooltip “\(searches.help(searching: open))”")
             } else if step.name.hasPrefix("finder=") {
                 model.youtubeQuery = String(step.name.dropFirst(7))
             } else if step.name.hasPrefix("type=") {
@@ -1337,6 +1400,8 @@ struct MainView: View {
             } else if step.name == "nextsong" {
                 // Next, as its button, a media key and the end of a full-screen picture's bar press it.
                 model.player.next()
+            } else if let asked = Bench.songAsked(step.name) {
+                await benchSong(asked.what, asked.title, asked.file)
             } else if step.name.hasPrefix("until=") {
                 await Bench.waitForGo(String(step.name.dropFirst(6)))
             } else if step.name == "refresh" {
@@ -1947,8 +2012,8 @@ struct MainView: View {
     /// page opened so far is kept exactly as it was left, out of the window (`PageHost`).
     private var pages: some View {
         VStack(spacing: 0) {
-            // Songs has its own, always there.
-            if model.searching, ![.songs, .youtube, .settings].contains(current) {
+            // Songs has its own, always there. Only over a page whose songs it searches (`PageSearch`).
+            if model.searching, current != .songs, searches == .library {
                 SearchBar()
                 Divider()
             }
@@ -2136,6 +2201,10 @@ private struct SearchBar: View {
         .onAppear {
             if model.searchText.isEmpty { focused = true }
         }
+        .task(id: model.searchAsked) {
+            guard model.searchWanted else { return }
+            await takeCursor($focused, model)
+        }
     }
 }
 
@@ -2145,6 +2214,8 @@ private struct SearchBar: View {
 /// moves. ⌘F and the magnifying glass put the typing cursor in it. It never takes the
 /// cursor by itself: the space bar and the arrows stay the player's until it's clicked.
 struct SongsSearchBar: View {
+    /// Songs is the page showing.
+    let isActive: Bool
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
 
@@ -2161,7 +2232,24 @@ struct SongsSearchBar: View {
             .onTapGesture { focused = true }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-            .onChange(of: model.searchAsked) { focused = true }
+            // Asked for on another page too (⌘F on Home): the bar can only take the cursor once this
+            // page is in the window, a moment after it's the one showing.
+            .task(id: "\(isActive) \(model.searchAsked)") {
+                guard isActive, model.searchWanted else { return }
+                await takeCursor($focused, model)
+            }
+    }
+}
+
+/// The typing cursor put in a search bar that was asked for: tried for half a second, since a bar just put
+/// in the window can't take it at once.
+@MainActor
+private func takeCursor(_ focused: FocusState<Bool>.Binding, _ model: AppModel) async {
+    model.searchWanted = false
+    for _ in 0..<10 {
+        focused.wrappedValue = true
+        try? await Task.sleep(for: .milliseconds(50))
+        if focused.wrappedValue || Task.isCancelled { return }
     }
 }
 
@@ -2477,7 +2565,7 @@ private struct CustomiseSidebar: View {
     {
         let entry = SidebarItem(key: key)
         let library = SidebarChoice.all.contains(key)
-        let index = section.rows.firstIndex(of: key) ?? 0
+        let rows = section.rows.filter(offered)
         return HStack {
             Toggle(
                 isOn: Binding(
@@ -2495,10 +2583,10 @@ private struct CustomiseSidebar: View {
             .disabled(library && shown == [key])
             Spacer()
             Menu {
-                Button("Move Up") { change { $0.nudge(key, by: -1) } }
-                    .disabled(index == 0)
-                Button("Move Down") { change { $0.nudge(key, by: 1) } }
-                    .disabled(index == section.rows.count - 1)
+                Button("Move Up") { change { $0.nudge(key, by: -1, offered: offered) } }
+                    .disabled(rows.first == key)
+                Button("Move Down") { change { $0.nudge(key, by: 1, offered: offered) } }
+                    .disabled(rows.last == key)
                 Divider()
                 ForEach(layout.sections.map(\.name).filter { $0 != section.name }, id: \.self) { name in
                     Button("Move to \(name)") { change { $0.move(key, to: name) } }
@@ -2683,12 +2771,7 @@ private struct AddingAgainQuestion: ViewModifier {
             }
         } message: {
             if let waiting {
-                Text(
-                    waiting.new.isEmpty
-                        ? "Add Again puts \(waiting.already == 1 ? "it" : "them") in a second time."
-                        : "Skip adds only the \(waiting.new.count) "
-                            + "\(waiting.new.count == 1 ? "song" : "songs") that \(waiting.new.count == 1 ? "isn't" : "aren't") there yet. "
-                            + "Add Again puts every one in, the ones already there a second time.")
+                Text(waiting.about)
             }
         }
     }

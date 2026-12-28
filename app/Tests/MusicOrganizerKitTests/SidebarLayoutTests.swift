@@ -52,6 +52,24 @@ final class SidebarLayoutTests: XCTestCase {
         XCTAssertEqual(layout.rows(in: "Media Discovery").first, "watchlist")
     }
 
+    /// A row a child's profile hasn't isn't in Customise Sidebar: a move goes past it (2026-12-28: one
+    /// click changed places with it, and nothing seemed to happen).
+    func testMovingUpAndDownPassesRowsTheProfileHasnt() {
+        var layout = SidebarLayout.read(nil)
+        let rows = Array(layout.rows(in: "Media Discovery").prefix(4))  // home, watchlist, calendar, youtube
+        let offered = { (row: String) in row != rows[1] && row != rows[2] }
+        layout.nudge(rows[3], by: -1, offered: offered)
+        XCTAssertEqual(layout.rows(in: "Media Discovery").prefix(4), [rows[3], rows[0], rows[1], rows[2]])
+        layout.nudge(rows[3], by: -1, offered: offered)  // the first there is: it stays
+        XCTAssertEqual(layout.rows(in: "Media Discovery").first, rows[3])
+        layout.move(rows[3], to: "Media Discovery", at: 4)
+        XCTAssertEqual(layout.rows(in: "Media Discovery").prefix(4), rows[...])
+        layout.nudge(rows[0], by: 1, offered: offered)
+        XCTAssertEqual(layout.rows(in: "Media Discovery").prefix(4), [rows[1], rows[2], rows[3], rows[0]])
+        layout.nudge(rows[1], by: -1, offered: { $0 != rows[1] })
+        XCTAssertEqual(layout.rows(in: "Media Discovery").first, rows[1])
+    }
+
     func testWhatsSavedIsReadForgivingly() {
         // Unknown sections and rows dropped, a row twice kept once, and a section and the
         // rows that weren't saved put back in their standard places.

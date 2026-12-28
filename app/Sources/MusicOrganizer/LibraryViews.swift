@@ -170,7 +170,7 @@ struct SongList: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if source == .all { SongsSearchBar() }
+            if source == .all { SongsSearchBar(isActive: isActive) }
             Divider()
             if !ready {
                 Color.clear
@@ -340,7 +340,7 @@ struct SongList: View {
             shown: Set(SongColumns.optional.map(\.id).filter { SongColumns.isShown($0, in: columns) })
                 .union(showsListened ? ["listened"] : []),
             playing: model.player.current?.id, isPlaying: model.player.isPlaying,
-            favourites: model.favourites, model: model,
+            favourites: model.favourites, covers: Covers.shared.changes, model: model,
             setShown: { columns[visibility: $0] = $1 ? .visible : .hidden },
             primary: { place in model.player.play(rows.map(\.track), startAt: place) },
             menu: { ids in AnyView(menu(for: ids)) },
@@ -548,7 +548,12 @@ struct AlbumsView: View {
 
     var body: some View {
         let albums = model.albums
-        if albums.isEmpty {
+        if albums.isEmpty, model.library.albums.isEmpty {
+            // Nothing was searched for (2026-12-28: an empty library said "No Results").
+            Text("No albums in your library yet.")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if albums.isEmpty {
             ContentUnavailableView.search(text: model.searchText)
                 // It fills the page: left at its own height, the whole page (its heading too)
                 // sat in the middle of the window, under a gap.

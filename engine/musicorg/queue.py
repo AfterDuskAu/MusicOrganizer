@@ -528,6 +528,8 @@ def run(
         )
         runner.ended = ended or (lambda job, job_state: None)
         runner.wake = wake
+        if config is None:
+            runner.cap_now = lambda: Config.load().throttle()["daily_cap"]
         runner.requeue_interrupted()
         _clean_old_staging(lib)
         return runner.loop(should_stop)
@@ -561,6 +563,7 @@ class _Runner:
         self.should_stop: Callable[[], bool] = lambda: False
         self.ended: Ended = lambda job, job_state: None
         self.wake: threading.Event | None = None  # new work came (`run`)
+        self.cap_now: Callable[[], int] | None = None  # the daily limit as it's set now
 
     # -- the loop --
 
@@ -1123,6 +1126,9 @@ class _Runner:
         """When the next download may start, if the rolling 24-hour cap is reached."""
         now = self.clock.now()
         times = self._recent_downloads(now)
+        if self.cap_now is not None:
+            # Changed in Settings while a run went on: obeyed by it (2026-12-28).
+            self.throttle["daily_cap"] = self.cap_now()
         if len(times) < self.throttle["daily_cap"]:
             return None
         return times[len(times) - self.throttle["daily_cap"]] + DAY
@@ -1877,7 +1883,8 @@ def let_go(lib: Library, old: list[dict[str, Any]]) -> int:
 
 def retry_downloads(lib: Library, *, job_id: int | None = None) -> list[int]:
     """Try the owner's downloads again (2026-12-23, the audit): one that ended without the
-    song (`job_id`), or else every one that ended `failed`. Each is a new job made from the
+    song (`job_id`), or else every one of them, `failed` or `needs_review` (until 2026-12-28
+    only `failed`, and the app's Try All Again left the rest). Each is a new job made from the
     old one's own operation, so it keeps the playlist it was for and the names it was found
     by (the app's Try Again asked for the video id alone, and a song from an import joined
     no playlist). They go in one new batch; the old rows are cancelled, as `dismiss_download`
@@ -1886,7 +1893,7 @@ def retry_downloads(lib: Library, *, job_id: int | None = None) -> list[int]:
         raise RuntimeError("trying downloads again needs the library open for writing")
     with open_queue(lib.paths, write=False) as store:
         if job_id is None:
-            old = store.jobs(kind="download", state="failed")
+            old = store.jobs(kind="download", states=TRIED_AGAIN)
         else:
             job = store.job(job_id)
             if job is None or job["kind"] != "download" or job["state"] not in TRIED_AGAIN:

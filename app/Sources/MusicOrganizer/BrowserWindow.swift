@@ -477,9 +477,16 @@ final class PageBrowser {
             }
         } catch {
             let stopped = Task.isCancelled || error is CancellationError
-            if let engineId { Task { _ = try? await model.ask("stream.stop", ["id": engineId], as: Empty.self) } }
             say(media.id, stopped ? "Stopped." : "Couldn't save it: \(error.localizedDescription)",
                 running: false, failed: !stopped)
+            if let engineId {
+                Task { [weak self] in
+                    let answer = try? await model.ask("stream.stop", ["id": engineId], as: KeepStopped.self)
+                    // It had all come, and was being put in its folder: it's finished (2026-12-28: "Stopped."
+                    // was said of a film that turned up there).
+                    if stopped, answer?.finishing == true { self?.say(media.id, KeepStopped.said, running: false) }
+                }
+            }
         }
         model.browserStops[media.id] = nil
     }
@@ -495,7 +502,7 @@ final class PageBrowser {
         for (track, parts) in [("video", choice.video), ("audio", choice.audio)] where !parts.isEmpty {
             var at = 0
             for part in parts {
-                try await eachPiece(of: part, frame: media.frame) { piece in
+                try await eachPiece(of: part, alone: parts.count == 1, frame: media.frame) { piece in
                     try Task.checkCancellation()
                     let answer = try await model.ask(
                         "browser.part", ["id": engineId, "track": track, "at": at, "data": piece],
@@ -522,7 +529,7 @@ final class PageBrowser {
     /// it (a whole file a manifest names, fetched a piece at a time when the address takes
     /// ranges). Each piece is sent before the next is fetched.
     private func eachPiece(
-        of part: StreamPart, frame: String?, send: (String) async throws -> Void
+        of part: StreamPart, alone: Bool, frame: String?, send: (String) async throws -> Void
     ) async throws {
         if let range = part.range {
             let answer = try await fetch(part.url, first: range.lowerBound, last: range.upperBound, frame: frame)
@@ -536,14 +543,35 @@ final class PageBrowser {
         }
         let first = try await fetch(part.url, first: 0, last: Self.piece - 1, frame: frame)
         try await send(first.data)
-        guard first.status == 206, let whole = first.total, whole > first.length else { return }
-        var at = first.length
-        while at < whole {
+        guard first.status == 206 else { return }  // all of it came at once
+        // How big it is, where the page is let see it. Often it isn't: then it's asked on until there's no
+        // more (2026-12-28: a film was kept as finished after its first 8 MB).
+        let whole = first.total
+        var (at, came) = (first.length, first.length)
+        while let range = FilePieces.next(at: at, came: came, piece: Self.piece, whole: whole, alone: alone) {
             try Task.checkCancellation()
-            let next = try await fetch(part.url, first: at, last: min(at + Self.piece, whole) - 1, frame: frame)
-            guard next.length > 0 else { throw BrowserError.cutOff }
+            let next: Fetched
+            do {
+                next = try await fetch(part.url, first: range.lowerBound, last: range.upperBound, frame: frame)
+            } catch BrowserError.answered(416) where whole == nil {
+                return  // nothing after what's here
+            } catch where FilePieces.isTheEnd(at: at, came: came, first: first.length, piece: Self.piece, whole: whole) {
+                try Task.checkCancellation()  // stopped, not refused
+                return
+            }
+            if next.status == 200 {
+                // This time all of it was sent: what's here already is cut off its start.
+                guard let data = Data(base64Encoded: next.data) else { throw BrowserError.cutOff }
+                guard data.count >= (whole ?? 0) else { throw BrowserError.cutOff }
+                if data.count > at { try await send(data.subdata(in: at..<data.count).base64EncodedString()) }
+                return
+            }
+            guard next.length > 0 else {
+                if whole == nil { return }
+                throw BrowserError.cutOff
+            }
             try await send(next.data)
-            at += next.length
+            (at, came) = (at + next.length, next.length)
         }
     }
 
@@ -557,20 +585,24 @@ final class PageBrowser {
         defer { downloads[media.id] = nil }
         // Its progress, each second; a round under way when the save stops shows nothing, so
         // "Stopped." stays (`Rounds`, 2026-12-24: it was written over with "Saving: 18%").
-        let watch = Rounds.start { [weak self] () -> (fraction: Double, total: Int64)? in
+        let watch = Rounds.start { [weak self] () -> (fraction: Double?, bytes: Int64)? in
             guard let self, let model = self.model else { return nil }
             let progress = download.progress
-            guard progress.totalUnitCount > 0 else { return nil }
+            guard progress.totalUnitCount > 0 else {
+                // The site doesn't say how big it is: how much has come is still shown, and the engine
+                // still hears that it's coming (2026-12-28: the line stood still to the end).
+                _ = try? await model.ask("browser.progress", ["id": engineId, "progress": 0], as: Empty.self)
+                return progress.completedUnitCount > 0 ? (nil, progress.completedUnitCount) : nil
+            }
             let fraction = progress.fractionCompleted
             _ = try? await model.ask(
                 "browser.progress",
                 ["id": engineId, "progress": fraction, "size": Int(progress.totalUnitCount)], as: Empty.self)
             return (fraction, progress.totalUnitCount)
         } show: { [weak self] found in
-            let size = ByteCountFormatter.string(fromByteCount: found.total, countStyle: .file)
-            self?.say(
-                media.id, "Saving: \(Int(found.fraction * 100))% of \(size). Keep this window open until it's done.",
-                progress: found.fraction)
+            let size = ByteCountFormatter.string(fromByteCount: found.bytes, countStyle: .file)
+            let how = found.fraction.map { "\(Int($0 * 100))% of \(size)" } ?? "\(size) so far"
+            self?.say(media.id, "Saving: \(how). Keep this window open until it's done.", progress: found.fraction)
         }
         defer { watch.cancel() }
         try await withTaskCancellationHandler {

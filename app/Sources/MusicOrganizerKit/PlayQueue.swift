@@ -21,6 +21,9 @@ public struct PlayQueue: Sendable {
     public private(set) var position: Int?
     public private(set) var shuffle = false
     public var repeatMode: Repeat = .off
+    /// The last song was played to its end, and there was nothing after it: `current` is still that
+    /// song, though it has had its turn. Until another plays, or Play is pressed again (`playsAgain`).
+    public private(set) var ranOut = false
 
     public init() {}
 
@@ -38,6 +41,7 @@ public struct PlayQueue: Sendable {
         using generator: inout some RandomNumberGenerator
     ) {
         self.tracks = tracks
+        ranOut = false
         askedNext = []
         missedOnce = []
         list = Array(tracks.indices)
@@ -104,6 +108,7 @@ public struct PlayQueue: Sendable {
         if position + 1 < order.count {
             self.position = position + 1
         } else if repeatMode == .off {
+            if finished { ranOut = true }
             return nil
         } else {
             self.position = 0
@@ -111,6 +116,9 @@ public struct PlayQueue: Sendable {
         moved()
         return current
     }
+
+    /// Play was pressed on the last song after the queue had run out: it's playing again.
+    public mutating func playsAgain() { ranOut = false }
 
     /// Move past the songs that aren't `wanted` to the next that is, and return it. Nil, with
     /// nothing moved, when there's none: round again to the start only if the queue repeats.
@@ -138,6 +146,7 @@ public struct PlayQueue: Sendable {
     /// Another song is playing: what was asked for next and is playing now, or was gone past,
     /// has had its turn.
     private mutating func moved() {
+        ranOut = false
         guard let position, !askedNext.isEmpty else { return }
         askedNext.formIntersection(order[(position + 1)...])
     }
@@ -320,6 +329,8 @@ public struct KeptQueue: Codable, Equatable, Sendable {
     var repeats: String
     /// How far into the song it was.
     var seconds: Double
+    /// It had played to its end (`PlayQueue.ranOut`). Not in one kept before 28 December 2026.
+    var ranOut: Bool?
 
     /// Some of the songs are the library's, and can only be put back from it.
     public var needsLibrary: Bool { songs.contains { $0.id != nil } }
@@ -355,6 +366,7 @@ extension PlayQueue {
         }
         kept.place = kept.order.firstIndex { $0 == places[from] } ?? 0
         if from == order[position], seconds.isFinite { kept.seconds = max(0, seconds) }
+        if ranOut, from == order[position] { kept.ranOut = true }
         return kept
     }
 
@@ -384,6 +396,7 @@ extension PlayQueue {
         queue.position = position
         queue.askedNext = Set(kept.next.compactMap { places[$0] })
             .intersection(queue.order[(position + 1)...])
+        queue.ranOut = kept.ranOut == true && position + 1 == queue.order.count
         return (queue, from == order[kept.place] ? max(0, kept.seconds) : 0)
     }
 }

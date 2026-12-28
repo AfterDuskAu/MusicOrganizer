@@ -140,7 +140,7 @@ struct FullScreenPicture: View {
                 model.lyrics.settled
                     ? "Lyrics beside the video: \(lyricsShown ? "on" : "off"). Click to "
                         + "switch them for now; your setting is in Settings → Player."
-                    : "This song has no lyrics to show")
+                    : model.lyrics.noneSaid)
             Button {
                 model.setPictureFullScreen(false)
             } label: {

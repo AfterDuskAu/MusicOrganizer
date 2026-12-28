@@ -109,11 +109,14 @@ extension AppModel {
         }
     }
 
-    /// Downloads held because the downloader may have been why go on at once, with the new one.
+    /// Downloads held because the downloader may have been why go on at once, with the new one; and
+    /// the ones that ended saying so are asked for again (2026-12-28: they still said to update it).
     private func downloadsGoOn() async {
         guard phase == .ready else { return }
         await refreshQueueStatus()
         if queueStatus?.canResume == true, Downloader.isPerhapsWhy(queueStatus?.reason) { resumeDownloads() }
+        await refreshDownloads()
+        retryDownloads(pending.filter { Downloader.isPerhapsWhy($0.problem) })
     }
 }
 

@@ -649,18 +649,18 @@ class Fetcher:
             return None
         return _without_addresses((said.strip().splitlines() or ["no details"])[-1])
 
-    def stop(self, which: str) -> None:
+    def stop(self, which: str) -> bool:
         """The owner has changed their mind. What arrived stays in the cache for two
         days, so Download pressed again carries on from there; nothing in the Movies
         folder is touched. One that's being converted is stopped too (2026-12-24: that can
         take an hour, and the film turned up at the end of it); one that's being written
-        there just now is finished."""
+        there just now is finished, and true is given back to say so (2026-12-28)."""
         job = self._find(which)
         if job is None:
-            return
+            return False
         with self._lock:
             if job.ended or job.copying:
-                return
+                return job.copying and not job.ended
             job.stop.set()
             self._jobs.pop(job.id, None)
             self._let_be[job.id] = job
@@ -670,6 +670,7 @@ class Fetcher:
             # The window's pieces can't be carried on without the window: let go of them.
             job.ended = True
             self._let_go(job)
+        return False
 
     def busy(self) -> bool | None:
         """Whether anything is being fetched, joined or kept, for keeping the computer awake

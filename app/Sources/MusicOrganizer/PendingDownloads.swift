@@ -16,7 +16,9 @@ struct PendingDownloads: View {
         if !pending.isEmpty || model.queueStatus?.isPaused == true {
             let shown = DownloadsShown(pending)
             let waiting = pending.filter { $0.isActive && !$0.isRunning }.count
-            let failed = pending.filter(\.isFailed).count
+            // Everything here that didn't arrive, whatever the engine calls it (2026-12-28: those it had
+            // ended for a reason of the song's own weren't counted, or asked for by Try All Again).
+            let failed = pending.filter { !$0.isActive }.count
             VStack(spacing: 0) {
                 let old = Self.oldDownloader(model.downloadsHoldUp, pending)
                 if waiting > 1 || failed > 1 || model.downloadsHoldUp != nil || old != nil {
@@ -149,6 +151,8 @@ struct PendingDownloads: View {
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(download.tryingAgain ?? "")
                 }
                 .frame(maxWidth: .infinity)
             }

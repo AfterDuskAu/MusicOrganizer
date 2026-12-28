@@ -77,7 +77,7 @@ struct MenuBarMenu: View {
             open()
         }
         Divider()
-        Button("Quit Bear Media") { NSApp.terminate(nil) }
+        Button("Quit Bear Media") { model.quit() }
     }
 
     private func open() {

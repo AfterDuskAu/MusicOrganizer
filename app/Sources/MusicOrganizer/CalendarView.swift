@@ -62,6 +62,11 @@ struct CalendarView: View {
                         + "episodes and videos show here on the day they come out.")
                     .foregroundStyle(.secondary)
                     .padding(.bottom, 10)
+            } else if !general, let unread = CalendarEntry.unread(
+                series: model.seriesUnasked && !model.readingSeries,
+                videos: model.uploadsUnasked && !model.readingUploads)
+            {
+                Text(unread).foregroundStyle(.secondary).padding(.bottom, 10)
             }
             HStack(spacing: 1) {
                 ForEach(MonthGrid.weekdays, id: \.self) { name in
@@ -108,14 +113,24 @@ struct CalendarView: View {
             if general, releasesProblem != nil { Task { await readReleases(again: true) } }
             // The days of the Watchlist's films that couldn't be had: only those are asked for.
             if !general, model.tmdbHasKey { Task { await readFilmDays() } }
+            // The series and channels that couldn't be asked: the app reads only what's due by itself then.
+            Task {
+                try? await Task.sleep(for: .seconds(1))  // that reading has begun by now, and is waited for
+                await readEpisodes()
+                await model.readUploads()
+            }
         }
-        .task {
-            // Not while Home's reading of them is under way: it isn't joined, and those it leaves
-            // out would be missing here for hours (2026-12-24).
-            while model.readingSeries, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
-            await model.readSeries(model.ownSeries, episodes: true)
-        }
+        .task { await readEpisodes() }
         .task(id: model.followedChannels.map(\.channelId)) { await model.readUploads() }
+    }
+
+    /// The episodes of every series here not read since the app opened.
+    private func readEpisodes() async {
+        // Not while Home's reading of them is under way: it isn't joined, and those it leaves
+        // out would be missing here for hours (2026-12-24).
+        while model.readingSeries, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(500)) }
+        guard !Task.isCancelled else { return }
+        await model.readSeries(model.ownSeries, episodes: true)
     }
 
     /// The year over the month's name, with the months either side, as drawn.

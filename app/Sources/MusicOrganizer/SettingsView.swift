@@ -670,6 +670,7 @@ struct SideNote: View {
 /// look is put on when the app opens (`Theme`), so a new choice shows once it's been
 /// reopened. These are sections for a form.
 private struct LayoutSettings: View {
+    @Environment(AppModel.self) private var model
     @AppStorage(AppLook.key) private var saved = AppLook.native.rawValue
 
     var body: some View {
@@ -705,7 +706,13 @@ private struct LayoutSettings: View {
                                 + "it's opened.")
                         Spacer()
                         if Theme.canReopen {
-                            Button("Reopen Now") { Theme.reopen() }
+                            Button("Reopen Now") {
+                                if model.goesAhead(
+                                    "Reopen Bear Media now?", doing: "Reopening", button: "Reopen Anyway")
+                                {
+                                    Theme.reopen()
+                                }
+                            }
                         }
                     }
                     SideNote(
@@ -1052,30 +1059,31 @@ private struct DownloadSettings: View {
             SongQualitySection()
             Section {
                 if let settings {
+                    let cap = model.dailyCapAsked ?? settings.dailyCap
                     Stepper(
                         value: Binding(
-                            get: { settings.dailyCap },
+                            get: { cap },
                             // A limit typed in an older version (say 275) moves to the
                             // nearest step in the direction of the click.
                             set: { new in
                                 let step = Self.step
                                 let snapped =
-                                    new > settings.dailyCap
-                                    ? (settings.dailyCap / step + 1) * step
-                                    : ((settings.dailyCap - 1) / step) * step
+                                    new > cap
+                                    ? (cap / step + 1) * step
+                                    : ((cap - 1) / step) * step
                                 model.setDailyCap(min(max(snapped, step), settings.dailyCapMax))
                             }),
                         in: Self.step...settings.dailyCapMax, step: Self.step
                     ) {
                         LabeledContent("Downloads per day") {
-                            Text("\(settings.dailyCap)").monospacedDigit().fontWeight(.medium)
+                            Text("\(cap)").monospacedDigit().fontWeight(.medium)
                         }
                     }
                     SideNote(
                         "Songs and videos count alike. The standard is \(settings.dailyCapDefault) "
                             + "in 24 hours, kept low on purpose to avoid trouble with the service. It "
                             + "can be changed in steps of \(Self.step), up to \(settings.dailyCapMax).")
-                    if settings.dailyCap > settings.dailyCapDefault {
+                    if cap > settings.dailyCapDefault {
                         Label {
                             Text(
                                 "Above \(settings.dailyCapDefault) there is a high risk that the service "
@@ -1832,6 +1840,8 @@ private struct AddonSettings: View {
     @State private var problem: String?
     /// What Put Back came to.
     @State private var said: String?
+    /// What Add came to, when nothing on the page shows it.
+    @State private var added: String?
     @State private var removing: Addon?
 
     var body: some View {
@@ -1840,7 +1850,8 @@ private struct AddonSettings: View {
             Section("Your Plugins") {
                 tmdbRow
                 if addons.isEmpty {
-                    Text(model.media.problem ?? "Looking…").foregroundStyle(.secondary)
+                    Text(model.media.problem ?? (model.media.loaded ? PluginLists.none : "Looking…"))
+                        .foregroundStyle(.secondary)
                 }
                 ForEach(Array(addons.enumerated()), id: \.element.id) { index, addon in
                     row(addon, at: index, of: addons)
@@ -1866,6 +1877,8 @@ private struct AddonSettings: View {
                     Text(problem)
                         .foregroundStyle(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let added {
+                    Text(added).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 SideNote(
                     "Paste the address a plugin gives for itself. It ends in /manifest.json. "
@@ -1968,7 +1981,14 @@ private struct AddonSettings: View {
     private func add() {
         let typed = address.trimmingCharacters(in: .whitespaces)
         guard !typed.isEmpty, !working else { return }
-        change("addon.add", ["address": typed]) { address = "" }
+        let (knew, had) = (model.media.loaded, Set(model.media.addons.map(\.id)))
+        change("addon.add", ["address": typed]) {
+            address = ""
+            // One that's there already is read afresh, and nothing on the page showed it (2026-12-28).
+            if knew, model.media.addons.allSatisfy({ had.contains($0.id) }) {
+                added = "It's in your list already, and has been read again."
+            }
+        }
     }
 
     /// With none of them removed it did nothing, and said nothing (2026-12-28).
@@ -1993,7 +2013,7 @@ private struct AddonSettings: View {
 
     private func change(_ method: String, _ asked: [String: Any] = [:], then done: @escaping () -> Void = {}) {
         working = true
-        (problem, said) = (nil, nil)
+        (problem, said, added) = (nil, nil, nil)
         Task {
             problem = await model.media.change(model, method, asked)
             if problem == nil { done() }

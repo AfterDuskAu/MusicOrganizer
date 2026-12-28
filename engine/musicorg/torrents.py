@@ -2221,25 +2221,26 @@ class Player:
             apply(wanted)
             self._sending = wanted
 
-    def stop_keeping(self, info_hash: str, *, playing: bool = False) -> None:
+    def stop_keeping(self, info_hash: str, *, playing: bool = False) -> bool:
         """The owner has changed their mind about keeping a film. It's left at once,
         unless the app says it's `playing` (then it plays on, and is left when the
         player is shut). What arrived stays in the cache its day, like any film's. One
         that's being converted is stopped too (2026-12-24: that can take an hour, and the
         film turned up at the end of it). One that's already being written into the Movies
-        folder is finished: that takes a moment."""
+        folder is finished, and true is given back to say so (2026-12-28)."""
         with self._lock:
             joined = self._joined.get(info_hash.lower())
             if joined is None or not joined.wanted:
-                return
+                return False
             if joined.copying:
-                return
+                return True
             joined.keep_name = None
             if playing:
-                return
+                return False
             turn = self._parted(joined, delete=False)
             del self._joined[info_hash.lower()]
         self._let_go(joined, turn, delete=False)
+        return False
 
     def close(self, info_hash: str, *, unwatched: bool = False) -> None:
         """Leave a torrent. What arrived of it stays in the cache for a day, unless the

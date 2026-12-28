@@ -28,6 +28,8 @@ struct SongTable: NSViewRepresentable {
     let playing: Track.ID?
     let isPlaying: Bool
     let favourites: Set<String>
+    /// `Covers.changes`: another number, and the rows' covers are read again.
+    let covers: Int
     let model: AppModel
     /// Show or hide a column, for every list (View → Columns keeps the choice).
     let setShown: (_ column: String, _ shown: Bool) -> Void
@@ -161,6 +163,7 @@ struct SongTable: NSViewRepresentable {
                     again(SongColumns.title, in: table)
                 }
                 if old.favourites != new.favourites { again(SongColumns.favourite, in: table) }
+                if old.covers != new.covers { again(SongColumns.title, in: table, everyRowMade: true) }
             }
             let wanted = IndexSet(new.selection.compactMap { places[$0] })
             if table.selectedRowIndexes != wanted {
@@ -169,14 +172,15 @@ struct SongTable: NSViewRepresentable {
         }
 
         /// The rows on screen show one of their cells afresh.
-        private func again(_ column: String, in table: NSTableView) {
+        /// (`everyRowMade`: and those macOS has made ready just out of sight.)
+        private func again(_ column: String, in table: NSTableView, everyRowMade: Bool = false) {
             let place = table.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
             guard place >= 0 else { return }
             let onScreen = table.rows(in: table.visibleRect)
             guard onScreen.length > 0 else { return }
-            table.reloadData(
-                forRowIndexes: IndexSet(integersIn: onScreen.location..<onScreen.location + onScreen.length),
-                columnIndexes: [place])
+            var those = IndexSet(integersIn: onScreen.location..<onScreen.location + onScreen.length)
+            if everyRowMade { table.enumerateAvailableRowViews { _, row in those.insert(row) } }
+            table.reloadData(forRowIndexes: those, columnIndexes: [place])
         }
 
         /// The columns in the order kept for every list (changed in another list, say).
@@ -943,6 +947,8 @@ private final class TitleCell: NSTableCellView {
     private let speaker = Ink.mark("speaker.fill", Ink.words)
     private let lyrics = Ink.mark("quote.bubble", Ink.faint)
     private var showing: String?
+    /// `Covers.changes` as the cover was read.
+    private var readAt = 0
     private var loading: Task<Void, Never>?
     /// The room the title's words take, all of them showing.
     private var wanted = NSSize.zero
@@ -982,14 +988,17 @@ private final class TitleCell: NSTableCellView {
         // The cover: at once if it's in memory, and otherwise when it has been read, if
         // this cell is still that song's by then (a row scrolled away is used again).
         let key = track.cover ?? track.path
-        guard key != showing || cover.picture == nil else { return }
-        showing = key
+        let changes = Covers.shared.changes
+        guard key != showing || changes != readAt || cover.picture == nil else { return }
+        // The same one read again stays as it is until it has been.
+        let sameSong = key == showing
+        (showing, readAt) = (key, changes)
         loading?.cancel()
         if let ready = Covers.shared.cached(track, .small) {
             cover.picture = ready
             return
         }
-        cover.picture = nil
+        if !sameSong { cover.picture = nil }
         loading = Task { [weak self] in
             let read = await Covers.shared.load(track, root: root, size: .small)
             guard !Task.isCancelled, let self, self.showing == key else { return }

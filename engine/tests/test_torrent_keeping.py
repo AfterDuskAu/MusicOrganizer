@@ -252,6 +252,27 @@ def test_stop_ends_a_download_being_converted(
     assert not any(name.startswith(".converting") for name in left)
 
 
+def test_a_film_stopped_as_its_put_in_its_folder_is_said_to_be_kept(
+    season: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: it's finished, and nothing said so."""
+    copying, stopped, real = threading.Event(), threading.Event(), fileops._sync_file
+
+    def slowly(fd: int) -> None:
+        copying.set()
+        stopped.wait(10)
+        real(fd)
+
+    monkeypatch.setattr(fileops, "_sync_file", slowly)
+    season.player.keep(HASH, 0, [], "Show S01E01")
+    season.handle.arrived = {0}
+    assert copying.wait(10)
+    assert season.player.stop_keeping(HASH) is True
+    stopped.set()
+    until(lambda: list(season.movies.glob("Show*")))
+    assert season.player.stop_keeping(HASH) is False  # there's nothing more to finish
+
+
 def test_a_film_being_copied_as_the_engine_stops_leaves_nothing_behind(
     season: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

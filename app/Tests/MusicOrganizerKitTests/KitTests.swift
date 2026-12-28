@@ -333,6 +333,34 @@ final class PlayQueueTests: XCTestCase {
         XCTAssertEqual(queue.back()?.title, "Song 4")
     }
 
+    /// A queue played to its end isn't playing (2026-12-28: Play Next, Add to Queue and Queue did
+    /// nothing then). Next pressed on its last song isn't its end: that song plays on.
+    func testAQueuePlayedToItsEndHasRunOut() {
+        var queue = PlayQueue()
+        queue.play(songs, startAt: 4)
+        XCTAssertNil(queue.advance())
+        XCTAssertFalse(queue.ranOut)
+        XCTAssertNil(queue.advance(finished: true))
+        XCTAssertTrue(queue.ranOut)
+        // What's put in it then is what plays.
+        XCTAssertTrue(queue.queueNext(songs[0]))
+        XCTAssertEqual(queue.advance()?.title, "Song 1")
+        XCTAssertFalse(queue.ranOut)
+        // Play pressed again on the last song, another list played, and a song gone back to: playing.
+        for goesOn: (inout PlayQueue) -> Void in [
+            { $0.playsAgain() }, { $0.play(self.songs) }, { _ = $0.back() },
+        ] {
+            XCTAssertNil(queue.advance(finished: true))
+            XCTAssertTrue(queue.ranOut)
+            goesOn(&queue)
+            XCTAssertFalse(queue.ranOut)
+            queue.play(songs, startAt: 4)
+        }
+        queue.repeatMode = .all
+        XCTAssertNotNil(queue.advance(finished: true))
+        XCTAssertFalse(queue.ranOut)
+    }
+
     /// Next is greyed out when a press of it would do nothing, and only then (2026-12-27).
     func testNextIsOnlyOfferedWithSomewhereToGo() {
         var queue = PlayQueue()
@@ -1182,6 +1210,13 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(
             PendingDownload(jobId: 3, state: "running", progress: 1).progressNote,
             "Checking and naming it…")
+        // Asked for once already: why it didn't come, not that it's waiting its turn (2026-12-28).
+        let again = PendingDownload(
+            jobId: 4, state: "queued", message: "The internet can't be reached just now. Try again in a moment.")
+        XCTAssertEqual(
+            again.progressNote, "It will be tried again by itself. The internet can't be reached just now.")
+        XCTAssertNil(PendingDownload(jobId: 4, state: "running", message: "It was refused.").tryingAgain)
+        XCTAssertNil(PendingDownload(jobId: 4, state: "failed", message: "It was refused.").tryingAgain)
         XCTAssertNil(PendingDownload(jobId: 3, state: "queued", progress: 0.5).percent)
         XCTAssertEqual(PendingDownload(jobId: 3, state: "running", progress: 1.7).percent, 100)
     }
@@ -2063,6 +2098,20 @@ final class SongVideoTests: XCTestCase {
         XCTAssertTrue(fromStatus.explained.contains("3 more are waiting"))
         XCTAssertFalse(fromStatus.explained.contains("limit is reached"))
         XCTAssertFalse(DailyUse(used: 1, limit: 250).explained.contains("waiting to download"))
+    }
+
+    /// A download there's nothing to do for says why in the app's words (2026-12-28).
+    func testADownloadWithNothingToDoSaysWhy() throws {
+        func said(_ skipped: String) throws -> String {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let plan = #"{"plan_id": "p", "summary": {"operations": 0, "skipped": \#(skipped)}}"#
+            return try decoder.decode(PlanAnswer.self, from: Data(plan.utf8)).summary.nothingToDo
+        }
+        XCTAssertEqual(try said(#"{"not_on_youtube_music": 1}"#), "The music service doesn't have it any more.")
+        XCTAssertEqual(try said(#"{"already_in_library_as_a_song": 1}"#), "It's in your library already, as a song.")
+        XCTAssertEqual(try said(#"{"some_other_reason": 1}"#), "There's nothing to do (some other reason).")
+        XCTAssertEqual(try said("{}"), "There's nothing to do.")
     }
 
     func testHundredsOfDownloadsAreListedShortly() {
@@ -3432,6 +3481,9 @@ final class HomeTests: XCTestCase {
         var dragged = HomeLayout(["a", "b", "c", "d"])
         dragged.arrange(["c", "a", "c", "x", "b"])
         XCTAssertEqual(dragged.shown, ["c", "a", "b", "d"])
+        // Not last when it wasn't: the plugins out of reach, their rows keep their places.
+        dragged.arrange(["d", "c"])
+        XCTAssertEqual(dragged.shown, ["d", "a", "b", "c"])
         layout.set(custom.id, shown: false)
         // A row that's no longer on offer (its genre went from the add-on) isn't drawn.
         XCTAssertFalse(

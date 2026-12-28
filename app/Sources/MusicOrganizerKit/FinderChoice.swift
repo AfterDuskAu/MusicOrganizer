@@ -171,6 +171,10 @@ public enum PluginLists {
     public static let unreadWays =
         "No way to play it was found just now: one of the plugins Bear Media starts with couldn't be read yet."
 
+    /// Settings → Plugins with every one taken out.
+    public static let none =
+        "You have no plugins. Add one below by its address, or put back the ones Bear Media starts with."
+
     public static func said(loaded: Bool, trouble: String?, unread: Bool = false, of what: String?) -> String {
         if let trouble { return trouble }
         guard loaded, let what else { return "Loading…" }

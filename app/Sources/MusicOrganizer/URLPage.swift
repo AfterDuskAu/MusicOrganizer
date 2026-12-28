@@ -226,7 +226,8 @@ struct PageVideosView: View {
             Text("Downloading to 18+: follow it on Videos → 18+.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-        } else {
+        } else if model.keep(id) != nil || model.filmKeeps[id] != nil {
+            // (Neither: it was stopped, or taken off Downloads. It said "Starting…" for good.)
             let status = model.filmKeeps[id]
             Text(status?.keepLine ?? "Starting…")
                 .font(.callout)

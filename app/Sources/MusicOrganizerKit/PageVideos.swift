@@ -168,6 +168,20 @@ public enum KeptPlace: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
+extension PendingKeeps.Keep {
+    /// Where it's going.
+    public var place: KeptPlace { KeptPlace(rawValue: keptKind ?? "movie") ?? .movie }
+
+    /// Asked for again to go in `other` while it's still coming: what's said, or nil when that's where
+    /// it's going.
+    public func alreadyGoing(elsewhereThan other: KeptPlace) -> String? {
+        guard place != other else { return nil }
+        return "It's on its way to \(place.name). To have it in \(other.name), stop it on "
+            + (isApart ? "Videos → 18+" : "the Downloads page")
+            + " first; or let it finish, then right-click it and choose Move To."
+    }
+}
+
 /// Where a film or video is after `media.move`.
 public struct MovedFile: Decodable, Equatable, Sendable {
     public let path: String

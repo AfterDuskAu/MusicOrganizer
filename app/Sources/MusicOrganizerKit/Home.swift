@@ -207,11 +207,12 @@ public struct HomeLayout: Equatable, Sendable {
     }
 
     /// Put the rows in this order (the page's list, after one was dragged). A row that's
-    /// chosen but not in `ids` (it isn't on offer just now) keeps its place at the end.
+    /// chosen but not in `ids` (it isn't on offer just now) stays where it is on the page
+    /// (2026-12-28: with the plugins out of reach, their rows all went to the end).
     public mutating func arrange(_ ids: [String]) {
         var seen = Set<String>()
-        let wanted = ids.filter { shown.contains($0) && seen.insert($0).inserted }
-        shown = wanted + shown.filter { !seen.contains($0) }
+        var wanted = ids.filter { shown.contains($0) && seen.insert($0).inserted }.makeIterator()
+        shown = shown.map { seen.contains($0) ? wanted.next() ?? $0 : $0 }
     }
 
     /// The rows to draw: the chosen ones that are still on offer, in order.

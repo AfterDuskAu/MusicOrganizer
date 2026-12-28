@@ -77,8 +77,8 @@ struct GenrePage: View {
                 of: list, rules: rules, titles: titles, languageToo: !anime, filtering: filtering),
             noneKept: {
                 MovieFinderView.noneKept(
-                    showingWatched: showingWatched, rules: rules,
-                    trouble: filtering ? titles.trouble(of: list.items, rules, languageToo: !anime) : nil)
+                    of: list.items, model, showingWatched: showingWatched, rules: rules, languageToo: !anime,
+                    filtering: filtering)
             },
             trouble: titles.trouble, menu: true, anime: anime,
             open: { model.open(anime ? $0.asAnime : $0) }

@@ -350,6 +350,8 @@ final class PasteJob {
     private(set) var problem: String?
     /// The lines Find These was clicked for: those never looked for stay in the box.
     @ObservationIgnored private var asked: [PastedList.Line] = []
+    /// The box as it was then: what's typed in it after that stays too (`PastedList.typedSince`).
+    @ObservationIgnored private var askedText = ""
     /// What came after the lines read at most from one paste: it stays in the box too.
     private(set) var past = ""
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -377,7 +379,7 @@ final class PasteJob {
         }
         task?.cancel()
         (problem, readings, done, ofLines, working, asked) = (nil, [], 0, lines.count, true, lines)
-        past = PastedList.past(typed)
+        (past, askedText) = (PastedList.past(typed), typed)
         task = Task {
             var made: [PastedList.Reading] = []
             var waiting = lines[...]
@@ -421,7 +423,7 @@ final class PasteJob {
     func clear() {
         task?.cancel()
         (typed, readings, problem, working, adding, done, ofLines) = ("", [], nil, false, false, 0, 0)
-        (asked, past) = ([], "")
+        (asked, past, askedText) = ([], "", "")
     }
 
     /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
@@ -462,10 +464,13 @@ final class PasteJob {
                 model.info = AppModel.Info(
                     title: kind == .watched ? "Marked as Watched" : "Added to Your Watchlist", text: text)
             }
-            let box = [PastedList.leftOverText(left, notLookedFor: rest), past].filter { !$0.isEmpty }
-                .joined(separator: "\n")
+            // And whatever was typed since they were looked for (2026-12-28: it went with them).
+            let (over, was) = (past, askedText)
+            let leftOver = PastedList.leftOverText(left, notLookedFor: rest)
+            let box = [leftOver, over, PastedList.typedSince(typed, was: was)].filter { !$0.isEmpty }.joined(separator: "\n")
             clear()
-            (typed, readings, asked, adding) = (box, left, rest, false)
+            // (Those two were never looked for, so they aren't in `askedText`: the next Add leaves them here too.)
+            (typed, readings, asked, askedText, adding) = (box, left, rest, leftOver, false)
         }
     }
 

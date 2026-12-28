@@ -381,7 +381,7 @@ def test_page_methods_end_to_end(
         time.sleep(0.05)
     assert status["kept_path"] == str(config.media_folders()["media"] / "Big Clip.mp4")
     assert Path(status["kept_path"]).read_bytes() == clips["big"]
-    assert result(opened, "stream.stop", **which) == {}
+    assert result(opened, "stream.stop", **which) == {"finishing": False}
     assert {"page.videos", "media.move"} <= rpc.SLOW_METHODS
     # Filed where the owner chose, as a move files one.
     assert code(opened, "page.keep", title="X", kind="music", **which) == rpc.INVALID_PARAMS

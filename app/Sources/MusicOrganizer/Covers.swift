@@ -13,9 +13,13 @@ enum CoverSize: Int {
 /// Covers, read from the library (never written) and kept in memory at the size shown.
 /// The album folder's `cover.jpg` comes first; a file's own embedded picture second.
 @MainActor
+@Observable
 final class Covers {
     static let shared = Covers()
-    private let cache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private let cache = NSCache<NSString, NSImage>()
+    /// Goes up whenever a cover may have changed: what shows one reads it again (2026-12-28: a new
+    /// cover chosen in Edit Details didn't show until the page was left, its file having the same name).
+    private(set) var changes = 0
 
     private init() {
         cache.totalCostLimit = 200 * 1024 * 1024
@@ -58,7 +62,14 @@ final class Covers {
         "\(track.cover ?? track.path)|\(size.rawValue)" as NSString
     }
 
+    /// Only to free the memory: what's showing stays.
     func forgetAll() { cache.removeAllObjects() }
+
+    /// Some may have changed: none is taken from memory, and what shows one reads it again.
+    func changed() {
+        forgetAll()
+        changes += 1
+    }
 
     /// Already in memory? Asked while a view is built, so a cached cover never flashes
     /// a placeholder.
@@ -221,15 +232,18 @@ struct CoverView: View {
     var corner: CGFloat = 6
 
     @Environment(AppModel.self) private var model
-    @State private var loaded: (key: String, image: NSImage)?
+    @State private var loaded: (key: String, cover: String, image: NSImage)?
     /// One from the web there was no answer for, and how often it has been asked for again since.
     @State private var missed = false
     @State private var again = 0
 
-    private var key: String { "\(track?.cover ?? track?.path ?? "")|\(size.rawValue)" }
+    private var cover: String { "\(track?.cover ?? track?.path ?? "")|\(size.rawValue)" }
+    private var key: String { "\(cover)|\(Covers.shared.changes)" }
 
     var body: some View {
-        let image = loaded?.key == key ? loaded?.image : track.flatMap { Covers.shared.cached($0, size) }
+        // The one that was here stays until it's been read again.
+        let before = loaded?.cover == cover ? loaded?.image : nil
+        let image = loaded?.key == key ? before : track.flatMap { Covers.shared.cached($0, size) } ?? before
         ZStack {
             if let image {
                 Image(nsImage: image)
@@ -250,7 +264,11 @@ struct CoverView: View {
             let answer = await Covers.shared.ask(track, root: model.root, size: size)
             guard !Task.isCancelled else { return }
             if missed != answer.isMissed { missed.toggle() }
-            if case .ready(let image) = answer { loaded = (key, image) }
+            switch answer {
+            case .ready(let image): loaded = (key, cover, image)
+            case .gone: loaded = nil  // it has none any more
+            case .missed: break
+            }
         }
     }
 }

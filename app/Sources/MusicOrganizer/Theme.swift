@@ -431,7 +431,7 @@ struct CoverWash: View {
             .allowsHitTesting(false)
             .animation(.easeInOut(duration: 0.8), value: colours)
             .picturesAskedAgain(if: missed, $again)
-            .task(id: "\(again)|\(track?.id ?? "")") {
+            .task(id: "\(again)|\(track?.id ?? "")|\(Covers.shared.changes)") {
                 var found: [RGB] = []
                 if let track {
                     // A cover from the web that's slow in coming: plain meanwhile, not the last song's.

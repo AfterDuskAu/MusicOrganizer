@@ -174,4 +174,24 @@ final class QueueKeptTests: XCTestCase {
         odd.order = [1, 1]
         XCTAssertEqual(PlayQueue.putBack(odd, from: Library(tracks: songs("ab"))).queue.order, [0, 1])
     }
+
+    /// One that had played to its end is still at its end when the app is opened again: what's put
+    /// in it then plays (2026-12-28).
+    func testAQueueThatRanOutIsKeptSo() throws {
+        let all = songs("ab")
+        let library = Library(tracks: all)
+        var queue = PlayQueue()
+        queue.play(all, startAt: 1)
+        XCTAssertFalse(PlayQueue.putBack(try again(queue.kept(at: 3)), from: library).queue.ranOut)
+        XCTAssertNil(queue.advance(finished: true))
+        XCTAssertTrue(PlayQueue.putBack(try again(queue.kept(at: 0)), from: library).queue.ranOut)
+        // One kept by the version before reads as it was.
+        var old = queue.kept(at: 0)
+        old.ranOut = nil
+        XCTAssertFalse(PlayQueue.putBack(try again(old), from: library).queue.ranOut)
+        // Something put in since: there's more to come.
+        _ = queue.queueNext(all[0])
+        XCTAssertEqual(queue.advance()?.title, "a")
+        XCTAssertFalse(PlayQueue.putBack(try again(queue.kept(at: 0)), from: library).queue.ranOut)
+    }
 }

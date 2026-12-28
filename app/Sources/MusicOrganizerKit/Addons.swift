@@ -488,6 +488,16 @@ public struct FetchStatus: Decodable, Equatable, Sendable {
     }
 }
 
+/// `stream.stop` and `torrent.stop_keeping`: `finishing` when all of it had come, and it was being put in
+/// its folder already. That's finished (2026-12-28; an older engine doesn't say).
+public struct KeepStopped: Decodable, Equatable, Sendable {
+    public let finishing: Bool?
+
+    public static let said =
+        "It had all arrived, and was already being put in its folder, so it's kept. If you don't want it, "
+        + "move it to the Trash from its page."
+}
+
 public struct TorrentStatus: Decodable, Equatable, Sendable {
     public let state: String
     /// Everyone the engine is connected to for this film, counted by the engine itself.

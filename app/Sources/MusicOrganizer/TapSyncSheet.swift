@@ -13,6 +13,8 @@ struct TapSyncSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var times: [Double] = []
     @State private var started = false
+    /// What was in the player before Start: the song tapped to only borrows it.
+    @State private var lent: Player.Lent?
 
     private var finished: Bool { times.count >= words.count }
 
@@ -84,11 +86,15 @@ struct TapSyncSheet: View {
         .padding(20)
         .frame(width: 520)
         .onAppear { model.spaceBar = { tap() } }
-        .onDisappear { model.spaceBar = nil }
+        .onDisappear {
+            model.spaceBar = nil
+            if model.player.isLent { model.player.takeBack(lent) }  // gone some other way than by its buttons
+        }
     }
 
     private func start() {
         times = []
+        if !started { lent = model.player.lend() }
         started = true
         model.player.play([track])
     }
@@ -108,7 +114,9 @@ struct TapSyncSheet: View {
     }
 
     private func close() {
-        if started, model.player.isPlaying { model.player.toggle() }
+        // What was playing is there again, paused where it was, with its Up Next (2026-12-28: the song
+        // tapped to was left in its place, and the rest of the queue was gone).
+        if started { model.player.takeBack(lent) }
         dismiss()
     }
 }

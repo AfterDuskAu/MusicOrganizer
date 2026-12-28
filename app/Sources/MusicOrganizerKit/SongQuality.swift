@@ -84,7 +84,7 @@ public enum SongQuality {
         guard waiting > 0 else { return "The last swap is over: \(of) done\(stayed)." }
         return tally.held == nil
             ? "Swapping: \(of) done\(stayed). The queue carries on by itself."
-            : "Swapping: \(of) done\(stayed). It's waiting for the sign-in."
+            : "Swapping: \(of) done\(stayed). The rest are waiting."
     }
 
     /// Nothing to swap: why.

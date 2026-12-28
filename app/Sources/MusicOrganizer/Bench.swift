@@ -136,6 +136,10 @@ import os
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
 /// - `importfolder=<path>`, `importcopy`: Import Playlists → Copy In Song Files' folder chosen, and
 ///   its Copy In button (only with a scratch library)
+/// - `songplay=<title>`: that song of the library played alone, silently; `songnext=<title>`,
+///   `songlast=<title>`: Play Next and Add to Queue in its menu; `songend`: the one playing moved to a
+///   second before its end; `songcover=<title>@<picture>`: Edit Details' Choose Cover and Save, and
+///   `songdelete=<title>`: Delete from Library, after the owner's yes (both only with a scratch library)
 /// - `nextsong`: Next pressed, wherever its button is (over a picture with the whole screen too)
 /// - `refresh`: File → Refresh (⌘R), for the page that's showing
 /// - `until=<name>`: goes on once a file of that name is in the folder `MUSICORG_BENCH_GO` names: the
@@ -674,6 +678,15 @@ enum Bench {
         guard let field = widest else { return nil }
         if field.currentEditor() == nil { window.makeFirstResponder(field) }
         return field.currentEditor() as? NSTextView
+    }
+
+    /// One of the `song…` steps: what's asked, of which song, and with which file.
+    static func songAsked(_ step: String) -> (what: String, title: String, file: String?)? {
+        guard step.hasPrefix("song"), step != "songs" else { return nil }
+        let parts = step.dropFirst(4).split(separator: "=", maxSplits: 1).map(String.init)
+        guard let what = parts.first, ["play", "next", "last", "end", "cover", "delete"].contains(what) else { return nil }
+        let rest = (parts.count > 1 ? parts[1] : "").split(separator: "@", maxSplits: 1).map(String.init)
+        return (what, rest.first ?? "", rest.count > 1 ? rest[1] : nil)
     }
 
     /// One letter typed into the page's search box, as a key pressed in it arrives.

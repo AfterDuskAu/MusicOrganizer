@@ -161,6 +161,7 @@ final class StremioImporter {
             return .failure(Problem(message: "Stremio for Mac isn't on this Mac, or hasn't been opened and signed in yet."))
         }
         var records: [Data] = []
+        var unread = false
         let fm = FileManager.default
         for file in files {
             let copy = fm.temporaryDirectory.appendingPathComponent("stremio-read-\(UUID().uuidString)")
@@ -176,31 +177,41 @@ final class StremioImporter {
             } catch {
                 return .failure(Problem(message: "Stremio's storage couldn't be read: \(error.localizedDescription)"))
             }
-            records += libraryRecords(in: copy.appendingPathComponent("localstorage.sqlite3"))
+            guard let read = libraryRecords(in: copy.appendingPathComponent("localstorage.sqlite3")) else {
+                unread = true
+                continue
+            }
+            records += read
+        }
+        // Not "nothing watched yet" (2026-12-28): it couldn't be looked in.
+        if records.isEmpty, unread {
+            return .failure(Problem(message: "Stremio's storage couldn't be opened. Quit Stremio, and read it again."))
         }
         return .success(StremioLibrary.items(fromRecords: records))
     }
 
     /// The two records of the Library ("library", "library_recent"), as UTF-8 JSON. WebKit
-    /// keeps local storage's values in UTF-16.
-    nonisolated static func libraryRecords(in database: URL) -> [Data] {
+    /// keeps local storage's values in UTF-16. Nil when it can't be opened or read.
+    nonisolated static func libraryRecords(in database: URL) -> [Data]? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
             sqlite3_close(db)
-            return []
+            return nil
         }
         defer { sqlite3_close(db) }
         var statement: OpaquePointer?
         let query = "SELECT value FROM ItemTable WHERE key IN ('library', 'library_recent')"
-        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return [] }
+        guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
         var found: [Data] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(statement) }
             guard let bytes = sqlite3_column_blob(statement, 0) else { continue }
             let raw = Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
             if let text = String(data: raw, encoding: .utf16LittleEndian) { found.append(Data(text.utf8)) }
         }
-        return found
+        return step == SQLITE_DONE || !found.isEmpty ? found : nil
     }
 }
 

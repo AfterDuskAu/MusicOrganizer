@@ -191,7 +191,11 @@ public enum EngineWork: CaseIterable, Sendable {
     /// Asked before another profile is switched to, or made, which stops it part way (2026-12-28: an
     /// import or an export of a thousand songs ended there with nothing said). Nil for what carries on
     /// when the profile is switched back to, and for a film, which is on the screen.
-    public func stoppedBySwitching(to name: String) -> String? {
+    public func stoppedBySwitching(to name: String) -> String? { stopped(by: "Switching to \(name)") }
+
+    /// The same, asked before anything else that starts the engine again, or ends it: another library
+    /// chosen, the app reopened in its other look, or quit (2026-12-28).
+    public func stopped(by doing: String) -> String? {
         let what: String? =
             switch self {
             case .film, .lyrics, .covers: nil
@@ -207,6 +211,6 @@ public enum EngineWork: CaseIterable, Sendable {
             case .pastedList: "Looking up a pasted list"
             case .stremio: "The import from Stremio"
             }
-        return what.map { "\($0) isn't finished. Switching to \(name) stops it part way." }
+        return what.map { "\($0) isn't finished. \(doing) stops it part way." }
     }
 }

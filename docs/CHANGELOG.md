@@ -6248,3 +6248,34 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **After Update the Downloader** the new engine wasn't given the profiles, so a child's ratings changed since didn't reach a device until the app was opened again.
 - **A profile's watching the engine couldn't take** was dropped with nothing said, and for a profile that isn't open it wasn't tried again. It's tried again, and Settings → Sync says why.
 - When a device last synced not being saved (a full disk) ended a phone's whole sync. It doesn't now.
+
+2026-12-28, evening. **Clicks that did nothing, or not what they said.**
+
+- **Play Next, Add to Queue and Music Finder's Queue** did nothing once the last song had played to its end, and Play then played that last song again. What's added plays now (`PlayQueue.ranOut`), and the last song goes to Played Already as the queue ends, not when another song starts.
+- **A new cover chosen in Edit Details** didn't show, nor the old one after Undo, until the page had been left: its file has the same name. Every place that shows a cover reads it again (`Covers.changes`), and the old one stays until the new one has been read.
+- **Deleting the song that's playing** stopped the music and emptied Up Next. The next song plays, or waits paused if it was paused.
+- **Deleting a song while another is downloading** waits for that one to finish, and nothing said so; deleted again meanwhile, it ended in "The file has moved or changed since the plan". It's said, and asked for once.
+- **Raising Downloads per day** didn't start the downloads the old limit had stopped: they waited for the next day. They go on at once, and a queue that's running obeys a changed limit (`settings.set`). Two quick clicks on its arrows count as two.
+- **A download to be tried again by itself** (no internet, say) said "Waiting its turn…". It says it'll be tried again, and why it didn't come.
+- **"N downloads didn't arrive" and Try All Again** left out the songs that ended for a reason of their own (another length, say). Both have them all (`queue.retry`).
+- **After Update the Downloader** the songs that had failed still said it might need updating. They're asked for again.
+- **A quick second click** on Try Again, or on a download's ✕, said "That didn't work", after it had.
+- **Move To on a film with a copy beside it** (its converted one) moved one of the two.
+- **The URL page** said "Starting…" for good of a download that had been stopped, and Download pressed again for another folder did nothing. It says where the first is going, and how to change it.
+- **A folder on a disk that isn't connected** was said to have nothing in it: Videos → 18+, Channel's downloaded videos and Home's row of them say what Movies/Series does.
+- **"Everything found here has been watched"** was said with the Watched switch off of titles left out for their language, or by a child's ratings. It's said only when they have been.
+- The 256 swap said it was waiting for the sign-in when downloads were paused. "Nothing to do (not on youtube music)." is a sentence. Customise Sidebar's Move Up and Move Down go past a row a child's profile hasn't. Home's rows whose plugin is out of reach keep their places when another is dragged. Channels followed that couldn't be read as the app opened are asked for again.
+
+2026-12-28, evening, later. **Twenty-one more of the same**, found by two more readings of the app.
+
+- **⌘F and the magnifying glass** opened the library's search bar over Home, Settings, the Calendar and every Finder, where what was typed searched nothing. Over a page of the library's songs it's as it was. On a page with a search box of its own the cursor goes in that, and from any other page it's Songs, with the cursor in its bar (`PageSearch`). The Artists page has its own box, and the library's search doesn't narrow it any more.
+- **A video saved from the browser window** whose site doesn't say how big it is was kept as finished after its first 8 MB when a page fetched it. It's asked for to its end. One the window downloads whole shows how much has come, not a line that stands still.
+- **Stop, on a film that had all come and was being put in its folder,** took it off the page, and it turned up there. It's said that it's kept (`finishing`, from `stream.stop` and `torrent.stop_keeping`).
+- **Quitting, choosing another library, and Reopen Now** stopped an export, an import or a film being converted part way with nothing said. They ask first, as switching to another profile does. macOS shutting down isn't held up. And where closing quits (no bear in the menu bar), the red button quits with the browser's window open too: the app stayed, with no window of its own.
+- **Sync by Tapping** left its song in the player, and what was playing, with Up Next, was gone. It's put back, paused where it was.
+- **The calendar** was an empty month when no series could be asked about. It says so, and asks again once the internet is back.
+- **Every plugin taken out:** the pages said the lists couldn't be reached, and Settings said "Looking…". Both say what's so. Adding one that's in the list already says that it is.
+- **Paste a List:** lines typed after Find These went from the box with the rest.
+- **Songs put in the library's folder by hand** were left out of a playlist or Favourites without a word when picked with others.
+- **A song and its video with the same id** on the music service: with one of them here, both were said to be.
+- A playlist saved under another name was told under "That didn't work". Undo clicked twice in Deleted Items said the playlist couldn't be put back, after it had been. A song with no artist's name was said to have no video. Karaoke's answer was hidden by a note about the video. Look Up on the Artists page kept an older page for Back. An empty library's Albums said "No Results", and its Artists that none is called that. Discover on the Artists page, and the lyrics button in full screen, say when they couldn't be read. Import from Stremio said nothing had been watched when it couldn't open Stremio's storage.
