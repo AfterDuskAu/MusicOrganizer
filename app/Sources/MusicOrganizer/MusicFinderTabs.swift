@@ -165,10 +165,13 @@ struct FoundPlaylistPage: View {
                 Button("Import as a Playlist…", systemImage: "square.and.arrow.down.on.square") {
                     model.importOpenedPlaylist()
                 }
-                .disabled(songs.isEmpty)
+                .disabled(songs.isEmpty || model.importing.isBusy)
                 .help(
-                    "Make this one of your own playlists, on Import Playlists. Its songs are "
-                        + "downloaded only when you say so there.")
+                    model.importing.isBusy
+                        ? "Import Playlists is busy with another playlist. Once it's done, or stopped "
+                            + "there, this one can be imported."
+                        : "Make this one of your own playlists, on Import Playlists. Its songs are "
+                            + "downloaded only when you say so there.")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)

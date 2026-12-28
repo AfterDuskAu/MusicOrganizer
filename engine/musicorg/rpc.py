@@ -2789,6 +2789,19 @@ class Server:
         film, want = need(params, "film", str), params.get("want", True)
         if not isinstance(want, bool):
             raise RpcError(INVALID_PARAMS, "want must be true or false")
+        # Nothing can come while it's off: it waited for ever (2026-12-28).
+        if want and self._share is None:
+            raise RpcError(
+                USER_ERROR,
+                "Sync is off, so your devices can't send anything. Switch it on in "
+                "Settings → Sync, then choose Get It again.",
+            )
+        if want and self._share is not None and not self._share.films:
+            raise RpcError(
+                USER_ERROR,
+                "Your devices can't send films just now. Switch on “Share your movies and "
+                "downloaded videos too” in Settings → Sync, then choose Get It again.",
+            )
         if not sharing.want_device_film(profile, device, film, want):
             raise RpcError(USER_ERROR, "That device hasn't said it has that film.")
         return {"devices": sharing.device_films()}

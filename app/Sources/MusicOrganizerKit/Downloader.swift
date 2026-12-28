@@ -187,4 +187,26 @@ public enum EngineWork: CaseIterable, Sendable {
         case .stremio: "Waiting for the import from Stremio to finish"
         }
     }
+
+    /// Asked before another profile is switched to, or made, which stops it part way (2026-12-28: an
+    /// import or an export of a thousand songs ended there with nothing said). Nil for what carries on
+    /// when the profile is switched back to, and for a film, which is on the screen.
+    public func stoppedBySwitching(to name: String) -> String? {
+        let what: String? =
+            switch self {
+            case .film, .lyrics, .covers: nil
+            case .index: "Making the library's index again"
+            case .folder: "Reading a folder of songs to copy in"
+            case .undone: "Undoing a change"
+            case .export: "This profile's export"
+            case .import: "This profile's import"
+            case .conversion: "Converting a film"
+            case .browserSave: "Saving a video from the browser window"
+            case .playlist: "Finding a playlist's songs"
+            case .season: "Finding a season's episodes"
+            case .pastedList: "Looking up a pasted list"
+            case .stremio: "The import from Stremio"
+            }
+        return what.map { "\($0) isn't finished. Switching to \(name) stops it part way." }
+    }
 }

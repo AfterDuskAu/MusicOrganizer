@@ -155,6 +155,38 @@ final class LibraryPagesTests: XCTestCase {
         XCTAssertNil(LyricsRun(jobs: [.init(state: "done", message: "not_found")], batch: "b_2").batch)
     }
 
+    /// 2026-12-28: a song nobody could be asked about was one of those with "none to be found".
+    func testASongThatCouldntBeLookedUpIsSaidApart() {
+        func words(_ messages: [String]) -> String {
+            LyricsRun(jobs: messages.map { .init(state: "done", message: $0) }, batch: "b").words
+        }
+        XCTAssertEqual(
+            words(["synced from LRCLIB", "plain from LRCLIB", "not_found", "not_found"]),
+            "Looked at 4 songs: 1 got timed lyrics, 1 has its words but no timing, and 2 have none to be found.")
+        XCTAssertEqual(
+            words(["unasked: not everybody who may have them answered"]),
+            "Looked at 1 song: 0 got timed lyrics, 0 have their words but no timing, and 0 have none to be "
+                + "found. 1 couldn't be looked up just now: Find Missing Lyrics tries it again.")
+        XCTAssertTrue(
+            words(["not_found", "left as they are: it has timed lyrics now"]).hasSuffix(
+                "1 had been given lyrics since, and was left as it is."))
+    }
+
+    func testARunWithNothingToLookForSaysWhy() {
+        XCTAssertTrue(LyricsRun.nothing(["on_its_way": 3, "timed": 9], covers: false).contains("earlier run"))
+        XCTAssertEqual(LyricsRun.nothing(["has_cover": 3], covers: true), LyricsRun.noCovers)
+        XCTAssertTrue(LyricsRun.nothing(["owner_lyrics": 1], covers: false).hasPrefix("Every song has timed"))
+    }
+
+    /// 2026-12-28: a run still going when the app was closed was forgotten, and asked for twice.
+    func testARunStillInTheQueueIsKnown() {
+        let going = QueueTally(batchId: "b_1", total: 10, states: ["done": 6, "failed": 1, "queued": 2, "running": 1])
+        XCTAssertTrue(going.isUnderWay)
+        XCTAssertEqual(going.over, 7)
+        XCTAssertFalse(QueueTally(batchId: "b_1", total: 10, states: ["done": 10]).isUnderWay)
+        XCTAssertFalse(QueueTally(batchId: nil, total: 0, states: [:]).isUnderWay)
+    }
+
     func testARunThatStoppedPartWayCanStillBeUndone() {
         let begun = LyricsRun(stopped: "The engine stopped.", batch: "b_1")
         XCTAssertEqual(begun.batch, "b_1")

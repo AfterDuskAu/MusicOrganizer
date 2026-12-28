@@ -882,6 +882,14 @@ def _fold(path: Path | PurePosixPath) -> str:
     return PurePosixPath(*path.parts).as_posix().casefold()
 
 
+def _songs_in_open_jobs(lib: Library, kind: str) -> set[str]:
+    """The songs an earlier batch of this kind has still to get to, by their MUSICORG_ID."""
+    with open_queue(lib.paths, write=False) as store:
+        jobs = store.jobs(kind=kind, states=queue.ON_ITS_WAY)
+    ids = (op.params.get("musicorg_id") for job in jobs for op in _ops(job["payload"]))
+    return {one for one in ids if isinstance(one, str)}
+
+
 def _items_in_open_jobs(lib: Library) -> set[str]:
     """Items that a queued or running job will act on."""
     found: set[str] = set()
@@ -971,8 +979,26 @@ def apply(lib: Library, index: Index, plan_id: str) -> ApplyResult:
     except BaseException:
         fileops.close_batch(lib, b.batch_id)
         raise
+    if plan.kind == "download":
+        _take_places(lib, jobs)
     log.info("Applied plan %s as batch %s: %d jobs", plan_id, b.batch_id, len(jobs))
     return ApplyResult(plan_id, b.batch_id, len(jobs))
+
+
+def _take_places(lib: Library, jobs: list[dict[str, Any]]) -> None:
+    """Downloads just queued take the places of ones that ended without the same songs. A
+    playlist one of those was for has its song when it arrives, as if it had been tried
+    again itself."""
+    old = queue.ended_before(lib, jobs)
+    for job in old:
+        params = _ops(job["payload"])[0].params
+        if params.get("playlist_id"):
+            try:
+                listening.wait_for(lib, params["playlist_id"], [params["video_id"]])
+            except (NotFoundError, UserError):
+                pass  # the playlist was deleted meanwhile
+    if old:
+        queue.let_go(lib, old)
 
 
 def _jobs(plan: fileops.Plan, batch_id: str) -> list[dict[str, Any]]:
@@ -3148,7 +3174,8 @@ def plan_share(
     or (2026-10-08: two people who each put the same song in their own library) by
     title, version and artist together, when exactly one song here answers to them: a
     remix is never taken for the original, nor a song for another artist's of the same
-    name. Journaled; undo takes the copies back out."""
+    name. One that has gone from that library since it was chosen is left out, and counted
+    (`gone`, 2026-12-28: it refused them all). Journaled; undo takes the copies back out."""
     try:
         theirs = Path(source_root).expanduser().resolve(strict=True)
     except OSError:
@@ -3182,9 +3209,12 @@ def plan_share(
             if name is not None:
                 by_name.setdefault(name, set()).add(mine)
     ops: list[fileops.PlanOp] = []
-    copies = 0
+    copies = gone = 0
     for rel in dict.fromkeys(rel_paths):
         src = _shared_file(music, rel)
+        if src is None:  # deleted or renamed there since it was chosen
+            gone += 1
+            continue
         found = tags.read_tags(src)
         their_id = found.musicorg_id
         if not isinstance(their_id, str) or not their_id:
@@ -3211,8 +3241,10 @@ def plan_share(
             fileops.PlanOp(action="share", source=fileops.FileCheck.of(lib, src), params=params)
         )
         copies += 1
+    if not ops:
+        raise UserError("None of those songs is in that library any more.")
     size = sum(op.source.size for op in ops if op.source is not None)
-    summary = {"operations": len(ops), "downloads": 0, "copies": copies,
+    summary = {"operations": len(ops), "downloads": 0, "copies": copies, "gone": gone,
                "already_here": len(ops) - copies, "est_minutes": max(1, math.ceil(copies / 60)),
                "days": 0, "disk_mb": round(size / 1e6, 1), "low_confidence_adopts": 0}  # fmt: skip
     plan = fileops.new_plan("share", ops, summary)
@@ -3238,9 +3270,10 @@ def _song_name(title: object, artist: object) -> tuple[str, frozenset[str], str]
     return key, hard, who
 
 
-def _shared_file(music: Path, rel: object) -> Path:
+def _shared_file(music: Path, rel: object) -> Path | None:
     """One of the other library's songs, by its library path ("Music/…"): it must be a
-    song or video file inside that library's Music folder, and nowhere else."""
+    song or video file inside that library's Music folder, and nowhere else. None when it's
+    not there any more."""
     if not isinstance(rel, str) or not rel.startswith(naming.MUSIC_DIR + "/"):
         raise UserError(f"{rel!r} isn't a song in that library.")
     parts = PurePosixPath(rel).parts
@@ -3249,8 +3282,10 @@ def _shared_file(music: Path, rel: object) -> Path:
     path = music.parent.joinpath(*parts)
     try:
         resolved = path.resolve(strict=True)
-    except OSError:
-        raise UserError(f"{path.name} isn't in that library any more.") from None
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise UserError(f"{path.name} can't be read just now: {exc.strerror}.") from None
     if not resolved.is_relative_to(music.resolve()) or not resolved.is_file():
         raise UserError(f"{rel!r} isn't a song in that library.")
     if not (naming.is_audio_name(resolved.name) or naming.is_video_path(rel)):
@@ -3297,6 +3332,7 @@ def share_job(ctx: JobContext) -> Outcome:
 
 # ---- lyrics and covers for the library (step 10) ------------------------------------
 
+LYRICS_UNASKED = "unasked"  # how the message of a look-up that got no whole answer begins
 WORK_S_PER_LYRICS = 3  # LRCLIB's pace (one request a second), sometimes YouTube Music too
 WORK_S_PER_LISTEN = 15  # a search for its upload, the captions, and sometimes its sound
 WORK_S_PER_COVER = 1  # most songs share their album's cover, fetched once
@@ -3385,6 +3421,7 @@ def plan_lyrics(
     owned = browse.owner_lyrics(lib)
     ops, skipped = [], {}
     another = 0  # songs that are another cut than their official track
+    waiting = _songs_in_open_jobs(lib, "lyrics") if missing or untimed else set()
     for track, path in _library_files(lib, index):
         if naming.is_video_path(track["rel_path"]):
             # A song's lyrics are timed to the song; its video is often a different cut.
@@ -3392,6 +3429,9 @@ def plan_lyrics(
             continue
         if track["musicorg_id"] in owned:
             skipped["owner_lyrics"] = skipped.get("owner_lyrics", 0) + 1
+            continue
+        if track["musicorg_id"] in waiting:  # an earlier run that's still going
+            skipped["on_its_way"] = skipped.get("on_its_way", 0) + 1
             continue
         # The .lrc first: only a song without one has its tags read (2026-12-25).
         timed = path.with_suffix(".lrc").exists()
@@ -3448,6 +3488,7 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
     an `art_url` gets no automatic cover."""
     officials = _officials(lib, index)
     chosen = browse.owner_covers(lib) if missing else set()
+    waiting = _songs_in_open_jobs(lib, "artwork") if missing else set()
     ops, skipped = [], {}
     albums: set[str] = set()
     for track, path in _library_files(lib, index):
@@ -3461,6 +3502,9 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
             continue
         if missing and track["musicorg_id"] in chosen:
             skipped["owner_cover"] = skipped.get("owner_cover", 0) + 1
+            continue
+        if track["musicorg_id"] in waiting:
+            skipped["on_its_way"] = skipped.get("on_its_way", 0) + 1
             continue
         if missing and artwork.is_square(tags.read_tags(path).cover):
             skipped["has_cover"] = skipped.get("has_cover", 0) + 1
@@ -3573,6 +3617,9 @@ def lyrics_job(ctx: JobContext) -> Outcome:
         fileops.supersede(ctx.batch, lrc)
         aside = "; its timed lyrics were set aside"
     status = "synced" if synced else "plain" if plain else found.status
+    if status == "not_found" and not found.complete:
+        # Nobody has any, or somebody couldn't be asked: not the same (2026-12-28).
+        return Outcome.done(f"{LYRICS_UNASKED}: not everybody who may have them answered{aside}")
     detail = f" from {source}" if source else ""
     said = f" ({note})" if note else ""
     return Outcome.done(f"{status}{detail}{said}{aside}")

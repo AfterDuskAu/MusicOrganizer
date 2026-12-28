@@ -25,6 +25,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,16 @@ from urllib.parse import quote
 
 import pytest
 from conftest import LOOPBACK
-from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
+from test_rpc import (  # noqa: F401  (fixtures)
+    Capture,
+    call,
+    code,
+    opened,
+    out,
+    result,
+    root,
+    server,
+)
 from test_sharing import Awake, ask, before_long, fetch, filled, keep, kept, paired, the_list
 from test_sharing import share as share  # noqa: F401  (a fixture)
 
@@ -1243,6 +1253,26 @@ def test_the_app_asks_for_a_devices_film(
     assert code(opened, "sharing.want", **{**asked, "film": "nope"}) == rpc.USER_ERROR
     assert code(opened, "sharing.want", **{**asked, "want": "yes"}) == rpc.INVALID_PARAMS
     assert code(opened, "sharing.want", profile=KID) == rpc.INVALID_PARAMS
+
+    # 2026-12-28: asked for when it can't come, it says why, and nothing waits for ever.
+    def refused(**params: Any) -> str:
+        reply = call(opened, "sharing.want", **{**asked, **params})
+        assert reply["error"]["code"] == rpc.USER_ERROR
+        assert result(opened, "sharing.device_films")["devices"][0]["films"][0]["wanted"] is False
+        return reply["error"]["message"]
+
+    assert result(opened, "sharing.want", **asked, want=False)["devices"][0]["device"]
+    result(opened, "sharing.set", on=True, films=False)
+    assert "Share your movies and downloaded videos too" in refused()
+    result(opened, "sharing.set", on=True, films=True)
+    with monkeypatch.context() as full:
+
+        class Usage:
+            free = 0
+
+        full.setattr(tools.shutil, "disk_usage", lambda path: Usage)
+        assert "isn't room" in refused()
+    assert result(opened, "sharing.want", **asked)["devices"][0]["films"][0]["wanted"] is True
     assert its_films(share, key, [device_film("dl-1")])[1]["wanted"] == ["dl-1"]
     # Kept by `config`, beside the other settings: nothing of a key in it.
     text = config.device_films_path().read_text(encoding="utf-8")
@@ -1708,6 +1738,41 @@ def test_a_film_goes_to_the_trash_though_where_it_was_cant_be_remembered(
     assert config.device_films_path().read_bytes() == kept_as
 
 
+def test_a_movies_folder_on_a_disk_thats_away_isnt_an_empty_one(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: a video app was told there are no films, the Mac offered films that were
+    on that disk, and a device sent a whole film before it was refused."""
+    share.films = True
+    key = paired(share)
+    folders = config.media_folders()
+    keep(folders["movies"], "A Film (2020).mp4", b"a film")
+    (film,) = ask(share, "/sync/v1/films", key=key)[1]["movies"]
+    assert its_films(share, key, [device_film("dl-1")])[0] == 200
+    (device,) = sharing.device_films()
+
+    away = Path("/Volumes") / "A Made-up Disk" / "Movies"
+    monkeypatch.setattr(config, "media_folders", lambda: {**folders, "movies": away})
+    assert ask(share, "/sync/v1/films", key=key)[0] == 500
+    for status, answer in (ask(share, "/sync/v1/films", key=key), start(share, key)):
+        assert (status, answer["error"]) == (500, "unavailable")
+        assert "isn't connected" in answer["message"]
+    assert list(uploads().glob("*")) == []
+    assert sharing.device_films() == []
+    with pytest.raises(UserError, match="isn't connected"):
+        sharing.want_device_film(device["profile"], device["device"], "dl-1")
+    # A film it was told of before, asked for now: not gone, only out of reach.
+    share._film_files = {
+        one.id: replace(one, path=away / one.path.name) for one in share._film_files.values()
+    }
+    where = "/sync/v1/files/" + quote(film["video"]["id"], safe="")
+    status, answer = ask(share, where, key=key)
+    assert status == 500 and "isn't connected" in answer["message"]
+    share._film_files, share._films_built_at = {}, None  # the engine has started again since
+    status, answer = ask(share, where, key=key)
+    assert status == 500 and "isn't connected" in answer["message"]
+
+
 def test_a_film_needs_room_on_the_computer(
     share: sharing.Share, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1719,7 +1784,8 @@ def test_a_film_needs_room_on_the_computer(
 
     monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: Usage)
     status, answer = start(share, key)
-    assert (status, answer["error"]) == (500, "unavailable") and "room" in answer["message"]
+    assert (status, answer["error"]) == (500, "unavailable")
+    assert "room on the computer for “A Made-up Film” just now" in answer["message"]
     Usage.free += len(FILM)
     assert start(share, key)[0] == 200
 

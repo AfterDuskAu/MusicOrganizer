@@ -6223,3 +6223,28 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **Settings' lists** (Deleted Items, the days' copies of what was watched, the paired devices) said there was nothing in them until the engine had answered, and for good when it couldn't. They say "Looking…", and "This couldn't be read just now." with Try Again (`ListAsked`).
 - **Home's new videos** said "Nothing new was found." when no channel could be asked, or when every new one had been watched already. Each is said as it is. The row of the ones not watched yet looks again when a channel is followed, as the other row did, and ⌘R reads the channels beside the series, not after all of them.
 - **Edit Details** showed an empty lyrics box when a song's lyrics couldn't be read, as if it had none. It says so, and leaves them as they are.
+
+2026-12-28, afternoon. **What the music half said that wasn't so, or didn't say.**
+
+- **A profile's import that was cut short** put its songs in the folder and in no list, and the next import brought every one of them in a second time, though the app said what was here already would be left out. Each song is in the library's list as it lands now, songs left by an earlier import are recognised, and an import that ends part way says how many came in.
+- **Find Missing Lyrics and Find Missing Covers** went on in the queue when the app was closed, but Settings had forgotten them when it was opened again: no progress, no Undo, and a second press put every song in the queue twice. They're shown again, with their Undo, and a second run leaves out what the first has still to do.
+- **"12 have none to be found"** counted songs nobody could be asked about just now, and songs left alone because their lyrics had been set meanwhile. Each is said apart.
+- **Import Playlists:** a song whose download had failed was "already on its way", so it was left out of the download and never came. It's offered again, and takes the failed one's place in Downloads. One song whose search couldn't be read stopped the whole import, at the same song each time Carry On was pressed; it's "Not looked for yet" now, and Carry On looks for it again (three in a row still stop it).
+- **Import as a Playlist…** did nothing while another playlist was being imported. It's greyed out then, and says why.
+- **Copy to Profile** refused the whole playlist if one of its songs had been deleted since, and said nothing of a song that couldn't be copied. The rest are copied, and both are said.
+- **Delete from Library** with several songs picked stopped at the first that was refused, leaving the ones after it with no word. The others go, and what's left is counted.
+- **Download Automatically, and an import,** said the songs were on their way before the queue had taken them.
+- **Edit Details' Cancel** while a change was being saved closed the window, and the change was made all the same, or failed with nothing said. It says Close then, and a failure after it is told.
+- **Karaoke** put what came of one song's lyrics under the next song. "Duplicates removed" was said before they were.
+- **Switching to another profile** while an export, an import, or anything else that can't carry on by itself was under way stopped it part way with nothing said. It's asked first.
+
+2026-12-28, afternoon. **What the home sync said that wasn't so.**
+
+- **A pairing the Mac couldn't save** (a full disk) used up the code, told the device nothing, and Settings said the device was paired. The device is told why, the code still works, and Settings says nothing of it. A code taken off the screen meanwhile isn't put back, and one whose pairing is still being saved isn't taken for one that ran out.
+- **Two devices of one kind** (two televisions) hid each other's films from On Your Devices: only the list said last was shown, so nine films went whenever the other television synced. Each one's are shown, whether or not they have a film in common.
+- **A Movies folder on a disk that isn't connected** was an empty one to a video app, the Mac offered films that were on that disk as "not on this Mac yet", and a device sent a whole film before it was refused. All three say the disk isn't connected, or offer nothing. A film being fetched when the disk goes away is told to wait, not that it's gone, so what had arrived of it is kept.
+- **Get It** was taken while sharing was off, with no room, or with that disk away, and waited for ever. It says why it can't, and a film being waited for can be let go (right-click, Don't Get It).
+- **No room for a film** names the film, so the device's owner knows which.
+- **After Update the Downloader** the new engine wasn't given the profiles, so a child's ratings changed since didn't reach a device until the app was opened again.
+- **A profile's watching the engine couldn't take** was dropped with nothing said, and for a profile that isn't open it wasn't tried again. It's tried again, and Settings → Sync says why.
+- When a device last synced not being saved (a full disk) ended a phone's whole sync. It doesn't now.

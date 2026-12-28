@@ -93,6 +93,10 @@ final class ImportPage {
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var chunkStart = 0
+    /// The lines being looked for now.
+    @ObservationIgnored private var chunk: [Int] = []
+    /// The lines that couldn't be looked for at an earlier try.
+    @ObservationIgnored private var unreadBefore: Set<Int> = []
 
     private var readingToken: String { "\(ImportRequest.readingToken)-\(run)" }
     /// Each lot's own, so what's said of one can't be put on another's lines.
@@ -168,6 +172,7 @@ final class ImportPage {
         let mine = run
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)
         (readDone, readOf) = (0, 0)
+        unreadBefore = []
         let token = readingToken
         if case .file = what {} else { filePlaylists = [] }
         Task {
@@ -206,6 +211,10 @@ final class ImportPage {
     /// early: what was found before then is kept).
     func carryOn() {
         guard canCarryOn else { return }
+        for index in rows.indices where rows[index].found?.isUnread == true {
+            rows[index].found = nil
+            unreadBefore.insert(index)
+        }
         let mine = run
         Task { await findRest(mine) }
     }
@@ -213,24 +222,23 @@ final class ImportPage {
     private func findRest(_ mine: Int) async {
         guard let find else { return }
         (phase, problem) = (.finding, nil)
-        var start = rows.firstIndex { $0.found == nil } ?? rows.count
-        done = start
-        while start < rows.count {
-            let end = min(start + Imports.atOnce, rows.count)
-            chunkStart = start
+        // Only those not looked for yet: one that couldn't be may be among many that were.
+        let waiting = Imports.stillToFind(rows, later: unreadBefore)
+        let looked = rows.count - waiting.count
+        done = looked
+        for start in stride(from: 0, to: waiting.count, by: Imports.atOnce) {
+            chunk = Array(waiting[start..<min(start + Imports.atOnce, waiting.count)])
+            chunkStart = looked + start
             do {
-                let found = try await find(rows[start..<end].map(\.track), findingToken)
+                let found = try await find(chunk.map { rows[$0].track }, findingToken)
                 guard mine == run else { return }
-                for (offset, answer) in found.enumerated() where start + offset < rows.count {
-                    rows[start + offset].found = answer
-                }
+                for (place, answer) in zip(chunk, found) { rows[place].found = answer }
             } catch {
                 guard mine == run else { return }
                 problem = error.localizedDescription
                 break
             }
-            start = end
-            done = end
+            done = chunkStart + chunk.count
         }
         phase = .ready
     }
@@ -239,7 +247,7 @@ final class ImportPage {
     func progress(_ token: String, done: Int, found: ImportFound?) {
         guard phase == .finding, token == findingToken else { return }
         self.done = min(chunkStart + done, rows.count)
-        Imports.put(found, done: done, from: chunkStart, in: &rows)
+        Imports.put(found, done: done, of: chunk, in: &rows)
     }
 
     /// The engine says how far the reading of a playlist has got (one read a track at a

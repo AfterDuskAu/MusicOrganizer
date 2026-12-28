@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from datetime import datetime, timedelta
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,7 @@ from musicorg import (
     tags,
     youtube,
 )
-from musicorg.errors import SignInError, UserError, YouTubeError
+from musicorg.errors import SignInError, UserError, YouTubeError, YouTubePausedError
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.youtube import Candidate
@@ -236,6 +237,59 @@ def test_a_song_already_waiting_to_download(
     assert queue.downloads(lib.paths)[0]["state"] == "queued"
     (found,) = find(lib, from_youtube(new))
     assert found["state"] == "queued" and found["candidate"]["video_id"] == "newBBBBBBBB"
+
+
+def test_a_song_whose_download_failed_isnt_on_its_way(
+    lib: Library, searches: dict[str, list[Candidate]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: it was said to be on its way already, and was left out of the download, so
+    it never came. Asked for again, it takes the failed one's place in Downloads."""
+    new = candidate("newBBBBBBBB", "New", ("Band",))
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: new)
+
+    def ask() -> None:
+        with open_index(lib.paths, write=True) as index:
+            pipeline.apply(lib, index, pipeline.plan_download(lib, index, ["newBBBBBBBB"]).plan_id)
+
+    for ended in ("failed", "needs_review"):
+        ask()
+        (row,) = queue.downloads(lib.paths)
+        with sqlite3.connect(lib.paths.queue_file) as db:
+            db.execute("UPDATE jobs SET state = ? WHERE id = ?", (ended, row["job_id"]))
+        assert [r["state"] for r in queue.downloads(lib.paths)] == [ended]
+        (found,) = find(lib, from_youtube(new))
+        assert found["state"] == "found"
+    ask()
+    assert [r["state"] for r in queue.downloads(lib.paths)] == ["queued"]
+
+
+def test_a_song_whose_search_cant_be_read_doesnt_end_the_import(
+    lib: Library, searches: dict[str, list[Candidate]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: one odd answer ended it, and Carry On began at the same song each time.
+    Three in a row are the service's own trouble, and end it as before."""
+    searches["band fine"] = [candidate("fineAAAAAAA", "Fine", ("Band",), 200)]
+    answered = youtube.search_songs
+
+    def search(query: str, limit: int = 10, **more: Any) -> list[Candidate]:
+        if "odd" in query.lower():
+            raise YouTubeError("YouTube Music's answer couldn't be read.")
+        return answered(query, limit, **more)
+
+    monkeypatch.setattr(youtube, "search_songs", search)
+    odd, fine = named("Odd", "Band"), named("Fine", "Band")
+    found = find(lib, odd, fine, odd, odd, fine)
+    assert [f["state"] for f in found] == ["not_found", "found", "not_found", "not_found", "found"]
+    assert found[0]["unread"] is True and "couldn't be read just now" in found[0]["why"]
+    with pytest.raises(YouTubeError):
+        find(lib, fine, odd, odd, odd, fine)
+
+    def refused(query: str, limit: int = 10, **_: Any) -> list[Candidate]:
+        raise YouTubePausedError("Resting until 3:10am.", datetime.now(UTC))
+
+    monkeypatch.setattr(youtube, "search_songs", refused)
+    with pytest.raises(YouTubePausedError):  # a refusal is for the whole import
+        find(lib, odd)
 
 
 def test_what_isnt_a_song_is_refused(lib: Library) -> None:

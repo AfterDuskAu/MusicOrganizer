@@ -993,6 +993,50 @@ def test_a_recheck_is_only_for_songs_with_lyrics(lib: Library, index: Index, ado
         pipeline.plan_lyrics(lib, index, missing=True, recheck=True)
 
 
+def test_a_song_another_run_has_still_to_get_to_isnt_looked_up_twice(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: Find Missing Lyrics pressed again after the app was opened again put
+    every song in the queue a second time, behind the first."""
+    asked = lyrics_answer(monkeypatch, lyrics.Found("not_found"))
+    monkeypatch.setattr(artwork, "album_art", lambda browse_id, cache=None: None)
+    first = pipeline.plan_lyrics(lib, index, untimed=True)
+    covers = pipeline.plan_artwork(lib, index, missing=True)
+    for plan in (first, covers):
+        pipeline.apply(lib, index, plan.plan_id)
+    for again in (
+        pipeline.plan_lyrics(lib, index, untimed=True),
+        pipeline.plan_lyrics(lib, index, missing=True),
+        pipeline.plan_artwork(lib, index, missing=True),
+    ):
+        summary = again.summary
+        assert (summary["operations"], summary["skipped"]) == (0, {"on_its_way": 1})
+    # Asked for by name, or every song again, it's still planned.
+    assert pipeline.plan_lyrics(lib, index).summary["operations"] == 1
+    assert pipeline.plan_artwork(lib, index).summary["operations"] == 1
+    run_queue(lib)
+    assert asked == ["Melody"]
+    assert pipeline.plan_lyrics(lib, index, untimed=True).summary["operations"] == 1
+
+
+def test_a_lookup_that_got_no_whole_answer_isnt_said_to_have_found_none(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: "12 have none to be found", of songs nobody could be asked about."""
+    said = []
+    for found in (
+        lyrics.Found("not_found"),
+        lyrics.Found("not_found", complete=False),
+        lyrics.Found("instrumental", complete=False),
+        lyrics.Found("plain", plain=PLAIN, source="LRCLIB", complete=False),
+    ):
+        lyrics_answer(monkeypatch, found)
+        batch_id = apply_and_run(lib, index, pipeline.plan_lyrics(lib, index))
+        said += [j["last_error"] for j in jobs(lib) if j["batch_id"] == batch_id]
+    assert said[0] == "not_found" and said[1].startswith(pipeline.LYRICS_UNASKED + ":")
+    assert said[2:] == ["instrumental", "plain from LRCLIB"]
+
+
 def test_songs_nobody_has_timed_are_timed_by_what_is_heard(
     lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4861,6 +4905,13 @@ def test_a_playlist_is_copied_in_from_another_profiles_library(
     # Their library was only read.
     assert {p: p.stat().st_mtime_ns for p in theirs_root.rglob("*") if p.is_file()} == before
 
+    # One that has gone from their library since doesn't hold up the others (2026-12-28).
+    gone = [*their_songs, "Music/Band/Tunes/09 Gone.m4a"]
+    plan = pipeline.plan_share(lib, index, theirs_root, gone)
+    assert (plan.summary["operations"], plan.summary["gone"]) == (2, 1)
+    with pytest.raises(UserError, match="None of those songs"):
+        pipeline.plan_share(lib, index, theirs_root, gone[2:])
+
     # Again: nothing is copied twice, and the songs join the playlist they're asked for.
     (again,) = [p for p in listening.create_playlist(lib, "Again") if p["name"] == "Again"]
     plan = pipeline.plan_share(lib, index, theirs_root, their_songs, playlist_id=again["id"])
@@ -5601,6 +5652,34 @@ def test_a_download_tried_again_keeps_the_playlist_it_was_for(
     assert queue.retry_downloads(lib) == []  # nothing failed: nothing to do
     with pytest.raises(NotFoundError):  # done: not on the list
         queue.retry_downloads(lib, job_id=new)
+
+
+def test_a_song_that_failed_for_one_playlist_still_joins_it_when_another_asks(
+    lib: Library, index: Index, downloads: FakeDownloads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: asked for again, a failed download's place is taken by the new one, and
+    the playlist the failed one was for isn't left without its song."""
+    found = {VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes")}
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    monkeypatch.setattr(queue, "MAX_ATTEMPTS", 1)
+    first = listening.create_playlist(lib, "First")[-1]["id"]
+    second = listening.create_playlist(lib, "Second")[-1]["id"]
+    kept = downloads.files.pop(VIDEO_A)
+
+    def ask(playlist_id: str) -> None:
+        plan = pipeline.plan_download(lib, index, [VIDEO_A], playlist_id=playlist_id)
+        pipeline.apply(lib, index, plan.plan_id)
+
+    ask(first)
+    run_queue(lib)
+    assert [row["state"] for row in queue.downloads(lib.paths)] == ["failed"]
+    downloads.files[VIDEO_A] = kept
+    ask(second)
+    assert [row["state"] for row in queue.downloads(lib.paths)] == ["queued"]
+    run_queue(lib)
+    (row,) = index.library_tracks_with_source_id(VIDEO_A)
+    lists = {p["name"]: p["track_ids"] for p in listening.get(lib)["playlists"]}
+    assert lists == {"First": [row["musicorg_id"]], "Second": [row["musicorg_id"]]}
 
 
 # ---- a finished download is kept without its extras (2026-12-24) ------------------------

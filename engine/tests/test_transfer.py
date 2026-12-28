@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ from musicorg import (
     transfer,
 )
 from musicorg.errors import FileOperationError, MusicOrgError, OutsideLibraryError, UserError
-from musicorg.index import open_index
+from musicorg.index import Index, open_index
 from musicorg.library import Library
 
 
@@ -295,6 +296,108 @@ def test_an_import_brings_an_export_into_another_library(
     finally:
         other.close()
     assert files_in(exported) == before  # the export itself was only read
+
+
+def songs_here(lib: Library) -> list[str]:
+    return [name for name in files_in(lib.paths.music) if name.endswith(".m4a")]
+
+
+def test_an_import_stopped_part_way_goes_on_where_it_was(
+    exported: Path, filled: dict[str, Any], tmp_path: Path
+) -> None:
+    """2026-12-28: the songs were put in the library's list after the last one had come, so
+    an import cut short left songs no list showed, and the next brought them in twice."""
+    other = another_library(tmp_path)
+    asked = iter([False, True])
+    try:
+        with pytest.raises(UserError, match="1 of its 2 songs had come in") as said:
+            transfer.import_profile(
+                other, exported, parts=["music"], should_stop=lambda: next(asked)
+            )
+        assert "Import it again" in str(said.value) and ".." not in str(said.value)
+        with open_index(other.paths, write=False) as index:
+            assert [row["musicorg_id"] for row in index.library_tracks()] == filled["ids"][:1]
+
+        again = transfer.import_profile(other, exported, parts=["music"])
+        assert again["songs"] == {"brought": 1, "already": 1, "beside": 1}
+        assert songs_here(other) == [
+            "Band/Tunes (2020)/01 One.m4a", "Band/Tunes (2020)/02 Two.m4a",
+        ]  # fmt: skip
+        with open_index(other.paths, write=False) as index:
+            assert [row["musicorg_id"] for row in index.library_tracks()] == filled["ids"]
+    finally:
+        other.close()
+
+
+def test_an_import_lists_what_a_scan_of_the_library_does(
+    exported: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Files put in the library's folder by hand: a WAV is listed, a film isn't. And an index
+    that can't be written (a full disk) ends it with how many had come in."""
+    folder = exported / "Music" / "Band" / "Tunes (2020)"
+    (folder / "by hand.wav").write_bytes(b"RIFF")
+    (folder / "a film.mov").write_bytes(b"film")
+    other = another_library(tmp_path)
+    try:
+        transfer.import_profile(other, exported, parts=["music"])
+        with open_index(other.paths, write=True) as index:
+            as_it_was = {row["rel_path"] for row in index.library_tracks()}
+            index.remove_library_tracks(sorted(as_it_was))
+            scan.scan_library(other, index)
+            assert {row["rel_path"] for row in index.library_tracks()} == as_it_was
+        assert "Music/Band/Tunes (2020)/by hand.wav" in as_it_was and len(as_it_was) == 3
+    finally:
+        other.close()
+
+    (tmp_path / "third").mkdir()
+    third = another_library(tmp_path / "third")
+    try:
+        put, puts = Index.put_library_tracks, []
+
+        def full(self: Index, tracks: Any) -> None:
+            puts.append(tracks)
+            if len(puts) == 3:  # none left in no list, the first song, the second
+                raise sqlite3.OperationalError("database or disk is full")
+            put(self, tracks)
+
+        monkeypatch.setattr(Index, "put_library_tracks", full)
+        with pytest.raises(UserError, match="disk is full. 1 of its 3 songs had come in"):
+            transfer.import_profile(third, exported, parts=["music"])
+    finally:
+        third.close()
+
+
+def test_songs_an_import_left_in_no_list_are_known_for_what_they_are(
+    exported: Path, filled: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine stopped outright (or an import from before 2026-12-28 did): the songs are
+    in the folder and in no list. They're listed, not brought in beside themselves."""
+    other = another_library(tmp_path)
+    try:
+        transfer.import_profile(other, exported, parts=["music"])
+        with open_index(other.paths, write=True) as index:
+            index.remove_library_tracks([row["rel_path"] for row in index.library_tracks()])
+        would = transfer.import_profile(other, exported, parts=["music"], dry_run=True)
+        assert would["songs"] == {"brought": 0, "already": 2, "beside": 0}
+        with open_index(other.paths, write=False) as index:
+            assert index.library_tracks() == []  # a dry run changes nothing
+
+        said = transfer.import_profile(other, exported, parts=["music"])
+        assert said["songs"] == {"brought": 0, "already": 2, "beside": 0}
+        assert len(songs_here(other)) == 2
+        with open_index(other.paths, write=False) as index:
+            assert [row["musicorg_id"] for row in index.library_tracks()] == filled["ids"]
+
+        # Another song at the same place isn't taken for it: both are kept.
+        mine = other.paths.music / "Band/Tunes (2020)/02 Two.m4a"
+        tags.write_tags(mine, tags.TrackTags(musicorg_id=tags.new_track_id()))
+        with open_index(other.paths, write=True) as index:
+            index.put_library_tracks([scan.song_row(other, mine)])
+        said = transfer.import_profile(other, exported, parts=["music"])
+        assert said["songs"] == {"brought": 1, "already": 1, "beside": 0}
+        assert "Band/Tunes (2020)/02 Two (2).m4a" in songs_here(other)
+    finally:
+        other.close()
 
 
 def test_a_library_with_records_of_its_own_keeps_them(

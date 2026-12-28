@@ -367,6 +367,8 @@ public struct PlanAnswer: Decodable, Sendable {
         /// For a playlist copied in from another profile: how many of its songs this
         /// library already had, so weren't copied again.
         public let alreadyHere: Int?
+        /// And how many had gone from that profile's library since the playlist was copied.
+        public let gone: Int?
         /// For the 256 swap (2026-12-07): the songs that may be kept as they are (the
         /// owner's own files: a real high-quality one is), and those left out: at 256
         /// already, in a swap still going, a copy whose match isn't confirmed, a song with
@@ -1354,13 +1356,30 @@ public enum SidebarChoice {
 }
 
 /// How a "find missing lyrics" run went, from its jobs' messages.
-public func lyricsTally(_ jobs: [JobsAnswer.Job]) -> (timed: Int, plain: Int, none: Int) {
-    var timed = 0, plain = 0
-    for job in jobs where job.worked {
-        let message = job.message ?? ""
-        if message.hasPrefix("synced") { timed += 1 } else if message.hasPrefix("plain") { plain += 1 }
+public struct LyricsTally: Equatable, Sendable {
+    public var timed = 0, plain = 0, none = 0
+    /// Nobody could be asked about it, or its file couldn't be changed: not the same as having none
+    /// (2026-12-28: they were counted as having none to be found).
+    public var unasked = 0
+    /// Its lyrics had been set by hand, or timed, since the run was asked for.
+    public var left = 0
+
+    public init(_ jobs: [JobsAnswer.Job]) {
+        for job in jobs {
+            let message = job.worked ? job.message ?? "" : "unasked"
+            if message.hasPrefix("synced") {
+                timed += 1
+            } else if message.hasPrefix("plain") {
+                plain += 1
+            } else if message.hasPrefix("unasked") {
+                unasked += 1
+            } else if message.hasPrefix("left as they are") {
+                left += 1
+            } else {
+                none += 1
+            }
+        }
     }
-    return (timed, plain, jobs.count - timed - plain)
 }
 
 /// How taking a batch back went, as the engine says it when it's over (`job.finished`).
@@ -1426,6 +1445,15 @@ public struct LyricsRun: Equatable, Sendable {
     /// Find Missing Covers with nothing to look for.
     public static let noCovers = "Every song whose album the music service knows has its cover."
 
+    /// A run with nothing to look for: what its plan left out says why.
+    public static func nothing(_ skipped: [String: Int]?, covers: Bool) -> String {
+        if (skipped?["on_its_way"] ?? 0) > 0 {
+            return "The \(covers ? "covers" : "songs") still to be looked for are in an earlier run, which is "
+                + "going on: what it finds is saved as it goes."
+        }
+        return covers ? noCovers : "Every song has timed lyrics already, or lyrics you set yourself."
+    }
+
     /// How a run of Find Missing Covers went. Undo is offered if it saved any.
     public init(covers jobs: [JobsAnswer.Job], batch: String?) {
         let got = jobs.filter { $0.worked && $0.message?.hasPrefix("cover ") == true }.count
@@ -1440,11 +1468,21 @@ public struct LyricsRun: Equatable, Sendable {
     /// How a run went. Undo is offered if it saved anything.
     public init(jobs: [JobsAnswer.Job], batch: String?) {
         covers = false
-        let tally = lyricsTally(jobs)
-        words =
-            "Looked at \(jobs.count.formatted()) songs: \(tally.timed.formatted()) got timed "
-            + "lyrics, \(tally.plain.formatted()) have their words but no timing, and "
-            + "\(tally.none.formatted()) have none to be found."
+        let tally = LyricsTally(jobs)
+        var said =
+            "Looked at \(jobs.count.formatted()) \(jobs.count == 1 ? "song" : "songs"): "
+            + "\(tally.timed.formatted()) got timed lyrics, \(tally.plain.formatted()) "
+            + "\(tally.plain == 1 ? "has its" : "have their") words but no timing, and "
+            + "\(tally.none.formatted()) \(tally.none == 1 ? "has" : "have") none to be found."
+        if tally.left > 0 {
+            said += " \(tally.left.formatted()) had been given lyrics since, and "
+                + "\(tally.left == 1 ? "was" : "were") left as \(tally.left == 1 ? "it is" : "they are")."
+        }
+        if tally.unasked > 0 {
+            said += " \(tally.unasked.formatted()) couldn't be looked up just now: Find Missing Lyrics "
+                + "tries \(tally.unasked == 1 ? "it" : "them") again."
+        }
+        words = said
         self.batch = tally.timed + tally.plain > 0 ? batch : nil
     }
 

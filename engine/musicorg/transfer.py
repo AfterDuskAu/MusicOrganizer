@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -267,7 +268,8 @@ def import_profile(
     should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Bring an export into the open library, or (`dry_run`) only say what would come.
-    `should_stop` is asked as each film is copied (the engine is stopping).
+    `should_stop` is asked before each song, and as each film is copied (the engine is
+    stopping).
     The export is read and never changed. See the module's own words for the rules."""
     wanted = _parts(parts)
     folder = Path(folder).expanduser().absolute()
@@ -286,7 +288,9 @@ def import_profile(
         for path, rel in in_music
         if ("videos" if _is_saved_video(rel) else "music") in wanted
     ]
-    result.update(_bring_in(lib, library_files, dry_run=dry_run, tick=tick))
+    result.update(
+        _bring_in(lib, library_files, dry_run=dry_run, tick=tick, should_stop=should_stop)
+    )
     folders = config.media_folders()
     kept: list[tuple[Path, PurePosixPath, Path]] = []
     if "movies" in wanted:
@@ -306,13 +310,21 @@ def import_profile(
 
 
 def _bring_in(
-    lib: Library, files: list[File], *, dry_run: bool, tick: Tick | None
+    lib: Library,
+    files: list[File],
+    *,
+    dry_run: bool,
+    tick: Tick | None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Songs and saved videos into `Music/`, with the covers and lyrics beside them. One
-    the library has already, by its `MUSICORG_ID`, is left out."""
+    the library has already, by its `MUSICORG_ID`, is left out. Each is in the library's
+    list as it lands (2026-12-28: they were put there after the last one, so an import cut
+    short left songs no list showed, and the next brought every one of them in again)."""
     with open_index(lib.paths, write=False) as index:
         have = {row.get("musicorg_id") for row in index.library_tracks()}
     tracks: list[File] = []
+    unlisted: list[Path] = []  # here, from an import cut short, and in no list
     beside: list[File] = []
     already = 0
     for path, rel in files:
@@ -325,23 +337,59 @@ def _bring_in(
             track_id = None
         if track_id is not None and track_id in have:
             already += 1
+        elif _came_in_before(lib.paths.music / rel, path, track_id):
+            already += 1
+            unlisted.append(lib.paths.music / rel)
         else:
             tracks.append((path, rel))
     # A cover or lyrics file comes only where nothing of that name is there yet.
     beside = [(path, rel) for path, rel in beside if not (lib.paths.music / rel).exists()]
     summary = {"songs": {"brought": len(tracks), "already": already, "beside": len(beside)}}
-    if dry_run or not (tracks or beside):
+    if dry_run or not (tracks or beside or unlisted):
         return summary
-    with fileops.batch(lib, "import") as batch:
-        todo = tracks + beside
-        for done, (path, rel) in enumerate(todo):
-            if tick is not None:
-                tick(done, len(todo), path.name)
-            fileops.copy_in(batch, path, rel)
-        summary["batch_id"] = batch.batch_id
     with open_index(lib.paths, write=True) as index:
-        scan.scan_library(lib, index)
+        index.put_library_tracks(
+            scan.song_row(lib, path) for path in unlisted if scan.lists(lib, path)
+        )
+        if not (tracks or beside):
+            return summary
+        with fileops.batch(lib, "import") as batch:
+            todo = tracks + beside
+            for done, (path, rel) in enumerate(todo):
+                if tick is not None:
+                    tick(done, len(todo), path.name)
+                try:
+                    if should_stop is not None and should_stop():
+                        raise UserError("The import was stopped.")
+                    final = fileops.copy_in(batch, path, rel)
+                    if scan.lists(lib, final):
+                        index.put_library_tracks([scan.song_row(lib, final)])
+                except (MusicOrgError, OSError, sqlite3.Error) as exc:
+                    if done == 0:
+                        raise
+                    why = str(exc).rstrip(".")
+                    raise UserError(f"{why}. {_part_in(done, len(tracks))}") from exc
+            summary["batch_id"] = batch.batch_id
     return summary
+
+
+def _came_in_before(here: Path, path: Path, track_id: str | None) -> bool:
+    """Whether the song at this place in the library, which its index doesn't know, is this
+    one of the export's: by its `MUSICORG_ID`, or, with none, by its size."""
+    if not here.is_file():
+        return False
+    if track_id is None:
+        return here.stat().st_size == path.stat().st_size
+    try:
+        return tags.read_tags(here).musicorg_id == track_id
+    except MusicOrgError:
+        return False
+
+
+def _part_in(done: int, songs: int) -> str:
+    """What an import that stopped part way had brought."""
+    came = f"{done} of its {songs} songs" if done < songs else "Its songs"
+    return f"{came} had come in, and are in your library. Import it again for the rest."
 
 
 def _keep(

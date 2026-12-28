@@ -681,10 +681,14 @@ struct ImportView: View {
                 Button("Stop") { page.stop() }
                     .help("Stop looking. What's been found so far is kept.")
             }
-            if page.phase == .ready, counts.waiting > 0 {
+            let left = counts.waiting + counts.unread
+            if page.phase == .ready, left > 0 {
                 Button("Carry On") { page.carryOn() }
                     .disabled(!page.canCarryOn)
-                    .help("Look for the \(counts.waiting) songs that haven't been looked for yet")
+                    .help(
+                        left == 1
+                            ? "Look for the song that hasn't been looked for yet"
+                            : "Look for the \(left) songs that haven't been looked for yet")
             }
             if page.downloading {
                 ProgressView().controlSize(.small)
@@ -771,8 +775,12 @@ private struct ImportRowView: View {
                 .toggleStyle(.checkbox)
                 Text(unsureWords).font(.caption).foregroundStyle(.orange).lineLimit(1)
             }
+        case .notFound where row.found?.isUnread == true:
+            Label("Not looked for yet", systemImage: "arrow.clockwise").foregroundStyle(.orange)
+                .help((row.found?.why ?? "") + " Carry On looks for it again.")
         case .notFound:
             Label("Not found", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+                .help(row.found?.why ?? "")
         }
     }
 

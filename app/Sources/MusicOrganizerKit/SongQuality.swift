@@ -118,8 +118,7 @@ public enum SongQuality {
     /// Whether a swap is still going: its songs waiting or one being swapped. Another
     /// can't be started meanwhile.
     public static func isSwapping(_ tally: QueueTally?) -> Bool {
-        guard let tally else { return false }
-        return tally.count("queued") + tally.count("running") > 0
+        tally?.isUnderWay == true
     }
 
     private static func count(_ n: Int, _ thing: String) -> String {
@@ -154,4 +153,9 @@ public struct QueueTally: Decodable, Equatable, Sendable {
     }
 
     public func count(_ state: String) -> Int { states[state] ?? 0 }
+
+    /// Whether some of its jobs are still to be done, and how many are over.
+    public var isUnderWay: Bool { left > 0 }
+    public var over: Int { max(0, total - left) }
+    private var left: Int { count("queued") + count("running") }
 }

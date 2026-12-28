@@ -539,29 +539,46 @@ def _read_songs(
     for done, (rel, path, info) in enumerate(files):
         if progress is not None:
             progress(done, len(files), f"Reading the library's songs: {rel}")
-        found = tags.read_tags(path)
-        try:
-            duration = tags.probe(path).duration_s
-        except AudioError:
-            duration = None
-        rows.append(
-            {
-                "rel_path": f"{naming.MUSIC_DIR}/{rel}",
-                "musicorg_id": _text(found.musicorg_id),
-                "size": info.st_size,
-                "mtime_ns": info.st_mtime_ns,
-                "title": _text(found.title),
-                "artist": _text(found.artist),
-                "album": _text(found.album),
-                "duration_s": duration,
-                "source": _text(found.source),
-                "source_id": _text(found.source_id),
-                "only_copy": 1 if found.only_copy is True else 0,
-                "origin_path": _text(found.origin_path),
-                "match": _text(found.match),
-            }
-        )
+        rows.append(_song_row(rel, path, info))
     return rows
+
+
+def lists(lib: Library, path: Path) -> bool:
+    """Whether a scan of the library lists this file of Music/ (`_walk`): a song, or a video
+    in `Videos/`."""
+    rel = path.relative_to(lib.paths.music)
+    return rel.suffix.lower() in AUDIO_EXTENSIONS or naming.is_video_path(
+        PurePosixPath(naming.MUSIC_DIR, *rel.parts)
+    )
+
+
+def song_row(lib: Library, path: Path) -> dict[str, Any]:
+    """The index's row for one song in Music/, as a scan of the library reads it."""
+    rel = PurePosixPath(*path.relative_to(lib.paths.music).parts).as_posix()
+    return _song_row(rel, path, path.stat())
+
+
+def _song_row(rel: str, path: Path, info: os.stat_result) -> dict[str, Any]:
+    found = tags.read_tags(path)
+    try:
+        duration = tags.probe(path).duration_s
+    except AudioError:
+        duration = None
+    return {
+        "rel_path": f"{naming.MUSIC_DIR}/{rel}",
+        "musicorg_id": _text(found.musicorg_id),
+        "size": info.st_size,
+        "mtime_ns": info.st_mtime_ns,
+        "title": _text(found.title),
+        "artist": _text(found.artist),
+        "album": _text(found.album),
+        "duration_s": duration,
+        "source": _text(found.source),
+        "source_id": _text(found.source_id),
+        "only_copy": 1 if found.only_copy is True else 0,
+        "origin_path": _text(found.origin_path),
+        "match": _text(found.match),
+    }
 
 
 @dataclass

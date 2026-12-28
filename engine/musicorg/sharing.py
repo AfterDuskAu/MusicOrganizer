@@ -305,6 +305,13 @@ KEEP_STOP_S = 4.0  # how long that copy is given to stop, and clear up, when sha
 _UPLOAD_ID = re.compile(r"u-[0-9a-f]{24}")
 _CONTENT_RANGE = re.compile(r"bytes (?P<first>\d{1,15})-(?P<last>\d{1,15})/(?P<size>\d{1,15})")
 NOT_SHARED = "This computer isn't sharing its films just now: that's switched on in its Settings."
+# Which code a pairing that's being saved was sent with (`Share._saving`).
+SAVING_NEW, SAVING_OLDER = "new", "older"
+FILMS_AWAY = "The computer's Movies folder is on a disk that isn't connected to it just now."
+NOT_PAIRED_YET = (
+    "The computer couldn't save the pairing just now: its disk may be full. Nothing was paired. "
+    "Make some room on it, then try again."
+)
 
 
 # ---- who may ask -------------------------------------------------------------------------
@@ -537,7 +544,10 @@ def _mark_synced(device_id: str, profile: str | None = None) -> None:
         written = _synced_saved.get((whose, device_id))
         if written is not None and time.monotonic() - written < SYNCED_SAVE_S:
             return
-        _write_synced(whose, {device_id})
+        try:
+            _write_synced(whose, {device_id})
+        except (MusicOrgError, OSError) as exc:  # a full disk: the sync itself goes on
+            log.warning("sharing: when a device last synced couldn't be saved: %s", exc)
 
 
 def _write_synced(profile: str, device_ids: set[str]) -> None:
@@ -692,6 +702,17 @@ def kept_media(
                 entry.update(about_it)
                 found.append((entry, main))
     return found
+
+
+def on_disk_away(folder: Path) -> bool:
+    """Whether a folder is on another disk ("/Volumes/<disk>/…") that isn't connected: the
+    app's own rule (`KeptShelf.onDiskAway`)."""
+    parts = folder.parts
+    return len(parts) > 2 and parts[1] == "Volumes" and not Path(*parts[:3]).exists()
+
+
+def _is_films_away(exc: Exception) -> bool:
+    return isinstance(exc, UserError) and exc.message == FILMS_AWAY
 
 
 def _folder_key(folder: Path) -> str:
@@ -2179,6 +2200,14 @@ def _film_here(film: dict[str, Any], movies: Path) -> bool:
     return bool(name) and _named_already(movies.joinpath(*folder), name)
 
 
+def _said_of(film: dict[str, Any]) -> str:
+    """A device's film, in words: “Sintel”, or “Show”, season 1 episode 2."""
+    if film.get("show") and film.get("episode") is not None:
+        where = f"season {film['season']} " if film.get("season") is not None else ""
+        return f"“{film['show']}”, {where}episode {film['episode']}"
+    return f"“{film['title']}”"
+
+
 def _same_device(entry: dict[str, Any], profile: str, device_id: str) -> bool:
     return entry.get("profile") == profile and entry.get("device") == device_id
 
@@ -2189,6 +2218,8 @@ def device_films() -> list[dict[str, Any]]:
     for it (`wanted`), and how much of it has arrived while it's being sent (`arriving`,
     0 to 1). Only devices still paired. Only looked at."""
     movies = config.media_folders()["movies"]
+    if on_disk_away(movies):
+        return []  # which of them are here can't be told, and none could be kept (2026-12-28)
     uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
     paired = {
         (profile, device["id"])
@@ -2228,7 +2259,14 @@ def device_films() -> list[dict[str, Any]]:
 
 def want_device_film(profile: str, device_id: str, film_id: str, want: bool = True) -> bool:
     """The owner asked for a device's film (or no longer wants it): the device is told at
-    its next sync, and sends it. False when that device hasn't said it has that film."""
+    its next sync, and sends it. False when that device hasn't said it has that film; a
+    UserError when it couldn't be kept if it came (2026-12-28: it waited for ever)."""
+    movies = config.media_folders()["movies"]
+    if want and on_disk_away(movies):
+        raise UserError(
+            "Your Movies folder is on a disk that isn't connected. Connect it, then choose Get It "
+            "again."
+        )
     with _device_films_lock:
         kept = config.load_device_films()
         entry = next((e for e in kept if _same_device(e, profile, device_id)), None)
@@ -2238,6 +2276,12 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
         ):
             return False
         assert entry is not None
+        size = next((f.get("size") for f in films if f.get("id") == film_id), 0) or 0
+        if want and not tools.room_for(size, size, config.app_dirs().cache, movies):
+            raise UserError(
+                "There isn't room on this Mac for that film. Make some room, then choose "
+                "Get It again."
+            )
         wanted = [w for w in entry.get("wanted") or [] if w != film_id]
         entry["wanted"] = [*wanted, film_id] if want else wanted
         config.save_device_films(kept)
@@ -2415,6 +2459,7 @@ class Share:
         # video app has used it (2026-11-06), the pass that pairs each of those profiles once,
         # and the ones not yet paired by it (by what a device is told a profile is called, to
         # its id). In memory only.
+        self._saving: str | None = None  # the code of a pairing being saved this moment
         self._setup_code: str | None = None
         self._setup_until = 0.0
         self._setup_profiles: list[tuple[str, dict[str, Any]]] = []
@@ -2480,6 +2525,7 @@ class Share:
             listener, self._http = self._http, None
             self._code = None
             self._end_setup()
+            self._saving = None
             awake = self._awake
         self._off.set()
         with _watching_changed:
@@ -2498,8 +2544,10 @@ class Share:
     def status(self) -> dict[str, Any]:
         with self._lock:
             now = self._clock()
-            left = self._code_until - now if self._code else 0.0
-            setting_up = self._setup_until - now if self._setup_code else 0.0
+            # A code a device has just sent is showing still, till its pairing is saved.
+            older, new = self._saving == SAVING_OLDER, self._saving == SAVING_NEW
+            left = self._code_until - now if self._code or older else 0.0
+            setting_up = self._setup_until - now if self._setup_code or new else 0.0
             used = dict(self._code_used) if self._code_used else None
         on = self.listening
         return {
@@ -2526,7 +2574,7 @@ class Share:
         if not self.listening:
             raise UserError("Switch sharing on first, then pair a device.")
         with self._lock:
-            self._code_used = None
+            self._code_used = self._saving = None
             self._code = f"{secrets.randbelow(1_000_000):06d}"
             self._code_until = self._clock() + CODE_LIFE_S
             return {"code": self._code, "seconds": CODE_LIFE_S}
@@ -2537,6 +2585,7 @@ class Share:
         with self._lock:
             self._code = None
             self._end_setup()
+            self._saving = None
 
     def new_setup_code(self, profiles: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
         """A fresh six-digit code for the computer's screen, and the app's profiles
@@ -2546,7 +2595,7 @@ class Share:
         if not self.listening:
             raise UserError("Switch sharing on first, then add a device.")
         with self._lock:
-            self._code_used = None
+            self._code_used = self._saving = None
             self._setup_code = f"{secrets.randbelow(1_000_000):06d}"
             self._setup_until = self._clock() + CODE_LIFE_S
             self._setup_profiles = list(profiles)
@@ -2655,6 +2704,11 @@ class Share:
             key, again = _add_device(kind, header=header, its_id=its_id, profile=profile_id)
         except ProfileRemovedError:  # this very moment
             return 403, wrong
+        except (MusicOrgError, OSError):  # nothing was paired: it may be asked for again
+            with self._lock:
+                if self._pass == given and isinstance(profile, str):
+                    self._pass_left.setdefault(profile, profile_id)
+            raise
         log.info("sharing: a device was paired by a set-up%s (%s)", " again" if again else "", kind)
         self._tell()
         return 200, {"key": key}
@@ -2675,15 +2729,34 @@ class Share:
                 )
             showing = self._setup_code if now < self._setup_until else None
             older = self._code if now < self._code_until else None  # an older app's
-            if _same_code(code, showing):
+            profiles = self._setup_profiles
+            by_older = not _same_code(code, showing)
+            if not by_older:
                 self._setup_code, self._setup_profiles = None, []  # a code works once
             elif _same_code(code, older):
                 self._code = None
             else:
                 return self._wrong_code(now, showing, older)
             self._wrong = 0
-            self._code_used = {"how": USED_TO_PAIR, "device": kind}
-        key, again = _add_device(kind, header=header, its_id=its_id)
+            self._saving = saving = SAVING_OLDER if by_older else SAVING_NEW
+        try:
+            key, again = _add_device(kind, header=header, its_id=its_id)
+        except (MusicOrgError, OSError):
+            # Nothing was paired (a full disk), so the code still works, unless it has been
+            # taken back or there's a newer one: it was used up, and Settings said the
+            # device was paired (2026-12-28).
+            with self._lock:
+                if self._saving == saving:
+                    self._saving = None
+                    if by_older:
+                        self._code = older
+                    else:
+                        self._setup_code, self._setup_profiles = showing, profiles
+            raise
+        with self._lock:
+            if self._saving == saving:
+                self._saving = None
+                self._code_used = {"how": USED_TO_PAIR, "device": kind}
         log.info("sharing: a device was paired%s (%s)", " again" if again else "", kind)
         self._tell()
         return 200, {"key": key}
@@ -2887,6 +2960,9 @@ class Share:
         """The films and episodes in the Movies folder, as the list's `movies` names them,
         without the videos folder's. The files it names are remembered, to be given out
         to a device of any profile when they're asked for."""
+        # A folder that can't be looked in just now isn't an empty one (2026-12-28).
+        if on_disk_away(config.media_folders()["movies"]):
+            raise UserError(FILMS_AWAY)
         # Never the videos folder's, and never a film for adults (2026-10-17): the 18+
         # folder is for a phone player that asks for it, not for a video app.
         found = [
@@ -2943,6 +3019,8 @@ class Share:
         )  # fmt: skip
         if not name:
             raise WatchingError(400, "That title can't be made into a file's name.")
+        if on_disk_away(movies):
+            return 500, refusal("unavailable", FILMS_AWAY)
         profile, device = owner
         # The same film from the same device is the same upload, so a retry carries on.
         upload_id = _upload_id(profile, device["id"], folder, name, about["type"], about["size"])
@@ -2980,10 +3058,11 @@ class Share:
                     return 500, refusal("unavailable", why)
                 return 200, {"upload": upload_id, "have": 0, "already": True}
             if not tools.room_for(about["size"] - have, about["size"], cache, movies):
+                named = _said_of(about)
                 return 500, refusal(
                     "unavailable",
-                    "There isn't room on the computer for that film just now. Make some "
-                    "room on it, then try again.",
+                    f"There isn't room on the computer for {named} just now. Make some room on "
+                    "it, then try again.",
                 )
             note = {"upload": upload_id, "profile": profile, "device": device["id"],
                     "kind": about["kind"], "folder": list(folder), "name": name,
@@ -3343,8 +3422,12 @@ class _Handler(BaseHTTPRequestHandler):
                     shared = share.file(file_id, device["id"])
                 if shared is None and share.films:
                     shared = share.film_file(file_id)
-            except (MusicOrgError, OSError):
-                shared = None
+                away = shared is not None and on_disk_away(shared.path)
+            except (MusicOrgError, OSError) as exc:
+                shared, away = None, _is_films_away(exc)
+            if away:  # not gone: a video app deletes what it has of a film that is (2026-12-28)
+                self._answer(500, refusal("unavailable", FILMS_AWAY))
+                return
             if shared is None or not self._send(shared):
                 self._answer(
                     404, refusal("not_found", "The computer doesn't have that file any more.")
@@ -3387,17 +3470,21 @@ class _Handler(BaseHTTPRequestHandler):
             self._answer(403, wrong)
             return
         share = self.server.share
-        if path == PREFIX + "setup":
-            status, body = share.setup(code, device)
-        elif isinstance(given, str):  # an account of a device being set up (2026-11-06)
-            status, body = share.pair_by_pass(
-                given, asked.get("profile"), device,
-                header=self.headers.get("Authorization"), its_id=its_id,
-            )  # fmt: skip
-        else:
-            status, body = share.pair(
-                code, device, header=self.headers.get("Authorization"), its_id=its_id
-            )
+        try:
+            if path == PREFIX + "setup":
+                status, body = share.setup(code, device)
+            elif isinstance(given, str):  # an account of a device being set up (2026-11-06)
+                status, body = share.pair_by_pass(
+                    given, asked.get("profile"), device,
+                    header=self.headers.get("Authorization"), its_id=its_id,
+                )  # fmt: skip
+            else:
+                status, body = share.pair(
+                    code, device, header=self.headers.get("Authorization"), its_id=its_id
+                )
+        except (MusicOrgError, OSError) as exc:
+            log.warning("sharing: a device couldn't be paired: %s", exc)
+            status, body = 500, refusal("unavailable", NOT_PAIRED_YET)
         self._answer(status, body)
 
     def do_PUT(self) -> None:
@@ -3576,7 +3663,9 @@ class _Handler(BaseHTTPRequestHandler):
         except (MusicOrgError, OSError) as exc:
             log.warning("sharing: the list of films couldn't be made: %s", exc)
             self._answer(500, refusal(
-                "unavailable", "The computer couldn't read its films just now. Try again."
+                "unavailable",
+                FILMS_AWAY if _is_films_away(exc)
+                else "The computer couldn't read its films just now. Try again.",
             ))  # fmt: skip
             return
         _routine_line(

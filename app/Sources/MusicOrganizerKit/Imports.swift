@@ -487,10 +487,13 @@ public struct ImportFound: Decodable, Hashable, Sendable {
     public let candidate: ImportCandidate?
     public let trackId: String?
     public let why: String?
+    public let unread: Bool?
 
     public init(
-        state: State, candidate: ImportCandidate? = nil, trackId: String? = nil, why: String? = nil
+        state: State, candidate: ImportCandidate? = nil, trackId: String? = nil, why: String? = nil,
+        unread: Bool? = nil
     ) {
+        self.unread = unread
         self.state = state.rawValue
         self.candidate = candidate
         self.trackId = trackId
@@ -499,6 +502,10 @@ public struct ImportFound: Decodable, Hashable, Sendable {
 
     /// The state as the app knows it; one it doesn't know reads as not found.
     public var kind: State { State(rawValue: state) ?? .notFound }
+
+    /// It couldn't be looked for just now, which is told from one nobody has (2026-12-28). By the
+    /// engine's own mark: a song with no clean version, in a child's profile, has a `why` too.
+    public var isUnread: Bool { kind == .notFound && unread == true }
 
     /// The answer a progress note carries: the song that has just been looked for.
     public static func told(in params: [String: Any]) -> ImportFound? {
@@ -534,13 +541,13 @@ public enum Imports {
     /// How many songs `import.find` is asked about at a time.
     public static let atOnce = 50
 
-    /// The song just looked for, put on its line: the `done`th of those asked about, the first of
-    /// which is line `start`. Until 2026-12-25 the lines waited for all fifty, two minutes or more, so
+    /// The song just looked for, put on its line: the `done`th of those asked about, whose lines are
+    /// `places`. Until 2026-12-25 the lines waited for all fifty, two minutes or more, so
     /// Stop kept nothing of them though it said it had.
-    public static func put(_ found: ImportFound?, done: Int, from start: Int, in rows: inout [ImportRow]) {
-        let place = start + done - 1
-        guard let found, done > 0, rows.indices.contains(place) else { return }
-        rows[place].found = found
+    public static func put(_ found: ImportFound?, done: Int, of places: [Int], in rows: inout [ImportRow]) {
+        guard let found, places.indices.contains(done - 1), rows.indices.contains(places[done - 1])
+        else { return }
+        rows[places[done - 1]].found = found
     }
 
     /// Whether this could be a Last.fm API key: 32 hexadecimal digits.
@@ -561,13 +568,22 @@ public enum Imports {
         public var found = 0
         public var unsure = 0
         public var notFound = 0
+        public var unread = 0  // couldn't be looked for just now
         public var waiting = 0  // not looked for yet
     }
 
     /// Whether Carry On looks for the rest now: not while a download is being put in the queue
     /// (2026-12-25: Stop, pressed after it, left the download's spinner and its button off for good).
     public static func canCarryOn(_ rows: [ImportRow], ready: Bool, downloading: Bool) -> Bool {
-        ready && !downloading && rows.contains { $0.found == nil }
+        ready && !downloading && rows.contains { $0.found == nil || $0.found?.isUnread == true }
+    }
+
+    /// The lines still to be looked for, in the order they are: those that couldn't be before (`later`)
+    /// after the ones never looked for. Several in a row that can't be stop the finding, so in front
+    /// they'd keep the rest from ever being looked for.
+    public static func stillToFind(_ rows: [ImportRow], later: Set<Int>) -> [Int] {
+        let waiting = rows.indices.filter { rows[$0].found == nil }
+        return waiting.filter { !later.contains($0) } + waiting.filter(later.contains)
     }
 
     public static func counts(_ rows: [ImportRow]) -> Counts {
@@ -578,6 +594,7 @@ public enum Imports {
             case .queued: counts.queued += 1
             case .found: counts.found += 1
             case .unsure: counts.unsure += 1
+            case .notFound where row.found?.isUnread == true: counts.unread += 1
             case .notFound: counts.notFound += 1
             case nil: counts.waiting += 1
             }
@@ -624,13 +641,14 @@ public enum Imports {
     public static func summary(_ counts: Counts, ticked: Int = 0) -> String {
         let total =
             counts.owned + counts.queued + counts.found + counts.unsure + counts.notFound
-            + counts.waiting
+            + counts.unread + counts.waiting
         var parts: [String] = []
         if counts.owned > 0 { parts.append("\(counts.owned) in your library") }
         if counts.found + ticked > 0 { parts.append("\(counts.found + ticked) to download") }
         if counts.queued > 0 { parts.append("\(counts.queued) already on the way") }
         if counts.unsure - ticked > 0 { parts.append("\(counts.unsure - ticked) not sure") }
         if counts.notFound > 0 { parts.append("\(counts.notFound) not found") }
+        if counts.unread > 0 { parts.append("\(counts.unread) couldn't be looked for just now") }
         let songs = "\(total) \(total == 1 ? "song" : "songs")"
         return parts.isEmpty ? songs : songs + ": " + parts.joined(separator: ", ")
     }

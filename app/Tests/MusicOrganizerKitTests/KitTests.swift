@@ -286,9 +286,12 @@ final class LibraryTests: XCTestCase {
             JobsAnswer.Job(state: "done", message: "plain from YouTube Music"),
             JobsAnswer.Job(state: "done", message: "not_found"),
             JobsAnswer.Job(state: "failed", message: "synced"),
+            JobsAnswer.Job(state: "done", message: "instrumental"),
+            JobsAnswer.Job(state: "done", message: "unasked: not everybody who may have them answered"),
+            JobsAnswer.Job(state: "done", message: "left as they are: its lyrics were set by hand since"),
         ]
-        let tally = lyricsTally(jobs)
-        XCTAssertEqual([tally.timed, tally.plain, tally.none], [1, 1, 2])
+        let tally = LyricsTally(jobs)
+        XCTAssertEqual([tally.timed, tally.plain, tally.none, tally.unasked, tally.left], [1, 1, 2, 2, 1])
     }
 
     func testClockTime() {

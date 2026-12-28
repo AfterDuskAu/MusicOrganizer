@@ -28,6 +28,7 @@ from conftest import LOOPBACK
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
 
 from musicorg import browse, config, library, listening, naming, rpc, scan, sharing, tags, tools
+from musicorg.errors import ConfigError
 from musicorg.index import open_index
 from musicorg.library import Library
 
@@ -280,6 +281,74 @@ def test_pairing_with_the_code_on_the_screen(share: sharing.Share) -> None:
     status, answer = ask(share, "/sync/v1/pair", body={"code": shown["code"], "device": "iPad"})
     assert (status, answer["error"]) == (403, "wrong_code")
     assert len(sharing.devices()) == 1
+
+
+def test_a_pairing_that_cant_be_saved_leaves_the_code_working(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28, a full disk: the code was used up, the device was told nothing, and
+    Settings said it was paired."""
+    code = share.new_setup_code([])["code"]
+    older = share.new_code()["code"]
+    save = config.save_devices
+
+    def full(*args: Any, **kwargs: Any) -> None:
+        raise ConfigError("Couldn't write devices.json: No space left on device")
+
+    monkeypatch.setattr(config, "save_devices", full)
+    for shown in (code, older):
+        status, answer = ask(share, "/sync/v1/pair", body={"code": shown, "device": "iPad"})
+        assert (status, answer["error"]) == (500, "unavailable") and "full" in answer["message"]
+    assert sharing.devices() == [] and share.status()["code_used"] is None
+    monkeypatch.setattr(config, "save_devices", save)
+    for shown in (code, older):
+        assert ask(share, "/sync/v1/pair", body={"code": shown, "device": "iPad"})[0] == 200
+    assert share.status()["code_used"]["device"] == "iPad"
+
+
+def test_a_code_shows_until_its_pairing_is_saved_and_isnt_put_back_once_taken_away(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app asked how sharing stands in that moment, took the code for one that had run
+    out, and never said who was paired."""
+    add, seen = sharing._add_device, []
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        seen.append(share.status())
+        return add(*args, **kwargs)
+
+    monkeypatch.setattr(sharing, "_add_device", slow)
+    code = share.new_setup_code([])["code"]
+    assert ask(share, "/sync/v1/pair", body={"code": code, "device": "iPad"})[0] == 200
+    assert (seen[0]["setting_up"], seen[0]["code_used"]) == (True, None)
+    after = share.status()
+    assert (after["setting_up"], after["code_used"]["device"]) == (False, "iPad")
+
+    def taken_back(*args: Any, **kwargs: Any) -> Any:
+        share.stop_pairing()  # Done, on the computer, as it's being saved
+        raise ConfigError("Couldn't write devices.json: No space left on device")
+
+    code = share.new_setup_code([])["code"]
+    monkeypatch.setattr(sharing, "_add_device", taken_back)
+    assert ask(share, "/sync/v1/pair", body={"code": code, "device": "iPad"})[0] == 500
+    monkeypatch.setattr(sharing, "_add_device", add)
+    assert ask(share, "/sync/v1/pair", body={"code": code, "device": "iPad"})[0] == 403
+
+
+def test_a_sync_whose_time_cant_be_saved_goes_on(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28, a full disk: the phone's whole sync was dropped with no answer."""
+    key = paired(share)
+    sharing.set_watching(config.current_profile(), {})
+
+    def full(*args: Any, **kwargs: Any) -> None:
+        raise ConfigError("Couldn't write devices.json: No space left on device")
+
+    monkeypatch.setattr(config, "save_devices", full)
+    assert ask(share, "/sync/v1/watching", key=key)[0] == 200
+    monkeypatch.setattr(sharing, "SYNCED_SAVE_S", 0)
+    assert ask(share, "/sync/v1/library", key=key)[0] == 200
 
 
 def test_a_code_runs_out_and_can_be_taken_back(filled: Library) -> None:

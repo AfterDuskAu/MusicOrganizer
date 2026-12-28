@@ -398,7 +398,8 @@ def find(
     - `queued`: `candidate`, already waiting in the download queue
     - `found`: `candidate`, the song on YouTube Music, to download
     - `unsure`: `candidate`, the likeliest song, and `why` it isn't certain
-    - `not_found`: nothing
+    - `not_found`: nothing; or, when the search for it couldn't be read just now, `unread`
+      (true) and `why`
 
     A song the owner has costs no search, and nor does a YouTube playlist's entry that
     is official audio. Searches go through `youtube` and its limiter, and are kept in
@@ -407,12 +408,28 @@ def find(
     if len(tracks) > FIND_AT_ONCE:
         raise UserError(f"That's too many songs at once (the limit is {FIND_AT_ONCE}).")
     _, owned = discover.owned_songs(lib, index)
+    # One whose download failed isn't on its way (2026-12-28: it was said to be, and was left
+    # out of the download): it's offered again.
     waiting = {
-        row["video_id"] for row in queue.downloads(lib.paths) if isinstance(row["video_id"], str)
+        row["video_id"]
+        for row in queue.downloads(lib.paths)
+        if isinstance(row["video_id"], str) and row["state"] in queue.ON_ITS_WAY
     }
-    answers = []
+    answers: list[dict[str, Any]] = []
+    odd = 0  # songs in a row none of whose searches could be read
     for done, raw in enumerate(tracks):
-        answers.append(_find_one(_track(raw), owned, waiting, index, prefer_explicit))
+        track = _track(raw)
+        try:
+            answers.append(_find_one(track, owned, waiting, index, prefer_explicit))
+            odd = 0
+        except YouTubeError:
+            # One odd answer mustn't end the whole import (2026-12-28: Carry On began at the
+            # same song each time, and the ones after it were never looked for). Several in a
+            # row are the service's own trouble, as in `match.run`.
+            odd += 1
+            if odd >= match.ODD_ANSWERS_TO_STOP:
+                raise
+            answers.append({"state": "not_found", "why": UNREAD, "unread": True})
         if answered is not None:
             answered(done + 1, len(tracks), answers[-1])
     return answers
@@ -501,6 +518,8 @@ def _placed(candidate: Candidate, waiting: set[str], state: str) -> dict[str, An
         state = "queued"
     return {"state": state, "candidate": candidate.to_dict()}
 
+
+UNREAD = "The music service's answer about it couldn't be read just now."
 
 _WHY = {
     "artist_mismatch": "the artist is named differently",

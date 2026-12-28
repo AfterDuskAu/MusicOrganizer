@@ -85,6 +85,8 @@ final class AppModel {
     }
     /// The same for covers (Find Missing Covers, 2026-12-25).
     private(set) var coverSearch: LyricsSearch?
+    /// Which run each shows, so that one the engine was stopped under doesn't speak for the next.
+    @ObservationIgnored private var lookTurns = [false: 0, true: 0]
     /// What the engine is taking back (`undo(batch:)`), to be told how it went.
     private var undoing: ((_ went: UndoEnd?) -> Void)?
     var isUndoing: Bool { undoing != nil }
@@ -1614,6 +1616,10 @@ final class AppModel {
     /// they look the same, it isn't put together again (every ten seconds, it was the
     /// whole history and everything watched made into the sync's words: 2026-10-17).
     @ObservationIgnored private var watchingLook: [Int]?
+    /// A profile that isn't open whose watching couldn't be given: tried again at the next round.
+    @ObservationIgnored private var awayUngiven = false
+    /// Why the engine wouldn't take a profile's watching, last time (Settings → Sync).
+    private(set) var watchingProblem: String?
 
     private var recordsLook: [Int] {
         // The take-offs that travel, and when the newest of each was (2026-12-20): one more, or
@@ -1682,6 +1688,7 @@ final class AppModel {
         guard phase == .ready, sharing?.on == true, engine?.connection != nil else { return }
         foldPlaceNow()  // the devices are given where the film playing is now, not a minute ago
         let look = recordsLook
+        let all = all || awayUngiven
         if !all, look == watchingLook { return }
         watchingGivenAt = Date()
         // What's waiting to be written is this profile's own (`Records`): it goes into its
@@ -1710,17 +1717,26 @@ final class AppModel {
             for (id, var profile) in others { given[id] = profile.records().records }
             return given.compactMapValues { try? encoder.encode($0.state) }
         }.value
+        if all { awayUngiven = false }
+        var problem: String?
         for (id, data) in encoded {
             if watchingGiven[id] == data {
                 if id == profiles.currentId { watchingLook = look }
                 continue
             }
             guard let object = try? JSONSerialization.jsonObject(with: data) else { continue }
-            if (try? await ask("watching.set", ["profile": id, "watching": object], as: Empty.self)) != nil {
+            do {
+                _ = try await ask("watching.set", ["profile": id, "watching": object], as: Empty.self)
                 watchingGiven[id] = data
                 if id == profiles.currentId { watchingLook = look }
+            } catch {
+                // Given again at the next round, a profile that isn't open's too; and said in Settings →
+                // Sync (2026-12-28: devices kept old records with nothing said).
+                if id != profiles.currentId { awayUngiven = true }
+                problem = error.localizedDescription
             }
         }
+        if engine?.connection != nil, watchingProblem != problem { watchingProblem = problem }
     }
 
     /// What paired video apps sent, added to the records of the profile each belongs to:
@@ -3046,6 +3062,8 @@ final class AppModel {
         conversionNotes = FilmConversion.cutOff(conversionNotes)
         tellListeningNow()  // the last of a song's listening time, while there's an engine
         announcer.stop()  // nothing is shared once the engine has gone
+        // Not known of the next one: it's given the profiles as its sharing comes on (2026-12-28).
+        (sharing, deviceCode) = (nil, nil)
         stopping = true
         engine?.stop()
         engine = nil
@@ -3090,6 +3108,11 @@ final class AppModel {
 
     /// What the engine is at that starting it again would cut off, if anything.
     var engineWork: EngineWork? { EngineWork.allCases.first { isAt($0) } }
+
+    /// What switching to another profile now would stop part way, in words, if anything.
+    func stoppedBySwitching(to name: String) -> String? {
+        EngineWork.allCases.lazy.filter { self.isAt($0) }.compactMap { $0.stoppedBySwitching(to: name) }.first
+    }
 
     private func isAt(_ work: EngineWork) -> Bool {
         switch work {
@@ -3470,7 +3493,8 @@ final class AppModel {
         tellListeningForGood()
         importing.reset()  // what was read and found was the other library's
         forgetTransfer()
-        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)  // and so were these
+        (libraryWarnings, setAsideRoom) = ([], nil)  // and so were these
+        forgetRuns()
         retry()  // an engine serves one library, so a new choice starts a new engine
     }
 
@@ -4840,11 +4864,14 @@ final class AppModel {
     /// Ask for a film on a device (Get It): the device sends it at its next sync, while the app
     /// is open on it. Every account of the device that has it is asked, since the one open
     /// there is the one that sends.
-    func getFromDevice(_ waiting: DeviceFilms.Waiting) async {
+    /// `wanted` false: it isn't wanted after all, so it isn't sent.
+    func getFromDevice(_ waiting: DeviceFilms.Waiting, wanted: Bool = true) async {
         var latest: DeviceFilms?
         var problem: String?
         for device in waiting.from {
-            let asked: [String: Any] = ["profile": device.profile, "device": device.device, "film": waiting.film.id]
+            let asked: [String: Any] = [
+                "profile": device.profile, "device": device.device, "film": waiting.film.id, "want": wanted,
+            ]
             do {
                 latest = try await ask("sharing.want", asked, as: DeviceFilms.self)
             } catch {
@@ -5998,17 +6025,23 @@ final class AppModel {
                 let unasked = share
                 share.isAsked = true
                 settle(unasked, for: id, as: share)
-                _ = try await connection.call(
+                let batch = try await connection.call(
                     "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
                 settle(share, for: id, as: nil)
-                var line = "“\(playlist.name)” from \(share.fromName): \(share.paths.count) "
-                    + (share.paths.count == 1 ? "song" : "songs")
+                watchCopying(batch.batchId, of: playlist.name, from: share.fromName, connection)
+                let coming = plan.summary.operations
+                var line = "“\(playlist.name)” from \(share.fromName): \(coming) "
+                    + (coming == 1 ? "song" : "songs")
                 // The ones this library had already aren't copied a second time: the
                 // playlist is given this library's own copies of them.
                 if let here = plan.summary.alreadyHere, here > 0 {
-                    line += here == share.paths.count
+                    line += here == coming
                         ? " (all here already, so nothing is copied)"
                         : " (\(here) here already, so not copied again)"
+                }
+                if let gone = plan.summary.gone, gone > 0 {
+                    line += ", without \(gone) that \(gone == 1 ? "isn't" : "aren't") in "
+                        + "\(share.fromName)'s library any more"
                 }
                 said.append(line)
             } catch {
@@ -6036,6 +6069,23 @@ final class AppModel {
                 title: "Playlists from other profiles",
                 text: "Copying in " + said.joined(separator: "; ")
                     + ". Each playlist fills as its songs arrive, in a moment.")
+        }
+    }
+
+    /// The songs of a playlist copied in from another profile, until each is here: one that
+    /// couldn't be copied is said (2026-12-28: the playlist was short of it, with no word).
+    private func watchCopying(_ batch: String, of name: String, from: String, _ connection: RPCConnection) {
+        Task {
+            guard let jobs = try? await untilOver(batch, of: Int.max, connection),
+                engine?.connection === connection
+            else { return }
+            let failed = jobs.filter { !$0.worked }
+            guard let first = failed.first else { return }
+            let why = first.message ?? first.reason?.replacingOccurrences(of: "_", with: " ") ?? "It didn't work."
+            notice = failed.count == 1
+                ? "One of the songs of “\(name)” couldn't be copied from \(from)'s library: \(why)"
+                : "\(failed.count) of the \(jobs.count) songs of “\(name)” couldn't be copied from "
+                    + "\(from)'s library. The first: \(why)"
         }
     }
 
@@ -6397,7 +6447,8 @@ final class AppModel {
         episodeToChoose = nil
         (library, everything, downloaded, videos, newestSongs) = (.empty, .empty, [], [], [])
         (listening, favourites, heard, status, root) = (.empty, [], [], nil, nil)
-        (libraryWarnings, setAsideRoom, lyricsSearch, coverSearch) = ([], nil, nil, nil)
+        (libraryWarnings, setAsideRoom) = ([], nil)
+        forgetRuns()
         (pending, starting, startProblems) = ([], [], [:])
         (videoFor, noVideoFor, videoProblems) = ([:], [:], [:])
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
@@ -6532,6 +6583,7 @@ final class AppModel {
             guard stillThisOne() else { return }
             watchDownloads()
             watchDailyLimit()
+            Task { await takeUpRuns() }
             loadAccounts()
             loadSettings()  // where kept movies and videos go, for the pages that list them
             await tellKeeping()  // before anything of the films' cache is cleared
@@ -7213,11 +7265,12 @@ final class AppModel {
     func removeDuplicates(from playlist: Playlist) {
         let removed = playlist.duplicates
         guard removed > 0 else { return }
-        setTracks(playlist.withoutDuplicates, of: playlist)
-        info = Info(
-            title: "\(removed) \(removed == 1 ? "duplicate" : "duplicates") removed",
-            text: "Each song is in “\(playlist.name)” once now, where it first came. "
-                + "The songs themselves are all still in your library.")
+        setTracks(playlist.withoutDuplicates, of: playlist) {
+            self.info = Info(
+                title: "\(removed) \(removed == 1 ? "duplicate" : "duplicates") removed",
+                text: "Each song is in “\(playlist.name)” once now, where it first came. "
+                    + "The songs themselves are all still in your library.")
+        }
     }
 
     /// Songs waiting on that answer.
@@ -7246,7 +7299,7 @@ final class AppModel {
         if !ids.isEmpty { setTracks(playlist.trackIds + ids, of: playlist) }
     }
 
-    func setTracks(_ ids: [String], of playlist: Playlist) {
+    func setTracks(_ ids: [String], of playlist: Playlist, then: (() -> Void)? = nil) {
         if let index = listening.playlists.firstIndex(where: { $0.id == playlist.id }) {
             listening.playlists[index].trackIds = ids
         }
@@ -7254,14 +7307,16 @@ final class AppModel {
         // a phone's), which isn't in this copy yet, stays in it.
         playlistCall(
             "playlist.set_tracks",
-            ["playlist_id": playlist.id, "track_ids": ids, "was": playlist.trackIds])
+            ["playlist_id": playlist.id, "track_ids": ids, "was": playlist.trackIds], then: then)
     }
 
-    private func playlistCall(_ method: String, _ params: [String: Any]) {
+    /// `then` once the engine has saved it.
+    private func playlistCall(_ method: String, _ params: [String: Any], then: (() -> Void)? = nil) {
         change { connection in
             let answer = try await connection.call(method, params, as: PlaylistsAnswer.self)
             self.listening.playlists = answer.playlists
             if let deleted = answer.deletedPlaylists { self.listening.deletedPlaylists = deleted }
+            then?()
         }
     }
 
@@ -7730,7 +7785,7 @@ final class AppModel {
                 let status = try? await connection.call("queue.status", as: QueueStatus.self)
                 let limit = status?.dailyCap ?? 250
                 let room = limit - (status?.dailyCount ?? 0) - pending.filter(\.isActive).count
-                start(batch)
+                try await begin(batch)
                 auto = .started(
                     Guided.startedNote(
                         batch.count, from: page.seeds, wanted: count, minutes: batch.minutes,
@@ -8090,7 +8145,7 @@ final class AppModel {
         let status = try? await connection.call("queue.status", as: QueueStatus.self)
         let limit = status?.dailyCap ?? 250
         let room = limit - (status?.dailyCount ?? 0) - pending.filter(\.isActive).count
-        start(
+        try await begin(
             BatchDownload(
                 planId: plan.planId, videoIds: wanted.map(\.videoId), count: count,
                 minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1))
@@ -8166,20 +8221,30 @@ final class AppModel {
     /// Queue a planned batch of downloads. They show at the top of Discover → Downloads
     /// until they arrive.
     func start(_ batch: BatchDownload) {
-        guard let connection = engine?.connection else { return }
+        Task {
+            do { try await begin(batch) } catch { notice = error.localizedDescription }
+        }
+    }
+
+    /// The same, told once the queue has them: until 2026-12-28 Download Automatically and an import
+    /// said they were on their way before it had answered, and it may refuse.
+    private func begin(_ batch: BatchDownload) async throws {
+        guard let connection = engine?.connection else {
+            throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
+        }
         suggestAgain(batch.videoIds)
         starting.formUnion(batch.videoIds)
-        Task {
-            do {
-                _ = try await connection.call(
-                    "plan.apply", ["plan_id": batch.planId], as: BatchAnswer.self)
-            } catch {
-                notice = error.localizedDescription
-            }
-            await refreshDownloads()
-            starting.subtract(batch.videoIds)
-            watchDownloads()
+        let refused: Error?
+        do {
+            _ = try await connection.call("plan.apply", ["plan_id": batch.planId], as: BatchAnswer.self)
+            refused = nil
+        } catch {
+            refused = error
         }
+        await refreshDownloads()
+        starting.subtract(batch.videoIds)
+        watchDownloads()
+        if let refused { throw refused }
     }
 
     /// Download a YouTube Music song (by its id) into the library.
@@ -8552,22 +8617,17 @@ final class AppModel {
         let plan = try await connection.call(
             "plan.create", ["kind": kind, "options": options], as: PlanAnswer.self)
         guard plan.summary.operations > 0 else {
-            if kind == "artwork" { throw RPCError(code: 0, message: LyricsRun.noCovers) }
+            if progress != nil, kind == "artwork" || kind == "lyrics" {
+                let why = LyricsRun.nothing(plan.summary.skipped, covers: kind == "artwork")
+                throw RPCError(code: 0, message: why)
+            }
             throw Self.nothingToDo(plan)
         }
         let batch = try await connection.call(
             "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
         applied?(batch.batchId)
-        var jobs: [JobsAnswer.Job] = []
-        repeat {
-            // A long run is asked about less often: each answer lists every job.
-            try await Task.sleep(for: .milliseconds(plan.summary.operations > 50 ? 3000 : 700))
-            jobs = try await connection.call(
-                "queue.jobs", ["batch_id": batch.batchId], as: JobsAnswer.self
-            ).jobs
-            progress?(jobs.filter(\.isOver).count, jobs.count)
-        } while !jobs.allSatisfy(\.isOver)
-        await reload()
+        let jobs = try await untilOver(
+            batch.batchId, of: plan.summary.operations, connection, progress: progress)
         if progress != nil { return jobs }  // a long run reports its own tally
         if let failed = jobs.first(where: { !$0.worked }) {
             throw RPCError(
@@ -8575,6 +8635,22 @@ final class AppModel {
                 message: failed.message ?? failed.reason?.replacingOccurrences(of: "_", with: " ")
                     ?? "It didn't work.")
         }
+        return jobs
+    }
+
+    /// Wait for a batch's jobs to end, and read the library again.
+    private func untilOver(
+        _ batch: String, of count: Int, _ connection: RPCConnection,
+        progress: ((_ done: Int, _ total: Int) -> Void)? = nil
+    ) async throws -> [JobsAnswer.Job] {
+        var jobs: [JobsAnswer.Job] = []
+        repeat {
+            // A long run is asked about less often: each answer lists every job.
+            try await Task.sleep(for: .milliseconds(count > 50 ? 3000 : 700))
+            jobs = try await connection.call("queue.jobs", ["batch_id": batch], as: JobsAnswer.self).jobs
+            progress?(jobs.filter(\.isOver).count, jobs.count)
+        } while !jobs.allSatisfy(\.isOver)
+        await reload()
         return jobs
     }
 
@@ -8664,25 +8740,63 @@ final class AppModel {
     }
 
     /// Look up lyrics for every song that has none (LRCLIB, then YouTube Music).
-    func findMissingLyrics() {
-        switch lyricsSearch {
+    func findMissingLyrics() { lookForMissing(covers: false) }
+
+    /// Look for the cover of every song that has none, or only a converter's video frame: its
+    /// album's own, from the music service. One the owner chose by hand is left.
+    func findMissingCovers() { lookForMissing(covers: true) }
+
+    /// A run the queue has still to finish goes on by itself when the app is opened again, and is
+    /// shown again with its Undo (2026-12-28: Settings said nothing of it, and pressing the button
+    /// put every song in the queue a second time).
+    private func takeUpRuns() async {
+        for covers in [false, true] {
+            let kind = covers ? "artwork" : "lyrics"
+            guard let connection = engine?.connection,
+                let tally = try? await connection.call("queue.tally", ["kind": kind], as: QueueTally.self),
+                tally.isUnderWay, engine?.connection === connection
+            else { continue }
+            lookForMissing(covers: covers, begun: tally)
+        }
+    }
+
+    /// Another library's from now on: what the runs before it still have to say isn't shown.
+    private func forgetRuns() {
+        (lyricsSearch, coverSearch) = (nil, nil)
+        for kind in [false, true] { lookTurns[kind, default: 0] += 1 }
+    }
+
+    private func lookForMissing(covers: Bool, begun: QueueTally? = nil) {
+        switch covers ? coverSearch : lyricsSearch {
         case .working, .undoing: return
         case .finished, nil: break
         }
-        lyricsSearch = .working(done: 0, total: 0)
-        let profile = profiles.currentId
+        let (profile, turn) = (profiles.currentId, (lookTurns[covers] ?? 0) + 1)
+        lookTurns[covers] = turn
+        func show(_ now: LyricsSearch) {
+            guard profiles.currentId == profile, lookTurns[covers] == turn else { return }
+            if covers { coverSearch = now } else { lyricsSearch = now }
+        }
+        func along(_ done: Int, _ total: Int) { show(.working(done: done, total: total)) }
+        along(begun?.over ?? 0, begun?.total ?? 0)
         Task {
-            var batch: String?
+            var batch = begun?.batchId
             var ended: LyricsRun
             do {
-                let jobs = try await run(plan: "lyrics", ["untimed": true], applied: { batch = $0 }) { done, total in
-                    if self.profiles.currentId == profile { self.lyricsSearch = .working(done: done, total: total) }
+                let jobs: [JobsAnswer.Job]
+                if let batch, let connection = engine?.connection {
+                    jobs = try await untilOver(batch, of: begun?.total ?? 0, connection, progress: along)
+                } else {
+                    jobs = try await run(
+                        plan: covers ? "artwork" : "lyrics", [covers ? "missing" : "untimed": true],
+                        applied: { batch = $0 }, progress: along)
                 }
-                ended = LyricsRun(jobs: jobs, batch: batch)
+                ended = covers ? LyricsRun(covers: jobs, batch: batch) : LyricsRun(jobs: jobs, batch: batch)
             } catch {
-                ended = LyricsRun(stopped: error.localizedDescription, batch: batch)
+                ended = LyricsRun(stopped: error.localizedDescription, batch: batch, covers: covers)
             }
-            if profiles.currentId == profile { lyricsSearch = .finished(ended) }
+            show(.finished(ended))
+            if covers, profiles.currentId == profile { Covers.shared.forgetAll() }
         }
     }
 
@@ -8694,32 +8808,6 @@ final class AppModel {
             self.lyricsSearch = .finished($0.map(run.undone) ?? run)
         }
         if began { lyricsSearch = .undoing(run) }
-    }
-
-    /// Look for the cover of every song that has none, or only a converter's video frame: its
-    /// album's own, from the music service. One the owner chose by hand is left.
-    func findMissingCovers() {
-        switch coverSearch {
-        case .working, .undoing: return
-        case .finished, nil: break
-        }
-        coverSearch = .working(done: 0, total: 0)
-        let profile = profiles.currentId
-        Task {
-            var batch: String?
-            var ended: LyricsRun
-            do {
-                let jobs = try await run(plan: "artwork", ["missing": true], applied: { batch = $0 }) { done, total in
-                    if self.profiles.currentId == profile { self.coverSearch = .working(done: done, total: total) }
-                }
-                ended = LyricsRun(covers: jobs, batch: batch)
-            } catch {
-                ended = LyricsRun(stopped: error.localizedDescription, batch: batch, covers: true)
-            }
-            guard profiles.currentId == profile else { return }
-            coverSearch = .finished(ended)
-            Covers.shared.forgetAll()
-        }
     }
 
     func undoCovers(_ run: LyricsRun) {
@@ -8911,18 +8999,24 @@ final class AppModel {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
         var batches: [String] = []
+        // One that's refused doesn't keep the others (2026-12-28: those after it were left, though
+        // what was said was of that one song).
+        var failed: [String] = []
         for path in paths {
-            let plan = try await connection.call(
-                "plan.create", ["kind": "remove", "options": ["paths": [path], "keep": true]],
-                as: PlanAnswer.self)
-            let batch = try await connection.call(
-                "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
-            batches.append(batch.batchId)
+            do {
+                let plan = try await connection.call(
+                    "plan.create", ["kind": "remove", "options": ["paths": [path], "keep": true]],
+                    as: PlanAnswer.self)
+                let batch = try await connection.call(
+                    "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
+                batches.append(batch.batchId)
+            } catch let error as RPCError where error.code != RPCError.closed {
+                failed.append(error.localizedDescription)
+            }
         }
         // Each is a file moved: they're over almost as soon as they're asked for, unless a
         // download is under way, which the queue finishes first. Waited for as long as it takes:
         // one still in the queue after a minute was said not to have worked, and then went.
-        var failed: String?
         for batch in batches {
             var jobs: [JobsAnswer.Job] = []
             while true {
@@ -8930,13 +9024,20 @@ final class AppModel {
                 if jobs.allSatisfy(\.isOver) { break }
                 try await Task.sleep(for: .milliseconds(300))
             }
-            if failed == nil, let one = jobs.first(where: { !$0.worked }) {
-                failed = one.message ?? one.reason?.replacingOccurrences(of: "_", with: " ") ?? "It didn't work."
+            if let one = jobs.first(where: { !$0.worked }) {
+                failed.append(
+                    one.message ?? one.reason?.replacingOccurrences(of: "_", with: " ") ?? "It didn't work.")
             }
         }
         await reload()
         if removedAsked { loadRemoved() }
-        if let failed { throw RPCError(code: 0, message: failed) }
+        guard let first = failed.first else { return }
+        throw RPCError(
+            code: 0,
+            message: paths.count == 1
+                ? first
+                : "\(failed.count) of the \(paths.count) songs couldn't be deleted, and "
+                    + "\(failed.count == 1 ? "is" : "are") still in your library. \(first)")
     }
 
     // MARK: the downloads deleted from the library and kept (Settings → Deleted Items)
@@ -9197,7 +9298,10 @@ final class AppModel {
         lyrics.videoTiming = .working
         lyricsNote = nil
         Task {
-            defer { if lyrics.videoTiming == .working { lyrics.videoTiming = .none } }
+            // This song's only: the next one's own timing may have begun by then.
+            defer {
+                if lyrics.videoTiming == .working, player.stillOn(track) != nil { lyrics.videoTiming = .none }
+            }
             let asked = await findLyrics(
                 title: track.title, artist: track.artist ?? track.albumArtist ?? "",
                 album: track.album ?? "", for: track)
@@ -9219,10 +9323,16 @@ final class AppModel {
                 do {
                     try await saveEdit(
                         of: track, changes: [:], lyrics: text, coverFile: nil, named: "Save Lyrics")
+                    guard player.stillOn(track) != nil else { return }  // another song's page by now
                     lyricsNote = timed
                         ? "Timed lyrics found and saved with the song."
                         : "Lyrics found and saved with the song (not timed)."
                 } catch {
+                    guard player.stillOn(track) != nil else {
+                        notice = "Lyrics were found for “\(track.title)” but couldn't be saved: "
+                            + error.localizedDescription
+                        return
+                    }
                     lyricsNote = error.localizedDescription
                 }
             } else {

@@ -13,16 +13,43 @@ final class ImportWaysTests: XCTestCase {
             "token": "page", "done": 2, "of": 3, "found": ["state": "owned", "track_id": "t1"],
         ]))
         XCTAssertEqual(told, ImportFound(state: .owned, trackId: "t1"))
-        Imports.put(told, done: 2, from: 1, in: &rows)
+        Imports.put(told, done: 2, of: [1, 2, 3], in: &rows)
         XCTAssertEqual(rows.map(\.found?.trackId), [nil, nil, "t1", nil])
         XCTAssertEqual(Imports.counts(rows).waiting, 3)
         // A note with no answer (a playlist being read), or for a line that isn't there, changes nothing.
         XCTAssertNil(ImportFound.told(in: ["token": "page", "done": 1, "of": 3]))
         let before = rows
-        Imports.put(nil, done: 1, from: 0, in: &rows)
-        Imports.put(told, done: 9, from: 0, in: &rows)
-        Imports.put(told, done: 0, from: 0, in: &rows)
+        Imports.put(nil, done: 1, of: [0, 1, 2, 3], in: &rows)
+        Imports.put(told, done: 9, of: [0, 1, 2, 3], in: &rows)
+        Imports.put(told, done: 0, of: [0, 1, 2, 3], in: &rows)
+        Imports.put(told, done: 1, of: [7], in: &rows)
         XCTAssertEqual(rows, before)
+        // Lines apart from one another, as Carry On looks for those that couldn't be before.
+        Imports.put(told, done: 2, of: [0, 3], in: &rows)
+        XCTAssertEqual(rows.map(\.found?.trackId), [nil, nil, "t1", "t1"])
+    }
+
+    /// 2026-12-28: one song whose search couldn't be read ended the import, at the same song each time.
+    func testASongThatCouldntBeLookedForIsLookedForAgain() {
+        let song = ImportTrack(title: "Song")
+        let unread = ImportFound(state: .notFound, why: "Its answer couldn't be read just now.", unread: true)
+        let rows = [
+            ImportRow(id: 0, track: song, found: ImportFound(state: .notFound)),
+            ImportRow(id: 1, track: song, found: unread),
+        ]
+        XCTAssertTrue(Imports.canCarryOn(rows, ready: true, downloading: false))
+        XCTAssertFalse(Imports.canCarryOn([rows[0]], ready: true, downloading: false))
+        // In a child's profile: looked for, and there's no clean one. Nothing to look for again.
+        let onlyExplicit = ImportFound(state: .notFound, why: "No clean version of this song was found.")
+        XCTAssertFalse(onlyExplicit.isUnread)
+        XCTAssertEqual(ImportFound.told(in: ["found": ["state": "not_found", "unread": true]])?.isUnread, true)
+        // Those that couldn't be are looked for after the ones never looked for.
+        let list = (0..<5).map { ImportRow(id: $0, track: song, found: $0 == 2 ? rows[0].found : nil) }
+        XCTAssertEqual(Imports.stillToFind(list, later: [0, 3]), [1, 4, 0, 3])
+        let counts = Imports.counts(rows)
+        XCTAssertEqual([counts.notFound, counts.unread, counts.waiting], [1, 1, 0])
+        XCTAssertEqual(
+            Imports.summary(counts), "2 songs: 1 not found, 1 couldn't be looked for just now")
     }
 
     func testWhatEachNewWayAsksTheEngine() {

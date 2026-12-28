@@ -1721,6 +1721,7 @@ def add_jobs(lib: Library, jobs: list[dict[str, Any]]) -> list[int]:
 # ---- the owner's own downloads, for the app's Downloads page (v0.2) ---------------------
 
 UNFINISHED = ("queued", "running", "failed", "needs_review")
+ON_ITS_WAY = ("queued", "running")
 TRIED_AGAIN = ("failed", "needs_review")  # the ones `retry_downloads` takes
 
 
@@ -1837,6 +1838,41 @@ def dismiss_download(lib: Library, job_id: int) -> None:
             fileops.close_batch(lib, job["batch_id"])
         except NotFoundError:
             pass
+
+
+def _asked_for(job: dict[str, Any]) -> tuple[str, str] | None:
+    """What a download job is to fetch: how (a song, a saved video) and which."""
+    ops = job["payload"].get("ops") if isinstance(job.get("payload"), dict) else None
+    op = ops[0] if isinstance(ops, list) and ops and isinstance(ops[0], dict) else {}
+    params = op.get("params") if isinstance(op.get("params"), dict) else {}
+    action, video_id = op.get("action"), params.get("video_id")
+    return (action, video_id) if isinstance(action, str) and isinstance(video_id, str) else None
+
+
+def ended_before(lib: Library, new: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The downloads that had ended without the songs these jobs, just queued, are for."""
+    wanted = {_asked_for(job) for job in new} - {None}
+    batches = {job["batch_id"] for job in new}
+    with open_queue(lib.paths, write=False) as store:
+        old = store.jobs(kind="download", states=TRIED_AGAIN)
+    return [job for job in old if job["batch_id"] not in batches and _asked_for(job) in wanted]
+
+
+def let_go(lib: Library, old: list[dict[str, Any]]) -> int:
+    """Take these ended downloads off the list, as Try Again does (2026-12-28: a song asked
+    for again from an imported playlist was listed twice, the one that failed for good).
+    Needs the library's lock. How many."""
+    now = _iso(datetime.now(UTC))
+    with open_queue(lib.paths, write=True) as store:
+        gone = [job for job in old if store.cancel_job(job["id"], now, states=TRIED_AGAIN)]
+        ended = [bid for bid in dict.fromkeys(j["batch_id"] for j in gone)
+                 if store.open_jobs(bid) == 0]  # fmt: skip
+    for batch_id in ended:
+        try:
+            fileops.close_batch(lib, batch_id)
+        except NotFoundError:
+            pass
+    return len(gone)
 
 
 def retry_downloads(lib: Library, *, job_id: int | None = None) -> list[int]:

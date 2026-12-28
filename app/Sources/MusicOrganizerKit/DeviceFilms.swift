@@ -109,8 +109,9 @@ public struct DeviceFilms: Decodable, Sendable, Equatable {
         }
         return order.compactMap { kind -> (kind: String, films: [Waiting])? in
             let pairings = byKind[kind] ?? []
-            guard let newest = pairings.max(by: { ($0.at ?? "") < ($1.at ?? "") }) else { return nil }
-            let films = newest.films.filter { !$0.here }.map { film -> Waiting in
+            var seen: Set<String> = []
+            let theirs = Self.nowOn(pairings).flatMap(\.films).filter { seen.insert($0.id).inserted }
+            let films = theirs.filter { !$0.here }.map { film -> Waiting in
                 let from = pairings.filter { $0.films.contains { $0.id == film.id } }
                 let said = from.flatMap { $0.films.filter { $0.id == film.id } }
                 // Arriving under any pairing, else asked for under any: shown so.
@@ -118,6 +119,23 @@ public struct DeviceFilms: Decodable, Sendable, Equatable {
                 return Waiting(kind: kind, film: shown, from: from)
             }
             return films.isEmpty ? nil : (kind, films)
+        }
+    }
+
+    /// The lists that say what devices of one kind have now. With one device of the kind, the newest,
+    /// whichever account said it. **Two pairings of a kind in one profile are two devices** (2026-12-28:
+    /// two televisions hid each other's films, by which had spoken last): then every list, but one that
+    /// names a film a newer list of *another* profile has: that's the same device's, said earlier by
+    /// another account. (A film's id is its title's, so two devices can both name one.)
+    static func nowOn(_ pairings: [Device]) -> [Device] {
+        let newestFirst = pairings.sorted { ($0.at ?? "") > ($1.at ?? "") }
+        let several = Dictionary(grouping: pairings, by: \.profile).values.contains { $0.count > 1 }
+        guard several else { return Array(newestFirst.prefix(1)) }
+        var heard: [(profile: String, ids: Set<String>)] = []
+        return newestFirst.filter { one in
+            let ids = Set(one.films.map(\.id))
+            defer { heard.append((one.profile, ids)) }
+            return !heard.contains { $0.profile != one.profile && !$0.ids.isDisjoint(with: ids) }
         }
     }
 

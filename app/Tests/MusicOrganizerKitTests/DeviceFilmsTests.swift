@@ -53,4 +53,30 @@ final class DeviceFilmsTests: XCTestCase {
         XCTAssertEqual(found.waitingCount, 3)
         XCTAssertEqual(DeviceFilms().waitingCount, 0)
     }
+
+    /// 2026-12-28: two televisions in one profile hid each other's films, by which had spoken last.
+    func testTwoDevicesOfAKindBothOfferTheirs() {
+        func film(_ id: String) -> DeviceFilms.Film { DeviceFilms.Film(id: id, title: id, size: 10) }
+        func tv(_ device: String, _ profile: String, _ at: String, _ ids: [String]) -> DeviceFilms.Device {
+            .init(device: device, profile: profile, kind: "Android TV", at: at, films: ids.map(film))
+        }
+        // The one that spoke last has none; the other's older list under another account names a film
+        // since deleted there.
+        let devices = [
+            tv("den", "d", "2026-12-28T03:20:00Z", []), tv("lounge", "d", "2026-12-23T12:00:00Z", ["a", "b"]),
+            tv("lounge-c", "c", "2026-12-07T01:00:00Z", ["a", "b", "gone"]),
+        ]
+        XCTAssertEqual(DeviceFilms(devices: devices).waiting.map { $0.films.map(\.film.id) }, [["a", "b"]])
+        // Both have some.
+        let both = devices + [tv("den-c", "c", "2026-12-28T03:30:00Z", ["z"])]
+        XCTAssertEqual(DeviceFilms(devices: both).waiting.map { $0.films.map(\.film.id) }, [["z", "a", "b"]])
+        // Both have the same film: the rest of the other's stay.
+        let shared = [tv("den", "d", "2026-12-28T03:20:00Z", ["a"]), devices[1], devices[2]]
+        let offered = DeviceFilms(devices: shared).waiting
+        XCTAssertEqual(offered.map { $0.films.map(\.film.id) }, [["a", "b"]])
+        XCTAssertEqual(offered[0].films[0].from.map(\.device), ["den", "lounge", "lounge-c"])
+        // One device, two accounts: only what it said last, as before.
+        let one = DeviceFilms(devices: [devices[0], devices[2]])
+        XCTAssertEqual(one.waiting.count, 0)
+    }
 }

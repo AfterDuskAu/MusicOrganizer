@@ -34,6 +34,7 @@ from test_sharing import filled as filled  # noqa: F401  (a fixture)
 from test_sharing import share as share  # noqa: F401  (a fixture)
 
 from musicorg import config, rpc, sharing
+from musicorg.errors import ConfigError
 from musicorg.library import Library
 
 OWNER, OTHER, KID = "default", "c-profile", "kid-profile"
@@ -128,6 +129,23 @@ def test_each_account_pairs_with_its_profile_by_the_pass(share: sharing.Share) -
     status, again = by_pass(share, answer["setup"], answer["profiles"][0]["profile"])
     assert (status, again["error"]) == (403, "wrong_code")
     assert len(lines(OWNER)) == 1
+
+
+def test_an_account_that_couldnt_be_saved_can_be_paired_again(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28, a full disk: tried again, it was told it "was set up already"."""
+    answer = set_up(share, code_for(share))[1]
+    first = answer["profiles"][0]["profile"]
+    with monkeypatch.context() as patched:
+
+        def full(*args: Any, **kwargs: Any) -> None:
+            raise ConfigError("Couldn't write devices.json: No space left on device")
+
+        patched.setattr(config, "save_devices", full)
+        status, told = by_pass(share, answer["setup"], first)
+        assert (status, told["error"]) == (500, "unavailable")
+    assert by_pass(share, answer["setup"], first)[0] == 200
 
 
 def test_the_pass_is_for_its_profiles_and_its_five_minutes(filled: Library) -> None:

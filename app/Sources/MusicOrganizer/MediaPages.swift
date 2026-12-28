@@ -3048,7 +3048,10 @@ struct DeviceFilmCard: View {
                     .lineLimit(2)
                     .help(
                         "It comes over the next time the app is open on your \(waiting.kind), on the "
-                            + "same network as this Mac.")
+                            + "same network as this Mac. Right-click to stop waiting for it.")
+                    .contextMenu {
+                        Button("Don't Get It") { Task { await model.getFromDevice(waiting, wanted: false) } }
+                    }
             } else {
                 Button("Get It") {
                     asking = true

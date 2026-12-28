@@ -25,6 +25,10 @@ struct EditSheet: View {
     @State private var looking = false
     @State private var lyricsNote: String?
     @State private var tapping = false
+    /// Whether the sheet is still there, for a save that ends after it's closed.
+    @State private var sheet = StillOpen()
+
+    private final class StillOpen { var isOpen = true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -94,8 +98,10 @@ struct EditSheet: View {
                 if saving { ProgressView().controlSize(.small) }
                 Text("Edit → Undo (⌘Z) takes it back afterwards.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
+                // Once Save is pressed the change is on its way, and this doesn't take it back.
+                Button(saving ? "Close" : "Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
+                    .help(saving ? "It goes on being saved. If it can't be, you're told." : "")
                 Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(saving || title.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -111,6 +117,8 @@ struct EditSheet: View {
             .environment(model)
             .dressed()
         }
+        .onAppear { sheet.isOpen = true }
+        .onDisappear { sheet.isOpen = false }
         .task {
             title = track.title
             artist = track.artist ?? ""
@@ -195,12 +203,19 @@ struct EditSheet: View {
         }
         saving = true
         problem = nil
+        let sheet = sheet
         Task {
             do {
                 try await model.saveEdit(
                     of: track, changes: changes, lyrics: newLyrics, coverFile: coverFile)
-                dismiss()
+                if sheet.isOpen { dismiss() }
             } catch {
+                // Closed meanwhile (2026-12-28): a change that couldn't be saved was lost with no word.
+                guard sheet.isOpen else {
+                    model.notice = "The changes to “\(track.title)” couldn't be saved: "
+                        + error.localizedDescription
+                    return
+                }
                 problem = error.localizedDescription
                 saving = false
             }

@@ -1112,6 +1112,8 @@ private struct ProfileSettingsTab: View {
     @State private var renaming: Profile?
     @State private var newName = ""
     @State private var removing: Profile?
+    /// Asked about first: something would be stopped part way.
+    @State private var switching: Profile?
     @State private var problem: String?
 
     var body: some View {
@@ -1158,6 +1160,15 @@ private struct ProfileSettingsTab: View {
         } message: { profile in
             Text(Self.removing(profile))
         }
+        .confirmationDialog(
+            "Switch to \(switching?.name ?? "this profile") now?",
+            isPresented: switchingShown, presenting: switching
+        ) { profile in
+            Button("Switch", role: .destructive) { model.switchProfile(to: profile.id) }
+            Button("Cancel", role: .cancel) {}
+        } message: { profile in
+            Text(model.stoppedBySwitching(to: profile.name) ?? "Nothing is stopped by it.")
+        }
     }
 
     /// What goes and what stays, before a profile is removed: what's only in the app's settings
@@ -1183,7 +1194,11 @@ private struct ProfileSettingsTab: View {
                 } else {
                     Button("Switch") {
                         problem = nil
-                        model.switchProfile(to: profile.id)
+                        if model.stoppedBySwitching(to: profile.name) != nil {
+                            switching = profile
+                        } else {
+                            model.switchProfile(to: profile.id)
+                        }
                     }
                     .help("Open the app for \(profile.name): their music, playlists and settings")
                 }
@@ -1273,6 +1288,10 @@ private struct ProfileSettingsTab: View {
 
     private var removingShown: Binding<Bool> {
         Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })
+    }
+
+    private var switchingShown: Binding<Bool> {
+        Binding(get: { switching != nil }, set: { if !$0 { switching = nil } })
     }
 }
 
@@ -1388,6 +1407,10 @@ private struct NewProfileSheet: View {
 
     private func create() {
         guard let folder else { return }
+        if let stopped = model.stoppedBySwitching(to: "the new profile") {
+            problem = stopped + " Make it once that's done."
+            return
+        }
         do {
             try model.addProfile(named: name, libraryRoot: folder, isChild: isChild, ratings: ratings)
             dismiss()

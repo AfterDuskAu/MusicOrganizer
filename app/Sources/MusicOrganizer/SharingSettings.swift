@@ -52,6 +52,13 @@ struct SharingSettings: View {
                         .foregroundStyle(.orange)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if wanted, let problem = model.watchingProblem {
+                    Text(
+                        "Your video apps have older records of what's been watched than this Mac, which "
+                            + "couldn't pass its own on: \(problem)")
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 SideNote(
                     "On: a phone player on the same Wi-Fi can copy this profile's songs, videos, "
                         + "covers, lyrics and playlists, and play its own copies. It can't "

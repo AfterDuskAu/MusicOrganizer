@@ -80,6 +80,12 @@ final class DownloaderTests: XCTestCase {
     func testWhatItWaitsForIsSaid() {
         let said = EngineWork.allCases.map(\.waiting)
         XCTAssertEqual(Set(said).count, EngineWork.allCases.count)
+        // Another profile's (2026-12-28): what carries on when it's switched back to isn't asked about.
+        let carriesOn = EngineWork.allCases.filter { $0.stoppedBySwitching(to: "Kids") == nil }
+        XCTAssertEqual(Set(carriesOn), [.film, .lyrics, .covers])
+        XCTAssertEqual(
+            EngineWork.import.stoppedBySwitching(to: "Kids"),
+            "This profile's import isn't finished. Switching to Kids stops it part way.")
         for words in said {
             XCTAssertTrue(words.hasPrefix("Waiting for "), words)
             XCTAssertEqual(Wording.plain(words), words)
