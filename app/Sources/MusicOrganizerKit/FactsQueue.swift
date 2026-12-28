@@ -22,6 +22,14 @@ public struct FactsQueue: Sendable {
         public var fields: Set<String>
     }
 
+    /// Fewer than this many of a list's titles waiting, and the list asks its plugin for its next page.
+    public static let lookingAhead = 40
+
+    /// Whether a list asks for its next page while TMDB sorts what's come. `silent`: TMDB is failing, and
+    /// has been given up on for some of these (2026-12-28: the list read on to its end, page after page,
+    /// for titles that couldn't be shown).
+    public static func asksForMore(waiting: Int, silent: Bool) -> Bool { waiting < lookingAhead && !silent }
+
     public static let mostTries = 5
     /// How long a title given up is left alone.
     public static let againAfter: TimeInterval = 600

@@ -132,7 +132,7 @@ struct PageRecommendedRow: View {
             guard ready, !genres.isEmpty else { return }
             found = await model.pageRecommended(for: film, genres: genres, leavingOut: leavingOut)
         }
-        .task(id: "\(candidates.count)|\(titles.asking(rules, languageToo: languageToo))") {
+        .task(id: [titles.asking(rules, languageToo: languageToo)] + candidates.map(\.id)) {
             if filtering { titles.look(candidates, rules, languageToo: languageToo, model: model) }
         }
         .onChange(of: row.map(\.id)) { _, shown in

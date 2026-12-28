@@ -13,7 +13,7 @@ import SwiftUI
 /// "not rated" until the app was opened again: a profile being changed restarts the engine, and
 /// a child's lists were nearly empty after it (the owner: "it may record them, but they dont
 /// show up"). Now a question that fails is asked again. A page asks its plugin for more while
-/// few are still waiting (`waitingCount`, `lookingAhead`). The engine asks TMDB eight at a time
+/// few are still waiting (`FactsQueue.asksForMore`). The engine asks TMDB eight at a time
 /// over connections kept open, and keeps what it said in its cache folder (CLAUDE.md, `tmdb`).
 @MainActor
 @Observable
@@ -44,8 +44,6 @@ final class TitleFilter {
 
     /// Questions out at once: the engine asks TMDB `TOGETHER` (eight) at a time.
     static let together = 8
-    /// Fewer than this many of a list's titles waiting, and the list asks for its next page.
-    static let lookingAhead = 40
 
     /// What's known of a title for these rules, or nil while it hasn't been asked.
     private func known(_ id: String, _ wanted: [String]) -> TitleFacts? {
@@ -71,6 +69,12 @@ final class TitleFilter {
     func trouble(of items: [MediaItem], _ rules: TitleRules, languageToo: Bool) -> String? {
         if isWaiting(items, rules, languageToo: languageToo) { return trouble }
         return unknown.why(items.lazy.map(\.id), wanted: Set(rules.wanted(languageToo: languageToo)))
+    }
+
+    /// TMDB is failing, and has been given up on for some of these.
+    func isSilent(_ items: [MediaItem], _ rules: TitleRules, languageToo: Bool) -> Bool {
+        trouble != nil
+            && unknown.why(items.lazy.map(\.id), wanted: Set(rules.wanted(languageToo: languageToo))) != nil
     }
 
     /// How many of these are still waiting for TMDB's word.

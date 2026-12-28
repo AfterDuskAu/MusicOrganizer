@@ -86,6 +86,27 @@ final class TMDBTests: XCTestCase {
         XCTAssertEqual(TitleRules().noneKept(allWatched: true, trouble: nil), WatchedShown.allWatched)
         let child = TitleRules.of(language: "en", ratings: ["G"], key: false)
         XCTAssertEqual(child.noneKept(allWatched: true, trouble: nil), child.needsKey)
+        // Some watched and hidden: it goes by the rest, and says so (2026-12-28).
+        XCTAssertTrue(
+            TitleRules(language: "en").noneKept(someWatched: true, trouble: nil)
+                .hasPrefix("Nothing here you haven't watched was first made in English"))
+        XCTAssertEqual(
+            TitleRules(ratings: ["G"]).noneKept(someWatched: true, trouble: nil),
+            "Nothing here you haven't watched is rated for this profile.")
+        // Kept to both, neither alone is said; and a list of anime isn't kept to the language.
+        let both = TitleRules(language: "en", ratings: ["G"])
+        XCTAssertEqual(
+            both.noneKept(trouble: nil),
+            "Nothing here is rated for this profile and was first made in English, as TMDB has it.")
+        XCTAssertEqual(both.noneKept(languageToo: false, trouble: nil), ChildsProfile.nothingRated)
+    }
+
+    /// 2026-12-28: with TMDB failing, a list read on to its end for titles that couldn't be shown.
+    func testAListStopsThereWhileTMDBIsFailing() {
+        XCTAssertTrue(FactsQueue.asksForMore(waiting: 0, silent: false))
+        XCTAssertTrue(FactsQueue.asksForMore(waiting: FactsQueue.lookingAhead - 1, silent: false))
+        XCTAssertFalse(FactsQueue.asksForMore(waiting: FactsQueue.lookingAhead, silent: false))
+        XCTAssertFalse(FactsQueue.asksForMore(waiting: 0, silent: true))
     }
 
     func testAChildsProfileIsKeptToTheRatingsTickedAndOnlyAChilds() throws {

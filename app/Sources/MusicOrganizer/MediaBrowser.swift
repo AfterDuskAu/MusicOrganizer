@@ -7,7 +7,13 @@ import Observation
 @MainActor
 @Observable
 final class MediaList {
-    private(set) var items: [MediaItem] = []
+    private(set) var items: [MediaItem] = [] {
+        didSet { filled += 1 }
+    }
+    /// Goes up whenever what's in the list changes: a page asks about its titles again then (2026-12-28: it
+    /// went by how many there were, so what was new in a list read again with as many was never asked
+    /// about, and stayed left out).
+    @ObservationIgnored private(set) var filled = 0
     private(set) var more = false
     private(set) var working = false
     private(set) var problem: String?

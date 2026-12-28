@@ -223,7 +223,7 @@ struct MediaGrid: View {
     /// TMDB hasn't answered for some of the list yet: `keep` can't say.
     var waiting = false
     /// The list may ask its plugin for more meanwhile: few of its titles are still waiting for
-    /// TMDB (`TitleFilter.lookingAhead`), so asking runs on across pages.
+    /// TMDB (`FactsQueue.asksForMore`), so asking runs on across pages.
     var mayAskMore = true
     /// Said when nothing of the list is kept.
     /// (Worked out only when it's said: it goes through the whole list.)
@@ -1318,7 +1318,7 @@ struct MovieFinderView: View {
                     language: listLanguage, adding: true)
             }
         }
-        .task(id: "\(list.items.count)|\(titles.asking(rules, languageToo: languageToo))") {
+        .task(id: "\(list.filled)|\(titles.asking(rules, languageToo: languageToo))") {
             if filtering { titles.look(list.items, rules, languageToo: languageToo, model: model) }
         }
     }
@@ -1330,7 +1330,9 @@ struct MovieFinderView: View {
     ) -> Bool {
         guard filtering else { return true }
         return rules.needsKey == nil
-            && titles.waitingCount(list.items, rules, languageToo: languageToo) < TitleFilter.lookingAhead
+            && FactsQueue.asksForMore(
+                waiting: titles.waitingCount(list.items, rules, languageToo: languageToo),
+                silent: titles.isSilent(list.items, rules, languageToo: languageToo))
     }
 
     /// Why a list with titles in it shows none of them. That they've all been watched is said only when
@@ -1342,7 +1344,7 @@ struct MovieFinderView: View {
     ) -> String {
         let left = showingWatched ? items : items.filter { !model.isWatched($0.id) }
         return rules.noneKept(
-            allWatched: left.isEmpty,
+            allWatched: left.isEmpty, someWatched: left.count < items.count, languageToo: languageToo,
             trouble: filtering ? model.titles.trouble(of: left, rules, languageToo: languageToo) : nil)
     }
 

@@ -225,14 +225,21 @@ public struct TitleRules: Equatable, Sendable {
     }
 
     /// Said by a Finder when its whole list is left out by these; `trouble`: why TMDB's last answers
-    /// didn't come. `allWatched`: every title in it is watched, with the Watched switch off.
-    public func noneKept(allWatched: Bool = false, trouble: String?) -> String {
+    /// didn't come. `allWatched`: every title in it is watched, with the Watched switch off; `someWatched`:
+    /// some are, and it goes by the rest (2026-12-28: "nothing here was first made in English" was said of
+    /// a list with a watched English film in it). `languageToo`: as `decide` has it.
+    public func noneKept(
+        allWatched: Bool = false, someWatched: Bool = false, languageToo: Bool = true, trouble: String?
+    ) -> String {
         if let needsKey { return needsKey }
         if allWatched { return WatchedShown.allWatched }
         if let trouble { return Self.unknown(trouble) }
-        if ratings != nil { return ChildsProfile.nothingRated }
-        return "Nothing here was first made in \(OriginalLanguage.name(language)), as TMDB has it. "
-            + "The choice is in Settings → Plugins → TMDB."
+        let nothing = someWatched ? "Nothing here you haven't watched" : "Nothing here"
+        let made = languageToo && !language.isEmpty ? "was first made in \(OriginalLanguage.name(language))" : nil
+        if ratings != nil {
+            return "\(nothing) is rated for this profile" + (made.map { " and \($0), as TMDB has it." } ?? ".")
+        }
+        return "\(nothing) \(made ?? "is shown"), as TMDB has it. The choice is in Settings → Plugins → TMDB."
     }
 
     /// Said where titles are left out because TMDB couldn't say what they are, and why it couldn't.

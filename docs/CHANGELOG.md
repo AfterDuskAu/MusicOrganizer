@@ -6279,3 +6279,9 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **Songs put in the library's folder by hand** were left out of a playlist or Favourites without a word when picked with others.
 - **A song and its video with the same id** on the music service: with one of them here, both were said to be.
 - A playlist saved under another name was told under "That didn't work". Undo clicked twice in Deleted Items said the playlist couldn't be put back, after it had been. A song with no artist's name was said to have no video. Karaoke's answer was hidden by a note about the video. Look Up on the Artists page kept an older page for Back. An empty library's Albums said "No Results", and its Artists that none is called that. Discover on the Artists page, and the lyrics button in full screen, say when they couldn't be read. Import from Stremio said nothing had been watched when it couldn't open Stremio's storage.
+
+2026-12-28, evening, last. Three more of the same, found while the tablet's lists were put right.
+
+- **A list read again (⌘R) that came back with as many titles never showed them.** In a Finder kept to a language, or a child's profile kept to some ratings, each title waits for TMDB's word, and TMDB was asked again only when the *number* of titles changed: the page said "Looking through the list…" for good. It goes by what's in the list now (`MediaList.filled`), and so does the Recommended row on a title's page. Seen in a hidden copy with a made-up TMDB, before and after.
+- **"Nothing here was first made in English"** was said of a list with a watched English film in it, left out only by the Watched switch. It says "Nothing here you haven't watched…" then, and says both reasons when a list is kept to a language and to ratings.
+- **While TMDB is failing, a list stops where it is** instead of reading on to its end for titles that couldn't be shown (`FactsQueue.asksForMore`); it goes on once TMDB answers.

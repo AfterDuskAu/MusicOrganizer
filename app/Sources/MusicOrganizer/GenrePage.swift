@@ -86,7 +86,7 @@ struct GenrePage: View {
             Task { await load(true) }
         }
         .task(id: "\(MovieFinderView.key(from))|\(genre)|\(language)|\(list.askingsAgain)") { await load(false) }
-        .task(id: "\(list.items.count)|\(titles.asking(rules, languageToo: !anime))") {
+        .task(id: "\(list.filled)|\(titles.asking(rules, languageToo: !anime))") {
             if filtering { titles.look(list.items, rules, languageToo: !anime, model: model) }
         }
     }
