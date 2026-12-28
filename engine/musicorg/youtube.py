@@ -1640,13 +1640,25 @@ def channel_videos(channel_id: str, limit: int = 50) -> Channel:
     if not CHANNEL_ID.fullmatch(channel_id):
         raise YouTubeError("That isn't a channel's id.")
     limit = max(1, min(limit, VIDEOS_MOST))
-    raw = _flat(
-        "channel-videos",
-        f"{limit} {channel_id}",
-        f"https://www.youtube.com/channel/{channel_id}/videos",
-        limit,
-        {"youtubetab": {"approximate_date": [""]}},
-    )
+    try:
+        raw = _flat(
+            "channel-videos",
+            f"{limit} {channel_id}",
+            f"https://www.youtube.com/channel/{channel_id}/videos",
+            limit,
+            {"youtubetab": {"approximate_date": [""]}},
+        )
+    except YouTubeError as exc:
+        # yt-dlp's own words (2026.12.12, `youtube/_tab.py`). Until 2026-12-29 the owner was told to
+        # check the internet connection, which nothing was wrong with.
+        said = str(exc.__cause__ or "")
+        if "does not have a videos tab" in said:
+            raise YouTubeError(
+                "This channel has only short videos or live ones, which aren't shown here."
+            ) from exc
+        if "channel/playlist does not exist" in said:
+            raise YouTubeError("This channel isn't there any more.") from exc
+        raise
     if not isinstance(raw, dict):
         raise YouTubeError("YouTube gave an answer for that channel that can't be read.")
     name = raw.get("channel") or raw.get("uploader")

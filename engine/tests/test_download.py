@@ -752,3 +752,36 @@ def test_fetch_captions(
     monkeypatch.setattr(requests, "get", lambda url, **kw: FakeResponse(200, big))
     with pytest.raises(YouTubeError, match="too large"):
         youtube.fetch_captions(track)
+
+
+@pytest.mark.parametrize(
+    ("said", "told"),
+    [
+        ("ERROR: [youtube:tab] x: This channel does not have a videos tab", "only short videos"),
+        (
+            "ERROR: The channel/playlist does not exist and the URL redirected",
+            "isn't there any more",
+        ),
+        ("ERROR: Unable to download webpage", "Check the internet connection"),
+    ],
+)
+def test_a_channel_with_nothing_to_list_says_why(
+    monkeypatch: pytest.MonkeyPatch, said: str, told: str
+) -> None:
+    class Refuses:
+        def __enter__(self) -> Refuses:
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+
+        def extract_info(self, *_: object, **__: object) -> None:
+            raise yt_dlp.utils.DownloadError(said)
+
+        def sanitize_info(self, info: object) -> object:
+            return info
+
+    monkeypatch.delenv("MUSICORG_REPLAY_DIR", raising=False)
+    monkeypatch.setattr(youtube, "_make_ydl", lambda opts: Refuses())
+    monkeypatch.setattr(youtube, "_base_options", lambda **_: {"format": "140"})
+    with pytest.raises(youtube.YouTubeError, match=told):
+        youtube.channel_videos("UC" + "a" * 22)

@@ -6343,4 +6343,5 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - **Download Both on a channel's video downloads both.** The song and the video have one id there: the video was never asked for, and its line gave the song's progress as its own. With the song in the library the video could not be asked for at all, and with only its sound playing Download Video said nothing of how it went.
 - **A child's mark put on or taken off the profile in use changes its plugins at once**, and what was being downloaded in the Finder kept apart carries on when the mark goes. Both waited until the app was opened again.
 - **A short video watched to its end is watched.** How far it had got was noted every ten seconds and never at its end, so one of a minute could stay part way through.
+- **A channel with only short videos or live ones says so**, and so does one that's gone: both were told to check the internet connection.
 - A row on Home by two genres, one of which its list hasn't got, names only that one.
