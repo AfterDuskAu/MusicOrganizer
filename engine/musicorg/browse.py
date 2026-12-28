@@ -393,6 +393,12 @@ def _shown(row: dict[str, Any], details: dict[str, Any]) -> dict[str, Any] | Non
     rel = row["rel_path"]
     folder, _, name = rel.rpartition("/")
     video = naming.is_video_path(rel)
+    # A video's cover is its own picture, inside the file; the folder has none. Nor is the
+    # folder's a song's with no album: the first one's picture was shown for every such song
+    # by the same artist (2026-12-28). One with no picture inside still shows it.
+    beside = details[FOLDER_COVER] and not video
+    if beside and details.get("cover_file"):
+        beside = naming.shares_cover(PurePosixPath(folder).name)
     return {
         "track_id": row["musicorg_id"],
         "path": rel,
@@ -404,8 +410,7 @@ def _shown(row: dict[str, Any], details: dict[str, Any]) -> dict[str, Any] | Non
         "source_id": row["source_id"],
         "video": video,
         "height": details.get("height") if video else None,
-        # A video's cover is its own picture, inside the file; the folder has none.
-        "cover": f"{folder}/{naming.COVER_NAME}" if details[FOLDER_COVER] and not video else None,
+        "cover": f"{folder}/{naming.COVER_NAME}" if beside else None,
         "lyrics": "synced" if details[TIMED] else "plain" if details["plain_lyrics"] else "none",
     }
 

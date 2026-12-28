@@ -411,6 +411,8 @@ final class AppModel {
     private(set) var playlistSongs: [ImportCandidate] = []
     private(set) var readingPlaylist = false
     private(set) var playlistProblem2: String?
+    /// In a child's profile: what was left out of the playlist that's open.
+    private(set) var playlistKidsNote: String?
     /// What had been played when the playlists on the page were found (`Listening.playedStamp`).
     @ObservationIgnored private var playlistsStamp: String?
     @ObservationIgnored private var playlistsNewest = NewestAsked()
@@ -3508,24 +3510,30 @@ final class AppModel {
 
     /// A first start with no library at all (a Mac that has never had one): a library is
     /// made in the Mac's Music folder, "Bear Media" (or "Bear Media 2" where that name is
-    /// taken by a folder that isn't one), and opened.
+    /// taken by a folder that isn't one), and opened. For one profile of several, in a new folder
+    /// of its own name (2026-12-28).
     func makeLibrary() {
-        guard let music = Self.musicFolder, let connection = engine?.connection else { return }
-        let parent = URL(fileURLWithPath: music)
+        guard !isMakingLibrary, let music = Self.musicFolder, let connection = engine?.connection else { return }
+        isMakingLibrary = true
+        let profile = profiles.current
+        let only = profiles.others.isEmpty
+        let roots = profiles.newLibraryRoots(in: music)
         Task {
-            for number in 1...9 {
-                let root = parent.appendingPathComponent(number == 1 ? "Bear Media" : "Bear Media \(number)").path
+            defer { isMakingLibrary = false }
+            for root in roots {
                 let there = FileManager.default.fileExists(atPath: root)
-                let isLibrary = FileManager.default.fileExists(atPath: root + "/.musicorg")
+                // One left there from before is opened again, unless it may be another profile's music.
+                let isLibrary = only && FileManager.default.fileExists(atPath: root + "/.musicorg")
                 if there && !isLibrary { continue }
                 do {
                     _ = try await connection.call("library.init", ["root": root])
                 } catch {
-                    notice = error.localizedDescription
+                    if profiles.currentId == profile.id { notice = error.localizedDescription }
                     return
                 }
-                profiles.setCurrentLibrary(root)
+                let taken = profiles.libraryMade(at: root, for: profile.id, insteadOf: profile.libraryRoot)
                 saveProfiles()
+                guard taken, profiles.currentId == profile.id else { return }  // another was opened meanwhile
                 player.stop()
                 tellListeningForGood()
                 retry()  // an engine serves one library: a new one is started for it
@@ -3534,6 +3542,10 @@ final class AppModel {
             notice = "There's no free name for a new library in your Music folder. Choose a folder instead."
         }
     }
+
+    /// One is being made: a second click made another beside it (2026-12-28).
+    private(set) var isMakingLibrary = false
+    var makeLibraryWords: String { isMakingLibrary ? "Making a New Library…" : "Make a New Library" }
 
     func chooseLibrary() {
         guard goesAhead("Choose another library now?", doing: "Opening another library", button: "Choose Anyway")
@@ -3556,7 +3568,7 @@ final class AppModel {
             notice = ProfileList.Problem.sameFolder(owner.name).localizedDescription
             return
         }
-        profiles.setCurrentLibrary(folder)
+        profiles.setCurrentLibrary(folder, isNew: profiles.isStillToBeMade)
         saveProfiles()
         player.stop()
         tellListeningForGood()
@@ -6276,9 +6288,29 @@ final class AppModel {
     func setChild(_ id: String, _ isChild: Bool) {
         profiles.setChild(id, isChild)
         saveProfiles()
+        let again = id == profiles.currentId ? putAwayFoundSongs() : {}
         Task {
             await applyKids()
+            again()
             await loadFollowedChannels()  // they aren't in a child's (`showsVideos`)
+        }
+    }
+
+    /// Songs found before the profile in use was made a child's, or stopped being one, go from the
+    /// pages they're on (2026-12-28: the explicit ones stayed, to play and to download, until the app was
+    /// opened again). What's returned asks again for the pages that ask by themselves, once the engine knows.
+    private func putAwayFoundSongs() -> () -> Void {
+        let asking = [(whatsNew, "whatsNewCount"), (remixes, "remixesCount")].filter(\.0.hasAsked)
+        for page in [whatsNew, find, remixes] { page.reset() }
+        clearYouTubeSearch()
+        closePlaylist()
+        artistBrowser.reset()
+        if !importing.folderIsWorking { importing.reset() }
+        return {
+            for (page, key) in asking {
+                let count = UserDefaults.standard.integer(forKey: key)
+                page.find([.library], count: count > 0 ? count : 50)
+            }
         }
     }
 
@@ -6286,7 +6318,11 @@ final class AppModel {
     func setAllowsExplicit(_ id: String, _ allows: Bool) {
         profiles.setAllowsExplicit(id, allows)
         saveProfiles()
-        Task { await applyKids() }
+        let again = id == profiles.currentId ? putAwayFoundSongs() : {}
+        Task {
+            await applyKids()
+            again()
+        }
     }
 
     /// In a child's profile: let Video Finder, Explore and channels in, or not.
@@ -7121,9 +7157,12 @@ final class AppModel {
                 }
                 transfer = said
                 if said.working == nil {
-                    if let last = said.last, last.kind == "import", last.ok {
-                        await takeImportedSettings()
-                        (importFolder, importPreview) = (nil, nil)
+                    if let last = said.last, last.kind == "import" {
+                        if last.ok {
+                            await takeImportedSettings()
+                            (importFolder, importPreview) = (nil, nil)
+                        }
+                        // One that stopped part way brought some of it in all the same (2026-12-28).
                         await reload()
                         await reloadListening()
                     }
@@ -7534,7 +7573,7 @@ final class AppModel {
                 youtubeKidsNote = found.kidsNote
                 youtubeLimit = limit
                 // A full page means there may be more; YouTube Music is asked for at most 100.
-                youtubeHasMore = found.results.count >= limit && limit < most
+                youtubeHasMore = (found.more ?? (found.results.count >= limit)) && limit < most
                 if found.results.isEmpty {
                     // In a child's profile the engine says what it left out, and why.
                     youtubeProblem = found.kidsNote ?? "Nothing found for “\(query)”."
@@ -7659,16 +7698,19 @@ final class AppModel {
     /// (one, or all of them) and to queue or download one at a time. Nothing is
     /// downloaded for opening it (the owner, 2026-10-08).
     func open(_ playlist: FoundPlaylist) {
-        (openedPlaylist, playlistSongs, playlistProblem2) = (playlist, [], nil)
+        (openedPlaylist, playlistSongs, playlistProblem2, playlistKidsNote) = (playlist, [], nil, nil)
         readingPlaylist = true
         Task {
             defer { if openedPlaylist == playlist { readingPlaylist = false } }
             do {
-                let read = try await readImport(.youtube(link: playlist.link))
+                let read = try await readImport(.youtube(link: playlist.link), toPlay: true)
                 guard openedPlaylist == playlist else { return }
                 // A playlist's entries are the tracks themselves: none needs finding.
                 playlistSongs = read.tracks.compactMap(\.candidate)
-                if playlistSongs.isEmpty { playlistProblem2 = "This playlist has no songs that can be played." }
+                playlistKidsNote = read.kidsNote
+                if playlistSongs.isEmpty {
+                    playlistProblem2 = read.kidsNote ?? "This playlist has no songs that can be played."
+                }
             } catch {
                 if openedPlaylist == playlist { playlistProblem2 = error.localizedDescription }
             }
@@ -7678,6 +7720,7 @@ final class AppModel {
     /// Back to the playlists.
     func closePlaylist() {
         (openedPlaylist, playlistSongs, playlistProblem2, readingPlaylist) = (nil, [], nil, false)
+        playlistKidsNote = nil
     }
 
     /// The whole playlist brought across as one of the owner's own, on Import
@@ -7959,15 +8002,17 @@ final class AppModel {
     // MARK: Import Playlists
 
     /// Read a playlist from where it lives: a YouTube or YouTube Music link, or one of
-    /// the signed-in Spotify account's playlists.
+    /// the signed-in Spotify account's playlists. `toPlay`: its songs are played as they are, so a
+    /// child's profile is given only the clean ones.
     private func readImport(
-        _ what: ImportRequest, _ token: String = ImportRequest.readingToken
+        _ what: ImportRequest, _ token: String = ImportRequest.readingToken, toPlay: Bool = false
     ) async throws -> ImportedPlaylist {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
-        return try await connection.call(
-            "import.playlist", what.params(token: token), as: ImportedPlaylist.self)
+        var asked: [String: Any] = what.params(token: token)
+        if toPlay { asked["to_play"] = true }
+        return try await connection.call("import.playlist", asked, as: ImportedPlaylist.self)
     }
 
     /// The playlists the owner has in one place: the signed-in Spotify account, the Music
@@ -8803,16 +8848,30 @@ final class AppModel {
         let batch = try await connection.call(
             "plan.apply", ["plan_id": plan.planId], as: BatchAnswer.self)
         applied?(batch.batchId)
-        let jobs = try await untilOver(
-            batch.batchId, of: plan.summary.operations, connection, progress: progress)
+        let jobs: [JobsAnswer.Job]
+        do {
+            jobs = try await untilOver(
+                batch.batchId, of: plan.summary.operations, connection, progress: progress)
+        } catch where progress == nil {
+            throw RPCError.whileWaiting(error)
+        }
         if progress != nil { return jobs }  // a long run reports its own tally
-        if let failed = jobs.first(where: { !$0.worked }) {
+        let failed = jobs.filter { !$0.worked }
+        if let first = failed.first {
             throw RPCError(
                 code: 0,
-                message: failed.message ?? failed.reason?.replacingOccurrences(of: "_", with: " ")
-                    ?? "It didn't work.")
+                message: kind == "remove"
+                    ? JobsAnswer.notDeleted(failed.count, of: jobs.count, why: first.why) : first.why)
         }
         return jobs
+    }
+
+    /// The engine stopped with this begun: said as that, not as something that didn't work. False if
+    /// it's another kind of trouble.
+    func saidLeftForLater(_ error: Error, _ title: String) -> Bool {
+        guard let error = error as? RPCError, error.code == RPCError.leftForLater else { return false }
+        info = Info(title: title, text: error.message)
+        return true
     }
 
     /// Wait for a batch's jobs to end, and read the library again.
@@ -9003,6 +9062,11 @@ final class AppModel {
         if began { coverSearch = .undoing(run) }
     }
 
+    /// Settings' Undo for the last swap to 256 kbps (`SongQualitySection`).
+    func undoSwap(_ batch: String, then: @escaping (_ went: UndoEnd?) -> Void) {
+        _ = undo(batch: batch, then: then)
+    }
+
     /// Take a whole batch back (`journal.undo`). `then` is told how it went (the engine says so at
     /// the end of a job, `job.finished`), or nil if it couldn't be started or the engine stopped.
     /// False, and why is said, while the engine is at another long piece of work: it does one at a
@@ -9184,7 +9248,7 @@ final class AppModel {
                     allGone = !jobs.isEmpty && jobs.allSatisfy(\.worked)
                 }
             } catch {
-                notice = error.localizedDescription
+                if !saidLeftForLater(error, "Not Deleted Yet") { notice = error.localizedDescription }
                 await reload()
             }
             // One that has gone isn't suggested again (2026-12-23): it was, the next day.
@@ -9233,24 +9297,18 @@ final class AppModel {
         for batch in batches {
             var jobs: [JobsAnswer.Job] = []
             while true {
-                jobs = try await connection.call("queue.jobs", ["batch_id": batch], as: JobsAnswer.self).jobs
+                do {
+                    jobs = try await connection.call("queue.jobs", ["batch_id": batch], as: JobsAnswer.self).jobs
+                } catch { throw RPCError.whileWaiting(error) }
                 if jobs.allSatisfy(\.isOver) { break }
                 try await Task.sleep(for: .milliseconds(300))
             }
-            if let one = jobs.first(where: { !$0.worked }) {
-                failed.append(
-                    one.message ?? one.reason?.replacingOccurrences(of: "_", with: " ") ?? "It didn't work.")
-            }
+            if let one = jobs.first(where: { !$0.worked }) { failed.append(one.why) }
         }
         await reload()
         if removedAsked { loadRemoved() }
         guard let first = failed.first else { return }
-        throw RPCError(
-            code: 0,
-            message: paths.count == 1
-                ? first
-                : "\(failed.count) of the \(paths.count) songs couldn't be deleted, and "
-                    + "\(failed.count == 1 ? "is" : "are") still in your library. \(first)")
+        throw RPCError(code: 0, message: JobsAnswer.notDeleted(failed.count, of: paths.count, why: first))
     }
 
     // MARK: the downloads deleted from the library and kept (Settings → Deleted Items)
@@ -9327,7 +9385,10 @@ final class AppModel {
                 var asked: [String: Any] = ["title": track.title, "video_id": lookUpId]
                 if let artist = track.artist { asked["artist"] = artist }
                 if let album = track.album { asked["album"] = album }
-                if let length = track.durationS { asked["duration_s"] = length }
+                // Published words are told apart by the song's length, and an artist's Top Songs come
+                // without theirs: the player's then (2026-12-28: they were said to have none).
+                if let length = await length(of: track) { asked["duration_s"] = length }
+                guard lyrics.trackPath == track.path else { return }
                 found = try? await connection.call("lyrics.find", asked, as: TrackLyrics.self)
                 couldntBeAsked = found?.couldntBeAsked ?? true
             } else if found == nil {
@@ -9433,7 +9494,7 @@ final class AppModel {
         if let videoId = track.videoId {
             asked["video_id"] = videoId
             if let artist = track.artist { asked["artist"] = artist }
-            if let length = track.durationS { asked["duration_s"] = length }
+            if let length = track.durationS ?? playersLength(of: track) { asked["duration_s"] = length }
         } else {
             asked["path"] = track.path
         }
@@ -9453,6 +9514,22 @@ final class AppModel {
             lyrics.show(.synced(lines), for: track.path, how: found?.how)
             lyrics.follow(player.clock.time)
         }
+    }
+
+    /// How long the player found the song that's in it to be.
+    private func playersLength(of track: Track) -> Double? {
+        player.current?.path == track.path && player.clock.duration > 0 ? player.clock.duration : nil
+    }
+
+    /// A song's length: as it's listed, else the player's, once it has it (ten seconds at most).
+    private func length(of track: Track) async -> Double? {
+        if let length = track.durationS { return length }
+        for _ in 0..<40 {
+            guard player.current?.path == track.path else { return nil }
+            if let length = playersLength(of: track) { return length }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return nil
     }
 
     /// The Karaoke button: line the lyrics up with the video that's playing, whatever it

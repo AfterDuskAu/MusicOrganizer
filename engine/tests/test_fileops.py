@@ -12,12 +12,14 @@ import errno
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from conftest import AudioFixtures
 from fileops_support import (
     SimulatedCrash,
     crash_in,
@@ -32,7 +34,7 @@ from fileops_support import (
     tree,
 )
 
-from musicorg import fileops, library
+from musicorg import fileops, library, tags
 from musicorg.errors import (
     CrossVolumeError,
     FileInUseError,
@@ -318,7 +320,38 @@ def test_the_intent_is_on_disk_before_anything_changes(
         src = put(fileops.stage_path(b, "dl.m4a"))
         events.clear()
         fileops.commit(b, src, TRACK)
-    assert events[:3] == ["fsync", "act", "fsync"]  # intent, reserve, reserved
+    # The file itself (2026-12-28), intent, reserve, reserved.
+    assert events[:4] == ["fsync", "fsync", "act", "fsync"]
+
+
+def test_a_song_is_on_the_disk_before_it_takes_its_place(
+    lib: Library, audio: AudioFixtures, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: the tags are written into the copy after it was flushed, so a power cut
+    could leave the song's name on a file whose contents weren't there yet."""
+    song = lib.paths.music / "Band" / "Song.m4a"
+    song.parent.mkdir(parents=True)
+    shutil.copyfile(audio.melody_a_m4a, song)
+    events: list[tuple[str, int, int]] = []
+    real_sync, real_replace = fileops._sync_file, fileops._replace
+
+    def sync(fd: int) -> None:
+        real_sync(fd)
+        about = os.fstat(fd)
+        events.append(("flushed", about.st_ino, about.st_mtime_ns))
+
+    def replace(src: Path, dst: Path) -> None:
+        if dst == song:
+            about = src.stat()
+            assert ("flushed", about.st_ino, about.st_mtime_ns) in events
+            events.append(("replaced", 0, 0))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(fileops, "_sync_file", sync)
+    monkeypatch.setattr(fileops, "_replace", replace)
+    with fileops.batch(lib, "demo") as b:
+        fileops.write_tags(b, song, tags.TrackTags(title="New", genre="Jazz"))
+    assert ("replaced", 0, 0) in events and tags.read_tags(song).title == "New"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="F_FULLFSYNC is macOS only")

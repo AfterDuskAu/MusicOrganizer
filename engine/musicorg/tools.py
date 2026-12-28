@@ -545,6 +545,15 @@ def _nearest(path: Path) -> Path:
     return path
 
 
+def room_in(folder: Path, size: int) -> bool:
+    """Whether `folder`'s disk has room for `size` bytes, with a gigabyte to spare. When it
+    can't be told, it's taken to have."""
+    try:
+        return shutil.disk_usage(_nearest(folder)).free >= size + ROOM_TO_SPARE
+    except OSError:
+        return True
+
+
 def room_for(coming: int, size: int, cache: Path, movies: Path) -> bool:
     """Whether there's room for the rest of a film in the app's cache (`coming` bytes)
     and for all of it in the Movies folder (`size`), with a gigabyte to spare on each

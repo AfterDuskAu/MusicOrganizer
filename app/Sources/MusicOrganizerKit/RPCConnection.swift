@@ -20,6 +20,9 @@ public struct RPCError: Error, LocalizedError, Equatable {
     public static let closed = -1
     /// Not from the engine: it answered, and the app couldn't read what it said (`UnreadAnswer`).
     public static let unread = -2
+    /// Not from the engine: it closed with what was asked for begun, which it finishes by itself the
+    /// next time the library is open (2026-12-28: it was said not to have worked, and then was done).
+    public static let leftForLater = -3
 
     public init(code: Int, message: String, resumeAt: Date? = nil, hasNone: Bool = false) {
         self.code = code
@@ -29,6 +32,15 @@ public struct RPCError: Error, LocalizedError, Equatable {
     }
 
     public var errorDescription: String? { message }
+
+    /// An error met while waiting for something the engine had taken on.
+    public static func whileWaiting(_ error: Error) -> Error {
+        guard let error = error as? RPCError, error.code == closed else { return error }
+        return RPCError(
+            code: leftForLater,
+            message: "Bear Media's engine stopped before it was finished. The rest is done by itself once "
+                + "your library is open again.")
+    }
 }
 
 /// JSON-RPC 2.0, one JSON object per line (docs/ENGINE_API.md section 2), over a pair of

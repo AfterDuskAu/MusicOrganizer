@@ -94,6 +94,9 @@ public struct ArtistInfo: Decodable, Equatable, Sendable {
     public let related: [RelatedArtist]?
     /// How many songs credited to them the owner has.
     public let ownedSongs: Int?
+    /// In a child's profile: the songs left out, in the engine's words (2026-12-28: an artist with none
+    /// but explicit ones was said to have no songs).
+    public let kidsNote: String?
 
     /// "25.4M subscribers · 170M monthly audience · 22,614,775,651 views": whichever
     /// of the three YouTube Music gave.
@@ -118,6 +121,7 @@ public struct ArtistInfo: Decodable, Equatable, Sendable {
 public struct ArtistSongsAnswer: Decodable, Sendable {
     public let songs: [ArtistSong]
     public let more: Bool
+    public let kidsNote: String?
 }
 
 /// `artist.album`: one album's, EP's or single's songs, in its order.
@@ -128,6 +132,7 @@ public struct ArtistAlbum: Decodable, Equatable, Identifiable, Sendable {
     public let artists: [String]
     public let thumbnail: String?
     public let songs: [ArtistSong]
+    public let kidsNote: String?
 
     public var id: String { browseId }
 }

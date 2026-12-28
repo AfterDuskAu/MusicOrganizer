@@ -68,6 +68,7 @@ MIN_RADIOS = 4  # fewer starting points and "found on several radios" means noth
 MAX_RADIOS = 24  # about 36 seconds of asking at the limiter's pace
 SONGS_PER_RADIO = 25  # new songs a radio usually adds, for saying how far along it is
 POOL = 3  # stop asking once there are this many times the songs wanted to choose from
+MOST_FAILURES = 6  # answers in a row that couldn't be read, and no more are asked for
 MAX_LOOKUPS = 8  # searches for starting songs whose YouTube id isn't known
 # A Last.fm seed's songs are all known by name only, so it may search for more of them.
 MAX_LOOKUPS_LASTFM = 16
@@ -303,13 +304,18 @@ def suggest(
     shuffle: str = "",
     exclude: Iterable[str] = (),
     progress: Progress | None = None,
+    clean_first: bool = False,
 ) -> dict[str, Any]:
     """`count` picks from these seeds, best first: `{picks, wanted, radios, seeds,
     note}` (docs/ENGINE_API.md → `discover.suggest`). `index` must be writable: YouTube
     Music's answers are kept in it.
 
     `exclude`: YouTube ids already on the owner's screen (the app's Show More): none of
-    them is picked again, so the radios are walked further for songs that are new."""
+    them is picked again, so the radios are walked further for songs that are new.
+
+    `clean_first`: of a song met both clean and explicit, the clean one is the pick (a
+    child's profile, which shows no other: 2026-12-28, it was whichever came first, so a
+    song was said to have no clean version that had just been passed over)."""
     if not seeds:
         raise UserError("Choose where to start from: your library, a playlist, an artist…")
     if len(seeds) > MAX_SEEDS:
@@ -337,21 +343,22 @@ def suggest(
     wanted_radios = min(MAX_RADIOS, max(MIN_RADIOS, math.ceil(count * POOL / SONGS_PER_RADIO)))
     found: dict[tuple[str, frozenset[str], str], _Found] = {}
     radios = lookups = 0
+    trouble = _Trouble()
     while radios < MAX_RADIOS and any(source.starts for source in sources):
-        if radios >= MIN_RADIOS and len(found) >= count * POOL:
+        if radios >= MIN_RADIOS and len(found) >= count * POOL or trouble.stops:
             break
         for source in sources:  # in turn, so several seeds share the radios
-            if not source.starts or radios >= MAX_RADIOS:
+            if not source.starts or radios >= MAX_RADIOS or trouble.stops:
                 continue
             start = source.starts.pop(0)
             if not start.artist_radio and start.video_id is None:
                 if lookups >= (MAX_LOOKUPS_LASTFM if source.kind == "lastfm" else MAX_LOOKUPS):
                     continue
                 lookups += 1
-                start.video_id = _look_up(start, index)
+                start.video_id = _look_up(start, index, trouble)
                 if start.video_id is None:
                     continue
-            tracks = _radio(start, source, index, notes)
+            tracks = _radio(start, source, index, notes, trouble)
             if tracks is None:
                 continue
             radios += 1
@@ -367,16 +374,23 @@ def suggest(
                     continue
                 key = _song_key(candidate)
                 entry = found.setdefault(key, _Found(candidate, len(found)))
+                mine = entry.candidate.is_explicit
+                if clean_first and mine is not False and candidate.is_explicit is False:
+                    entry.candidate = candidate
                 entry.hits.setdefault(id(start), (source, start, position))
 
     if radios == 0:
+        if trouble.failures:
+            raise UserError(NO_ANSWER)
         raise UserError(
             " ".join(notes) or "None of the starting songs could be found on YouTube Music."
         )
     ranked = sorted(found.values(), key=lambda entry: (-_score(entry, owned), entry.order))
     named = {youtube.artist_key(s.label) for s in sources if s.kind == "artist"}
     picks = _spread(ranked, count, named)
-    if len(picks) < count:
+    if trouble.stops:
+        notes.append("YouTube Music stopped answering part way, so there may be more to find.")
+    elif len(picks) < count:
         notes.append(
             f"Found {len(picks)} new {'song' if len(picks) == 1 else 'songs'}, not {count}: "
             "that's all these radios had that you don't have already."
@@ -453,6 +467,7 @@ def remixes(
     shuffle: str = "",
     exclude: Iterable[str] = (),
     progress: Callable[[int, int, list[dict[str, Any]]], None] | None = None,
+    clean_first: bool = False,
 ) -> dict[str, Any]:
     """Remixes and covers of songs the owner has, that they don't have: the answer is
     shaped as `suggest`'s (`{picks, wanted, radios, seeds, note}`; `radios` counts the
@@ -485,9 +500,10 @@ def remixes(
     seen: set[tuple[str, frozenset[str], str]] = set()
     done: set[str] = set()
     searches = 0
+    trouble = _Trouble()
     notes: list[str] = []
     for row in starts:
-        if len(picks) >= count or searches >= MAX_REMIX_SEARCHES:
+        if len(picks) >= count or searches >= MAX_REMIX_SEARCHES or trouble.stops:
             break
         title = browse.read_title(row["title"], owner=False).title or row["title"]
         key = compare_key(title)
@@ -499,16 +515,20 @@ def remixes(
             (f"{title} {artist} remix".strip(), REMIX_KINDS, "A remix of"),
             (f"{title} cover", COVER_KINDS, "A cover of"),
         ):
-            if searches >= MAX_REMIX_SEARCHES:
+            if searches >= MAX_REMIX_SEARCHES or trouble.stops:
                 break
             told = len(picks)
             searches += 1
             try:
                 found = youtube.search_songs(words, limit=20, cache=index)
+                trouble.answered()
             except _skippable() as exc:
                 log.info("remixes: the search for %r failed: %s", words, exc)
                 notes.append("Some searches didn't answer, so there may be more to find.")
+                trouble.failed()
                 found = []
+            if clean_first:  # the first of a song's uploads is the pick (`suggest`)
+                found = sorted(found, key=lambda c: c.is_explicit is not False)
             for candidate in found:
                 parsed = parse_title(candidate.title)
                 named = {t.partition(":")[0] for t in parsed.version_tokens}
@@ -536,6 +556,8 @@ def remixes(
             if progress is not None:
                 progress(searches, MAX_REMIX_SEARCHES, picks[told:count])
     if searches and not picks:
+        if trouble.never_answered:
+            raise UserError(NO_ANSWER)
         notes.append("No remixes or covers were found for these songs. Try Different Songs.")
     return {
         "picks": picks[:count],
@@ -574,13 +596,16 @@ def playlists(
         raise UserError("The library has no songs yet, so there's nothing to find playlists for.")
     shown = {p for p in exclude if isinstance(p, str)}
     per_song: list[list[dict[str, Any]]] = []
+    trouble = _Trouble()
     notes: list[str] = []
     for row in starts[:MAX_PLAYLIST_SEARCHES]:
         title = browse.read_title(row["title"], owner=False).title or row["title"]
         artist = row.get("artist") or ""
         try:
             found = youtube.search_playlists(f"{artist} {title}".strip(), cache=index)
+            trouble.answered()
         except _skippable() as exc:
+            trouble.failed()
             log.info("playlists: the search for %r failed: %s", title, exc)
             notes.append("Some searches didn't answer, so there may be more to find.")
             continue
@@ -598,6 +623,8 @@ def playlists(
             if mine and len(mixed) < count:
                 mixed.append(mine.pop(0))
     if not mixed:
+        if trouble.never_answered:
+            raise UserError(NO_ANSWER)
         notes.append("No playlists were found for these songs. Try Different Playlists.")
     return {"playlists": mixed, "note": " ".join(dict.fromkeys(notes)) or None}
 
@@ -741,17 +768,20 @@ def _typed(
         sum(1 for row in songs if _video_id(row) and _is_genre(_genre_tag(row), words))
         >= MIN_RADIOS
     )
+    unanswered = False
     if not is_genre:
         try:
             artist = youtube.artist_radio(words, cache=index)
         except _skippable() as exc:
             log.warning("discover: looking for an artist called %r: %s", words, exc)
-            artist = None
+            artist, unanswered = None, True
         if artist is not None:
             return _Source("artist", artist.name, [_Start(artist=artist.name, artist_radio=True)])
     quiet: list[str] = []
     found = _genre(words, songs, weight, index, rng, quiet)
-    if found is None:
+    if found is None and (unanswered or NO_ANSWER in quiet):
+        notes.append(NO_ANSWER)  # nobody said there's none (2026-12-28)
+    elif found is None:
         notes.append(
             f"YouTube Music has no artist and no playlist of its own called “{words}”. "
             "Try an artist's name, or a kind of music such as rock or hip hop."
@@ -777,6 +807,9 @@ def _genre(
         playlist = youtube.genre_playlist(name, cache=index)
     except _skippable() as exc:
         log.warning("discover: the genre %r: %s", name, exc)
+        if not mine:
+            notes.append(NO_ANSWER)
+            return None
         playlist = None
     if playlist is None or not playlist.tracks:
         if not mine:
@@ -897,14 +930,46 @@ def _skippable() -> tuple[type[BaseException], ...]:
     return (youtube.ytmusic_error(), YouTubeError, KeyError, IndexError, TypeError)
 
 
-def _look_up(start: _Start, index: Index) -> str | None:
+NO_ANSWER = "YouTube Music didn't answer as it should just now. Try again in a few minutes."
+
+
+@dataclass
+class _Trouble:
+    """The answers that couldn't be read, one after another (2026-12-28: with none readable every
+    starting song there was got asked about in turn, for up to 25 minutes, and then it was said that
+    none of them could be found)."""
+
+    in_a_row: int = 0
+    failures: int = 0
+    answers: int = 0
+
+    def failed(self) -> None:
+        self.in_a_row += 1
+        self.failures += 1
+
+    def answered(self) -> None:
+        self.in_a_row = 0
+        self.answers += 1
+
+    @property
+    def stops(self) -> bool:
+        return self.in_a_row >= MOST_FAILURES
+
+    @property
+    def never_answered(self) -> bool:
+        return self.failures > 0 and self.answers == 0
+
+
+def _look_up(start: _Start, index: Index, trouble: _Trouble) -> str | None:
     """The YouTube Music id of a starting song known only by name."""
     query = f"{start.artist} {start.title}".strip()
     try:
         results = youtube.search_songs(query, 5, cache=index)
     except _skippable() as exc:
         log.warning("discover: looking up %r: %s", query, exc)
+        trouble.failed()
         return None
+    trouble.answered()
     for candidate in results:
         if candidate.is_official_audio and youtube.same_song(start.title, start.artist, candidate):
             return candidate.video_id
@@ -912,15 +977,19 @@ def _look_up(start: _Start, index: Index) -> str | None:
 
 
 def _radio(
-    start: _Start, source: _Source, index: Index, notes: list[str]
+    start: _Start, source: _Source, index: Index, notes: list[str], trouble: _Trouble
 ) -> list[Candidate] | None:
     try:
         if not start.artist_radio:
-            return youtube.radio(str(start.video_id), cache=index)
+            tracks = youtube.radio(str(start.video_id), cache=index)
+            trouble.answered()
+            return tracks
         found = youtube.artist_radio(start.artist, cache=index)
     except _skippable() as exc:
         log.warning("discover: the radio for %s %r: %s", start.artist, start.title, exc)
+        trouble.failed()
         return None
+    trouble.answered()
     if found is None:
         notes.append(f"YouTube Music doesn't know an artist called “{start.artist}”.")
         return None

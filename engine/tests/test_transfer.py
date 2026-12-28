@@ -22,6 +22,7 @@ from musicorg import (
     pipeline,
     scan,
     tags,
+    tools,
     transfer,
 )
 from musicorg.errors import FileOperationError, MusicOrgError, OutsideLibraryError, UserError
@@ -287,7 +288,7 @@ def test_an_import_brings_an_export_into_another_library(
         # the library has records of its own now.
         again = transfer.import_profile(other, exported, parts=transfer.PARTS)
         assert again["songs"] == {"brought": 0, "already": 2, "beside": 0}
-        assert again["films"] == {"brought": 0, "already": 3} and again["records"] == "kept_own"
+        assert again["films"] == {"brought": 0, "already": 3} and again["records"] == "here"
         assert len(files_in(other.paths.music)) == 3
 
         # The songs came in one batch, and undo takes them back out.
@@ -398,6 +399,68 @@ def test_songs_an_import_left_in_no_list_are_known_for_what_they_are(
         assert "Band/Tunes (2020)/02 Two (2).m4a" in songs_here(other)
     finally:
         other.close()
+
+
+def test_an_import_cut_short_at_a_film_has_its_playlists(
+    exported: Path, filled: dict[str, Any], tmp_path: Path, app_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-28: they came after the films, so with one that couldn't be copied, a song
+    played before the import was tried again, and the library had plays of its own."""
+    folders = config.media_folders()
+    shutil.rmtree(folders["movies"])
+    folders["movies"].mkdir()
+    keep = fileops.keep_media
+
+    def full(*args: Any, **kw: Any) -> Path:
+        raise FileOperationError("The disk is full.")
+
+    other = another_library(tmp_path)
+    try:
+        monkeypatch.setattr(fileops, "keep_media", full)
+        with pytest.raises(MusicOrgError, match="disk is full"):
+            transfer.import_profile(other, exported, parts=transfer.PARTS)
+        listening.played(other, filled["ids"][1])
+        monkeypatch.setattr(fileops, "keep_media", keep)
+        said = transfer.import_profile(other, exported, parts=transfer.PARTS)
+        assert said["records"] == "here" and said["films"]["brought"] == 3
+        shown = listening.get(other)
+        assert [p["name"] for p in shown["playlists"]] == ["Road Trip"]
+        assert shown["favourites"] == [filled["ids"][0]]
+    finally:
+        other.close()
+
+
+def test_an_export_that_wouldnt_fit_isnt_begun(
+    lib: Library, filled: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    usage = shutil.disk_usage(drive)
+    monkeypatch.setattr(tools.shutil, "disk_usage", lambda path: usage._replace(free=10**9))
+    with pytest.raises(UserError, match="isn't room"):
+        transfer.export_profile(lib, drive, parts=transfer.PARTS, profile="D")
+    assert list(drive.iterdir()) == []
+
+
+def test_an_export_that_fails_part_way_says_its_folder_isnt_one(
+    lib: Library, filled: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    write, left = fileops.export_file, [1]
+
+    def pulled_out(*args: Any, **kw: Any) -> Path:
+        if not left:
+            raise FileOperationError("Couldn't write there: no such device.")
+        left.pop()
+        return write(*args, **kw)
+
+    monkeypatch.setattr(fileops, "export_file", pulled_out)
+    with pytest.raises(UserError, match="no such device. The folder .*isn't a whole export"):
+        transfer.export_profile(lib, drive, parts=["music"], profile="D", today="2026-10-12")
+    (folder,) = drive.iterdir()
+    assert not (folder / fileops.EXPORT_MARK).exists()
 
 
 def test_a_library_with_records_of_its_own_keeps_them(

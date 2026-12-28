@@ -61,12 +61,15 @@ final class PastedListTests: XCTestCase {
     func testLinesPastTheMostReadAreKeptForTheBox() {
         // 2026-12-24: dropped without a word.
         let titles = (1...(PastedList.most + 2)).map { "Film number\($0)x" }
-        XCTAssertEqual(PastedList.past(titles.prefix(PastedList.most).joined(separator: "\n") + "\n\n"), "")
+        XCTAssertFalse(PastedList.isCut((titles.prefix(PastedList.most) + ["", "Film number1x"]).joined(separator: "\n")))
         let pasted = (["TV Shows:"] + titles).joined(separator: "\n")
-        XCTAssertEqual(PastedList.lines(pasted).count, PastedList.most)
+        let read = PastedList.lines(pasted)
+        XCTAssertEqual(read.count, PastedList.most)
+        XCTAssertTrue(PastedList.isCut(pasted))
         // Under the heading they were under, so they're still series.
-        XCTAssertEqual(PastedList.past(pasted), (["TV Shows:"] + titles.suffix(2)).joined(separator: "\n"))
-        XCTAssertEqual(PastedList.lines(PastedList.past(pasted)).map(\.kind), ["series", "series"])
+        let box = PastedList.box(pasted, without: read).text
+        XCTAssertEqual(box, (["TV Shows:"] + titles.suffix(2)).joined(separator: "\n"))
+        XCTAssertEqual(PastedList.lines(box).map(\.kind), ["series", "series"])
     }
 
     func testNumbersThatArePartOfTheNameStay() {
@@ -396,7 +399,9 @@ final class PastedReadingTests: XCTestCase {
         // Five and Six were never looked for (Stop was clicked): they stay too, in their places.
         let rest = PastedList.notLookedFor(lines, readings: readings)
         XCTAssertEqual(rest.map(\.text), ["Five", "Six"])
-        XCTAssertEqual(PastedList.leftOverText(left, notLookedFor: rest), "Two\nThree\nFour\nFive\nSix")
+        XCTAssertEqual(
+            PastedList.box("One\nTwo\nThree\nFour\nFive\nSix", without: [readings[0].line]).text,
+            "Two\nThree\nFour\nFive\nSix")
         XCTAssertEqual(
             PastedList.leftSaid(left, notLookedFor: 2),
             "5 weren't added, and are left in the box: 1 found nothing · 1 had nothing ticked · 2 not looked for · "
@@ -405,7 +410,7 @@ final class PastedReadingTests: XCTestCase {
             PastedList.leftSaid([reading(1, "Two")]), "1 wasn't added, and is left in the box: 1 found nothing.")
         // Every line added: nothing stays, and nothing is said.
         let all = PastedList.notAdded([readings[0]], notMarked: .init())
-        XCTAssertEqual(PastedList.leftOverText(all), "")
+        XCTAssertEqual(PastedList.box("One", without: [readings[0].line]).text, "")
         XCTAssertNil(PastedList.leftSaid(all))
     }
 

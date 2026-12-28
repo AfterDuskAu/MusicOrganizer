@@ -5460,6 +5460,140 @@ def test_a_cover_chosen_by_hand(lib: Library, index: Index, adopted: Path, tmp_p
         pipeline.plan_edit(lib, index, rel, cover_file=tmp_path / "missing.jpg")
 
 
+def test_a_new_album_and_its_cover_leave_the_old_album_alone(
+    lib: Library, index: Index, downloads: FakeDownloads, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-28: the chosen cover was put on the album the song was leaving, whose other
+    songs then showed it."""
+    found = {
+        VIDEO_A: candidate(VIDEO_A, "Melody", ("Band",), SECONDS, album="Tunes"),
+        VIDEO_B: candidate(VIDEO_B, "Other", ("Band",), SECONDS, album="Tunes"),
+    }
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A, VIDEO_B]))
+    (first, second) = [t["rel_path"] for t in index.library_tracks()]
+    old = (lib.root / first).parent
+    (old / "cover.jpg").write_bytes(cover(300))
+    picture = tmp_path / "front.jpg"
+    picture.write_bytes(cover(900))
+
+    batch_id = edit(lib, index, first, changes={"album": "Right One"}, cover_file=picture)
+    assert (old / "cover.jpg").read_bytes() == cover(300) and (lib.root / second).is_file()
+    (song,) = [lib.root / t["rel_path"] for t in index.library_tracks() if t["rel_path"] != second]
+    assert song.parent != old and "Right One" in song.parent.name
+    assert (song.parent / "cover.jpg").read_bytes() == tags.read_tags(song).cover
+    pipeline.undo(lib, batch_id)
+    assert (old / "cover.jpg").read_bytes() == cover(300) and (lib.root / first).is_file()
+    assert not song.parent.exists()
+
+
+def test_songs_with_no_album_each_have_their_own_cover(
+    lib: Library, index: Index, downloads: FakeDownloads, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-28: they share the artist's `Unsorted` folder, and all showed the cover of the
+    first one put there; choosing another's changed the first's."""
+    found = {
+        VIDEO_A: replace(candidate(VIDEO_A, "Melody", ("Uploader",), SECONDS),
+                         album=None, album_browse_id=None),
+        VIDEO_B: replace(candidate(VIDEO_B, "Other", ("Uploader",), SECONDS),
+                         album=None, album_browse_id=None),
+    }  # fmt: skip
+    monkeypatch.setattr(youtube, "get_track", lambda video_id: found.get(video_id))
+    widths = {VIDEO_A: 500, VIDEO_B: 600}
+    monkeypatch.setattr(pipeline, "EXTRAS", [lambda query: pipeline.Extras(
+        cover=cover(widths[query.candidate.video_id]), cover_mime=tags.JPEG)])  # fmt: skip
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [VIDEO_A, VIDEO_B]))
+    (first, second) = [t["rel_path"] for t in index.library_tracks()]
+    folder = (lib.root / first).parent
+    assert folder.name == "Unsorted" and folder == (lib.root / second).parent
+    assert not (folder / "cover.jpg").exists()
+    # One an older version put there is passed over for a song with a picture of its own.
+    (folder / "cover.jpg").write_bytes(cover(300))
+    assert {t["cover"] for t in browse.tracks(lib, index)} == {None}
+
+    picture = tmp_path / "front.jpg"
+    picture.write_bytes(cover(900))
+    others = tags.read_tags(lib.root / second).cover
+    edit(lib, index, first, cover_file=picture)
+    assert (folder / "cover.jpg").read_bytes() == cover(300)
+    assert tags.read_tags(lib.root / second).cover == others
+    assert tags.read_tags(lib.root / first).cover != others
+
+    # Each to an album of its own: the picture left in `Unsorted` goes to neither, and is put aside.
+    edit(lib, index, first, changes={"album": "One Album"})
+    batch_id = edit(lib, index, second, changes={"album": "Another"})
+    songs = [lib.root / t["rel_path"] for t in index.library_tracks()]
+    assert sorted(song.parent.name for song in songs) == ["Another", "One Album"]
+    assert not any((song.parent / "cover.jpg").exists() for song in songs)
+    assert not folder.exists()
+    pipeline.undo(lib, batch_id)
+    assert (folder / "cover.jpg").read_bytes() == cover(300) and (lib.root / second).is_file()
+
+
+def test_an_edit_that_cant_be_finished_is_said_and_the_song_still_listed(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: it was tried again for two and a half hours, saying nothing; and the song,
+    moved before its `.lrc` couldn't be, was in no list meanwhile."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    adopted.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    move = fileops.move
+
+    def refuse(b: Any, lib_file: Any, rel_target: Any) -> Path:
+        if Path(lib_file).suffix == ".lrc":
+            raise FileOperationError("That file is open in another app.")
+        return move(b, lib_file, rel_target)
+
+    monkeypatch.setattr(fileops, "move", refuse)
+    batch_id = edit(lib, index, rel, changes={"title": "New Name"})
+    assert ended(lib, batch_id) == ("failed", 2)
+    (job,) = [j for j in jobs(lib) if j["batch_id"] == batch_id]
+    assert job["last_error"] == "That file is open in another app."
+    (row,) = index.library_tracks()
+    assert row["title"] == "New Name" and (lib.root / row["rel_path"]).is_file()
+
+    # A newer edit isn't written over by the one that failed.
+    monkeypatch.setattr(fileops, "move", move)
+    edit(lib, index, row["rel_path"], lyrics_text="Newer words")
+    run_queue(lib)
+    assert tags.read_tags(lib.root / row["rel_path"]).lyrics == "Newer words"
+    # The jobs somebody waits for, and no others: a download has all night.
+    assert {kind for kind, how in queue.KINDS.items() if how.waited_for} == {"edit", "remove"}
+
+
+def test_an_edited_song_that_cant_be_read_back_is_still_listed(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+
+    def refuse(*_: Any) -> Any:
+        raise FileOperationError("ffprobe didn't answer.")
+
+    monkeypatch.setattr(pipeline, "_track_row", refuse)
+    batch_id = edit(lib, index, rel, changes={"genre": "Jazz"})
+    assert ended(lib, batch_id) == ("failed", 2)
+    assert [t["rel_path"] for t in index.library_tracks()] == [rel]
+
+
+def test_timed_lyrics_with_a_line_that_isnt_are_refused(
+    lib: Library, index: Index, adopted: Path
+) -> None:
+    """2026-12-28: the whole song was saved as plain words with the times in them."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    adopted.with_suffix(".lrc").write_text(SYNCED, encoding="utf-8")
+    with pytest.raises(UserError, match="Line 2 .*has no time"):
+        pipeline.plan_edit(lib, index, rel, lyrics_text="[00:01.00]a\r\nb\r\n[00:03.00]c")
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8") == SYNCED
+    # One line for each time it's sung, however they were pasted (2026-12-28).
+    edit(lib, index, rel, lyrics_text="\ufeff[ar:X]\n[00:05.00][00:01.50]Again\n[00:03.00]Once")
+    assert adopted.with_suffix(".lrc").read_text(encoding="utf-8").splitlines() == [
+        "[ar:X]", "[00:01.50]Again", "[00:03.00]Once", "[00:05.00]Again"]  # fmt: skip
+    edit(lib, index, rel, lyrics_text="[Chorus]\nJust the words")
+    assert tags.read_tags(adopted).lyrics == "[Chorus]\nJust the words"
+
+
 def test_editing_the_explicit_mark(lib: Library, index: Index, adopted: Path) -> None:
     """The mark comes from the match, not from listening: the owner can put it right."""
     rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
@@ -5531,6 +5665,24 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return found
 
 
+def test_a_video_whose_name_is_anothers_by_now_isnt_here(
+    lib: Library, index: Index, videos: FakeVideoDownloads, home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-28: one deleted, and another of the same title kept since, took its name; asked
+    for again, the first was said to be downloaded already."""
+    twin = {**KEPT, "video_id": VIDEO_A}
+    for video in (KEPT, twin):
+        for name in media_files(home):
+            (home / "Movies" / "Videos" / name).unlink()
+        plan = pipeline.plan_download(lib, index, [], media=[video])
+        pipeline.apply(lib, index, plan.plan_id)
+        assert run_queue(lib).counts == {"done": 1}
+    assert len(media_files(home)) == 1
+    plan = pipeline.plan_download(lib, index, [], media=[KEPT, twin])
+    assert (plan.summary["downloads"], plan.summary["skipped"]) == (1, {"already_downloaded": 1})
+
+
 def test_a_video_that_isnt_music_is_kept_outside_the_library(
     lib: Library, index: Index, videos: FakeVideoDownloads, home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5563,11 +5715,20 @@ def test_a_video_that_isnt_music_is_kept_outside_the_library(
     assert not any(p.is_file() for p in lib.paths.staging.rglob("*"))
     assert queue.downloads(lib.paths) == []
 
-    # Kept again, the first one isn't overwritten.
+    # Asked for again while it's there, it isn't fetched a second time (2026-12-28).
     plan = pipeline.plan_download(lib, index, [], media=[KEPT])
+    assert (plan.summary["downloads"], plan.summary["skipped"]) == (0, {"already_downloaded": 1})
+    # Another of the same name is; the first one isn't overwritten.
+    other = {**KEPT, "video_id": VIDEO_A}
+    plan = pipeline.plan_download(lib, index, [], media=[KEPT, other])
+    assert (plan.summary["downloads"], plan.summary["skipped"]) == (1, {"already_downloaded": 1})
     pipeline.apply(lib, index, plan.plan_id)
     run_queue(lib)
     assert len(media_files(home)) == 2 and any(" (2).mp4" in n for n in media_files(home))
+    # Deleted since, it can be had again.
+    kept.unlink()
+    plan = pipeline.plan_download(lib, index, [], media=[KEPT])
+    assert (plan.summary["downloads"], plan.summary["skipped"]) == (1, {})
 
 
 def test_a_kept_video_that_isnt_what_was_asked_for_goes_to_review(

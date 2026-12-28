@@ -1173,6 +1173,7 @@ def commit(b: Batch, staged: PurePath | str, rel_target: PurePath | str) -> Path
     src = guard(paths, staged, STAGING)
     _require_file(src)
     target = guard(paths, paths.music / _check_rel(rel_target), MUSIC)
+    _flush(src)
     return _move_op(b, "commit", src, target, undoes=None)
 
 
@@ -1536,6 +1537,7 @@ def _write_tags(
                 f"The new tags of {path.name} didn't read back as they were written, so "
                 "nothing was changed. The file is untouched."
             )
+        _flush(staged)  # its tags were written after it was copied (and flushed)
     except Exception:
         _discard_quietly(paths, staged)
         raise
@@ -3525,6 +3527,17 @@ def _sync_file(fd: int) -> None:
         except OSError:
             pass
     os.fsync(fd)
+
+
+def _flush(path: Path) -> None:
+    """Put what was last written to a staged file on the disk itself, before it's renamed onto
+    a song's name (2026-12-28: a power cut could leave the new name there without its
+    contents, the good file gone). A file that can't be flushed is moved all the same."""
+    try:
+        with path.open("rb+") as f:
+            _sync_file(f.fileno())
+    except OSError as exc:
+        log.debug("Couldn't flush %s: %s", path.name, exc)
 
 
 def _sync_folder(folder: Path) -> None:

@@ -53,4 +53,69 @@ final class FolderThatOpenedTests: XCTestCase {
         XCTAssertEqual(list.owner(of: "/Volumes/Music/Library/")?.name, "D")
         XCTAssertNil(list.owner(of: "/Users/someone/Music"))
     }
+
+    // MARK: a library that won't open (2026-12-28)
+
+    func testTheOtherProfilesAreTheWayOut() throws {
+        var list = ProfileList(firstNamed: "D", libraryRoot: "/Volumes/Gone/Library")
+        XCTAssertTrue(list.others.isEmpty)
+        try list.add(name: "C", libraryRoot: "/Users/someone/Music/Music C") { "p_1" }
+        try list.add(name: "Kids", libraryRoot: "/Users/someone/Music/Music Kids") { "p_2" }
+        XCTAssertEqual(list.others.map(\.name), ["C", "Kids"])
+        list.switchTo("p_1")
+        XCTAssertEqual(list.others.map(\.name), ["D", "Kids"])
+    }
+
+    func testANewLibraryThatCouldntBeMadeIsMadeWhereTheNextFolderIs() throws {
+        var list = ProfileList(firstNamed: "D", libraryRoot: "/Volumes/Music/Library")
+        list.libraryOpened("/Volumes/Music/Library", for: Profile.firstId)
+        XCTAssertFalse(list.isStillToBeMade)
+        try list.add(name: "C", libraryRoot: "/Volumes/Gone/Music C") { "p_1" }
+        list.switchTo("p_1")
+        XCTAssertTrue(list.hasNeverOpened && list.isStillToBeMade)
+        list.setCurrentLibrary("/Users/someone/Music/Music C", isNew: list.isStillToBeMade)
+        XCTAssertTrue(list.current.isNew)  // so it's made there, not looked for
+        list.libraryMade(for: "p_1")
+        list.libraryOpened("/Users/someone/Music/Music C", for: "p_1")
+        XCTAssertFalse(list.hasNeverOpened || list.isStillToBeMade)
+        list.setCurrentLibrary("/Users/someone/Desktop", isNew: list.isStillToBeMade)
+        XCTAssertFalse(list.current.isNew)  // it has one: another folder is only opened
+    }
+
+    /// Another profile opened while the first one's library was being made was given its folder.
+    func testALibraryMadeGoesToTheProfileItWasMadeFor() throws {
+        var list = ProfileList(firstNamed: "D", libraryRoot: "/Users/someone/D")
+        try list.add(name: "C", libraryRoot: "/Volumes/Gone/Music C") { "p_1" }
+        XCTAssertTrue(
+            list.libraryMade(at: "/Users/someone/Music/Music C", for: "p_1", insteadOf: "/Volumes/Gone/Music C"))
+        XCTAssertEqual(list.current.libraryRoot, "/Users/someone/D")
+        list.switchTo("p_1")
+        XCTAssertEqual(list.current.libraryRoot, "/Users/someone/Music/Music C")
+        XCTAssertFalse(list.current.isNew)
+        // Another folder was chosen for it while it was being made: that one stays.
+        XCTAssertFalse(list.libraryMade(at: "/Users/someone/Music/Music C 2", for: "p_1", insteadOf: nil))
+        XCTAssertEqual(list.current.libraryRoot, "/Users/someone/Music/Music C")
+    }
+
+    func testWhereANewLibraryGoes() throws {
+        var list = ProfileList(firstNamed: "D", libraryRoot: nil)
+        XCTAssertEqual(list.newLibraryRoots(in: "/M").prefix(2), ["/M/Bear Media", "/M/Bear Media 2"])
+        try list.add(name: "Kids/2", libraryRoot: "/M/Music D") { "p_1" }
+        // Its own name, and never the other's folder.
+        XCTAssertEqual(list.newLibraryRoots(in: "/M").first, "/M/Music D 2")
+        list.switchTo("p_1")
+        XCTAssertEqual(list.newLibraryRoots(in: "/M").first, "/M/Music Kids2")
+    }
+
+    func testAFolderThatIsntALibraryIsSaidWithoutACommand() {
+        let engine = "/Users/someone/Desktop/Songs isn't a Bear Media library. Create one with "
+            + "`musicorg init <folder>`, or pass the right folder with --library."
+        XCTAssertTrue(LibraryTrouble.isNotALibrary(engine))
+        let words = LibraryTrouble.words(engine)
+        XCTAssertTrue(words.hasPrefix("“Songs” isn't a Bear Media library."))
+        XCTAssertFalse(words.contains("`") || words.contains("--") || words.contains("musicorg"))
+        let other = "The library folder /Volumes/X doesn't exist."
+        XCTAssertFalse(LibraryTrouble.isNotALibrary(other))
+        XCTAssertEqual(LibraryTrouble.words(other), other)
+    }
 }

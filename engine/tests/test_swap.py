@@ -5,6 +5,7 @@ high-quality MP3s), journaled and undoable. yt-dlp is a stand-in throughout."""
 
 from __future__ import annotations
 
+import io
 import shutil
 import subprocess
 from collections.abc import Iterator
@@ -425,6 +426,45 @@ def test_the_swap_puts_the_256_track_in_the_songs_place_and_undo_puts_it_back(
     )
     item = index.items()[0]
     assert item["state"] == "adopted"
+
+
+def test_a_swap_undone_says_so(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None
+) -> None:
+    said: list[bool] = []
+
+    def tally() -> dict[str, Any]:
+        server = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))
+        server.lib = lib
+        try:
+            return server.queue_tally({"kind": "swap"})
+        finally:
+            server.lib = None
+
+    said.append(tally()["undone"])  # there has been none
+    _, batch_id = swap(lib, index)
+    said.append(tally()["undone"])
+    pipeline.undo(lib, batch_id)
+    said.append(tally()["undone"])
+    # Another swap, after it: that one hasn't been undone.
+    swap(lib, index)
+    said.append(tally()["undone"])
+    assert said == [False, False, True, False]
+
+
+def test_a_swap_can_be_stopped(
+    lib: Library, index: Index, copy_of_a_rip: Path, swapped_in: Downloads, signed_in: None
+) -> None:
+    assert queue.stop_swap(lib) == 0  # there's none
+    batch_id = pipeline.apply(lib, index, pipeline.plan_swap(lib, index).plan_id).batch_id
+    with open_queue(lib.paths, write=True) as store:  # what's still to do for a song that has gone
+        store.add_jobs([{"batch_id": batch_id, "kind": "lyrics"}], "2026-12-28T00:00:00Z")
+    assert queue.stop_swap(lib) == 1
+    states = {job["kind"]: job["state"] for job in jobs(lib)}
+    assert (states["swap"], states["lyrics"]) == ("cancelled", "queued")
+    assert copy_of_a_rip.is_file() and swapped_in.calls == []
+    # The song can be swapped after all.
+    assert pipeline.plan_swap(lib, index).summary["operations"] == 1
 
 
 def test_a_real_high_quality_mp3_is_kept_with_nothing_downloaded(
@@ -997,10 +1037,12 @@ def test_settings_can_say_how_far_the_swap_has_got(
     srv.lib = lib
     try:
         assert srv.queue_tally({"kind": "swap"}) == {
-            "batch_id": None, "total": 0, "states": {}, "held": None}  # fmt: skip
+            "batch_id": None, "total": 0, "states": {}, "held": None,
+            "undone": False}  # fmt: skip
         _, batch_id = swap(lib, index)
         assert srv.queue_tally({"kind": "swap"}) == {
-            "batch_id": batch_id, "total": 1, "states": {"done": 1}, "held": None}  # fmt: skip
+            "batch_id": batch_id, "total": 1, "states": {"done": 1}, "held": None,
+            "undone": False}  # fmt: skip
     finally:
         srv.shutdown()
 

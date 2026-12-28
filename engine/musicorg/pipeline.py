@@ -1371,7 +1371,14 @@ def _write_sidecars(ctx: JobContext, final: Path, extras: Extras) -> None:
         if tags.read_tags(final).musicorg_id not in browse.owner_lyrics(ctx.lib):
             fileops.supersede(ctx.batch, final.with_suffix(".lrc"))
     if extras.cover and (extras.cover_mime or tags.JPEG) == tags.JPEG:
-        fileops.write_sidecar(ctx.batch, final, naming.COVER_NAME, extras.cover)
+        _write_folder_cover(ctx, final, extras.cover)
+
+
+def _write_folder_cover(ctx: JobContext, song: Path, cover: bytes) -> None:
+    """An album's `cover.jpg`, unless it has one. None for songs with no album: they share a
+    folder and nothing else, and each has its own cover inside it (2026-12-28)."""
+    if naming.shares_cover(song.parent.name):
+        fileops.write_sidecar(ctx.batch, song, naming.COVER_NAME, cover)
 
 
 def _mark_replaced(
@@ -2220,8 +2227,9 @@ def _set_aside_duplicate(ctx: JobContext, index: Index, op: fileops.PlanOp, path
 
 
 def _rename(
-    ctx: JobContext, index: Index, op: fileops.PlanOp, path: Path, *, was_at: Path | None = None
-) -> Outcome:
+    ctx: JobContext, index: Index, op: fileops.PlanOp, path: Path, *, was_at: Path | None = None,
+    cover: bytes | None = None,
+) -> Outcome:  # fmt: skip
     """Write an operation's tag changes, then move the file to its target with its
     `.lrc` (and the album's cover, once its old folder has no songs left), and bring the
     index's row for it up to date. The row is written from the file's own tags, so it
@@ -2240,7 +2248,11 @@ def _rename(
 
     `was_at`: the job is being run again and its batch moved the file already, from
     there to `path` (`_moved_by_this_batch`). It isn't moved a second time; what was
-    left undone is done: its `.lrc`, the cover, and the index."""
+    left undone is done: its `.lrc`, the cover, and the index.
+
+    `cover`: the picture the owner chose for the song's album (`edit_job`). It goes in the
+    folder the song ends in, never the one it leaves (2026-12-28: a song corrected to another
+    album, with its cover, gave that cover to the album it left)."""
     changes = dict(op.params.get("changes") or {})
     was = op.params.get("from_title")
     if isinstance(was, str):
@@ -2266,23 +2278,40 @@ def _rename(
     final = path
     if was_at is None and PurePosixPath(_rel_path(ctx.lib, path)) != PurePosixPath(op.target):
         final = fileops.move(ctx.batch, path, Path(*target.parts))
+    # The index at once: a song that has moved is never missing from the lists because its
+    # lyrics or cover couldn't follow it, nor one that couldn't be read back (2026-12-28).
+    written = tags.read_tags(final)
+    row = _track_row(ctx.lib, final, written, tags.probe(final).duration_s)
+    index.remove_library_tracks([_rel_path(ctx.lib, old)])
+    index.put_library_tracks([row])
     if final != old:
         old_folder = old.parent
         lrc = old.with_suffix(".lrc")
         if lrc.is_file():
             fileops.move(ctx.batch, lrc, _music_rel(ctx.lib, final.with_suffix(".lrc")))
-        cover = old_folder / naming.COVER_NAME
+        beside = old_folder / naming.COVER_NAME
         if (
-            cover.is_file()
+            beside.is_file()
             and old_folder != final.parent
-            and not (final.parent / naming.COVER_NAME).exists()
             and not any(p.suffix.lower() in ADOPT_SUFFIXES for p in old_folder.iterdir())
         ):
-            fileops.move(ctx.batch, cover, _music_rel(ctx.lib, final.parent / naming.COVER_NAME))
+            # An album's goes with its last song. One in `Unsorted` may be any song's there, so it
+            # isn't given to an album, nor an album's to `Unsorted` (2026-12-28): this song has
+            # its own inside it.
+            shared = naming.shares_cover(old_folder.name) and naming.shares_cover(final.parent.name)
+            if written.cover is not None and not shared:
+                fileops.supersede(ctx.batch, beside)
+            elif not (final.parent / naming.COVER_NAME).exists():
+                target_cover = final.parent / naming.COVER_NAME
+                fileops.move(ctx.batch, beside, _music_rel(ctx.lib, target_cover))
         fileops.remove_empty_folders(ctx.lib, old_folder)
-    index.remove_library_tracks([_rel_path(ctx.lib, old)])
-    written = tags.read_tags(final)
-    index.put_library_tracks([_track_row(ctx.lib, final, written, tags.probe(final).duration_s)])
+    if cover is not None:
+        there = final.parent / naming.COVER_NAME
+        if naming.shares_cover(final.parent.name) and there.is_file() and (
+            there.read_bytes() != cover
+        ):  # fmt: skip
+            fileops.supersede(ctx.batch, there)  # the owner chose this album's cover
+        _write_folder_cover(ctx, final, cover)
     what = ", ".join(f"{k} → {_shown(v)}" for k, v in changes.items())
     return Outcome.done(f"{final.name}" + (f" ({what})" if what else " (renamed)"))
 
@@ -2429,6 +2458,9 @@ def plan_download(
         if op.params["video_id"] in seen:
             continue
         seen.add(op.params["video_id"])
+        if _kept_already(lib, op.params["video_id"]):
+            skipped["already_downloaded"] = skipped.get("already_downloaded", 0) + 1
+            continue
         ops.append(op)
         length = op.params["candidate"]["duration_s"] or 0
         size += length * (_picture_kbps(op.params["height"]) * 125 + BYTES_PER_SECOND)
@@ -2514,7 +2546,27 @@ def _keep_video(ctx: JobContext, op: fileops.PlanOp) -> Outcome:
         except ValueError:
             if stem == video_id:
                 raise
-    return Outcome.done(f"Kept in {folder.parent.name}/{folder.name} as {kept.name}.")
+    return Outcome.done(f"{_kept_in(folder)}{kept.name}.")
+
+
+def _kept_in(folder: Path) -> str:
+    return f"Kept in {folder.parent.name}/{folder.name} as "
+
+
+def _kept_already(lib: Library, video_id: str) -> bool:
+    """Whether this video was downloaded before and is still in the videos folder, by what its
+    job said it was kept as (2026-12-28: Download on one that's there made a second copy, and
+    took one of the day's downloads). One moved, renamed or deleted since is fetched again."""
+    folder = media_folders()["media"]
+    said = _kept_in(folder)
+    with open_queue(lib.paths, write=False) as store:
+        # (Its name may be another video's by now, that took it once this one had gone.)
+        return any(
+            text.startswith(said)
+            and (folder / text.removeprefix(said).removesuffix(".")).is_file()
+            and store.last_said_by("download", text, state="done", naming=video_id)
+            for text in store.last_words("download", state="done", naming=video_id)
+        )
 
 
 def _check_kept_video(
@@ -2834,7 +2886,11 @@ def plan_edit(
     if lyrics_text is not None:
         if len(lyrics_text) > MAX_LYRICS_CHARS:
             raise UserError("Those lyrics are too long to save.")
-        params["lyrics"] = lyrics_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = lyrics_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").strip()
+        params["lyrics"] = lyrics.each_time_a_line(text)
+        wrong = lyrics.trouble(params["lyrics"])
+        if wrong is not None:
+            raise UserError(wrong)
     if cover_file is not None:
         try:
             if cover_file.stat().st_size > youtube.IMAGE_MAX_BYTES:
@@ -2883,6 +2939,7 @@ def _str(value: object) -> str | None:
 
 def edit_job(ctx: JobContext) -> Outcome:
     (op,) = _ops(ctx.payload)
+    cover = base64.b64decode(op.params["cover_b64"]) if op.params.get("cover_b64") else None
     path = _same_file(ctx.lib, op)
     if path is None:
         # Run again after the engine stopped: this batch may have moved the file already,
@@ -2895,7 +2952,7 @@ def edit_job(ctx: JobContext) -> Outcome:
             )
         with open_index(ctx.lib.paths, write=True) as index:
             moved = _rename(ctx, index, replace(op, params={**op.params, "changes": {}}), landed,
-                            was_at=_library_path(ctx.lib, op.source.path))  # fmt: skip
+                            was_at=_library_path(ctx.lib, op.source.path), cover=cover)  # fmt: skip
         return Outcome.done(f"Edited: {moved.message}")
     change = tags.TrackTags(
         **{k: tags.REMOVE if v is None else v for k, v in op.params["changes"].items()}
@@ -2906,7 +2963,6 @@ def edit_job(ctx: JobContext) -> Outcome:
     synced = lyrics.check_lrc(text) if text else None
     if text is not None:
         change.lyrics = (lyrics.plain_from(synced) if synced else text) or tags.REMOVE
-    cover = base64.b64decode(op.params["cover_b64"]) if op.params.get("cover_b64") else None
     if cover is not None:
         change.cover, change.cover_mime = cover, tags.JPEG
     fileops.write_tags(ctx.batch, path, change)
@@ -2916,13 +2972,10 @@ def edit_job(ctx: JobContext) -> Outcome:
         fileops.write_sidecar(ctx.batch, path, ".lrc", synced.encode("utf-8"))
     elif text is not None and lrc.is_file():
         fileops.supersede(ctx.batch, lrc)  # the timed lyrics were the wrong ones
-    if cover is not None:
-        old = path.parent / naming.COVER_NAME
-        if old.is_file() and old.read_bytes() != cover:
-            fileops.supersede(ctx.batch, old)  # the owner chose this album's cover
-        fileops.write_sidecar(ctx.batch, path, naming.COVER_NAME, cover)
     with open_index(ctx.lib.paths, write=True) as index:
-        moved = _rename(ctx, index, replace(op, params={**op.params, "changes": {}}), path)
+        moved = _rename(
+            ctx, index, replace(op, params={**op.params, "changes": {}}), path, cover=cover
+        )
     return Outcome.done(f"Edited: {moved.message}")
 
 
@@ -3014,6 +3067,12 @@ def remove_job(ctx: JobContext) -> Outcome:
     gone = fileops.supersede if keep else fileops.trash
     if here:
         gone(ctx.batch, path)
+    with open_index(ctx.lib.paths, write=True) as index:
+        index.remove_library_tracks([rel])
+    # What it takes with it (its heart, plays, places in playlists) is kept if it can come
+    # back; from the Trash the engine can't bring it.
+    listening.forget(ctx.lib, [str(op.params["musicorg_id"])],
+                     batch_id=ctx.job["batch_id"] if keep else None)  # fmt: skip
     if lrc.is_file():
         gone(ctx.batch, lrc)
     # The album's cover goes with its last song; a folder with nothing left goes too.
@@ -3024,12 +3083,6 @@ def remove_job(ctx: JobContext) -> Outcome:
     if not others and cover.is_file():
         gone(ctx.batch, cover)
     fileops.remove_empty_folders(ctx.lib, folder)
-    with open_index(ctx.lib.paths, write=True) as index:
-        index.remove_library_tracks([rel])
-    # What it takes with it (its heart, plays, places in playlists) is kept if it can come
-    # back; from the Trash the engine can't bring it.
-    listening.forget(ctx.lib, [str(op.params["musicorg_id"])],
-                     batch_id=ctx.job["batch_id"] if keep else None)  # fmt: skip
     if keep:
         return Outcome.done(f"{path.name} is out of the library, kept in {naming.REPLACED_DIR}.")
     return Outcome.done(f"{path.name} is in the Trash.")
@@ -3657,7 +3710,7 @@ def artwork_job(ctx: JobContext) -> Outcome:
     if art is None:
         return Outcome.done("none: no cover could be fetched")
     fileops.write_tags(ctx.batch, path, tags.TrackTags(cover=art.data, cover_mime=art.mime))
-    fileops.write_sidecar(ctx.batch, path, naming.COVER_NAME, art.data)
+    _write_folder_cover(ctx, path, art.data)
     problems = f" ({'; '.join(art.problems)})" if art.problems else ""
     return Outcome.done(f"cover {art.width}×{art.height}{problems}")
 
@@ -3693,6 +3746,9 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
         return result
     with open_queue(lib.paths, write=False) as store:
         jobs = store.jobs(batch_id=batch_id)
+    if any(job["kind"] == "swap" for job in jobs):  # for `queue.tally`: how the last one stands
+        with open_queue(lib.paths, write=True) as store:
+            store.set_meta(queue.SWAP_UNDONE, batch_id)
     ops = [op for job in jobs if job["payload"].get("ops") for op in _ops(job["payload"])]
     record = fileops.read_batch(lib, batch_id)
     touched = _touched_paths(record)
@@ -4622,7 +4678,7 @@ queue.register("lyrics", lyrics_job, network=False)
 queue.register("artwork", artwork_job, network=False)
 queue.register("tidy", tidy_job, network=False)
 queue.register("download", download_job, network=True)
-queue.register("edit", edit_job, network=False)
-queue.register("remove", remove_job, network=False)
+queue.register("edit", edit_job, network=False, waited_for=True)
+queue.register("remove", remove_job, network=False, waited_for=True)
 queue.register("swap", swap_job, network=True)
 queue.register("share", share_job, network=False)

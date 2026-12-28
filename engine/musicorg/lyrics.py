@@ -755,6 +755,70 @@ def check_lrc(text: Any) -> str | None:
     return text if len(kept) == len(lines) else "".join(kept)
 
 
+def each_time_a_line(text: str) -> str:
+    """Timed words with a line for each time: one sung more than once can carry all of its times
+    ("[00:12.00][00:45.00]Chorus"), and those lines are in no order of time. As it was, if none
+    does, or anything in it is neither a timed line nor a heading (`trouble` says which)."""
+    heads: list[str] = []
+    timed: list[tuple[int, str]] = []
+    several = False
+    for line in (line.strip() for line in text.splitlines()):
+        rest, times = line, []
+        while (stamp := _STAMP.match(rest)) is not None:
+            minutes, seconds, fraction = stamp.group(1), stamp.group(2), stamp.group(3) or "0"
+            if int(seconds) >= 60:
+                return text
+            ms = (int(minutes) * 60 + int(seconds)) * 1000
+            times.append(ms + int(fraction) * 1000 // 10 ** len(fraction))
+            rest = rest[stamp.end() :]
+        if times:
+            several = several or len(times) > 1
+            timed += [(ms, rest) for ms in times]
+        elif not line or _HEADER.fullmatch(line):
+            heads += [line] if line else []
+        else:
+            return text
+    if not several:
+        return text
+    timed.sort(key=lambda one: one[0])
+    return "\n".join([*heads, to_lrc(timed).strip()])
+
+
+def trouble(text: str) -> str | None:
+    """Why `check_lrc` won't have words that do have times in them, in a sentence naming the
+    first line that's wrong; None for ones it takes, and for ones with no times at all.
+    (2026-12-28: one line added by hand without a time, or a "[Chorus]", and the whole song
+    was saved as plain words with the times in them, with nothing said.)"""
+    lines = [line.strip() for line in text.splitlines()]
+    if not any(_LINE.fullmatch(line) for line in lines) or check_lrc(text) is not None:
+        return None
+    last = -1.0
+    for number, line in enumerate(lines, start=1):
+        stamp = _LINE.fullmatch(line)
+        if stamp is None:
+            if not line or _HEADER.fullmatch(line):
+                continue
+            return (
+                f"Line {number} (“{_start_of(line)}”) has no time in front of it, and others do. "
+                "Give it one, or take it out: a song's lyrics are timed all through, or not at all."
+            )
+        minutes, seconds, fraction = stamp.group(1), stamp.group(2), stamp.group(3) or "0"
+        if int(seconds) >= 60:
+            return f"Line {number}'s time, {minutes}:{seconds}, isn't one: seconds go up to 59."
+        at = int(minutes) * 60 + int(seconds) + int(fraction) / 10 ** len(fraction)
+        if at < last:
+            return (
+                f"Line {number} (“{_start_of(stamp.group(4).strip())}”) is timed earlier than the "
+                "line before it. Put its time right, or put the lines in the order they're sung."
+            )
+        last = at
+    return None
+
+
+def _start_of(line: str) -> str:
+    return line if len(line) <= 30 else line[:29].rstrip() + "…"
+
+
 def shifted(text: str, seconds: float) -> str | None:
     """Valid LRC with every line `seconds` sooner (later when negative), none before
     0:00, and its headers as they were; None if `text` isn't valid LRC. For a song

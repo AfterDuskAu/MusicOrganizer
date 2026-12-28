@@ -356,17 +356,22 @@ final class Player {
     }
     /// Borrowed: what was in it hasn't been played to its end, and comes back.
     private(set) var isLent = false
+    /// Repeat as it was then: a borrowed song ends when it ends (2026-12-28).
+    @ObservationIgnored private var repeatBefore = PlayQueue.Repeat.off
 
     /// Lent out, with what's in it now, if anything is.
     func lend() -> Lent? {
         isLent = true
-        return current == nil ? nil : Lent(queue: queue, seconds: placeToKeep)
+        let lent = current == nil ? nil : Lent(queue: queue, seconds: placeToKeep)
+        (repeatBefore, queue.repeatMode) = (queue.repeatMode, .off)
+        return lent
     }
 
     /// The borrowed player given back: what was in it is there again, paused; nothing, when nothing was.
     func takeBack(_ lent: Lent?) {
         dropTrailer()
         letGo()
+        queue.repeatMode = repeatBefore
         if let lent { putBack(lent.queue, at: lent.seconds) }
         isLent = false
     }

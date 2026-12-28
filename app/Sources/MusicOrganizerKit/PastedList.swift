@@ -29,6 +29,13 @@ public enum PastedList {
             (self.id, self.text, self.name, self.whole, self.year, self.kind) = (id, text, name, whole, year, kind)
         }
 
+        /// The same for two lines that ask for one title.
+        public var key: String { "\(PastedList.normal(name))|\(year.map(String.init) ?? "")|\(kind ?? "")" }
+
+        fileprivate func placed(_ id: Int, kind heading: String? = nil) -> Line {
+            Line(id: id, text: text, name: name, whole: whole, year: year, kind: kind ?? heading)
+        }
+
         /// What's searched for: the name, and the whole of it when it ends in a number.
         public var searches: [String] { [name] + (whole.map { [$0] } ?? []) }
     }
@@ -37,44 +44,46 @@ public enum PastedList {
     /// with nothing of a name left are skipped, and the same title twice is kept once. A
     /// heading saying movies or series counts for the lines under it, until the next heading.
     public static func lines(_ pasted: String, thisYear: Int = Calendar.current.component(.year, from: Date())) -> [Line] {
-        read(all: pasted, thisYear: thisYear).lines
+        var made: [Line] = []
+        var seen = Set<String>()
+        each(of: pasted, thisYear: thisYear) { line, _ in
+            if seen.insert(line.key).inserted { made.append(line.placed(made.count)) }
+            return made.count < most
+        }
+        return made
     }
 
-    /// What of a paste comes after the first `most` titles, as it was pasted, under the heading it
-    /// was under; "" when they were all read. It stays in the box (2026-12-24: those lines were
-    /// dropped without a word).
-    public static func past(_ pasted: String) -> String {
-        read(all: pasted, thisYear: Calendar.current.component(.year, from: Date())).past
+    /// Whether a paste has more titles than are read of one. The rest stay in the box (2026-12-24:
+    /// those lines were dropped without a word).
+    public static func isCut(_ pasted: String) -> Bool {
+        let read = Set(lines(pasted).map(\.key))
+        var cut = false
+        guard read.count == most else { return false }
+        each(of: pasted, thisYear: Calendar.current.component(.year, from: Date())) { line, _ in
+            cut = !read.contains(line.key)
+            return !cut
+        }
+        return cut
     }
 
     /// Said once such a paste has been looked through.
     public static let onlyTheFirst = "Only the first \(most) lines are read: the rest stay in the box once these are added."
 
-    private static func read(all pasted: String, thisYear: Int) -> (lines: [Line], past: String) {
-        var made: [Line] = []
-        var seen = Set<String>()
-        var heading: String?
-        var under: String?  // the heading as it was pasted
-        let every = pasted.components(separatedBy: .newlines)
-        for (at, raw) in every.enumerated() {
-            if made.count == most {
-                let rest = every[at...].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                return (made, rest.isEmpty ? "" : ([under].compactMap { $0 } + rest).joined(separator: "\n"))
-            }
+    /// Each title of a paste in turn, of the kind its heading says, and that heading as it was pasted;
+    /// false to stop.
+    private static func each(of pasted: String, thisYear: Int, _ take: (Line, _ under: String?) -> Bool) {
+        var heading: Heading?
+        var under: String?
+        for raw in pasted.components(separatedBy: .newlines) {
             let text = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { continue }
+            if text.isEmpty { continue }
             if let said = Self.heading(text) {
-                (heading, under) = (said.kind, text)
-                continue
+                (heading, under) = (said, text)
+            } else if let line = read(text, thisYear: thisYear), !take(line.placed(0, kind: heading?.kind), under) {
+                return
             }
-            guard let line = read(text, thisYear: thisYear) else { continue }
-            let kind = line.kind ?? heading
-            let key = "\(PastedList.normal(line.name))|\(line.year.map(String.init) ?? "")|\(kind ?? "")"
-            guard seen.insert(key).inserted else { continue }
-            made.append(Line(id: made.count, text: text, name: line.name, whole: line.whole, year: line.year, kind: kind))
         }
-        return (made, "")
     }
 
     /// A heading in a list, not a title, and the kind it says, if any.
@@ -529,19 +538,24 @@ public enum PastedList {
         return lines.filter { !looked.contains($0.id) }
     }
 
-    /// The lines typed in the box since the list in it was looked for, as they were typed: they were never
-    /// looked for, so they stay (2026-12-28).
-    public static func typedSince(_ now: String, was then: String) -> String {
-        func each(_ text: String) -> [String] {
-            text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    /// The box once some of its lines are added: as it stands, without those, and without a heading that has
+    /// nothing left under it. What was never looked for (Stop, past the first `most`, typed since) was never
+    /// added, so it stays. `keys`: the titles still in it (`Line.key`). (2026-12-28: it was made again from
+    /// the lines left, without their headings, so a series under "TV Shows:" was next looked for as a film
+    /// too, and a line taken out of the box by hand came back.)
+    public static func box(_ now: String, without added: [Line]) -> (text: String, keys: Set<String>) {
+        let gone = Set(added.map(\.key))
+        var (kept, keys, last): ([String], Set<String>, String?) = ([], [], nil)
+        each(of: now, thisYear: Calendar.current.component(.year, from: Date())) { line, under in
+            if !gone.contains(line.key) {
+                if let under, under != last { kept.append(under) }
+                last = under
+                kept.append(line.text)
+                keys.insert(line.key)
+            }
+            return true
         }
-        let there = Set(each(then))
-        return each(now).filter { !there.contains($0) }.joined(separator: "\n")
-    }
-
-    /// What's left in the box: those lines as they were pasted, in the order they were.
-    public static func leftOverText(_ left: [Reading], notLookedFor: [Line] = []) -> String {
-        (left.map(\.line) + notLookedFor).sorted { $0.id < $1.id }.map(\.text).joined(separator: "\n")
+        return (kept.joined(separator: "\n"), keys)
     }
 
     /// What's said of them: "3 weren't added, and are left in the box: 1 found nothing · 1 had

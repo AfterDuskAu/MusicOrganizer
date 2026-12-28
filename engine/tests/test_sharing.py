@@ -19,7 +19,7 @@ import socket
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
@@ -580,7 +580,8 @@ def test_a_sync_is_noted_for_the_device(share: sharing.Share) -> None:
 
 
 def test_the_list_carries_what_a_player_needs(share: sharing.Share, filled: Library) -> None:
-    found = the_list(share, paired(share))
+    key = paired(share)
+    found = the_list(share, key)
     assert found["format"] == 1 and found["library"] == share.info and found["revision"]
     tracks = {t["title"]: t for t in found["tracks"]}
     assert set(tracks) == {"Song", "Other", "Loose"}  # an Opus file has no name in format 1
@@ -614,6 +615,11 @@ def test_the_list_carries_what_a_player_needs(share: sharing.Share, filled: Libr
     assert loose["audio"]["type"] == "flac" and "album" not in loose and "lyrics" not in loose
     assert "listened" not in loose  # it has no id of its own to keep its time by
     assert (loose["cover"]["size"], loose["cover"]["type"]) == (len(JPEG), "jpg")  # its own
+    # Its own still, with another song's in the folder they only share (2026-12-28).
+    beside = filled.root / PurePosixPath(LOOSE).parent / "cover.jpg"
+    beside.write_bytes(ALBUM_COVER)
+    again = {t["title"]: t for t in the_list(share, key)["tracks"]}
+    assert again["Loose"]["cover"] == loose["cover"]
 
     (video,) = found["videos"]
     assert (video["title"], video["artist"], video["track"]) == ("Song", "Band", song["id"])

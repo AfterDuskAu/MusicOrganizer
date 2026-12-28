@@ -26,6 +26,9 @@ final class ArtistBrowser {
     private(set) var info: ArtistInfo?
     /// Every song of theirs, once it's been asked for; until then the page's few.
     private(set) var allSongs: [ArtistSong]?
+    /// What a child's profile left out of them.
+    private var allNote: String?
+    var songsNote: String? { allSongs == nil ? info?.kidsNote : allNote }
     /// There are more songs than were read.
     private(set) var moreSongs = false
     private(set) var loadingSongs = false
@@ -188,7 +191,7 @@ final class ArtistBrowser {
             do {
                 let found = try await findSongs(list)
                 guard mine == run else { return }
-                (allSongs, moreSongs) = (found.songs, found.more)
+                (allSongs, allNote, moreSongs) = (found.songs, found.kidsNote, found.more)
             } catch {
                 guard mine == run else { return }
                 songsProblem = error.localizedDescription

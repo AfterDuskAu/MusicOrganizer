@@ -11,19 +11,24 @@ struct TapSyncSheet: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var times: [Double] = []
+    @State private var tapped = TapTimes()
     @State private var started = false
     /// What was in the player before Start: the song tapped to only borrows it.
     @State private var lent: Player.Lent?
 
+    private var times: [Double] { tapped.times }
     private var finished: Bool { times.count >= words.count }
+    /// The song came to its end (or was paused) with lines still to tap.
+    private var hasStopped: Bool {
+        started && !finished && !model.player.isPlaying && !model.player.isFetching
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Sync by Tapping").font(.headline)
             Text(
-                started
-                    ? "Tap (or press the space bar) at the moment each line starts."
+                hasStopped ? "The song has stopped. −5 s takes it back to tap the lines that are left."
+                    : started ? "Tap (or press the space bar) at the moment each line starts."
                     : "The song will play from the start. Tap as each line begins to be sung.")
                 .foregroundStyle(.secondary)
             ScrollViewReader { proxy in
@@ -53,13 +58,13 @@ struct TapSyncSheet: View {
             }
             HStack {
                 Button(started ? "Start Again" : "Start", action: start)
-                Button("Back One Line") { if !times.isEmpty { times.removeLast() } }
+                Button("Back One Line") { tapped.backOne() }
                     .disabled(times.isEmpty)
                 Button("−5 s") { skip(-5) }
                     .disabled(!started)
                     .help("Take the song back 5 seconds. Lines tapped after that point are cleared, to tap again.")
                 Button("+5 s") { skip(5) }
-                    .disabled(!started)
+                    .disabled(!started || hasStopped)
                     .help("Move the song on 5 seconds")
                 Spacer()
                 Text("\(times.count) of \(words.count)").foregroundStyle(.secondary).monospacedDigit()
@@ -68,7 +73,7 @@ struct TapSyncSheet: View {
                 }
                 .controlSize(.large)
                 .buttonStyle(.borderedProminent)
-                .disabled(!started || finished)
+                .disabled(!started || finished || hasStopped)
             }
             Divider()
             HStack {
@@ -93,24 +98,23 @@ struct TapSyncSheet: View {
     }
 
     private func start() {
-        times = []
+        tapped = TapTimes()
         if !started { lent = model.player.lend() }
         started = true
         model.player.play([track])
     }
 
     /// Move the song back or forward. Going back clears the lines tapped after the new
-    /// position, so they can be tapped again as the song reaches them.
+    /// position, so they can be tapped again as the song reaches them; from its end it plays on.
     private func skip(_ seconds: Double) {
-        let position = max(0, model.player.exactTime + seconds)
-        model.player.seek(to: position)
-        if seconds < 0 { times.removeAll { $0 > position } }
+        let player = model.player
+        player.seek(to: tapped.move(by: seconds, from: player.exactTime, length: player.clock.duration))
+        if !player.isPlaying { player.toggle() }
     }
 
     private func tap() {
-        guard started, !finished else { return }
-        // A tap comes a moment after the ear hears the line; take a little off.
-        times.append(max(0, model.player.exactTime - 0.15))
+        guard started, !finished, model.player.isPlaying else { return }
+        tapped.tap(at: model.player.exactTime)
     }
 
     private func close() {

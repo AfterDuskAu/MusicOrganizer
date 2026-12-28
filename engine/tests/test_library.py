@@ -220,7 +220,8 @@ def test_open_a_missing_folder(tmp_path: Path) -> None:
 
 
 def test_open_a_folder_that_is_not_a_library(tmp_path: Path) -> None:
-    with pytest.raises(UserError, match="isn't a Bear Media library"):
+    # The app knows it by these words, and says it in its own (`LibraryTrouble`).
+    with pytest.raises(UserError, match="isn't a Bear Media library. Create one with"):
         library.open(tmp_path, write=True)
     assert not (tmp_path / ".musicorg").exists()
 

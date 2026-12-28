@@ -304,6 +304,34 @@ def test_what_isnt_a_song_is_refused(lib: Library) -> None:
 # ---- over RPC ----------------------------------------------------------------------------
 
 
+def test_a_playlist_played_in_a_childs_profile_has_only_clean_songs(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-28: Music Finder's Playlists had every explicit song of one, to play and download."""
+    read = result(opened, "import.playlist", source="youtube", link=JAZZ)
+    marks = [True, False, None, *[False] * 9]
+    for track, mark in zip(read["tracks"], marks, strict=True):
+        track["candidate"]["is_explicit"] = mark
+    names = [t["title"] for t in read["tracks"]]
+    monkeypatch.setattr(imports, "from_youtube", lambda link: read)
+
+    def played(**more: Any) -> dict[str, Any]:
+        return result(opened, "import.playlist", source="youtube", link=JAZZ, **more)
+
+    assert played(to_play=True) == read  # anyone else's is as it was
+    result(opened, "kids.set", on=True)
+    assert played() == read  # to import: each song's clean version is looked for (`import.find`)
+    clean = played(to_play=True)
+    assert [t["title"] for t in clean["tracks"]] == names[1:2] + names[3:]
+    assert all(set(t["candidate"]) == set(read["tracks"][0]["candidate"]) for t in clean["tracks"])
+    assert names[0] in clean["kids_note"] and "isn't marked clean" in clean["kids_note"]
+    result(opened, "kids.set", on=True, allow_explicit=True)
+    allowed = played(to_play=True)
+    assert [t["title"] for t in allowed["tracks"]] == names
+    assert allowed["tracks"][0]["candidate"]["only_explicit"] is True
+
+
 def test_import_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F811
     read = result(opened, "import.playlist", source="youtube", link=JAZZ)
     assert len(read["tracks"]) == 12

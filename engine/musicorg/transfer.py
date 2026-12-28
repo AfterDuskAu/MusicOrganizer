@@ -23,7 +23,9 @@ library that's open. Songs come in through `fileops.copy_in`, in one journaled b
 that undo takes back; a song the library has already (the same `MUSICORG_ID`) is left
 out, so importing twice adds nothing. Films and videos go where kept ones go
 (`fileops.keep_media`). The records are taken only by a library that has none of its
-own, so nobody's playlists or play counts are ever written over.
+own, so nobody's playlists or play counts are ever written over; and before anything else
+(2026-12-28: an import cut short at a film, a song played before it was tried again, and
+the library had plays of its own by then, so the playlists never came).
 
 Everything written goes through `fileops` (the export by `make_export_folder` and
 `export_file`), `state` and `config`: this module writes nothing itself.
@@ -41,7 +43,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from musicorg import addons, config, fileops, listening, naming, scan, state, tags
+from musicorg import addons, config, fileops, listening, naming, scan, state, tags, tools
 from musicorg.errors import MusicOrgError, UserError
 from musicorg.index import open_index
 from musicorg.library import Library
@@ -188,7 +190,42 @@ def export_profile(
         (part, path, rel) for part in ("music", "videos", "movies") if part in wanted
         for path, rel in found[part]
     ]  # fmt: skip
+    size = sum(path.stat().st_size for _, path, _ in todo)
+    if not tools.room_in(Path(parent).expanduser(), size):
+        raise UserError(
+            f"There isn't room for that there: it takes about {_said_size(size)}, with a "
+            "gigabyte to spare. Choose another drive, or take less of the profile."
+        )
     folder = fileops.make_export_folder(Path(parent), name, forbidden=forbidden)
+    try:
+        return _export(
+            lib, folder, todo, wanted, forbidden=forbidden, profile=profile, app=app, tick=tick
+        )
+    except (MusicOrgError, OSError) as exc:
+        # Said of the folder too: what's in it looks like an export, and isn't one.
+        raise UserError(
+            f"{str(exc).rstrip('.')}. The folder it was making, “{folder.name}”, isn't a whole "
+            "export: delete it, and export again."
+        ) from exc
+
+
+def _said_size(size: int) -> str:
+    return f"{size / 1e9:,.1f} GB" if size >= 1e8 else f"{max(1, round(size / 1e6))} MB"
+
+
+def _export(
+    lib: Library,
+    folder: Path,
+    todo: list[tuple[str, Path, PurePosixPath]],
+    wanted: set[str],
+    *,
+    forbidden: list[Path],
+    profile: str,
+    app: dict[str, Any] | None,
+    tick: Tick | None,
+) -> dict[str, Any]:
+    """Fill an export's new folder: its files, its records and settings, and last of all the
+    note that says it's a whole one."""
     summary: dict[str, Any] = {part: {"files": 0, "bytes": 0} for part in wanted}
     for done, (part, path, rel) in enumerate(todo):
         if tick is not None:
@@ -282,6 +319,8 @@ def import_profile(
         "dry_run": dry_run,
         "left_out": manifest.get("left_out") or [],
     }
+    if "records" in wanted:
+        result["records"] = _take_records(lib, folder, dry_run=dry_run)
     in_music = _files(folder / naming.MUSIC_DIR)
     library_files = [
         (path, rel)
@@ -301,8 +340,6 @@ def import_profile(
     result["films"] = _keep(
         lib, folder, kept, folders, dry_run=dry_run, tick=tick, should_stop=should_stop
     )
-    if "records" in wanted:
-        result["records"] = _take_records(lib, folder, dry_run=dry_run)
     if "settings" in wanted:
         result["addons"] = _take_addons(folder, dry_run=dry_run)
         result["app"] = _read_json(folder / "settings" / "app.json")
@@ -431,17 +468,38 @@ def _has_records(shown: dict[str, Any]) -> bool:
     return any(shown.get(key) for key in ("favourites", "plays", "listened", "playlists"))
 
 
+def _came_from(theirs: dict[str, Any], mine: dict[str, Any]) -> bool:
+    """Whether these records of the library's were an export's: every playlist of it is here
+    (or was, and is in Deleted Items), with every song it had played or listened to. With
+    none of those in it, its favourites."""
+    names = {one["id"] for key in ("playlists", "deleted_playlists") for one in mine[key]}
+    lists = theirs.get("playlists")
+    listed = (
+        {p.get("id") for p in lists if isinstance(p, dict)} if isinstance(lists, list) else set()
+    )
+    pairs = [(listed, names)]
+    for key in ("plays", "listened"):
+        had = theirs.get(key)
+        pairs.append((set(had) if isinstance(had, dict) else set(), set(mine[key])))
+    if not any(had for had, _ in pairs):
+        hearts = theirs.get("favourites")
+        pairs = [(set(hearts) if isinstance(hearts, dict) else set(), set(mine["favourites"]))]
+    return any(had for had, _ in pairs) and all(had <= here for had, here in pairs)
+
+
 def _take_records(lib: Library, folder: Path, *, dry_run: bool) -> str:
     """The export's favourites, play counts, listening time, playlists and followed
     channels: taken whole by a library that has none of its own (`taken`), and left
-    alone by one that has (`kept_own`), so nothing is ever written over. `none`: the
-    export has no records."""
+    alone by one that has (`kept_own`), so nothing is ever written over. One that has them
+    from this export already, by an import before, is said so (`here`). `none`: the export
+    has no records."""
     found = _read_json(folder / "records" / "state.json")
     theirs = found.get(listening.KEY) if isinstance(found, dict) else None
     if not isinstance(theirs, dict):
         return "none"
-    if _has_records(listening.get(lib)):
-        return "kept_own"
+    mine = listening.get(lib)
+    if _has_records(mine):
+        return "here" if _came_from(theirs, mine) else "kept_own"
     if not dry_run:
         with state.edit(lib.paths.state_file) as st:
             st.data[listening.KEY] = theirs

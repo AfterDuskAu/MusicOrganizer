@@ -188,6 +188,13 @@ struct FoundPlaylistPage: View {
                     Button("Back") { model.closePlaylist() }
                 }
             } else {
+                if let note = model.playlistKidsNote {
+                    Text(note).font(.callout).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                    Divider()
+                }
                 List {
                     ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                         ResultRow(

@@ -155,7 +155,7 @@ final class SongQualityTests: XCTestCase {
         XCTAssertTrue(words.contains("40 of them are files of your own"))
         XCTAssertTrue(words.contains("or a 256 kbps AAC file whose sound reaches 19 kHz"))
         XCTAssertTrue(
-            words.contains("_Replaced folder, so the swap can be undone: it needs about 1.2 GB more on the disk."))
+            words.contains("_Replaced folder, and once the swap is over Undo, here, puts them back. It needs about 1.2 GB more on the disk."))
         XCTAssertTrue(words.contains("about 1 day."))
         XCTAssertTrue(words.hasSuffix("Left out: 3 at 256 kbps already and 2 whose match you haven't confirmed."))
         XCTAssertFalse(words.contains("YouTube"))
@@ -164,7 +164,7 @@ final class SongQualityTests: XCTestCase {
             PlanAnswer.self,
             #"{"plan_id": "p_4", "summary": {"operations": 1, "to_check": 1, "days": 1, "disk_mb": 8}}"#)
         XCTAssertTrue(SongQuality.swapWords(one.summary).contains("\n\nIt is a file of your own"))
-        XCTAssertTrue(SongQuality.swapWords(one.summary).contains("so the swap can be undone.\n"))
+        XCTAssertTrue(SongQuality.swapWords(one.summary).contains("Undo, here, puts them back.\n"))
         let big = try decode(
             PlanAnswer.self,
             """
@@ -199,6 +199,7 @@ final class SongQualityTests: XCTestCase {
             "Swapping: 40 of 150 songs done, 1 left as it was. The queue carries on by itself.")
         let over = QueueTally(batchId: "b_1", total: 150, states: ["done": 147, "needs_review": 2, "failed": 1])
         XCTAssertEqual(SongQuality.progress(over), "The last swap is over: 147 of 150 songs done, 3 left as they were.")
+        XCTAssertTrue(over.canUndo && !over.canStop)
         XCTAssertTrue(SongQuality.isSwapping(going))
         XCTAssertFalse(SongQuality.isSwapping(over) || SongQuality.isSwapping(nil))
 
@@ -232,5 +233,44 @@ final class SongQualityTests: XCTestCase {
                 "Google Chrome is signed in to YouTube, but none of the 3 songs looked at was offered "
                     + "at 256 kbps, so YouTube Music Premium wasn't found on that account."
             ).contains("YouTube"))
+    }
+}
+
+/// The 256 swap stopped, and undone (2026-12-28: it said it could be undone, and nothing in the app did it).
+final class SwapStoppedTests: XCTestCase {
+    private func tally(_ states: [String: Int], undone: Bool = false) -> QueueTally {
+        QueueTally(batchId: "b", total: states.values.reduce(0, +), states: states, undone: undone)
+    }
+
+    func testStoppedWhileASongIsBeingSwapped() {
+        let going = tally(["done": 5, "running": 1, "queued": 194])
+        XCTAssertTrue(going.canStop && !going.isStopping && !going.canUndo)
+        let stopping = tally(["done": 5, "running": 1, "cancelled": 194])
+        XCTAssertTrue(stopping.isStopping && !stopping.canStop && !stopping.canUndo)
+        XCTAssertEqual(
+            SongQuality.progress(stopping),
+            "Stopping, once the song being swapped now is finished: 5 of 200 songs done.")
+        let stopped = tally(["done": 6, "cancelled": 194])
+        XCTAssertTrue(stopped.canUndo && !stopped.isStopping)
+        XCTAssertEqual(SongQuality.progress(stopped), "The last swap was stopped: 6 of 200 songs done.")
+    }
+
+    func testUndone() throws {
+        let undone = tally(["done": 6], undone: true)
+        XCTAssertFalse(undone.canUndo)
+        XCTAssertEqual(SongQuality.progress(undone), "The last swap was undone.")
+        XCTAssertFalse(tally(["needs_review": 3]).canUndo)  // nothing was swapped
+        XCTAssertFalse(QueueTally(batchId: nil, total: 0, states: [:]).canUndo)
+        XCTAssertTrue(SongQuality.undone(.butFor(1)).contains("but for 1 song changed or deleted since, left as it is"))
+        XCTAssertTrue(SongQuality.undone(.failed("No.")).hasSuffix("couldn't be undone: No."))
+
+        // As the engine says it, and as one from before said it.
+        func read(_ words: String) throws -> QueueTally {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode(QueueTally.self, from: Data(words.utf8))
+        }
+        XCTAssertTrue(try read(#"{"batch_id":"b","total":1,"states":{"done":1},"held":null,"undone":true}"#).undone)
+        XCTAssertFalse(try read(#"{"batch_id":null,"total":0,"states":{},"held":null}"#).undone)
     }
 }

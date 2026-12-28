@@ -241,6 +241,18 @@ public struct ProfileList: Codable, Equatable, Sendable {
         profiles[index].isNew = false
     }
 
+    /// A library has been made at `root` for a profile, which may not be the one in use any more
+    /// (2026-12-28: another opened while it was being made was given the new, empty folder for its own).
+    /// Not when another folder was chosen for it meanwhile. Returns whether it has it.
+    @discardableResult
+    public mutating func libraryMade(at root: String, for id: String, insteadOf before: String?) -> Bool {
+        guard let index = profiles.firstIndex(where: { $0.id == id }), profiles[index].libraryRoot == before
+        else { return false }
+        profiles[index].libraryRoot = root
+        profiles[index].isNew = false
+        return true
+    }
+
     /// The profile's library at `root` has opened: remembered, for the day another folder is chosen and
     /// won't (`folderThatOpened`). Only the folder the profile has: not one the app was started with.
     /// Returns whether that's news.
@@ -260,6 +272,30 @@ public struct ProfileList: Codable, Equatable, Sendable {
             Self.folderKey(opened) != Self.folderKey(chosen), owner(of: opened, besides: currentId) == nil
         else { return nil }
         return opened
+    }
+
+    /// The profiles that aren't in use: offered where the one that is can't be opened (2026-12-28: one
+    /// profile's folder gone, on a drive that wasn't there, shut everybody out, since the way to another is
+    /// in Settings, which a library has to be open for).
+    public var others: [Profile] { profiles.filter { $0.id != currentId } }
+
+    /// Whether the profile in use is still without a library that has opened: one can be made for it.
+    public var hasNeverOpened: Bool { current.openedRoot == nil }
+
+    /// Another folder chosen for a profile whose new library couldn't be made is where it's made instead
+    /// (2026-12-28: it was only opened, so a second folder chosen was "not a library", for good).
+    public var isStillToBeMade: Bool { current.isNew && hasNeverOpened }
+
+    /// Where a new library for the profile in use may go, in the order they're tried: "Bear Media" in the
+    /// Mac's Music folder for the only profile there is, else a folder of its own name. Never another
+    /// profile's folder.
+    public func newLibraryRoots(in musicFolder: String) -> [String] {
+        let shown = current.name.filter { !"/:\\\0".contains($0) && !$0.isNewline }
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let name = others.isEmpty || shown.isEmpty ? "Bear Media" : "Music \(shown)"
+        let parent = URL(fileURLWithPath: musicFolder).standardizedFileURL
+        return (1...9).map { parent.appendingPathComponent($0 == 1 ? name : "\(name) \($0)").path }
+            .filter { owner(of: $0, besides: currentId) == nil }
     }
 
     /// The profile whose library this folder is, however it's written.

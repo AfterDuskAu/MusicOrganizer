@@ -153,6 +153,9 @@ struct SongQualitySection: View {
     @State private var plan: PlanAnswer?
     /// How far the newest swap has got.
     @State private var tally: QueueTally?
+    @State private var undoing = false
+    /// What Stop or Undo came to.
+    @State private var said: String?
 
     var body: some View {
         let signIn = model.accounts?.youtube
@@ -208,13 +211,30 @@ struct SongQualitySection: View {
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let said { SideNote(said) }
         }
     }
 
     private func swapRow(signedIn: Bool) -> some View {
         LabeledContent {
             HStack {
-                if planning { ProgressView().controlSize(.small) }
+                if planning || model.isUndoing { ProgressView().controlSize(.small) }
+                if tally?.canStop == true {
+                    Button("Stop") { stop() }
+                        .help("The songs it hasn't come to stay as they are. It can be started again.")
+                }
+                if tally?.canUndo == true {
+                    Button("Undo…") { undoing = true }
+                        .disabled(model.isUndoing)
+                        .confirmationDialog(
+                            "Undo the swap to 256 kbps?", isPresented: $undoing, titleVisibility: .visible
+                        ) {
+                            Button("Undo the Swap") { undo() }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(tally.map(SongQuality.undoWords) ?? "")
+                        }
+                }
                 Button("Swap Songs to 256 kbps…") { planSwap() }
                     .disabled(
                         !signedIn || planning || SongQuality.isSwapping(tally)
@@ -248,7 +268,7 @@ struct SongQualitySection: View {
     /// will do before anything starts.
     private func planSwap() {
         guard let connection = model.engineConnection, !planning else { return }
-        (planning, problem) = (true, nil)
+        (planning, problem, said) = (true, nil, nil)
         Task {
             defer { planning = false }
             do {
@@ -273,6 +293,29 @@ struct SongQualitySection: View {
             found != tally
         else { return }
         tally = found
+    }
+
+    /// The songs it hasn't come to stay as they are (2026-12-28).
+    private func stop() {
+        guard let connection = model.engineConnection else { return }
+        (problem, said) = (nil, nil)
+        Task {
+            do {
+                _ = try await connection.call("queue.dismiss", ["swap": true], as: DownloadsAnswer.self)
+                await countSwapped()
+            } catch {
+                problem = Wording.plain(error.localizedDescription)
+            }
+        }
+    }
+
+    private func undo() {
+        guard let batch = tally?.batchId else { return }
+        (problem, said) = (nil, nil)
+        model.undoSwap(batch) { went in
+            said = went.map { Wording.plain(SongQuality.undone($0)) }
+            Task { await countSwapped() }
+        }
     }
 
     private func start(_ plan: PlanAnswer) {

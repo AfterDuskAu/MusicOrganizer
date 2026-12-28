@@ -108,7 +108,7 @@ private struct PasteListCard: View {
             if let problem = job.problem {
                 Text(problem).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            if !job.past.isEmpty {
+            if job.isCut {
                 Text(PastedList.onlyTheFirst).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if !job.readings.isEmpty {
@@ -350,10 +350,8 @@ final class PasteJob {
     private(set) var problem: String?
     /// The lines Find These was clicked for: those never looked for stay in the box.
     @ObservationIgnored private var asked: [PastedList.Line] = []
-    /// The box as it was then: what's typed in it after that stays too (`PastedList.typedSince`).
-    @ObservationIgnored private var askedText = ""
-    /// What came after the lines read at most from one paste: it stays in the box too.
-    private(set) var past = ""
+    /// More was pasted than is read at once: the rest stays in the box too.
+    private(set) var isCut = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
     var progress: PasteProgress { PasteProgress(looking: working, adding: adding, done: done, of: ofLines) }
@@ -379,7 +377,7 @@ final class PasteJob {
         }
         task?.cancel()
         (problem, readings, done, ofLines, working, asked) = (nil, [], 0, lines.count, true, lines)
-        (past, askedText) = (PastedList.past(typed), typed)
+        isCut = PastedList.isCut(typed)
         task = Task {
             var made: [PastedList.Reading] = []
             var waiting = lines[...]
@@ -423,7 +421,7 @@ final class PasteJob {
     func clear() {
         task?.cancel()
         (typed, readings, problem, working, adding, done, ofLines) = ("", [], nil, false, false, 0, 0)
-        (asked, past, askedText) = ([], "", "")
+        (asked, isCut) = ([], false)
     }
 
     /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
@@ -455,8 +453,12 @@ final class PasteJob {
                 if missed.all.count == items.count { said = "None was marked." }
             }
             // Only the lines that weren't added stay in the box, each saying why (2026-12-24).
-            let left = PastedList.notAdded(readings, notMarked: missed)
-            let rest = PastedList.notLookedFor(asked, readings: readings)
+            var left = PastedList.notAdded(readings, notMarked: missed)
+            let waiting = Set(left.map(\.id))
+            let box = PastedList.box(typed, without: readings.filter { !waiting.contains($0.id) }.map(\.line))
+            // One taken out of the box by hand meanwhile isn't wanted any more.
+            left = left.filter { box.keys.contains($0.line.key) }
+            let rest = PastedList.notLookedFor(asked, readings: readings).filter { box.keys.contains($0.key) }
             let text = [said, PastedList.leftSaid(left, notLookedFor: rest.count)].compactMap { $0 }.joined(separator: " ")
             if missed.all.count == items.count {
                 model.notice = text
@@ -464,13 +466,8 @@ final class PasteJob {
                 model.info = AppModel.Info(
                     title: kind == .watched ? "Marked as Watched" : "Added to Your Watchlist", text: text)
             }
-            // And whatever was typed since they were looked for (2026-12-28: it went with them).
-            let (over, was) = (past, askedText)
-            let leftOver = PastedList.leftOverText(left, notLookedFor: rest)
-            let box = [leftOver, over, PastedList.typedSince(typed, was: was)].filter { !$0.isEmpty }.joined(separator: "\n")
             clear()
-            // (Those two were never looked for, so they aren't in `askedText`: the next Add leaves them here too.)
-            (typed, readings, asked, askedText, adding) = (box, left, rest, leftOver, false)
+            (typed, readings, asked, adding) = (box.text, left, rest, false)
         }
     }
 

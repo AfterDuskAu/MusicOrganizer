@@ -627,8 +627,9 @@ private struct ArtistPageBody: View {
             if listed.isEmpty, page.songsProblem != nil {
                 EmptyView()  // it's said above why they couldn't be had
             } else if listed.isEmpty {
-                Text("The music service lists no songs for them.").foregroundStyle(.secondary)
+                Text(page.songsNote ?? "The music service lists no songs for them.").foregroundStyle(.secondary)
             } else {
+                if let note = page.songsNote { Text(note).font(.callout).foregroundStyle(.secondary) }
                 ArtistSongRows(songs: listed)
             }
         }
@@ -781,11 +782,17 @@ private struct ArtistAlbumSheet: View {
             .padding(16)
             Divider()
             if album.songs.isEmpty {
-                Text("The music service lists no songs that can be played for this one.")
+                Text(album.kidsNote ?? "The music service lists no songs that can be played for this one.")
                     .foregroundStyle(.secondary)
+                    .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    if let note = album.kidsNote {
+                        Text(note).font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding([.horizontal, .top], 16)
+                    }
                     ArtistSongRows(songs: album.songs).padding(.horizontal, 10)
                 }
             }

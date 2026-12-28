@@ -30,6 +30,7 @@ from musicorg.config import Config, save_account
 from musicorg.errors import (
     ConfigError,
     DailyLimitError,
+    FileOperationError,
     MusicOrgError,
     OfflineError,
     SignInError,
@@ -1364,6 +1365,23 @@ def test_retries_then_failed(lib: Library, clock: FakeClock, yt: FakeYouTube) ->
     assert job["state"] == "failed"
     assert job["attempts"] == 5
     assert "something odd" in job["last_error"]
+
+
+def test_one_somebody_is_waiting_for_is_over_in_seconds(lib: Library, clock: FakeClock) -> None:
+    """2026-12-28: an edit of a locked file was tried for two and a half hours, with the reason
+    said only then; and tried late, it could go over a newer edit."""
+    tried: list[datetime] = []
+
+    def locked(ctx: queue.JobContext) -> queue.Outcome:
+        tried.append(clock.t)
+        raise FileOperationError("The file is locked.")
+
+    enqueue(lib, 1, kind="edit")
+    result = run(lib, clock, kinds={"edit": queue.Kind(locked, False, waited_for=True)})
+    assert result.counts == {"retrying": 1, "failed": 1} and len(tried) == 2
+    assert tried[1] - tried[0] <= timedelta(seconds=10)
+    job = jobs(lib)[1]
+    assert (job["state"], job["last_error"]) == ("failed", "The file is locked.")
 
 
 def test_unknown_kind_fails_at_once(lib: Library, clock: FakeClock) -> None:

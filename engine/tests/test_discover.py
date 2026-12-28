@@ -524,6 +524,73 @@ def test_a_radio_that_fails_is_left_out(lib: Library, monkeypatch: pytest.Monkey
         suggest(lib, Seed("library"), count=2)
 
 
+def test_answers_that_cant_be_read_end_it_soon(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: every starting song was asked about, for up to 25 minutes, and then it was said
+    that none of them could be found."""
+    own(lib, *[(f"Band {n}", f"One {n}", f"start{n:06d}") for n in range(30)])
+    asked: list[str] = []
+
+    def radio(video_id: str, cache: object = None) -> list[Candidate]:
+        asked.append(video_id)
+        if len(asked) <= answers:
+            return [song(len(asked))]
+        raise KeyError("navigationEndpoint")
+
+    monkeypatch.setattr(youtube, "radio", radio)
+    answers = 0
+    with pytest.raises(UserError, match="didn't answer as it should"):
+        suggest(lib, Seed("library"))
+    assert len(asked) == discover.MOST_FAILURES
+    # Part way: what was found is given, and why there's no more.
+    asked.clear()
+    answers = 5
+    found = suggest(lib, Seed("library"))
+    assert len(asked) == answers + discover.MOST_FAILURES and len(found["picks"]) == 5
+    assert "stopped answering part way" in found["note"] and "all these radios" not in found["note"]
+
+
+def test_an_answer_that_cant_be_read_isnt_none_found(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-28: from one artist, or words typed, one failure was all there was to ask, and it
+    was said that there's no such artist, or that no song could be found."""
+
+    def unread(*_: object, **__: object) -> None:
+        raise KeyError("navigationEndpoint")
+
+    for name in ("radio", "artist_radio", "genre_playlist"):
+        monkeypatch.setattr(youtube, name, unread)
+    own(lib, ("A", "One", "startAAAAAA"))
+    for seed in (
+        Seed("library"), Seed("artist", "X"), Seed("typed", "Zzyzx"), Seed("genre", "Zydeco"),
+    ):  # fmt: skip
+        with pytest.raises(UserError, match="didn't answer as it should"):
+            suggest(lib, seed)
+    # Asked and answered: there really is none.
+    monkeypatch.setattr(youtube, "artist_radio", lambda *_, **__: None)
+    monkeypatch.setattr(youtube, "genre_playlist", lambda *_, **__: None)
+    with pytest.raises(UserError, match="no artist and no playlist"):
+        suggest(lib, Seed("typed", "Zzyzx"))
+
+
+def test_a_childs_picks_are_the_clean_versions(
+    lib: Library, radios: dict[str, list[Candidate]]
+) -> None:
+    own(lib, ("A", "One", "startAAAAAA"))
+    radios["startAAAAAA"] = [
+        song(1, "Tune", "Band", is_explicit=True),
+        song(2, "Tune", "Band", is_explicit=False),
+        song(3, "Other", "Band", is_explicit=False),
+        song(4, "Other", "Band", is_explicit=True),
+    ]
+    assert ids(suggest(lib, Seed("library"))) == ["vid00000001", "vid00000003"]
+    with open_index(lib.paths, write=True) as index:
+        clean = discover.suggest(lib, index, [Seed("library")], 10, shuffle="t", clean_first=True)
+    assert ids(clean) == ["vid00000002", "vid00000003"]
+
+
 def test_progress_is_reported(lib: Library, radios: dict[str, list[Candidate]]) -> None:
     own(lib, ("A", "One", "startAAAAAA"), ("B", "Two", "startBBBBBB"))
     radios["startAAAAAA"] = radios["startBBBBBB"] = [song(1)]
@@ -861,6 +928,36 @@ def test_remix_searches_are_limited_and_a_failure_is_left_out(
     most = discover.MAX_REMIX_SEARCHES
     assert heard == [(n, most, []) for n in range(1, most + 1)]
     assert "didn't answer" in found["note"]
+
+
+def test_remixes_no_search_could_find(lib: Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    own(lib, *[(f"Tune {n}", f"Band {n}", None) for n in range(20)])
+    asked: list[str] = []
+
+    def search(query: str, limit: int = 10, cache: Any = None, refresh: bool = False) -> Any:
+        asked.append(query)
+        raise YouTubeError("no answer")
+
+    monkeypatch.setattr(youtube, "search_songs", search)
+    monkeypatch.setattr(youtube, "search_playlists", search)
+    with pytest.raises(UserError, match="didn't answer as it should"):  # not "none were found"
+        remixes(lib)
+    assert len(asked) == discover.MOST_FAILURES
+    with pytest.raises(UserError, match="didn't answer as it should"):
+        with open_index(lib.paths, write=True) as index:
+            discover.playlists(lib, index)
+
+
+def test_a_childs_remix_is_the_clean_one(
+    lib: Library, searches: dict[str, list[Candidate]]
+) -> None:
+    own(lib, ("Melody", "Band", None))
+    searches["Melody Band remix"] = [
+        song(1, "Melody (Sun Remix)", "Band", is_explicit=True),
+        song(2, "Melody (Sun Remix)", "Band", is_explicit=False),
+    ]
+    assert ids(remixes(lib)) == ["vid00000001"]
+    assert ids(remixes(lib, clean_first=True)) == ["vid00000002"]
 
 
 def test_remixes_are_told_of_as_each_search_finds_them(

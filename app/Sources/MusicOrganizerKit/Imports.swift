@@ -99,6 +99,8 @@ public struct ImportedPlaylist: Decodable, Sendable {
     public let more: Bool?
     /// A file that holds several playlists names them all; `tracks` are one's.
     public let playlists: [String]?
+    /// Read to be played (`toPlay`) in a child's profile: what was left out of it, in the engine's words.
+    public let kidsNote: String?
 }
 
 /// Which playlist to read, and from where (`import.playlist`'s params).

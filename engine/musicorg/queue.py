@@ -129,6 +129,8 @@ QUEUE_STATES = ("running", "idle", "paused", "paused_by_youtube", "held")
 
 BACKOFF = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=30), timedelta(hours=2))
 MAX_ATTEMPTS = 1 + len(BACKOFF)  # the first try, then a retry after each wait
+# One somebody is waiting for (`Kind.waited_for`): once more, this soon.
+SOON, WAITED_FOR_ATTEMPTS = timedelta(seconds=5), 2
 FORMAT_TRIES = 2  # format 140 missing: one retry first (the research's deviation)
 # A download refused, or dropped by the network (the owner's rule, 2026-10-10):
 REFUSED_RETRY = timedelta(minutes=15)  # that download is left alone this long
@@ -176,6 +178,7 @@ PAUSED = "paused"  # "1" while the owner has paused the downloads
 # need the sign-in wait (`SIGN_IN_KINDS`); everything else in the queue goes on. A
 # sign-in that checks out again lifts it (`lift_sign_in_hold`), and so does a resume.
 SIGN_IN_PROBLEM = "sign_in_problem"
+SWAP_UNDONE = "swap_undone"  # the batch of the last 256 swap that was undone
 SIGN_IN_KINDS = ("swap",)
 # How long what's waiting takes (`_time_left`): what a download takes beside its pause (the
 # download, its check, its tags), roughly; and a list longer than this isn't reckoned to its end.
@@ -271,14 +274,19 @@ Handler = Callable[["JobContext"], Outcome]
 class Kind:
     handler: Handler
     network: bool  # downloads: waits for its turn and counts toward the daily cap
+    # Someone is waiting for it (an edit, a delete): tried once more in a few seconds, which
+    # finishes one that was half done, then over and said, never done later (2026-12-28: a
+    # locked file's edit was tried for two and a half hours with nothing said, and could go
+    # over a newer one).
+    waited_for: bool = False
 
 
 KINDS: dict[str, Kind] = {}
 
 
-def register(kind: str, handler: Handler, *, network: bool) -> None:
+def register(kind: str, handler: Handler, *, network: bool, waited_for: bool = False) -> None:
     """Say what jobs of `kind` do (step 09b: replace and adopt)."""
-    KINDS[kind] = Kind(handler, network)
+    KINDS[kind] = Kind(handler, network, waited_for)
 
 
 @dataclass
@@ -994,10 +1002,12 @@ class _Runner:
     def _retry(
         self, job: dict[str, Any], attempts: int, error: str, wait: timedelta | None = None
     ) -> None:
-        if attempts >= MAX_ATTEMPTS:
+        kind = self.kinds.get(job["kind"])
+        waited_for = kind is not None and kind.waited_for
+        if attempts >= (WAITED_FOR_ATTEMPTS if waited_for else MAX_ATTEMPTS):
             self._end(job, "failed", error=error)
             return
-        at = self.clock.now() + (wait or BACKOFF[attempts - 1])
+        at = self.clock.now() + (wait or (SOON if waited_for else BACKOFF[attempts - 1]))
         self.store.update_job(
             job["id"], _iso(self.clock.now()), state="queued", next_attempt_at=_iso(at),
             last_error=error,
@@ -1945,6 +1955,28 @@ def dismiss_waiting(lib: Library) -> int:
         except NotFoundError:
             pass
     return cancelled
+
+
+def stop_swap(lib: Library) -> int:
+    """The newest 256 swap goes no further (Settings' Stop, 2026-12-28: it said the swap could be
+    undone, and there was no way to stop one that takes days): the songs it hasn't come to are left
+    as they are, and the one being swapped now is finished. Needs the library's lock. Returns how
+    many were left."""
+    if not lib.writable:
+        raise RuntimeError("stopping the swap needs the library open for writing")
+    with open_queue(lib.paths, write=True) as store:
+        batch_id, _ = store.tally("swap")
+        if batch_id is None:
+            return 0
+        left = store.cancel_queued(batch_id, _iso(datetime.now(UTC)), kind="swap")
+        over = store.open_jobs(batch_id) == 0
+    if over:
+        try:
+            fileops.close_batch(lib, batch_id)
+        except NotFoundError:
+            pass
+    log.info("The swap %s was stopped: %d songs left as they are", batch_id, left)
+    return left
 
 
 class BatchJobs:

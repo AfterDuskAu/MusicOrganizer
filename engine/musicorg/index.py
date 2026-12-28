@@ -1206,6 +1206,26 @@ class QueueStore:
         sql = "SELECT * FROM jobs" + (f" WHERE {' AND '.join(where)}" if where else "")
         return [_job(row) for row in self._rows(sql + " ORDER BY id", params)]
 
+    def last_words(self, kind: str, *, state: str, naming: str) -> list[str]:
+        """What jobs of this kind in this state last said (`last_error`), of those with
+        `naming` anywhere in what they were to do: read without taking every job apart."""
+        rows = self._rows(
+            "SELECT last_error FROM jobs WHERE kind = ? AND state = ? "
+            "AND last_error IS NOT NULL AND instr(payload_json, ?) > 0 ORDER BY id",
+            (kind, state, json.dumps(naming, ensure_ascii=False)),
+        )
+        return [row["last_error"] for row in rows]
+
+    def last_said_by(self, kind: str, words: str, *, state: str, naming: str) -> bool:
+        """Whether the last job of this kind that ended in these words had `naming` in what it
+        was to do."""
+        rows = self._rows(
+            "SELECT instr(payload_json, ?) > 0 AS its FROM jobs WHERE kind = ? AND state = ? "
+            "AND last_error = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (json.dumps(naming, ensure_ascii=False), kind, state, words),
+        )
+        return bool(rows and rows[0]["its"])
+
     def next_ready(
         self,
         now: str,
@@ -1382,12 +1402,13 @@ class QueueStore:
             )
         return cur.rowcount == 1
 
-    def cancel_queued(self, batch_id: str, now: str) -> int:
+    def cancel_queued(self, batch_id: str, now: str, kind: str | None = None) -> int:
+        """Cancel a batch's jobs that haven't started: all of them, or those of one kind."""
         with self._writing() as conn:
             cur = conn.execute(
                 "UPDATE jobs SET state = 'cancelled', updated_at = ? "
-                "WHERE batch_id = ? AND state = 'queued'",
-                (now, batch_id),
+                "WHERE batch_id = ? AND state = 'queued' AND (? IS NULL OR kind = ?)",
+                (now, batch_id, kind, kind),
             )
         return cur.rowcount
 

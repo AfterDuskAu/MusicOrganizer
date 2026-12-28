@@ -79,12 +79,34 @@ final class WhatWasSaidTests: XCTestCase {
         XCTAssertEqual(library.savedVideoIDs, ["v2"])
     }
 
+    /// The box after these of its titles are added.
+    private func box(_ now: String, adding: [String], of asked: String? = nil) -> String {
+        PastedList.box(now, without: PastedList.lines(asked ?? now).filter { adding.contains($0.name) }).text
+    }
+
     func testWhatsTypedAfterFindTheseStaysInTheBox() {
-        XCTAssertEqual(PastedList.typedSince("Fargo\nHeat\nAlien\n", was: "Fargo\nHeat"), "Alien")
-        XCTAssertEqual(PastedList.typedSince("Fargo 1996\nHeat", was: "Fargo\nHeat\n"), "Fargo 1996")
-        XCTAssertEqual(PastedList.typedSince(" Heat \n\n", was: "Fargo\nHeat"), "")
-        // Added once, with "Heat" left over: the box is "Heat" and "Alien", and only "Heat" was looked for.
-        XCTAssertEqual(PastedList.typedSince("Heat\nAlien", was: "Heat"), "Alien")
+        XCTAssertEqual(box("Fargo\nHeat\nAlien\n", adding: ["Fargo", "Heat"], of: "Fargo\nHeat"), "Alien")
+        XCTAssertEqual(box("Fargo (1996)\nHeat", adding: ["Fargo", "Heat"], of: "Fargo\nHeat\n"), "Fargo (1996)")
+        XCTAssertEqual(box(" Heat \n\n", adding: ["Fargo", "Heat"], of: "Fargo\nHeat"), "")
+        // One taken out by hand meanwhile doesn't come back, and isn't counted as left there.
+        let made = PastedList.box("Heat", without: [])
+        XCTAssertEqual(made.text, "Heat")
+        XCTAssertEqual(made.keys, Set(PastedList.lines("Heat").map(\.key)))
+    }
+
+    func testTheLinesLeftInTheBoxKeepTheirHeading() {
+        let pasted = "Movies:\nHeat\nAlien\n\nTV Shows:\nFargo\nThe Wire\nOther:\nDune"
+        XCTAssertEqual(
+            box(pasted, adding: ["Heat", "Alien", "The Wire"]), "TV Shows:\nFargo\nOther:\nDune")
+        XCTAssertEqual(
+            PastedList.lines(box(pasted, adding: ["Heat", "Alien", "The Wire"])).map(\.kind), ["series", nil])
+        XCTAssertEqual(box(pasted, adding: ["Heat", "Alien", "Fargo", "The Wire", "Dune"]), "")
+        // Typed since, under a heading that's there already: it keeps that one, not the last left.
+        XCTAssertEqual(
+            box("Movies:\nHeat\nUp\nTV Shows:\nFargo", adding: ["Heat"], of: "Movies:\nHeat\nTV Shows:\nFargo"),
+            "Movies:\nUp\nTV Shows:\nFargo")
+        // Pasted twice, or season by season, is one title: all its lines go with it.
+        XCTAssertEqual(box("Fargo S1\nFargo S2\nHeat\nheat", adding: ["Fargo", "Heat"]), "")
     }
 
     func testTheCalendarSaysWhenNobodyCouldBeAsked() {
@@ -109,5 +131,58 @@ final class WhatWasSaidTests: XCTestCase {
         }
         XCTAssertEqual(try read(#"{"finishing": true}"#).finishing, true)
         XCTAssertNil(try read("{}").finishing)  // an engine from before it said
+    }
+
+    // MARK: a deletion, a download that's here, and an engine that stopped (2026-12-28)
+
+    func testHowManyCouldntBeDeletedIsSaid() {
+        XCTAssertEqual(JobsAnswer.notDeleted(1, of: 1, why: "It's open."), "It's open.")
+        XCTAssertEqual(
+            JobsAnswer.notDeleted(1, of: 20, why: "It's open."),
+            "1 of the 20 songs couldn't be deleted, and it's still in your library. It's open.")
+        XCTAssertEqual(
+            JobsAnswer.notDeleted(3, of: 20, why: "No."),
+            "3 of the 20 songs couldn't be deleted, and they're still in your library. No.")
+        XCTAssertEqual(
+            JobsAnswer.notDeleted(4, of: 4, why: "No."),
+            "None of the 4 songs could be deleted, and they're still in your library. No.")
+        XCTAssertEqual(JobsAnswer.Job(state: "failed", reason: "file_operation_error").why, "file operation error")
+    }
+
+    func testAnEngineThatStoppedHalfWayFinishesItLater() {
+        let stopped = RPCError.whileWaiting(RPCError(code: RPCError.closed, message: "The engine stopped."))
+        XCTAssertEqual((stopped as? RPCError)?.code, RPCError.leftForLater)
+        XCTAssertTrue(stopped.localizedDescription.contains("done by itself"))
+        let other = RPCError(code: RPCError.busy, message: "Busy.")
+        XCTAssertEqual(RPCError.whileWaiting(other) as? RPCError, other)
+    }
+
+    func testAVideoThatsHereAlready() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(
+            PlanAnswer.self,
+            from: Data(#"{"plan_id":"p","summary":{"operations":0,"skipped":{"already_downloaded":1}}}"#.utf8))
+        XCTAssertEqual(plan.summary.nothingToDo, "It's downloaded already: it's under Videos → Channel.")
+    }
+
+    // MARK: what a child's profile left out (2026-12-28)
+
+    func testWhatWasLeftOutIsCarried() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func read<Answer: Decodable>(_ kind: Answer.Type, _ words: String) throws -> Answer {
+            try decoder.decode(kind, from: Data(words.utf8))
+        }
+        let note = #""kids_note":"No clean version was found for: Loud (Band).""#
+        XCTAssertNotNil(try read(ArtistInfo.self, "{\"found\":true,\"name\":\"Band\",\"songs\":[],\(note)}").kidsNote)
+        XCTAssertNotNil(try read(ArtistSongsAnswer.self, "{\"songs\":[],\"more\":false,\(note)}").kidsNote)
+        XCTAssertNotNil(
+            try read(ArtistAlbum.self, "{\"browse_id\":\"b\",\"title\":\"T\",\"artists\":[],\"songs\":[],\(note)}")
+                .kidsNote)
+        XCTAssertNotNil(
+            try read(ImportedPlaylist.self, "{\"source\":\"youtube\",\"name\":\"P\",\"tracks\":[],\(note)}").kidsNote)
+        XCTAssertEqual(try read(SearchAnswer.self, #"{"results":[],"more":true}"#).more, true)
+        XCTAssertNil(try read(SearchAnswer.self, #"{"results":[]}"#).more)
     }
 }

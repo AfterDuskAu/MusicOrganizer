@@ -2961,6 +2961,7 @@ class Server:
         with open_queue(self._library().paths, write=False) as store:
             batch_id, states = store.tally(kind)
             problem = store.meta(queue.SIGN_IN_PROBLEM) if kind in queue.SIGN_IN_KINDS else None
+            undone = kind == "swap" and store.meta(queue.SWAP_UNDONE) == batch_id
             if kind in queue.SIGN_IN_KINDS and store.meta(queue.PAUSED) == "1":
                 problem = "Downloads are paused. Resume is on the Downloads page."
         return {
@@ -2968,6 +2969,7 @@ class Server:
             # Why its songs are waiting (the swap's sign-in, or the owner's pause: 2026-12-25),
             # while some are.
             "held": problem if states.get("queued") else None,
+            "undone": batch_id is not None and undone,
         }  # fmt: skip
 
     def queue_copied(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -2990,6 +2992,8 @@ class Server:
         lib = self._library()
         if want(params, "waiting", bool, False):
             queue.dismiss_waiting(lib)  # every download that hasn't started
+        elif want(params, "swap", bool, False):
+            queue.stop_swap(lib)
         else:
             queue.dismiss_download(lib, need(params, "job_id", int))
         return {"downloads": queue.downloads(lib.paths)}
@@ -3106,7 +3110,7 @@ class Server:
         with self._index(write=True) as index:  # the index keeps YouTube Music's answers
             found = discover.suggest(
                 self._library(), index, seeds, count, shuffle=shuffle, exclude=exclude,
-                progress=progress,
+                progress=progress, clean_first=self._kids["on"],
             )  # fmt: skip
         return self._clean(found, "picks", note="note")
 
@@ -3131,7 +3135,7 @@ class Server:
         with self._index(write=True) as index:
             found = discover.remixes(
                 self._library(), index, count, shuffle=shuffle, exclude=exclude,
-                progress=progress,
+                progress=progress, clean_first=self._kids["on"],
             )  # fmt: skip
         return self._clean(found, "picks", note="note")
 
@@ -3150,7 +3154,25 @@ class Server:
 
     def import_playlist(self, params: dict[str, Any]) -> dict[str, Any]:
         """A playlist from elsewhere, as its name and its songs (imports, v0.3). Only
-        read: nothing is looked for or downloaded yet."""
+        read: nothing is looked for or downloaded yet.
+
+        `to_play`: its songs are to be shown and played as they are (Music Finder's
+        Playlists), so a child's profile is given only the clean ones, with a sentence about
+        the rest (2026-12-28: every explicit one was there, to play and to download)."""
+        found = self._playlist_from(params)
+        if not want(params, "to_play", bool, False) or not self._kids["on"]:
+            return found
+        tracks = found["tracks"]
+        songs = [
+            {**track["candidate"], "place": place}
+            for place, track in enumerate(tracks)
+            if track.get("candidate")
+        ]
+        shown, said = kids.clean_only(songs, allow_explicit=self._kids["allow_explicit"])
+        kept = [{**tracks[song.pop("place")], "candidate": song} for song in shown]
+        return {**found, "tracks": kept, "kids_note": said}
+
+    def _playlist_from(self, params: dict[str, Any]) -> dict[str, Any]:
         source = need(params, "source", str)
         self._library()
         if source == "youtube":
@@ -3412,7 +3434,10 @@ class Server:
             data.update(candidate_id=match.candidate_id("search", c.video_id), version_tokens=[],
                         score=None, reasons=[])  # fmt: skip
             results.append(data)
-        return self._clean({"results": results}, "results")
+        # `more`: there may be more to ask for, whatever a child's profile leaves out of these
+        # (2026-12-28: one explicit song among them, and there was no Show More).
+        answer = {"results": results, "more": len(found) >= limit and limit < 100}
+        return self._clean(answer, "results")
 
     def search_uploads(self, params: dict[str, Any]) -> dict[str, Any]:
         """Fans' mashups and remixes, put up as a video and never released (2026-12-21),

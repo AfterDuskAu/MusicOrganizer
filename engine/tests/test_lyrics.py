@@ -663,6 +663,7 @@ def test_a_heading_that_says_nothing_of_the_times_is_left_out() -> None:
     """2026-12-23: one of them refused the whole set."""
     text = "[ar:Test Band]\n[al:Test Album]\n[length: 03:20]\n[by:someone]\n\n[00:01.00]a\n"
     assert lyrics.check_lrc(text) == "[ar:Test Band]\n\n[00:01.00]a\n"
+    assert lyrics.trouble(text) is None
     assert lyrics.check_lrc("[00:01.00]a\n[Chorus: Band]\n[00:02.00]b") == (
         "[00:01.00]a\n[00:02.00]b"
     )
@@ -696,3 +697,25 @@ def test_no_internet_isnt_lrclibs_trouble(
     monkeypatch.setattr(youtube, "is_offline", lambda exc: False)
     with pytest.raises(YouTubeError, match="LRCLIB"):  # that is the site's own trouble
         lyrics.find(QUERY)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("[00:01.00]a\nb\n[00:03.00]c", "Line 2 (“b”) has no time"),
+        ("[00:01.00]a\n\n[Chorus]\n[00:03.00]c", "Line 3 (“[Chorus]”) has no time"),
+        ("[00:05.00]a\n[00:03.00]made up", "Line 2 (“made up”) is timed earlier"),
+        ("[00:61.00]a", "Line 1's time, 00:61, isn't one"),
+    ],
+)
+def test_whats_wrong_with_timed_words_names_the_line(text: str, said: str) -> None:
+    assert lyrics.check_lrc(text) is None
+    assert said in (lyrics.trouble(text) or "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "Just the words\n[Chorus]\nof it", "[00:01.00]a\n[00:01.00]b", "[al:x]\n[00:01.00]a"],
+)
+def test_nothing_is_wrong_with_words_that_can_be_kept(text: str) -> None:
+    assert lyrics.trouble(text) is None

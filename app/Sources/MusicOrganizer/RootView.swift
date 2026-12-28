@@ -77,8 +77,9 @@ struct RootView: View {
             ) {
                 // A first start on a Mac that has never had a library (2026-10-22: the app
                 // packed to try on another Mac).
-                Button("Make a New Library") { model.makeLibrary() }
+                Button(model.makeLibraryWords) { model.makeLibrary() }
                     .buttonStyle(.borderedProminent)
+                    .disabled(model.isMakingLibrary)
                 Button("Choose Library Folder…") { model.chooseLibrary() }
             }
             // MUSICORG_BENCH starting with `makelibrary`: pressed, as a first start's click
@@ -96,31 +97,80 @@ struct RootView: View {
                 Message(
                     symbol: "exclamationmark.triangle", title: "Something's not right", text: IndexRebuild.problem
                 ) {
-                    Button("Rebuild the Index") { model.rebuildIndex() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Try Again") { model.retry() }
+                    VStack(spacing: 10) {
+                        HStack {
+                            Button("Rebuild the Index") { model.rebuildIndex() }
+                                .buttonStyle(.borderedProminent)
+                            Button("Try Again") { model.retry() }
+                        }
+                        OtherProfiles()
+                    }
                 }
                 // MUSICORG_BENCH starting with `rebuild`: pressed, as `makelibrary` is above.
                 .task { if Bench.steps.first?.name == "rebuild" { model.rebuildIndex() } }
             } else {
                 // Settings, where Sync says how it is, can't be reached from here.
                 let syncs = UserDefaults.standard.bool(forKey: AppModel.sharingKey)
+                // A library can be made for a profile that has never had one open.
+                let mayMake = model.profiles.hasNeverOpened && model.engineConnection != nil
+                    && (model.profiles.current.isNew || LibraryTrouble.isNotALibrary(message))
                 Message(
                     symbol: "exclamationmark.triangle", title: "Something's not right",
-                    text: message + (syncs ? "\n\nUntil this is put right, your devices can't sync with this Mac." : "")
+                    text: LibraryTrouble.words(message) + (syncs ? "\n\nUntil this is put right, your devices can't sync with this Mac." : "")
                 ) {
-                    Button("Try Again") { model.retry() }
-                        .buttonStyle(.borderedProminent)
-                    // Another folder was chosen, and it won't open: back to the one that did.
-                    if let before = model.profiles.folderThatOpened {
-                        Button("Open “\((before as NSString).lastPathComponent)”") { model.useLibrary(before) }
-                            .help(before)
+                    VStack(spacing: 10) {
+                        HStack {
+                            Button("Try Again") { model.retry() }
+                                .buttonStyle(.borderedProminent)
+                            // Another folder was chosen, and it won't open: back to the one that did.
+                            if let before = model.profiles.folderThatOpened {
+                                Button("Open “\((before as NSString).lastPathComponent)”") {
+                                    model.useLibrary(before)
+                                }
+                                .help(before)
+                            }
+                            if mayMake {
+                                Button(model.makeLibraryWords) { model.makeLibrary() }
+                                    .disabled(model.isMakingLibrary)
+                                    .help("In your Mac's Music folder.")
+                            }
+                            Button("Choose Library Folder…") { model.chooseLibrary() }
+                        }
+                        OtherProfiles()
                     }
-                    Button("Choose Library Folder…") { model.chooseLibrary() }
+                }
+                // MUSICORG_BENCH starting with one of these: pressed, as `makelibrary` is above.
+                .task {
+                    switch Bench.steps.first?.name {
+                    case "failedmake" where mayMake: model.makeLibrary()
+                    case "failedother": if let other = model.profiles.others.first { model.switchProfile(to: other.id) }
+                    default: break
+                    }
                 }
             }
         case .ready:
             MainView()
+        }
+    }
+}
+
+/// The way to another profile from a page that says this one's library won't open (`ProfileList.others`).
+private struct OtherProfiles: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let others = model.profiles.others
+        if others.count > 3 {
+            Menu("Open Another Profile") {
+                ForEach(others) { other in Button(other.name) { model.switchProfile(to: other.id) } }
+            }
+            .fixedSize()
+        } else if !others.isEmpty {
+            HStack {
+                ForEach(others) { other in
+                    Button("Open \(other.name)'s Profile") { model.switchProfile(to: other.id) }
+                }
+            }
         }
     }
 }

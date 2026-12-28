@@ -212,6 +212,8 @@ public struct SearchAnswer: Decodable, Sendable {
     /// In a child's profile: what was left out of the results, in the engine's words
     /// ("No clean version was found for: …"). Nil when nothing was, and for anyone else.
     public let kidsNote: String?
+    /// There may be more to ask for (2026-12-28; an engine from before doesn't say).
+    public let more: Bool?
 }
 
 public struct StreamAnswer: Decodable, Sendable {
@@ -393,6 +395,7 @@ public struct PlanAnswer: Decodable, Sendable {
             case "already_in_library": return "It's in your library already."
             case "already_in_library_as_a_song": return "It's in your library already, as a song."
             case "already_in_library_as_a_video": return "It's in your library already, as a video."
+            case "already_downloaded": return "It's downloaded already: it's under Videos → Channel."
             default: return "There's nothing to do (\(why.replacingOccurrences(of: "_", with: " ")))."
             }
         }
@@ -500,8 +503,21 @@ public struct JobsAnswer: Decodable, Sendable {
 
         public var isOver: Bool { state != "queued" && state != "running" }
         public var worked: Bool { state == "done" }
+
+        /// Why it didn't work, in words.
+        public var why: String { message ?? reason?.replacingOccurrences(of: "_", with: " ") ?? "It didn't work." }
     }
     public let jobs: [Job]
+
+    /// What's said when a deletion didn't go: of several, how many (2026-12-28: of twenty songs to delete,
+    /// the first that couldn't be was named, and nothing was said of the rest).
+    public static func notDeleted(_ count: Int, of all: Int, why: String) -> String {
+        guard all > 1 else { return why }
+        let some =
+            count >= all ? "None of the \(all) songs could be deleted, and they're"
+            : "\(count) of the \(all) songs couldn't be deleted, and \(count == 1 ? "it's" : "they're")"
+        return "\(some) still in your library. \(why)"
+    }
 }
 
 public struct PlayCount: Decodable, Equatable, Sendable {

@@ -59,8 +59,11 @@ profiles="$(defaults export "$ID" - 2>/dev/null | plutil -extract profiles raw -
 for root in ${(f)"$(print -r -- "$profiles" | grep -o '"libraryRoot":"[^"]*"' | sed 's/^"libraryRoot":"//; s/"$//; s#\\/#/#g')"}; do
     [[ -n "$root" ]] && libraries+=("$root")
 done
+typeset -a missing
 for root in ${(u)libraries}; do
-    # Only a Bear Media library: one with the app's records in it.
+    # Only a Bear Media library: one with the app's records in it. One that isn't there (its drive
+    # isn't connected) is said, since its records stay and nothing will know of them afterwards.
+    [[ -d "$root" ]] || missing+=("$root")
     [[ -d "$root/.musicorg" ]] || continue
     add "$root/.musicorg"
     add "$root/_Staging"
@@ -92,6 +95,12 @@ say "folder, and the films and videos in your Movies folder."
 for root in ${(u)libraries}; do
     [[ -d "$root/Music" ]] && say "  • ${root/#$HOME/~}/Music"
 done
+if (( ${#missing} )); then
+    say ""
+    say "These libraries aren't there now. If one is on a drive that isn't connected, connect it and"
+    say "open this again first: Bear Media's own records in it can't be cleared otherwise."
+    for root in $missing; do say "  • ${root/#$HOME/~}"; done
+fi
 say ""
 read "answer?Type yes and press Return to uninstall Bear Media: "
 if [[ "${answer:l}" != "yes" ]]; then

@@ -988,13 +988,17 @@ def test_a_childs_profile_only_finds_clean_songs(
     sunny = youtube.Candidate(video_id="sunny000001", title="Sun", artists=band, is_explicit=False)
     monkeypatch.setattr(youtube, "search_songs", lambda query, limit: [loud, sunny])
     # Anyone else's search is as it was, with nothing added.
-    assert set(result(opened, "search.ytmusic", query="band")) == {"results"}
+    assert set(result(opened, "search.ytmusic", query="band")) == {"results", "more"}
 
     assert result(opened, "kids.set", on=True) == {
         "on": True, "allow_explicit": False, "videos": False}  # fmt: skip
     found = result(opened, "search.ytmusic", query="band")
     assert [r["title"] for r in found["results"]] == ["Sun"]
     assert found["kids_note"] == "No clean version was found for: Loud (Band)."
+    # A full page of them, though one was left out: there may be more to ask for (2026-12-28).
+    assert result(opened, "search.ytmusic", query="band", limit=2)["more"] is True
+    assert result(opened, "search.ytmusic", query="band", limit=3)["more"] is False
+    assert result(opened, "search.ytmusic", query="band", limit=100)["more"] is False
 
     assert result(opened, "kids.set", on=True, allow_explicit=True)["allow_explicit"] is True
     found = result(opened, "search.ytmusic", query="band")

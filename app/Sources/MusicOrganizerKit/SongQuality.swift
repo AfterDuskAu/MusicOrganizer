@@ -59,10 +59,9 @@ public enum SongQuality {
         }
         words.append(
             "A song is replaced only when the new download is the same recording by its sound. "
-                + "Your old files are kept in the library's _Replaced folder, so the swap can be "
-                + "undone"
-                + (summary.diskMb.map { $0 >= 1000 ? ": it needs about \(gb($0)) GB more on the disk." : "." }
-                    ?? "."))
+                + "Your old files are kept in the library's _Replaced folder, and once the swap is over "
+                + "Undo, here, puts them back."
+                + (summary.diskMb.map { $0 >= 1000 ? " It needs about \(gb($0)) GB more on the disk." : "" } ?? ""))
         if let days = summary.days, days > 0 {
             words.append(
                 "At your daily limit that's about \(count(days, "day")). The queue carries on by "
@@ -81,7 +80,11 @@ public enum SongQuality {
         let waiting = tally.count("queued") + tally.count("running")
         let stayed = left > 0 ? ", \(left.formatted()) left as \(left == 1 ? "it was" : "they were")" : ""
         let of = "\(done.formatted()) of \(count(tally.total, "song"))"
-        guard waiting > 0 else { return "The last swap is over: \(of) done\(stayed)." }
+        if tally.undone { return "The last swap was undone." }
+        guard waiting > 0 else {
+            return "The last swap \(tally.count("cancelled") > 0 ? "was stopped" : "is over"): \(of) done\(stayed)."
+        }
+        if tally.isStopping { return "Stopping, once the song being swapped now is finished: \(of) done\(stayed)." }
         return tally.held == nil
             ? "Swapping: \(of) done\(stayed). The queue carries on by itself."
             : "Swapping: \(of) done\(stayed). The rest are waiting."
@@ -121,6 +124,25 @@ public enum SongQuality {
         tally?.isUnderWay == true
     }
 
+    /// The question before the last swap is undone.
+    public static func undoWords(_ tally: QueueTally) -> String {
+        "The songs it swapped (\(tally.count("done").formatted()) at most) go back to the files they had, at the "
+            + "quality those have. The 256 kbps ones go to the library's _Replaced folder: nothing is deleted."
+    }
+
+    /// How the undoing of a swap went.
+    public static func undone(_ end: UndoEnd) -> String {
+        switch end {
+        case .done: "The swap was undone: your songs are the files they were before it."
+        case .butFor(let left):
+            "The swap was undone, but for \(count(left, "song")) changed or deleted since, left as "
+                + "\(left == 1 ? "it is" : "they are")."
+        case .movedSince:
+            "The swap can't be undone: some of its songs have been renamed or moved since. Nothing was changed."
+        case .failed(let why): "The swap couldn't be undone: \(why)"
+        }
+    }
+
     private static func count(_ n: Int, _ thing: String) -> String {
         "\(n.formatted()) \(thing)\(n == 1 ? "" : "s")"
     }
@@ -144,8 +166,22 @@ public struct QueueTally: Decodable, Equatable, Sendable {
     /// used, or songs in a row weren't offered at 256 kbps. A check that finds Premium
     /// lifts it.
     public let held: String?
+    /// The last swap has been undone (2026-12-28).
+    public let undone: Bool
 
-    public init(batchId: String?, total: Int, states: [String: Int], held: String? = nil) {
+    private enum CodingKeys: String, CodingKey { case batchId, total, states, held, undone }
+
+    public init(from decoder: Decoder) throws {
+        let said = try decoder.container(keyedBy: CodingKeys.self)
+        batchId = try said.decodeIfPresent(String.self, forKey: .batchId)
+        total = try said.decode(Int.self, forKey: .total)
+        states = try said.decode([String: Int].self, forKey: .states)
+        held = try said.decodeIfPresent(String.self, forKey: .held)
+        undone = try said.decodeIfPresent(Bool.self, forKey: .undone) ?? false
+    }
+
+    public init(batchId: String?, total: Int, states: [String: Int], held: String? = nil, undone: Bool = false) {
+        self.undone = undone
         self.batchId = batchId
         self.total = total
         self.states = states
@@ -157,5 +193,11 @@ public struct QueueTally: Decodable, Equatable, Sendable {
     /// Whether some of its jobs are still to be done, and how many are over.
     public var isUnderWay: Bool { left > 0 }
     public var over: Int { max(0, total - left) }
+    /// Stopped, with the song it had come to still being finished.
+    public var isStopping: Bool { count("queued") == 0 && count("running") > 0 && count("cancelled") > 0 }
+    /// Songs of it are waiting, so it can be stopped.
+    public var canStop: Bool { count("queued") > 0 }
+    /// It's over, and put something in its place, so it can be undone.
+    public var canUndo: Bool { batchId != nil && !isUnderWay && !undone && count("done") > 0 }
     private var left: Int { count("queued") + count("running") }
 }

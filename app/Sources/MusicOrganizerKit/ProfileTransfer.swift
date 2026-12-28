@@ -136,6 +136,8 @@ public struct TransferSummary: Decodable, Sendable {
         switch records {
         case "taken":
             said.append("Its playlists, favourites and listening \(done ? "came with it" : "would come with it").")
+        case "here":
+            said.append("Its playlists, favourites and listening are here already.")
         case "kept_own":
             said.append(
                 "This profile has playlists, favourites or plays of its own, so the export's "

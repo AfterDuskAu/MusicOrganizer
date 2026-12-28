@@ -828,6 +828,8 @@ def the_list(
                 _name("c", f"folder:{folder_rel}"), folder / naming.COVER_NAME, "jpg"
             )
         cover = covers[folder] or own_cover
+        if own_cover is not None and not naming.shares_cover(folder.name):
+            cover = own_cover  # songs with no album: each its own (2026-12-28)
         if cover is not None:
             entry["cover"] = listed(cover)
         words = _on_disk(_name("l", key), path.with_suffix(".lrc"), "lrc") or _from_tags(

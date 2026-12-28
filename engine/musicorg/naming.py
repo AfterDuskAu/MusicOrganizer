@@ -284,6 +284,12 @@ def _path(meta: TrackMeta, root: PurePath, platform: str | None, *, top: str | N
     return Path(artist_dir, _finish(album_text + year_part), _finish(prefix + title_text + ext))
 
 
+def shares_cover(folder: str) -> bool:
+    """Whether the songs in an album folder of this name have one cover between them. The ones
+    in `Unsorted` have no album, so each has its own (2026-12-28)."""
+    return folder != UNSORTED
+
+
 def candidate_names(target: Path, limit: int = 1000) -> Iterator[Path]:
     """`target`, then `<stem> (2)<ext>`, `<stem> (3)<ext>` ... up to `(limit)`.
 

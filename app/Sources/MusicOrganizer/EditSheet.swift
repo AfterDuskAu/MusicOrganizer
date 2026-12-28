@@ -212,6 +212,7 @@ struct EditSheet: View {
             } catch {
                 // Closed meanwhile (2026-12-28): a change that couldn't be saved was lost with no word.
                 guard sheet.isOpen else {
+                    if model.saidLeftForLater(error, "The changes to “\(track.title)” Aren't Saved Yet") { return }
                     model.notice = "The changes to “\(track.title)” couldn't be saved: "
                         + error.localizedDescription
                     return
