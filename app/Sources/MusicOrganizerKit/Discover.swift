@@ -276,13 +276,27 @@ public enum Guided {
         }
     }
 
-    /// What the owner is told before a download starts.
-    public static func downloadNote(minutes: Int, days: Int) -> String {
-        var note = "They're weighted towards the artists you have most of, and skip anything "
-            + "you already have. It takes \(roughTime(minutes: minutes)), paced so the service "
-            + "doesn't refuse this Mac."
-        if days > 1 { note += " Your daily limit spreads them over \(days) days." }
-        return note
+    /// What the owner is told before a download starts; `takes` as below.
+    public static func downloadNote(takes: String) -> String {
+        "They're weighted towards the artists you have most of, and skip anything you already have. " + takes
+    }
+
+    /// How long this many downloads take, or what the day's limit does to them, said before the owner
+    /// agrees and once they've started (2026-12-29: with the limit used up, the question before still said
+    /// "about 50 minutes"). `allowance` is how many more it has room for now, before these.
+    public static func takes(_ count: Int, minutes: Int, days: Int = 1, allowance: Int, limit: Int) -> String {
+        let now = min(count, max(allowance, 0))
+        if now == count {
+            return "It takes \(roughTime(minutes: minutes)), paced so the service doesn't refuse this Mac."
+        }
+        let start = count - now == 1 ? "starts by itself" : "start by themselves"
+        let spread = days > 1 ? ", over about \(days) days." : "."
+        if now == 0 {
+            return "Your limit of \(limit) downloads in 24 hours is used up for now, so "
+                + "\(count == 1 ? "it" : "they") \(start) as it frees up" + spread
+        }
+        return "Your limit of \(limit) downloads in 24 hours has room for \(now) now; the "
+            + "other \(count - now) \(start) as it frees up" + spread
     }
 }
 
@@ -297,17 +311,7 @@ extension Guided {
         let are = count == 1 ? "is" : "are"
         var note = "\(what(count, from: seeds).capitalizedFirst) \(are) on the way"
         note += count < wanted ? " (\(wanted) were asked for; that's all that was new). " : ". "
-        let now = min(count, max(allowance, 0))
-        if now == count {
-            note += "It takes \(roughTime(minutes: minutes)), paced so the service doesn't refuse "
-                + "this Mac."
-        } else if now == 0 {
-            note += "Your limit of \(limit) downloads in 24 hours is used up for now, so they "
-                + "start by themselves as it frees up."
-        } else {
-            note += "Your limit of \(limit) downloads in 24 hours has room for \(now) now; the "
-                + "other \(count - now) start by themselves as it frees up."
-        }
+        note += takes(count, minutes: minutes, allowance: allowance, limit: limit)
         return note + " Leave Bear Media open: the Mac stays awake while they download."
     }
 }

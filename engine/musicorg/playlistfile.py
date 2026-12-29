@@ -58,12 +58,13 @@ import zipfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
-from urllib.parse import unquote, unquote_plus, urlsplit
+from urllib.parse import unquote, unquote_plus
 
-from musicorg import fileops, listening, naming, scan
+from musicorg import fileops, listening, scan
 from musicorg.errors import NotFoundError, UserError
 from musicorg.index import open_index
 from musicorg.library import Library
+from musicorg.outside import whole_number
 
 KINDS = (".csv", ".tsv", ".txt", ".m3u", ".m3u8", ".xml", ".json", ".zip")
 MAX_BYTES = 5_000_000
@@ -190,8 +191,8 @@ def export(lib: Library, playlist_id: str, path: Path) -> dict[str, Any]:
         rows = index.library_tracks()
         sources = list(scan.source_folders(lib, index).values())
     files: dict[str, dict[str, Any]] = {}
-    for row in rows:  # a song's own file, not a video saved of it
-        if row["musicorg_id"] and not naming.is_video_path(row["rel_path"]):
+    for row in rows:  # a saved video has an id of its own, and is in the playlist by it
+        if row["musicorg_id"]:
             files.setdefault(row["musicorg_id"], row)
     lines = ["#EXTM3U", "#PLAYLIST:" + _one_line(found["name"])]
     songs = 0
@@ -349,7 +350,8 @@ def _file_of(line: str) -> PurePosixPath | PureWindowsPath:
     """A playlist line's file, as a path to read names from (never opened): a path on a
     Mac, on Windows, or a file:// address."""
     if line.lower().startswith("file://"):
-        line = unquote(urlsplit(line).path)
+        # (Not as a web address: "[2019] Album" is no server, "Track #1" no place on a page.)
+        line = unquote(re.sub(r"^file://(?:localhost)?", "", line, flags=re.I))
     return PureWindowsPath(line) if "\\" in line else PurePosixPath(line)
 
 
@@ -615,10 +617,10 @@ def _spotify_local(uri: str) -> dict[str, Any] | None:
     if len(parts) < 3:
         return None
     artist, album, title = (unquote_plus(part) for part in parts[:3])
-    seconds = parts[3] if len(parts) > 3 else ""
+    seconds = whole_number(parts[3]) if len(parts) > 3 else None
     found = _named_parts(title, artist, album)
-    if found is not None and seconds.isdigit() and int(seconds) > 0:
-        found["duration_s"] = int(seconds)
+    if found is not None and seconds:
+        found["duration_s"] = seconds
     return found
 
 

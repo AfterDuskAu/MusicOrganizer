@@ -59,7 +59,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from musicorg import tools
 from musicorg.config import app_dirs, ensure_app_dir
@@ -85,6 +85,7 @@ from musicorg.normalize import (
     render_versions,
     upload_name,
 )
+from musicorg.outside import split_url
 
 log = logging.getLogger(__name__)
 
@@ -2473,7 +2474,7 @@ def soundcloud_playlist_address(link: str) -> str:
     text = link.strip()
     if not text:
         raise YouTubeError("Paste a playlist's link first.")
-    url = urlsplit(text if "://" in text else "https://" + text)
+    url = split_url(text if "://" in text else "https://" + text)
     host = (url.hostname or "").lower()
     if host in SOUNDCLOUD_SHARE_HOSTS and url.path.strip("/"):
         return f"https://on.soundcloud.com{url.path}"  # yt-dlp follows it to the set
@@ -2553,7 +2554,7 @@ def _secret_address(url: object) -> bool:
     """A SoundCloud track's address carrying a private playlist's secret part."""
     if not isinstance(url, str) or "secret_token=" not in url:
         return False
-    host = (urlsplit(url).hostname or "").lower()
+    host = (split_url(url).hostname or "").lower()
     return host == "soundcloud.com" or host.endswith(".soundcloud.com")
 
 
@@ -2768,7 +2769,7 @@ class PageStopped(DownloadError):
 
 
 def _host(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower().rstrip(".")
+    return (split_url(url).hostname or "").lower().rstrip(".")
 
 
 def _one_of(host: str, domains: tuple[str, ...]) -> bool:
@@ -2791,7 +2792,7 @@ def page_address(url: str) -> str:
     taken: ReplayMissError for any other."""
     address = url.strip() if isinstance(url, str) else ""
     host = _host(address)
-    if urlsplit(address).scheme not in ("http", "https") or not host:
+    if split_url(address).scheme not in ("http", "https") or not host:
         raise YouTubeError(
             "That isn't a web address. Paste one that starts with http:// or https://."
         )
@@ -2917,7 +2918,7 @@ def _text(value: Any) -> str | None:
 
 
 def _seconds(value: Any) -> float | None:
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+    if isinstance(value, int | float) and not isinstance(value, bool) and 0 < value < 1e15:
         return float(value)
     return None
 
@@ -2950,7 +2951,7 @@ def _service_video(info: dict[str, Any], address: str, service: str) -> dict[str
 def _linked_video(entry: dict[str, Any]) -> dict[str, Any] | None:
     """A player from another site on a page: only its address and what the page said."""
     link = entry.get("url")
-    if not isinstance(link, str) or urlsplit(link).scheme not in ("http", "https"):
+    if not isinstance(link, str) or split_url(link).scheme not in ("http", "https"):
         return None
     service = _is_service(entry.get("ie_key"), link)
     found = {
@@ -2994,7 +2995,7 @@ def page_mark(info: dict[str, Any]) -> str:
     if str(info.get("extractor_key") or "").lower() in PLAIN_PAGES:
         formats = [f for f in info.get("formats") or [] if isinstance(f, dict)]
         media = formats[-1].get("url") if formats else info.get("url")
-        id_ = urlsplit(media).path.rpartition("/")[2] if isinstance(media, str) else None
+        id_ = split_url(media).path.rpartition("/")[2] if isinstance(media, str) else None
     length = _seconds(info.get("duration"))
     said = (id_, None if length is None else round(length), _text(info.get("title")))
     return "\n".join(" ".join(str(one).split())[:200] if one else "" for one in said)

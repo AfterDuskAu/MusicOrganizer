@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 import subprocess
+import sys
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -40,6 +42,7 @@ from musicorg import (
     scan,
     state,
     tags,
+    tools,
     videolyrics,
     youtube,
 )
@@ -805,13 +808,13 @@ PLAIN = "First made-up line\nSecond made-up line"
 SYNCED = "[00:01.00]First made-up line\n[00:02.00]Second made-up line\n"
 
 
-def cover(width: int = 1200) -> bytes:
+def cover(width: int = 1200, height: int | None = None) -> bytes:
     import io
 
     from PIL import Image
 
     buffer = io.BytesIO()
-    Image.new("RGB", (width, width), (10, 120, 200)).save(buffer, "JPEG")
+    Image.new("RGB", (width, height or width), (10, 120, 200)).save(buffer, "JPEG")
     return buffer.getvalue()
 
 
@@ -956,6 +959,77 @@ def test_lyrics_the_owner_set_by_hand_are_never_looked_up_again(
     pipeline.undo(lib, typed)
     assert browse.owner_lyrics(lib) == set()
     assert pipeline.plan_lyrics(lib, index, missing=True).summary["operations"] == 1
+
+
+def test_lyrics_timed_by_ear_stay_away_once_they_are_taken_away(
+    lib: Library, index: Index, adopted: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: they're in none of the song's files, so emptying Edit Details' box changed
+    nothing there, and they were back at every play."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    track_id = tags.read_tags(adopted).musicorg_id
+    asked = lyrics_answer(monkeypatch, lyrics.Found("not_found"))
+
+    def no_download() -> None:
+        pytest.fail("nothing is downloaded for it")
+
+    assert browse.owner_lyrics(lib) == set()
+    taken = edit(lib, index, rel, lyrics_text="")
+    assert browse.owner_lyrics(lib) == {track_id}
+    plan = pipeline.plan_lyrics(lib, index, missing=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (0, {"owner_lyrics": 1})
+    assert heard.for_library_song(lib, index, rel, no_download).synced is None and asked == []
+
+    pipeline.undo(lib, taken)
+    assert browse.owner_lyrics(lib) == set()
+    assert not listening.lyrics_refused(lib)
+
+    # Words saved since, and undone: what was taken away before them stays away.
+    edit(lib, index, rel, lyrics_text="")
+    typed = edit(lib, index, rel, lyrics_text="Made-up words\n")
+    emptied = edit(lib, index, rel, lyrics_text="")
+    pipeline.undo(lib, emptied)
+    pipeline.undo(lib, typed)
+    assert tags.read_tags(adopted).lyrics is None
+    assert browse.owner_lyrics(lib) == {track_id}
+    with state.edit(lib.paths.state_file) as st:  # damage isn't tripped over
+        st.data[listening.REFUSED_KEY] = [track_id]
+    assert browse.owner_lyrics(lib) == set()
+
+
+def test_a_librarys_song_is_looked_up_with_its_own_official_track(
+    lib: Library, index: Index, adopted: Path
+) -> None:
+    """2026-12-29: Karaoke sent the file's own length as the official track's, which switched
+    off the check that keeps the album's timing off a rip of the music video."""
+    rel = PurePosixPath(*adopted.relative_to(lib.root).parts).as_posix()
+    sent = lyrics.Query("Melody", "Band", None, 37.0, video_id="sent", official_s=37.0)
+    query = pipeline.lyrics_query(lib, index, rel, sent)
+    assert (query.video_id, query.official_s, query.duration_s) == (VIDEO_A, 3.0, 37.0)
+    assert lyrics.another_cut(query) and not lyrics.another_cut(sent)
+
+    # Which version it is comes from its own tags, unless it's being given another title.
+    fileops_tags(lib, adopted, tags.TrackTags(version=["remix"]))
+    assert pipeline.lyrics_query(lib, index, rel, sent).versions == ("remix",)
+    named = replace(sent, title="Another Name")
+    assert pipeline.lyrics_query(lib, index, rel, named).versions == ()
+
+    # One whose official track isn't known has none, and nor has a song that isn't there.
+    with index.transaction() as conn:
+        conn.execute("UPDATE library_tracks SET origin_path = NULL")
+    assert pipeline.lyrics_query(lib, index, rel, sent).official_s is None
+    gone = pipeline.lyrics_query(lib, index, "Music/Gone.m4a", sent)
+    assert (gone.video_id, gone.official_s) == (None, None)
+    # A download is its track.
+    with index.transaction() as conn:
+        conn.execute("UPDATE library_tracks SET source = 'youtube_music'")
+    query = pipeline.lyrics_query(lib, index, rel, sent)
+    assert query.video_id == VIDEO_A and query.official_s == pytest.approx(3.0, abs=0.2)
+
+
+def fileops_tags(lib: Library, path: Path, change: tags.TrackTags) -> None:
+    with fileops.batch(lib, "tidy") as b:
+        fileops.write_tags(b, path, change)
 
 
 def test_lyrics_set_by_hand_while_a_plan_waited_stay(
@@ -5686,6 +5760,37 @@ def test_a_video_isnt_fetched_for_a_folder_that_isnt_there(
     assert "is full" in (queue.no_room_for_videos(folders()["media"]) or "")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason="a folder that can only be read is made by its mode, which nothing stops there",
+)
+def test_a_video_isnt_fetched_for_a_folder_that_can_only_be_read(
+    lib: Library, index: Index, videos: FakeVideoDownloads, home: Path, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    """2026-12-29: such a folder was taken in Settings, and each video fetched whole five
+    times over before it was found out."""
+    plan = pipeline.plan_download(lib, index, [], media=[KEPT])
+    shared = tmp_path / "Shared"
+    shared.mkdir()
+    shared.chmod(0o500)
+    try:
+        folders = pipeline.media_folders()
+        # A folder in it that isn't there yet can't be made either.
+        monkeypatch.setattr(
+            pipeline, "media_folders", lambda: {**folders, "media": shared / "Videos"}
+        )
+        pipeline.apply(lib, index, plan.plan_id)
+        run_queue(lib)
+        (job,) = jobs(lib)
+        assert job["state"] in ("queued", "failed") and "can only read it" in job["last_error"]
+        assert videos.calls == []
+        assert "can only read it" in (tools.no_place_for(shared, 1) or "")
+    finally:
+        shared.chmod(0o700)
+    assert queue.no_room_for_videos(shared) is None and tools.no_place_for(shared, 1) is None
+
+
 def test_a_video_whose_name_is_anothers_by_now_isnt_here(
     lib: Library, index: Index, videos: FakeVideoDownloads, home: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5896,6 +6001,57 @@ def test_a_finished_download_is_kept_when_its_lyrics_cant_be_asked_for(
     # A real refusal still pauses the queue; the internet being off, or an odd answer, doesn't.
     refused = isinstance(trouble, YouTubeRefusedError)
     assert result.stopped == ("paused_by_youtube" if refused else "empty")
+
+
+@pytest.mark.parametrize("kind", ["album", "upload", "soundcloud"])
+def test_a_download_that_came_without_its_cover_gets_it_later(
+    lib: Library, index: Index, downloads: FakeDownloads, audio: AudioFixtures,
+    monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:  # fmt: skip
+    """2026-12-29: only a rip's cover was looked for, and a download was passed over."""
+    monkeypatch.setattr(pipeline, "EXTRAS", [pipeline.cover_extras])
+    video_id = SOUNDCLOUD_TRACK if kind == "soundcloud" else VIDEO_A
+    found = replace(
+        candidate(video_id, "Melody", ("Band",), SECONDS, album="Tunes"),
+        thumbnail="https://pictures.invalid/its-own.jpg",
+    )
+    if kind != "album":
+        found = replace(found, album=None, album_browse_id=None, video_type=youtube.UPLOAD)
+    asked: list[str] = []
+
+    def look(video_id: str) -> Any:
+        asked.append(video_id)
+        return found
+
+    if kind == "soundcloud":
+        soundcloud_downloads(monkeypatch, audio.melody_a_m4a)
+    monkeypatch.setattr(youtube, "soundcloud_track" if kind == "soundcloud" else "get_track", look)
+
+    def offline(*_: Any, **__: Any) -> artwork.Art:
+        raise OfflineError()
+
+    monkeypatch.setattr(artwork, "album_art", offline)
+    monkeypatch.setattr(artwork, "art_from_url", offline)
+    apply_and_run(lib, index, pipeline.plan_download(lib, index, [video_id]))
+    (row,) = index.library_tracks()
+    song = lib.root.joinpath(*row["rel_path"].split("/"))
+    assert tags.read_tags(song).cover is None
+
+    # An upload's own picture is its video's, which isn't square: it's its cover all the same.
+    frame = cover(500, 281) if kind == "upload" else cover(500)
+    art = artwork.Art(frame, 500, 500)
+    monkeypatch.setattr(artwork, "album_art", lambda browse_id, cache=None: art)
+    monkeypatch.setattr(artwork, "art_from_url", lambda url: art)
+    plan = pipeline.plan_artwork(lib, index)  # every song's official cover: a download has its own
+    assert plan.summary["skipped"] == {"no_official_cover": 1}
+    plan = pipeline.plan_artwork(lib, index, missing=True)
+    assert (plan.summary["operations"], plan.summary["skipped"]) == (1, {})
+    asked.clear()
+    apply_and_run(lib, index, plan)
+    assert asked == [video_id] and tags.read_tags(song).cover == frame
+    assert (song.parent / "cover.jpg").is_file() == (kind == "album")
+    again = pipeline.plan_artwork(lib, index, missing=True)
+    assert again.operations == [] and again.summary["skipped"] == {"has_cover": 1}
 
 
 def test_a_saved_video_is_kept_when_its_cover_cant_be_asked_for(

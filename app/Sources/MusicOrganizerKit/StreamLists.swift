@@ -65,7 +65,7 @@ public struct StreamChoice: Identifiable, Equatable, Sendable {
     public var label: String {
         var said = height.map { "\($0)p" } ?? "As it is"
         if let bandwidth, let seconds, seconds > 0 {
-            let bytes = Int64(Double(bandwidth) / 8 * seconds)
+            let bytes = Int64(Int(bounded: Double(bandwidth) / 8 * seconds))
             said += " · about " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         }
         return said
@@ -73,6 +73,15 @@ public struct StreamChoice: Identifiable, Equatable, Sendable {
 }
 
 // MARK: - HLS
+
+extension Int {
+    /// A number a list gives, or nil for one that's no number or past all reason: two of those added
+    /// together stop the app (2026-12-29).
+    init?(listed text: String) {
+        guard let said = Int(text), (-1_000_000_000_000_000...1_000_000_000_000_000).contains(said) else { return nil }
+        self = said
+    }
+}
 
 public enum HLSList {
     /// A master list (the sizes on offer), or a media list (one size's parts).
@@ -123,8 +132,8 @@ public enum HLSList {
             } else if let said = waiting, !line.hasPrefix("#") {
                 waiting = nil
                 guard let url = URL(string: line, relativeTo: base)?.absoluteURL else { continue }
-                let height = said["RESOLUTION"].flatMap { $0.split(separator: "x").last }.flatMap { Int($0) }
-                let bandwidth = said["AVERAGE-BANDWIDTH"].flatMap(Int.init) ?? said["BANDWIDTH"].flatMap(Int.init)
+                let height = said["RESOLUTION"].flatMap { $0.split(separator: "x").last }.flatMap { Int(listed: String($0)) }
+                let bandwidth = said["AVERAGE-BANDWIDTH"].flatMap(Int.init(listed:)) ?? said["BANDWIDTH"].flatMap(Int.init(listed:))
                 // A size with no picture (sound alone) isn't a video to save.
                 if let codecs = said["CODECS"], !codecs.contains("avc") && !codecs.contains("hvc")
                     && !codecs.contains("hev") && !codecs.contains("vp0") && !codecs.contains("vp9")
@@ -331,15 +340,15 @@ public enum DASHList {
                         for _ in 0...repeats(entry, from: time, at: place, in: template, seconds: seconds) {
                             guard found.count < Self.mostParts else { return found }
                             if let at = url(fill(media, number: number, time: time)) { found.append(StreamPart(url: at)) }
-                            time += entry.d
-                            number += 1
+                            time &+= entry.d
+                            number &+= 1
                         }
                     }
                 } else if let duration = template.duration, duration > 0, let seconds, seconds > 0 {
-                    let count = Int((seconds / (duration / template.timescale)).rounded(.up))
-                    for _ in 0..<min(count, Self.mostParts) {
+                    let count = Int(bounded: (seconds / (duration / template.timescale)).rounded(.up))
+                    for _ in 0..<min(max(count, 0), Self.mostParts) {
                         if let at = url(fill(media, number: number, time: nil)) { found.append(StreamPart(url: at)) }
-                        number += 1
+                        number &+= 1
                     }
                 }
                 return found
@@ -365,7 +374,7 @@ public enum DASHList {
             let end = next.map(Double.init)
                 ?? Double(template.timeline[0].t ?? 0) + (seconds ?? 0) * template.timescale
             let left = ((end - Double(time)) / Double(entry.d)).rounded(.up)
-            return Int(min(max(left - 1, 0), Double(Self.mostParts)))
+            return min(max(Int(bounded: left) - 1, 0), Self.mostParts)
         }
 
         /// A template's address with its `$…$` filled in.
@@ -389,7 +398,9 @@ public enum DASHList {
                 default: out += "$\(name)$"; continue
                 }
                 guard let value else { continue }
-                if bits.count == 2, bits[1].hasSuffix("d"), let width = Int(bits[1].dropFirst().dropLast()) {
+                if bits.count == 2, bits[1].hasSuffix("d"), let width = Int(bits[1].dropFirst().dropLast()),
+                    (1...20).contains(width)
+                {
                     out += String(format: "%0\(width)d", value)
                 } else {
                     out += String(value)
@@ -453,11 +464,11 @@ public enum DASHList {
             case "AdaptationSet":
                 marks.append(bases.count)
                 let mime = said["mimeType"] ?? said["contentType"].map { "\($0)/" } ?? ""
-                setInfo = (mime, said["codecs"] ?? "", said["height"].flatMap(Int.init), nil, false)
+                setInfo = (mime, said["codecs"] ?? "", said["height"].flatMap(Int.init(listed:)), nil, false)
             case "Representation":
                 current = Representation(
-                    id: said["id"] ?? "", bandwidth: said["bandwidth"].flatMap(Int.init),
-                    height: said["height"].flatMap(Int.init) ?? setInfo?.height,
+                    id: said["id"] ?? "", bandwidth: said["bandwidth"].flatMap(Int.init(listed:)),
+                    height: said["height"].flatMap(Int.init(listed:)) ?? setInfo?.height,
                     mimeType: said["mimeType"] ?? setInfo?.mime ?? "",
                     codecs: said["codecs"] ?? setInfo?.codecs ?? "", base: bases.last ?? base,
                     template: setInfo?.template, list: nil, baseRange: nil, locked: setInfo?.locked ?? false)
@@ -467,7 +478,7 @@ public enum DASHList {
                 var template = Template()
                 template.media = said["media"]
                 template.initialization = said["initialization"]
-                template.startNumber = said["startNumber"].flatMap(Int.init) ?? 1
+                template.startNumber = said["startNumber"].flatMap(Int.init(listed:)) ?? 1
                 template.timescale = said["timescale"].flatMap(Double.init) ?? 1
                 template.duration = said["duration"].flatMap(Double.init)
                 pendingTimeline = []
@@ -479,9 +490,9 @@ public enum DASHList {
                     templateOwner = "set"
                 }
             case "S":
-                let t = said["t"].flatMap(Int.init)
-                if let d = said["d"].flatMap(Int.init) {
-                    pendingTimeline.append((t, d, said["r"].flatMap(Int.init) ?? 0))
+                let t = said["t"].flatMap(Int.init(listed:))
+                if let d = said["d"].flatMap(Int.init(listed:)) {
+                    pendingTimeline.append((t, d, said["r"].flatMap(Int.init(listed:)) ?? 0))
                 }
             case "SegmentList":
                 inList = true

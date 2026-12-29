@@ -310,6 +310,8 @@ final class AppModel {
     private(set) var deviceFilms = DeviceFilms()
     /// Whether Movies/Series is showing: a device's sync then looks at its films again.
     @ObservationIgnored var deviceFilmsShown = false
+    /// They've been asked about since the app opened: until then, whether one is waited for isn't known.
+    @ObservationIgnored private var deviceFilmsKnown = false
     private(set) var keptShelfLooked = false
     /// The room left on the Movies folder's disk, in bytes, when it was last looked at.
     private(set) var moviesFree: Int64?
@@ -2500,6 +2502,22 @@ final class AppModel {
             today: today)
     }
 
+    /// Where the owner was when they clicked, for something that starts once an answer has come: the profile,
+    /// the page, and the films opened by then. Changed since, they've gone on to something else (2026-12-29).
+    struct Standing: Equatable {
+        let profile: String
+        let films: Int
+        let page: SidebarItem
+        let over: String?
+        let away: Bool
+    }
+
+    var standing: Standing {
+        Standing(
+            profile: profiles.currentId, films: filmsOpened, page: pageShowing, over: trail.top(on: pageShowing)?.id,
+            away: inMenuBar)
+    }
+
     /// The next episode of a series clicked in Home is still wanted: no other card was
     /// clicked, nothing else was played and no film was opened since (`opened`).
     private func isStillWanted(_ series: String, opened: Int) -> Bool {
@@ -2580,6 +2598,12 @@ final class AppModel {
         let count: Int
         let minutes: Int
         let days: Int
+        /// How many more today's limit has room for, before these, and the limit.
+        let room: Int
+        let limit: Int
+
+        /// How long it takes, or what the day's limit does to it.
+        var takes: String { Guided.takes(count, minutes: minutes, days: days, allowance: room, limit: limit) }
     }
 
     @ObservationIgnored private var engine: EngineProcess?
@@ -2740,6 +2764,13 @@ final class AppModel {
             return FilmPositions.elsewhere(entry, playedTo: time, pausedAt: since)
         }
         film.onEnded = { [weak self] in self?.filmEnded() }
+        // Play, on the last picture where the moon left it: the owner is there, and it ends as it would have.
+        film.onPlayAtEnd = { [weak self] in
+            guard let self, !self.askingStillWatching else { return false }
+            self.ownerIsHere()
+            self.filmEnded()
+            return true
+        }
         film.onGoneBack = { [weak self] in self?.goneBackFromTheEnd() }
         film.onLost = { [weak self] words in self?.giveUp(words) }
         film.onTracks = { [weak self] in self?.lookForSubtitles() }
@@ -2818,6 +2849,8 @@ final class AppModel {
         // Played as a video before, and as a song now, by the same id: it's a song (2026-12-29: it stayed a
         // video until the app was opened again, in Home's Continue Watching and begun part way).
         player.onSongsAsked = { [weak self] songs in self?.exactVideos.subtract(songs.compactMap(\.videoId)) }
+        // The one that's on, played again: its lyrics are looked for again, as the panel says.
+        player.onPlayedAgain = { [weak self] in self?.askForLyricsAgain() }
         player.placeLeft = { [weak self] track in self?.placeLeft(of: track) ?? 0 }
         // The last song of the queue has been played too: Played Already (2026-12-28: it stayed in the
         // Queue until another song was played).
@@ -3801,6 +3834,7 @@ final class AppModel {
         askingStillWatching = false
         filmApart = !remembering
         filmsOpened += 1
+        filmOpenedAt = Date()
         lookForNextEpisode()
         tidyFullScreenTopBar()
     }
@@ -3810,9 +3844,11 @@ final class AppModel {
     /// from the Finder kept apart is remembered.
     private func noteFinished(_ id: String, at seconds: Double, of length: Double) {
         if let now = episodeNow {
-            guard !now.apart, now.series.id == id,
-                finished.played(now.episodeId, to: seconds, of: length)
-            else { return }
+            guard !now.apart, now.series.id == id else { return }
+            guard finished.played(now.episodeId, to: seconds, of: length) else {
+                if finished.playedAgain(now.episodeId, to: seconds, of: length, opened: filmOpenedAt) { keepFinished() }
+                return
+            }
             keepFinished()
             seriesProgress.finished(now.episodeId, of: id)
             keepProgress()
@@ -3828,6 +3864,8 @@ final class AppModel {
         } else if finished.played(id, to: seconds, of: length) {
             keepFinished()
             recountWatched()
+        } else if finished.playedAgain(id, to: seconds, of: length, opened: filmOpenedAt) {
+            keepFinished()
         }
     }
 
@@ -3934,6 +3972,8 @@ final class AppModel {
     /// How many films have been opened: a torrent's "how is it going" stops asking when
     /// another film has been opened since, even one from the same torrent.
     @ObservationIgnored private var filmsOpened = 0
+    /// When the film in the player was opened: one watched before then is being watched again.
+    @ObservationIgnored private var filmOpenedAt = Date()
 
     // MARK: the next episode
 
@@ -4121,17 +4161,29 @@ final class AppModel {
     /// Settings' switch says, until the player is shut or something else is played (`PlayAll`).
     private(set) var playingAll = PlayAll()
 
-    /// Play All's start: `first` from its beginning, by `way`; the rest follow by themselves.
-    func playAll(_ series: MediaItem, from first: MediaDetails.Video, by way: StreamsAnswer.Way, episodes: [MediaDetails.Video]?) {
-        if let old = filmTorrent, old.lowercased() != way.stream.infoHash?.lowercased() {
+    /// An episode's file on this Mac (Videos → Movies/Series), when it's there.
+    func fileHere(of episode: MediaDetails.Video, in series: MediaItem) -> URL? {
+        guard let here = keptShelf.card(for: series)?.file(season: episode.season, episode: episode.episode),
+            FileManager.default.fileExists(atPath: here.file.url.path)
+        else { return nil }
+        return here.file.url
+    }
+
+    /// Play All's start: `first` from its beginning, from its file when it's on this Mac (2026-12-29: it was
+    /// fetched again), else by `way`; the rest follow by themselves, each the same.
+    func playAll(
+        _ series: MediaItem, from first: MediaDetails.Video, by way: StreamsAnswer.Way?, episodes: [MediaDetails.Video]?
+    ) {
+        guard let stream = fileHere(of: first, in: series).map(MediaStream.file) ?? way?.stream else { return }
+        if let old = filmTorrent, old.lowercased() != stream.infoHash?.lowercased() {
             (filmTorrent, filmStatus) = (nil, nil)
             Task { _ = try? await ask("torrent.stop", ["info_hash": old], as: Empty.self) }
         }
+        let played = way.map { NextEpisode.Played(addonId: $0.addonId, quality: $0.stream.quality) }
         play(
-            way.stream, title: first.name(in: series.name), watching: .watching(series, episode: first),
+            stream, title: first.name(in: series.name), watching: .watching(series, episode: first),
             episode: EpisodeNow(
-                series: series, episodeId: first.id,
-                played: NextEpisode.Played(addonId: way.addonId, quality: way.stream.quality), episodes: episodes),
+                series: series, episodeId: first.id, played: played ?? Self.playedFromFile, episodes: episodes),
             afresh: true, all: true)
     }
 
@@ -4166,9 +4218,7 @@ final class AppModel {
         guard await ratingsAllow(series), wanted() else { return false }
         // On this Mac already (Videos → Movies/Series): played from its file, with no
         // plugin asked, so a downloaded season plays on without the internet.
-        if !apart, let here = keptShelf.card(for: series)?.file(season: next.season, episode: next.episode),
-            FileManager.default.fileExists(atPath: here.file.url.path)
-        {
+        if !apart, let here = fileHere(of: next, in: series) {
             guard wanted() else { return false }
             if let old = filmTorrent {
                 (filmTorrent, filmStatus) = (nil, nil)
@@ -4176,7 +4226,7 @@ final class AppModel {
                 guard wanted() else { return false }  // the player shut meanwhile
             }
             play(
-                .file(here.file.url), title: next.name(in: series.name), watching: .watching(series, episode: next),
+                .file(here), title: next.name(in: series.name), watching: .watching(series, episode: next),
                 episode: EpisodeNow(series: series, episodeId: next.id, played: played, episodes: episodes),
                 afresh: afresh, start: start)
             return true
@@ -4195,6 +4245,12 @@ final class AppModel {
             guard wanted() else { return false }
         }
         guard let way else {
+            // Nobody could say: the one being watched goes on (`NextEpisode.staysPlaying`).
+            let playing = start == .byHand && film.isOpen && !film.ended && stuck == nil
+            if NextEpisode.staysPlaying(found, playing: playing) {
+                film.say(SeasonDownload.noWay(for: next.name(in: series.name), playing: true, in: found))
+                return true
+            }
             // Not to be had the way the last one was played: the owner is asked, on
             // the episode's own page.
             if film.isOpen { closeFilm() }
@@ -4953,6 +5009,7 @@ final class AppModel {
     /// One that has just arrived in the Movies folder has the folder looked at again.
     func lookAtDeviceFilms() async {
         guard let found = try? await ask("sharing.device_films", [:], as: DeviceFilms.self) else { return }
+        deviceFilmsKnown = true
         let arrived = found.devices.flatMap(\.films).filter(\.here).count
             > deviceFilms.devices.flatMap(\.films).filter(\.here).count
         if found != deviceFilms { deviceFilms = found }
@@ -6628,6 +6685,7 @@ final class AppModel {
         (queueStatus, accounts, accountNote, signingIn) = (nil, nil, nil, false)
         (connectingLastfm, lastfmNote) = (false, nil)
         (sharing, sharingNote, deviceCode, justAdded, rebuilt) = (nil, nil, nil, nil, nil)
+        syncingFailed = false
         pasting.reset()  // what was found went by the last profile's ratings
         (auto, batch, deletingDownloads, removingDownloads, lastAuto) = (nil, nil, nil, nil, nil)
         (deletingNow, dailyCapAsked) = ([], nil)
@@ -6930,6 +6988,10 @@ final class AppModel {
             )
         }.value
         guard arrangings == mine, engine === serving else { return }
+        if artistBrowser.info != nil {
+            let all = sorted.all
+            artistBrowser.lost(everything.tracks.filter { $0.trackId != nil && all.now($0) == nil }, from: all)
+        }
         everything = sorted.all
         library = sorted.main
         libraryVersion += 1
@@ -6995,8 +7057,13 @@ final class AppModel {
 
     /// As it was left, paused: once the library has been read, since its songs come from there.
     private func putQueueBack() {
-        guard player.current == nil, let kept = KeptQueue.saved() else {
+        guard player.current == nil else {
             queueIsBack = true
+            return
+        }
+        guard let kept = KeptQueue.saved() else {
+            queueIsBack = true
+            player.putBack(PlayQueue(), at: 0)  // a profile's first time: not the last one's shuffle and repeat
             return
         }
         // A library with nothing in it (its drive not there yet, say): what's kept waits.
@@ -7248,7 +7315,7 @@ final class AppModel {
             await refreshDownloads()
         case "sharing.changed":  // a device was paired, or has synced
             loadSharing()
-            if deviceFilmsShown { await lookAtDeviceFilms() }
+            if deviceFilmsShown || deviceFilms.isAwaited || !deviceFilmsKnown { await lookAtDeviceFilms() }
         case "listening.changed": await reloadListening()  // what was done on a phone
         case "watching.changed": await takeWatching()  // what a video app sent
         case "review.changed": readStatus()
@@ -7896,10 +7963,12 @@ final class AppModel {
                         ],
                     ], as: PlanAnswer.self)
                 guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
+                let today = await roomToday(connection)
                 batch = BatchDownload(
                     planId: plan.planId, videoIds: wanted.map(\.videoId),
                     count: plan.summary.downloads ?? plan.summary.operations,
-                    minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1)
+                    minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1,
+                    room: today.room, limit: today.limit)
             } catch {
                 notice = error.localizedDescription
             }
@@ -7989,10 +8058,19 @@ final class AppModel {
                 ],
             ], as: PlanAnswer.self)
         guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
+        let today = await roomToday(connection)
         return BatchDownload(
             planId: plan.planId, videoIds: wanted.map(\.videoId),
             count: plan.summary.downloads ?? plan.summary.operations,
-            minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1)
+            minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1,
+            room: today.room, limit: today.limit)
+    }
+
+    /// How many more downloads today's limit has room for, those on their way counted, and the limit.
+    private func roomToday(_ connection: RPCConnection) async -> (room: Int, limit: Int) {
+        let status = try? await connection.call("queue.status", as: QueueStatus.self)
+        let limit = status?.dailyCap ?? 250
+        return (limit - (status?.dailyCount ?? 0) - pending.filter(\.isActive).count, limit)
     }
 
     /// Discover's Download Automatically: find this many songs from these starting
@@ -8024,17 +8102,13 @@ final class AppModel {
             }
             do {
                 let batch = try await plan(downloading: picks)
-                // What today's limit has room for, before these join the queue.
-                let status = try? await connection.call("queue.status", as: QueueStatus.self)
-                let limit = status?.dailyCap ?? 250
-                let room = limit - (status?.dailyCount ?? 0) - pending.filter(\.isActive).count
                 guard profiles.currentId == profile else { return }
                 try await begin(batch)
                 guard profiles.currentId == profile else { return }
                 auto = .started(
                     Guided.startedNote(
                         batch.count, from: page.seeds, wanted: count, minutes: batch.minutes,
-                        allowance: room, limit: limit))
+                        allowance: batch.room, limit: batch.limit))
             } catch {
                 guard profiles.currentId == profile else { return }
                 auto = .failed(error.localizedDescription)
@@ -8215,8 +8289,11 @@ final class AppModel {
         Task { await applySharing(on, connection) }
     }
 
+    /// Sync was asked for, and the engine couldn't start it (`MenuBarSync.heading`).
+    private(set) var syncingFailed = false
+
     private func applySharing(_ on: Bool, _ connection: RPCConnection) async {
-        sharingNote = nil
+        (sharingNote, syncingFailed) = (nil, false)
         do {
             sharingSaid(try await connection.call(
                     "sharing.set",
@@ -8229,7 +8306,7 @@ final class AppModel {
                     as: SharingStatus.self))
         } catch {
             announcer.stop()
-            sharingNote = error.localizedDescription
+            (sharingNote, syncingFailed) = (error.localizedDescription, on)
         }
     }
 
@@ -8390,13 +8467,11 @@ final class AppModel {
         guard plan.summary.operations > 0 else { throw Self.nothingToDo(plan) }
         let count = plan.summary.downloads ?? plan.summary.operations
         // What today's limit has room for, before these join the queue.
-        let status = try? await connection.call("queue.status", as: QueueStatus.self)
-        let limit = status?.dailyCap ?? 250
-        let room = limit - (status?.dailyCount ?? 0) - pending.filter(\.isActive).count
+        let (room, limit) = await roomToday(connection)
         try await begin(
             BatchDownload(
                 planId: plan.planId, videoIds: wanted.map(\.videoId), count: count,
-                minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1))
+                minutes: plan.summary.estMinutes ?? 0, days: plan.summary.days ?? 1, room: room, limit: limit))
         return Imports.startedNote(
             count, playlist: playlist.name, owned: owned.count,
             minutes: plan.summary.estMinutes ?? 0, allowance: room, limit: limit,
@@ -9164,9 +9239,11 @@ final class AppModel {
 
     /// The lyrics as the owner would edit them: the timed ones if there are any. Nil when they
     /// couldn't be read, which is told from a song that has none (2026-12-28).
-    func lyricsText(for track: Track) async -> String? {
-        guard track.lyrics != .none else { return "" }
-        return (try? await ask("library.lyrics", ["path": track.path], as: TrackLyrics.self))?.saved
+    /// `found`: it has none, and these are the ones it's shown with as it plays.
+    func lyricsText(for track: Track) async -> (text: String, found: Bool)? {
+        let kept = try? await ask("library.lyrics", ["path": track.path], as: TrackLyrics.self)
+        return kept?.toEdit(shown: timedByItself[track.path]?.lines ?? [])
+            ?? (track.lyrics == .none ? ("", false) : nil)
     }
 
     /// Look for timed lyrics for a song by its names (LRCLIB, then YouTube Music), for
@@ -9175,11 +9252,9 @@ final class AppModel {
         title: String, artist: String, album: String, for track: Track
     ) async -> LyricsAsked {
         guard let connection = engine?.connection else { return .couldntBeAsked }
-        var asked: [String: Any] = ["title": title]
-        if !artist.isEmpty { asked["artist"] = artist }
-        if !album.isEmpty { asked["album"] = album }
-        if let length = track.durationS { asked["duration_s"] = length }
-        if let videoId = track.sourceId { asked["video_id"] = videoId }
+        // An artist's Top Songs come without their length: the player's then.
+        let asked = LyricsLookUp.asked(
+            title: title, artist: artist, album: album, length: await length(of: track), for: track)
         guard let found = try? await connection.call("lyrics.find", asked, as: FoundLyrics.self)
         else { return .couldntBeAsked }
         if let synced = found.synced, !synced.isEmpty { return .found(synced, timed: true, source: found.source) }
@@ -9205,6 +9280,7 @@ final class AppModel {
         let library = root
         var batch: String?
         try await run(plan: "edit", options, applied: { batch = $0 })
+        if lyrics != nil { timedByItself[track.path] = nil }  // its lyrics are what was saved now
         edited(track, cover: coverFile != nil)
         if let batch { offerUndo(of: batch, track, in: library, named) }
     }
@@ -9653,14 +9729,14 @@ final class AppModel {
             guard let track = player.stillOn(track) else { return }
             guard case .found(let text, let timed, _) = asked else {
                 if case .none = asked {
-                    lyricsNote = "No lyrics were found for this song."
+                    lyricsNote = LyricsLookUp.nothingTimed(shown: lyrics.hasLyrics)
                 } else {
                     lyricsNote = Self.lyricsNotAsked
                 }
                 return
             }
             if !timed, lyrics.hasLyrics {
-                lyricsNote = "Only the plain lyrics it has already were found; nothing timed."
+                lyricsNote = LyricsLookUp.nothingTimed(shown: true)
                 return
             }
             let ownSong = track.trackId != nil && track.videoId == nil && !track.isVideo
@@ -9912,7 +9988,8 @@ final class AppModel {
         _ key: PlayerKey, typing: Bool, elsewhere: Bool, held: Bool, list: KeyboardList
     ) -> Bool {
         if key == .playPause, let action = spaceBar {
-            action()
+            // Held down it's one press (2026-12-29: each repeat timed another line).
+            if !held { action() }
             return true
         }
         guard !typing else { return false }

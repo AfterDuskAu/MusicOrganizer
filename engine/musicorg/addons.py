@@ -75,6 +75,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from musicorg import costs, subtitles
 from musicorg.errors import ReplayMissError, UserError
+from musicorg.outside import a_list, a_whole_number, split_url
 
 log = logging.getLogger(__name__)
 
@@ -264,7 +265,7 @@ def manifest_address(text: str) -> str:
         raise AddonError("Paste an add-on's address first.")
     if address.lower().startswith("stremio://"):
         address = "https://" + address[len("stremio://") :]
-    url = urlsplit(address)
+    url = split_url(address)
     if url.scheme not in ("http", "https") or not url.hostname:
         raise AddonError("An add-on's address starts with https:// (or stremio://).")
     if not url.path.endswith(MANIFEST):
@@ -288,7 +289,7 @@ def _resources(raw: dict[str, Any]) -> list[dict[str, Any]]:
     (`{name, types, idPrefixes}`); a word takes the manifest's own types and prefixes."""
     types, prefixes = _texts(raw.get("types")), _texts(raw.get("idPrefixes"))
     found = []
-    for entry in raw.get("resources") or []:
+    for entry in a_list(raw.get("resources")):
         if isinstance(entry, str):
             found.append({"name": entry, "types": types, "id_prefixes": prefixes})
         elif isinstance(entry, dict) and isinstance(entry.get("name"), str):
@@ -312,14 +313,14 @@ def _catalogs(raw: dict[str, Any], *, adult: bool = False) -> list[dict[str, Any
     are shown in one place, and never in a child's profile."""
     genres = _texts if adult else _genres
     found = []
-    for entry in raw.get("catalogs") or []:
+    for entry in a_list(raw.get("catalogs")):
         if not isinstance(entry, dict):
             continue
         kind, catalog_id = entry.get("type"), entry.get("id")
         if not isinstance(kind, str) or not isinstance(catalog_id, str):
             continue
         extra = []
-        for one in entry.get("extra") or []:
+        for one in a_list(entry.get("extra")):
             if isinstance(one, dict) and isinstance(one.get("name"), str):
                 extra.append(
                     {
@@ -764,14 +765,27 @@ def _text(value: Any) -> str | None:
 
 
 def _minutes(runtime: Any) -> int | None:
-    found = re.match(r"\s*(\d{1,4})", runtime) if isinstance(runtime, str) else None
-    return int(found.group(1)) if found else None
+    """A length as add-ons write it, in minutes: "120 min", "2h 5min" (2026-12-29: that was taken
+    for 2 minutes), "1 hour, 57 min", "2 hr", or a number alone."""
+    said = str(runtime) if isinstance(runtime, int) and not isinstance(runtime, bool) else runtime
+    if not isinstance(said, str):
+        return None
+    hours = re.match(
+        r"\s*(\d{1,2})\s*h(?:(?:ou)?rs?)?(?![a-z-])\.?[\s,:]*(?:and\s*)?(\d{1,2}(?!\d))?",
+        said,
+        re.I | re.A,
+    )
+    if hours:
+        return (int(hours.group(1)) * 60 + int(hours.group(2) or 0)) or None
+    found = re.match(r"\s*(\d{1,4})(?!\d)", said, re.A)
+    return int(found.group(1)) or None if found else None
 
 
 def _year(meta: dict[str, Any]) -> str | None:
     for key in ("releaseInfo", "year"):
-        if isinstance(meta.get(key), (str, int)) and str(meta[key]).strip():
-            return str(meta[key]).strip()
+        said = meta.get(key)
+        if isinstance(said, (str, int)) and not isinstance(said, bool) and str(said).strip():
+            return str(said).strip()
     released = _text(meta.get("released"))
     return released[:4] if released else None
 
@@ -813,8 +827,8 @@ def _video(raw: Any) -> dict[str, Any] | None:
         "title": _text(raw.get("title")) or _text(raw.get("name")) or "",
         "thumbnail": _text(raw.get("thumbnailHigh")) or _text(raw.get("thumbnail")),
         "released": _text(raw.get("released")) or _text(raw.get("publishedAt")),
-        "season": raw.get("season") if isinstance(raw.get("season"), int) else None,
-        "episode": raw.get("episode") if isinstance(raw.get("episode"), int) else None,
+        "season": a_whole_number(raw.get("season")),
+        "episode": a_whole_number(raw.get("episode")),
         "overview": _text(raw.get("overview")) or _text(raw.get("description")),
         "video_id": last if is_channel_video else None,
     }
@@ -837,12 +851,12 @@ def meta(addon: dict[str, Any], kind: str, item_id: str) -> dict[str, Any]:
         raise _none_has(f"{addon.get('name', 'The add-on')} has no details for that.")
     trailers = [
         t["ytId"]
-        for t in found.get("trailerStreams") or []
+        for t in a_list(found.get("trailerStreams"))
         if isinstance(t, dict)
         and isinstance(t.get("ytId"), str)
         and YOUTUBE_ID.fullmatch(t["ytId"])
     ]
-    videos = [v for v in (_video(raw) for raw in found.get("videos") or []) if v is not None]
+    videos = [v for v in (_video(raw) for raw in a_list(found.get("videos"))) if v is not None]
     # Newest first: a channel's videos come oldest first.
     videos.sort(key=lambda v: v["released"] or "", reverse=True)
     return {
@@ -917,7 +931,7 @@ def _stream(raw: Any) -> dict[str, Any] | None:
     }
     hints = raw.get("behaviorHints") if isinstance(raw.get("behaviorHints"), dict) else {}
     url = _text(raw.get("url"))
-    if url and urlsplit(url).scheme in ("http", "https"):
+    if url and split_url(url).scheme in ("http", "https"):
         # One that needs its own headers, or isn't a plain web video, can't be handed
         # to the player as it is.
         plain = not hints.get("notWebReady") and not hints.get("proxyHeaders")
@@ -935,7 +949,7 @@ def _stream(raw: Any) -> dict[str, Any] | None:
             **stream,
             "kind": "torrent",
             "info_hash": raw["infoHash"].lower(),
-            "file_index": index if isinstance(index, int) and not isinstance(index, bool) else None,
+            "file_index": a_whole_number(index),
             "trackers": trackers,
         }
     return None
@@ -1070,7 +1084,7 @@ def _leads_near(url: str, addon: dict[str, Any]) -> bool:
     """Whether a file's address (`_may_ask` said it may be asked) is one that's looked up to
     this computer or the home network, or can't be looked up (2026-12-25: a name on the
     internet can be given any address, the router's too)."""
-    host = urlsplit(url).hostname or ""
+    host = split_url(url).hostname or ""
     if host == urlsplit(addon["base"]).hostname:
         return False
     try:

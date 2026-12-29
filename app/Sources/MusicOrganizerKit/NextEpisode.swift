@@ -176,6 +176,15 @@ public enum NextEpisode {
         }
         return alike.first { $0.addonId == played.addonId } ?? alike.first
     }
+
+    /// Next or Previous Episode was pressed, and that one has no way like this one's: whether the one in the
+    /// player goes on, with why said over it, rather than being shut for the other's page. When nothing was
+    /// found and a plugin couldn't be asked: its page would have nothing to choose from either, and an
+    /// episode was shut part way for that (2026-12-29, one rule with the video apps). `playing`: one is, and
+    /// it isn't at its end. `found` nil: nobody could be asked.
+    public static func staysPlaying(_ found: StreamsAnswer?, playing: Bool) -> Bool {
+        playing && found?.couldNotAll ?? true
+    }
 }
 
 /// "Are you still watching?" (the owner, 2026-11-09, for every app: "add are you still watching on

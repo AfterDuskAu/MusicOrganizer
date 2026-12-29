@@ -128,7 +128,7 @@ struct EditSheet: View {
             year = track.year.map(String.init) ?? ""
             number = track.track.map(String.init) ?? ""
             explicit = track.explicit
-            guard let text = await model.lyricsText(for: track) else {
+            guard let (text, found) = await model.lyricsText(for: track) else {
                 // An empty box read as a song with no lyrics, and words typed in it took their place.
                 lyricsNote = "This song's lyrics couldn't be read just now, so they stay as they are. "
                     + "Close this and open it again to change them."
@@ -136,6 +136,10 @@ struct EditSheet: View {
             }
             lyrics = text
             lyricsAsLoaded = text
+            if found {
+                lyricsNote = "The song is shown with these, which were found for it and aren't saved with it. "
+                    + "Change them to save them as yours, or empty the box and Save to take them away."
+            }
         }
     }
 

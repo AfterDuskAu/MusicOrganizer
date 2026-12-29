@@ -32,9 +32,10 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlunsplit
 
 from musicorg.errors import ReplayMissError, UserError
+from musicorg.outside import a_list, a_whole_number, split_url
 
 API = "https://api.deezer.com"
 PAGE_HOSTS = frozenset({"deezer.com", "www.deezer.com"})
@@ -106,9 +107,9 @@ def parse_link(link: str) -> tuple[str, str] | None:
     text = link.strip()
     if not text:
         raise DeezerError("Paste a playlist's link first.")
-    if text.isdigit():
+    if text.isascii() and text.isdigit():
         return "playlist", text
-    url = urlsplit(text if "://" in text else "https://" + text)
+    url = split_url(text if "://" in text else "https://" + text)
     host = (url.hostname or "").lower()
     if host in OLD_SHARE_HOSTS:
         raise DeezerError(
@@ -138,8 +139,8 @@ def where(link: str) -> tuple[str, str]:
     if known is not None:
         return known
     text = link.strip()
-    url = urlsplit(text if "://" in text else "https://" + text)
-    final = urlsplit(
+    url = split_url(text if "://" in text else "https://" + text)
+    final = split_url(
         _final_address(urlunsplit(("https", url.hostname or "", url.path, url.query, "")))
     )
     if (final.hostname or "").lower() not in PAGE_HOSTS or not PAGE_PATH.fullmatch(final.path):
@@ -191,7 +192,7 @@ def playlist(link: str, *, pause: Callable[[float], None] = time.sleep) -> dict[
     more = False
     page: dict[str, Any] | None = _get(f"/{kind}/{number}/tracks", {"index": 0, "limit": PAGE})
     while page is not None:
-        for entry in page.get("data") or []:
+        for entry in a_list(page.get("data")):
             song = _song(entry, album)
             if song is not None:
                 tracks.append(song)
@@ -219,14 +220,12 @@ def _song(entry: Any, album: str | None) -> dict[str, Any] | None:
     artist = entry.get("artist") if isinstance(entry.get("artist"), dict) else {}
     name = artist.get("name")
     on = entry.get("album") if isinstance(entry.get("album"), dict) else {}
-    length = entry.get("duration")
+    length = a_whole_number(entry.get("duration"))
     explicit = entry.get("explicit_lyrics")
     return {
         "title": title.strip(),
         "artists": [name] if isinstance(name, str) and name else [],
         "album": on.get("title") if isinstance(on.get("title"), str) else album,
-        "duration_s": length
-        if isinstance(length, int) and not isinstance(length, bool) and length > 0
-        else None,
+        "duration_s": length if length and length > 0 else None,
         "is_explicit": explicit if isinstance(explicit, bool) else None,
     }

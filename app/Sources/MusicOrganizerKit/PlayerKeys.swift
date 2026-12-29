@@ -285,11 +285,7 @@ public enum FilmKey: Equatable, Sendable {
         let subtitles = tracks.filter { $0.kind == .subtitles }
         guard !subtitles.isEmpty else { return .none }
         if subtitles.contains(where: \.selected) { return .off }
-        let tags = FilmLanguage.languages.first { $0.code == language }?.tags ?? []
-        let inIt = subtitles.first { track in
-            guard let code = track.language?.lowercased() else { return false }
-            return tags.contains(code)
-        }
-        return .on(inIt ?? subtitles[0])
+        // "en-US" is English too (2026-12-29: another language's were put on).
+        return .on(subtitles.first { PluginSubtitles.isIn($0.language, language) } ?? subtitles[0])
     }
 }

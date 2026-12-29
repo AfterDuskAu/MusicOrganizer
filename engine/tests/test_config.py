@@ -13,6 +13,19 @@ from musicorg.config import Config
 from musicorg.errors import ConfigError
 
 
+def test_a_folder_that_cant_be_looked_at_is_taken_to_be_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: a share giving errors ended the thread that was keeping a film."""
+
+    def fails(self: Path) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    assert not config.is_read_only(tmp_path / "not" / "there")
+    monkeypatch.setattr(Path, "is_dir", fails)
+    assert not config.is_read_only(tmp_path)
+
+
 def test_app_dirs_follow_musicorg_home(app_home: Path) -> None:
     dirs = config.app_dirs()
     assert dirs.config == app_home / "config"

@@ -218,6 +218,23 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertEqual(end(next: true, asleep: true, asks: true), .stays)
     }
 
+    /// 2026-12-29: Play, on the last picture where the moon had left it, did nothing: the owner is there now, so
+    /// it ends as it would have.
+    func testPlayAfterTheMoonGoesOnToTheNextEpisode() {
+        XCTAssertEqual(FilmEnd.of(coming: false, next: true, moon: true, asleep: false, asks: false), .sleeps)
+        XCTAssertEqual(FilmEnd.of(coming: false, next: true, moon: false, asleep: false, asks: false), .goesOn)
+    }
+
+    func testAFilmIsAtItsEndInItsLastMinute() {
+        XCTAssertTrue(FilmEnd.isReached(time: 5990, length: 6000))
+        XCTAssertTrue(FilmEnd.isReached(time: 5880, length: 6000))  // its last fiftieth
+        XCTAssertFalse(FilmEnd.isReached(time: 5000, length: 6000))  // its stream stopped part way
+        XCTAssertFalse(FilmEnd.isReached(time: 100, length: 120))  // never more than its last tenth
+        // Its length is never known: having played, it's at its end (2026-12-29: it stood there for good).
+        XCTAssertTrue(FilmEnd.isReached(time: 300, length: 0))
+        XCTAssertFalse(FilmEnd.isReached(time: 0, length: 0))  // it never started
+    }
+
     // MARK: Play All
 
     func testPlayAllGoesOnFromOneEpisodeToTheNext() {

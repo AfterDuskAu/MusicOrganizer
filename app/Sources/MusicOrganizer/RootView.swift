@@ -2116,12 +2116,7 @@ struct MainView: View {
 
     /// What a batch of downloads will take, said before the owner agrees to it.
     private static func batchNote(_ batch: AppModel.BatchDownload) -> String {
-        var note = "It takes \(roughTime(minutes: batch.minutes)), paced so the service doesn't refuse "
-            + "this Mac. The songs show up on the Downloads page as they arrive."
-        if batch.days > 1 {
-            note += " Your daily limit spreads them over \(batch.days) days."
-        }
-        return note
+        batch.takes + " The songs show up on the Downloads page as they arrive."
     }
 }
 
@@ -2387,6 +2382,8 @@ private struct LibrarySearchField: View {
 private struct NameSheet: View {
     let prompt: NamePrompt
     @State private var name = ""
+    /// Return again, or held, as the sheet goes away: one playlist, not two.
+    @State private var isDone = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -2411,7 +2408,8 @@ private struct NameSheet: View {
 
     private func finish() {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        guard !isDone, !trimmed.isEmpty else { return }
+        isDone = true
         prompt.done(trimmed)
         dismiss()
     }

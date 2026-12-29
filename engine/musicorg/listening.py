@@ -690,12 +690,13 @@ def set_playlist_tracks(
 
 def add_to_playlist(lib: Library, playlist_id: str, track_id: str) -> bool:
     """Put one song at the end of a playlist, unless it's in it already (a download
-    that was asked for as part of a playlist joins it when it arrives). False, and
-    nothing changes, if the playlist has been deleted meanwhile."""
+    that was asked for as part of a playlist joins it when it arrives). One in Deleted
+    Items isn't gone: the song joins it there, and is in it when it's put back
+    (2026-12-29). False, and nothing changes, if there's no such playlist any more."""
     _check_id(track_id)
     with state.edit(lib.paths.state_file) as st:
         data = _read(st.data)
-        for found in data["playlists"]:
+        for found in data["playlists"] + data["deleted_playlists"]:
             if found["id"] == playlist_id:
                 if track_id not in found["track_ids"]:
                     found["track_ids"].append(track_id)
@@ -703,6 +704,43 @@ def add_to_playlist(lib: Library, playlist_id: str, track_id: str) -> bool:
                     st.data[KEY] = data
                 return True
     return False
+
+
+# Songs with no lyrics of their own whose lyrics timed by ear (`heard`) the owner took away in
+# Edit Details (2026-12-29: they were back at every play), each with the edit that did.
+# Kept in state.json beside "listening": nothing in the song's own files changes, so the
+# journal says nothing of it.
+REFUSED_KEY = "lyrics_refused"
+
+
+def refuse_lyrics(lib: Library, track_id: object, batch_id: str) -> None:
+    """The song isn't given lyrics it hasn't got itself any more, until this edit is undone
+    (`allow_lyrics`)."""
+    if not isinstance(track_id, str) or not track_id or track_id in lyrics_refused(lib):
+        return
+    with state.edit(lib.paths.state_file) as st:
+        st.data[REFUSED_KEY] = {**_refused(st.data), track_id: batch_id}
+
+
+def allow_lyrics(lib: Library, batch_id: str) -> None:
+    """An edit was undone: what it took away may be shown again. Nothing is written when it
+    took nothing away."""
+    if batch_id not in _refused(lib.load_state().data).values():
+        return
+    with state.edit(lib.paths.state_file) as st:
+        kept = _refused(st.data)
+        st.data[REFUSED_KEY] = {song: by for song, by in kept.items() if by != batch_id}
+
+
+def lyrics_refused(lib: Library) -> set[str]:
+    return set(_refused(lib.load_state().data))
+
+
+def _refused(data: dict[str, Any]) -> dict[str, str]:
+    raw = data.get(REFUSED_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {song: by for song, by in raw.items() if isinstance(by, str)}
 
 
 # Songs already on their way when a playlist asked for them (2026-12-23: a song an
@@ -741,8 +779,8 @@ def arrived(lib: Library, video_id: str, track_id: str) -> int:
 
 def arrived_all(lib: Library, here: dict[str, str]) -> int:
     """Songs that are in the library (each video id's track id): each joins every
-    playlist waiting for it, in one save. How many joins were made or found made
-    already. Nothing is written when nothing waits for any of them."""
+    playlist waiting for it, one in Deleted Items too, in one save. How many joins were made
+    or found made already. Nothing is written when nothing waits for any of them."""
     if not here or not any(w["video_id"] in here for w in _waits(lib.load_state().data)):
         return 0
     for track_id in here.values():
@@ -757,7 +795,7 @@ def arrived_all(lib: Library, here: dict[str, str]) -> int:
         if not wanted:
             return 0
         data = _read(st.data)
-        for found in data["playlists"]:
+        for found in data["playlists"] + data["deleted_playlists"]:
             for track_id in dict.fromkeys(wanted.get(found["id"], [])):
                 joined += 1
                 if track_id not in found["track_ids"]:

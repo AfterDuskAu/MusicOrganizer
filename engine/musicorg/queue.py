@@ -103,7 +103,9 @@ from typing import Any
 
 from musicorg import fileops, tools, youtube
 from musicorg.config import (
+    READ_ONLY,
     Config,
+    is_read_only,
     load_download_times,
     on_disk_away,
     save_download_times,
@@ -185,7 +187,7 @@ PAUSED = "paused"  # "1" while the owner has paused the downloads
 # need the sign-in wait (`SIGN_IN_KINDS`); everything else in the queue goes on. A
 # sign-in that checks out again lifts it (`lift_sign_in_hold`), and so does a resume.
 SIGN_IN_PROBLEM = "sign_in_problem"
-SWAP_UNDONE = "swap_undone"  # the batch of the last 256 swap that was undone
+SWAP_UNDONE = "swap_undone"  # the batches of the 256 swaps that were undone (`undone_swaps`)
 SIGN_IN_KINDS = ("swap",)
 # How long what's waiting takes (`_time_left`): what a download takes beside its pause (the
 # download, its check, its tags), roughly; and a list longer than this isn't reckoned to its end.
@@ -1966,6 +1968,18 @@ def dismiss_waiting(lib: Library) -> int:
     return cancelled
 
 
+def undone_swaps(store: QueueStore) -> list[str]:
+    """The batches of the 256 swaps that were undone, the last one last."""
+    return [one for one in (store.meta(SWAP_UNDONE) or "").split(",") if one]
+
+
+def note_swap_undone(store: QueueStore, batch_id: str) -> None:
+    """Every one is kept, not only the last (2026-12-29): a swap that was stopped and started
+    again is two, and only the second could be undone."""
+    before = [one for one in undone_swaps(store) if one != batch_id]
+    store.set_meta(SWAP_UNDONE, ",".join([*before[-99:], batch_id]))
+
+
 def stop_swap(lib: Library) -> int:
     """The newest 256 swap goes no further (Settings' Stop, 2026-12-28: it said the swap could be
     undone, and there was no way to stop one that takes days): the songs it hasn't come to are left
@@ -2069,6 +2083,8 @@ def no_room_for_videos(folder: Path) -> str | None:
             "The disk your videos folder is on isn't connected. Connect it, or choose another "
             "folder in Settings → Downloads, then try again."
         )
+    if is_read_only(folder):
+        return READ_ONLY
     there = next((one for one in (folder, *folder.parents) if one.is_dir()), folder)
     free = _free_bytes(there)
     if free is None or free >= ROOM_TO_DOWNLOAD:

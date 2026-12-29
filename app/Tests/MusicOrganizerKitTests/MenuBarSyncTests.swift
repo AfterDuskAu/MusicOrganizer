@@ -39,6 +39,7 @@ final class MenuBarSyncTests: XCTestCase {
         // The engine stopped, or the library didn't open: said, not "starting…" for good.
         XCTAssertEqual(MenuBarSync.heading(nil, stopped: true), "Syncing has stopped")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: true), stopped: true), "Syncing has stopped")
+        XCTAssertEqual(MenuBarSync.heading(nil, failed: true), "Syncing couldn't start: see Sync Settings")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: false)), "Syncing is off")
         XCTAssertEqual(MenuBarSync.heading(SharingStatus(on: true)), "Syncing: no device paired yet")
         let tablet = SharingStatus.Device(id: "d_1", device: "iPad")

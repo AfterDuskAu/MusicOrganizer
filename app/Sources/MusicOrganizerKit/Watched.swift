@@ -50,6 +50,18 @@ public struct Finished: Equatable, Sendable {
         return true
     }
 
+    /// Watched to its end again, in a showing that began at `opened`: the day it was watched is this one now
+    /// (2026-12-29: it kept the first, so a Not Watched given on another device between the two, and met here
+    /// after the second, took the mark off everywhere: **the newer word wins**). Once a showing. Returns
+    /// whether it changed.
+    public mutating func playedAgain(
+        _ id: String, to seconds: Double, of length: Double, opened: Date, now: Date = Date()
+    ) -> Bool {
+        guard length > 0, seconds >= length * Self.mark, let day = days[id], day < opened else { return false }
+        days[id] = now
+        return true
+    }
+
     /// The owner's own word, from a menu: watched, or not. `trimming` false leaves the oldest
     /// to be forgotten afterwards, for a whole series marked at once (`trim`, `trimUnmarked`).
     /// Marked Not Watched, it's remembered with its time (`unmarkedAt`), which goes to the other

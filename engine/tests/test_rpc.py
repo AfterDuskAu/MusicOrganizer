@@ -33,6 +33,7 @@ from musicorg import (
     config,
     fileops,
     library,
+    lyrics,
     queue,
     rpc,
     scan,
@@ -1707,6 +1708,44 @@ def test_where_kept_movies_and_videos_go_can_be_chosen(
     assert (
         result(opened, "settings.set", videos_folder="")["videos_folder"] == usual["videos_folder"]
     )
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: 1)() == 0,
+    reason="a folder that can only be read is made by its mode, which nothing stops there",
+)
+def test_a_folder_that_can_only_be_read_isnt_taken(opened: rpc.Server, tmp_path: Path) -> None:
+    usual, shared = config.media_folders(), tmp_path / "Shared"
+    shared.mkdir()
+    shared.chmod(0o500)
+    try:
+        for which in ("movies_folder", "videos_folder"):
+            reply = call(opened, "settings.set", **{which: str(shared)})
+            assert "can only read it" in reply["error"]["message"]
+        assert config.media_folders() == usual
+    finally:
+        shared.chmod(0o700)
+    result(opened, "settings.set", movies_folder=str(shared))
+    assert config.media_folders()["movies"] == shared
+
+
+def test_lyrics_for_a_song_of_the_librarys_are_looked_up_as_that_song(
+    opened: rpc.Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[lyrics.Query] = []
+
+    def find(query: lyrics.Query, *, cache: Any = None) -> lyrics.Found:
+        asked.append(query)
+        return lyrics.Found("not_found")
+
+    monkeypatch.setattr(lyrics, "find", find)
+    found = {"title": "Tune", "artist": "Band", "duration_s": 230, "video_id": "vid"}
+    result(opened, "lyrics.find", **found)
+    assert (asked[-1].video_id, asked[-1].official_s) == ("vid", 230.0)
+    # The library doesn't know this one's official track: it isn't taken to be the file itself.
+    result(opened, "lyrics.find", **found, path="Music/Band/Tune.mp3")
+    assert (asked[-1].video_id, asked[-1].official_s) == (None, None)
+    assert asked[-1].duration_s == 230.0
 
 
 def test_converting_a_kept_film_is_asked_for_by_its_path(

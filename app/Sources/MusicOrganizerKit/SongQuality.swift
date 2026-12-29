@@ -82,7 +82,12 @@ public enum SongQuality {
         let of = "\(done.formatted()) of \(count(tally.total, "song"))"
         if tally.undone { return "The last swap was undone." }
         guard waiting > 0 else {
-            return "The last swap \(tally.count("cancelled") > 0 ? "was stopped" : "is over"): \(of) done\(stayed)."
+            let which = switch tally.earlier {
+            case nil: "The last swap"
+            case "undone": "The last swap was undone. The one before it"
+            default: "The last swap changed no songs. The one before it"
+            }
+            return "\(which) \(tally.count("cancelled") > 0 ? "was stopped" : "is over"): \(of) done\(stayed)."
         }
         if tally.isStopping { return "Stopping, once the song being swapped now is finished: \(of) done\(stayed)." }
         return tally.held == nil
@@ -166,10 +171,14 @@ public struct QueueTally: Decodable, Equatable, Sendable {
     /// used, or songs in a row weren't offered at 256 kbps. A check that finds Premium
     /// lifts it.
     public let held: String?
-    /// The last swap has been undone (2026-12-28).
+    /// The last swap has been undone (2026-12-28), and no swap before it can be.
     public let undone: Bool
+    /// Set when this is a swap before the last one, which can be undone still (2026-12-29: one stopped
+    /// and started again is two, and only the second could be): the last was "undone", or swapped
+    /// "nothing".
+    public let earlier: String?
 
-    private enum CodingKeys: String, CodingKey { case batchId, total, states, held, undone }
+    private enum CodingKeys: String, CodingKey { case batchId, total, states, held, undone, earlier }
 
     public init(from decoder: Decoder) throws {
         let said = try decoder.container(keyedBy: CodingKeys.self)
@@ -178,10 +187,15 @@ public struct QueueTally: Decodable, Equatable, Sendable {
         states = try said.decode([String: Int].self, forKey: .states)
         held = try said.decodeIfPresent(String.self, forKey: .held)
         undone = try said.decodeIfPresent(Bool.self, forKey: .undone) ?? false
+        earlier = try said.decodeIfPresent(String.self, forKey: .earlier)
     }
 
-    public init(batchId: String?, total: Int, states: [String: Int], held: String? = nil, undone: Bool = false) {
+    public init(
+        batchId: String?, total: Int, states: [String: Int], held: String? = nil, undone: Bool = false,
+        earlier: String? = nil
+    ) {
         self.undone = undone
+        self.earlier = earlier
         self.batchId = batchId
         self.total = total
         self.states = states

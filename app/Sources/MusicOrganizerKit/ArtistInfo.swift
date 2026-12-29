@@ -86,7 +86,7 @@ public struct ArtistInfo: Decodable, Equatable, Sendable {
     public let monthlyAudience: String?
     public let views: String?
     public let thumbnail: String?
-    public let songs: [ArtistSong]?
+    public var songs: [ArtistSong]?
     /// The playlist of all their songs, for `artist.songs`.
     public let songsPlaylistId: String?
     public let albums: [ArtistRelease]?
@@ -131,7 +131,7 @@ public struct ArtistAlbum: Decodable, Equatable, Identifiable, Sendable {
     public let year: String?
     public let artists: [String]
     public let thumbnail: String?
-    public let songs: [ArtistSong]
+    public var songs: [ArtistSong]
     public let kidsNote: String?
 
     public var id: String { browseId }
@@ -146,6 +146,20 @@ public enum ArtistSongs {
         return songs.compactMap { song -> ImportCandidate? in
             guard !song.owned, !skip.contains(song.id) else { return nil }
             return seen.insert(song.id).inserted ? song.candidate : nil
+        }
+    }
+
+    /// The same songs once the library, as it is now, has lost these: one that was among them, and has no
+    /// other copy there, isn't owned any more.
+    public static func after(losing gone: [Track], _ songs: [ArtistSong], library: Library) -> [ArtistSong] {
+        songs.map { song in
+            let (title, by) = (fold(song.candidate.title), Set(song.candidate.artists.map(ArtistNames.key)))
+            func isIt(_ track: Track) -> Bool {
+                (track.sourceId ?? track.videoId) == song.id
+                    || fold(track.title) == title && library.names(on: track).contains { by.contains(ArtistNames.key($0)) }
+            }
+            guard song.owned, gone.contains(where: isIt), !library.tracks.contains(where: isIt) else { return song }
+            return ArtistSong(candidate: song.candidate)
         }
     }
 

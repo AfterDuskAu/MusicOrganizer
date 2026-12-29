@@ -1100,6 +1100,24 @@ def test_a_film_arrives_in_parts_and_is_kept_in_the_movies_folder(
 # ---- the films on a device (2026-11-10) ---------------------------------------------------
 
 
+def test_half_an_emoji_from_a_device_never_ends_in_no_answer(
+    share: sharing.Share,  # noqa: F811
+) -> None:
+    """2026-12-29: one in a change's id, a playlist's name or a film's title, and the device was
+    hung up on: it sent the same again at every sync, and nothing of it was ever taken."""
+    share.films = True
+    key = paired(share)
+    half = "\ud83d"
+    made = {"id": half, "kind": "playlist_new", "playlist": "p" + half, "name": "Mine " + half}
+    film = device_film("f" + half, title="A Film " + half)
+    for path, body in (("changes", {"changes": [made]}), ("device-films", {"films": [film]})):
+        data = json.dumps(body).encode()
+        headers = {"Authorization": f"Bearer {key}", "Content-Length": str(len(data))}
+        assert raw(share, "POST", f"/sync/v1/{path}", data, headers)[0] == 200
+    assert "Mine ?" in [one["name"] for one in the_list(share, key)["playlists"]]
+    assert [one["films"][0]["title"] for one in config.load_device_films()] == ["A Film ?"]
+
+
 def its_films(share: sharing.Share, key: str, films: Any) -> tuple[int, Any]:
     return ask(share, "/sync/v1/device-films", key=key, body={"films": films})
 
@@ -1181,6 +1199,147 @@ def test_a_film_asked_for_is_sent_by_whichever_account_of_the_device_says_its_fi
     assert sharing.want_device_film(KID, one["id"], "dl-1")
     # The other account is the one open now: it's told.
     assert its_films(share, second, films)[1]["wanted"] == ["dl-1"]
+
+
+def test_the_app_hears_as_a_film_arrives_and_when_its_kept(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: it heard nothing after a device named its films, so one asked for with Get
+    It stood at "Waiting" until its page was opened again, though it was in the Movies folder."""
+    share.films = True
+    key = paired(share, "iPad")
+    now = [1000.0]
+    monkeypatch.setattr(share, "_clock", lambda: now[0])
+    told: list[str] = []
+    monkeypatch.setattr(share, "_changed", lambda: told.append("changed"))
+    upload = start(share, key)[1]["upload"]
+    told.clear()
+    assert put(share, key, upload, 0, FILM[:100])[0] == 200
+    assert len(told) == 1
+    # Not at every part: small ones come many a second.
+    assert put(share, key, upload, 100, FILM[100:200])[0] == 200
+    assert len(told) == 1
+    now[0] += sharing.TELL_PARTS_S + 1
+    assert put(share, key, upload, 200, FILM[200:300])[0] == 200
+    assert len(told) == 2
+    # Kept: at once, however lately it heard.
+    assert put(share, key, upload, 300, FILM[300:])[1]["kept"] is True
+    assert len(told) == 3
+
+
+def grown_quiet(upload: str) -> None:
+    """Nothing of this film has come for a while."""
+    then = time.time() - sharing.ARRIVING_QUIET_S - 5
+    for ending in (".part", ".json"):
+        os.utime(uploads() / f"{upload}{ending}", (then, then))
+
+
+def test_a_film_that_stopped_arriving_says_so_and_can_be_let_go(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: with the app on the device closed half way, the Mac said "Arriving 43%" for
+    two days, with no way to stop waiting."""
+    share.films = True
+    key = paired_with(share, monkeypatch, KID)
+    (device,) = config.load_devices(KID)
+    films = [device_film("dl-1")]
+    assert its_films(share, key, films)[0] == 200
+    assert sharing.want_device_film(KID, device["id"], "dl-1")
+    upload = start(share, key)[1]["upload"]
+    half = len(FILM) // 2
+    assert put(share, key, upload, 0, FILM[:half])[0] == 200
+    (film,) = sharing.device_films()[0]["films"]
+    assert film["arriving"] == pytest.approx(0.5) and "stopped" not in film
+    # Not wanted after all while it's arriving: what comes is left to come.
+    assert sharing.want_device_film(KID, device["id"], "dl-1", want=False)
+    assert (uploads() / f"{upload}.part").exists()
+    assert sharing.want_device_film(KID, device["id"], "dl-1")
+
+    grown_quiet(upload)
+    (film,) = sharing.device_films()[0]["films"]
+    assert film["arriving"] == pytest.approx(0.5) and film["stopped"] is True
+    # The device goes on with it: it's arriving again.
+    assert start(share, key)[1] == {"upload": upload, "have": half, "already": False}
+    assert "stopped" not in sharing.device_films()[0]["films"][0]
+    # Stopped again, and no longer wanted: what had come of it goes.
+    grown_quiet(upload)
+    assert sharing.want_device_film(KID, device["id"], "dl-1", want=False)
+    assert list(uploads().glob("*")) == []
+    (film,) = sharing.device_films()[0]["films"]
+    assert not film["wanted"] and "arriving" not in film
+
+
+def test_a_film_being_copied_into_the_movies_folder_hasnt_stopped(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29, a second reader: copying a big film can take longer than a film may be quiet
+    for, and Don't Get It then took its file from under the copy."""
+    share.films = True
+    key = paired(share)
+    (device,) = config.load_devices()
+    assert its_films(share, key, [device_film("dl-1")])[0] == 200
+    upload = start(share, key)[1]["upload"]
+    copying, go_on = threading.Event(), threading.Event()
+    real = fileops.keep_media
+
+    def slowly(*asked: Any, **more: Any) -> Path:
+        copying.set()
+        assert go_on.wait(20)
+        return real(*asked, **more)
+
+    monkeypatch.setattr(fileops, "keep_media", slowly)
+    answers: list[Any] = []
+    sending = threading.Thread(target=lambda: answers.append(put(share, key, upload, 0, FILM)))
+    sending.start()
+    try:
+        assert copying.wait(20)
+        grown_quiet(upload)
+        assert share.being_kept() == [upload]
+        (film,) = sharing.device_films(share.being_kept())[0]["films"]
+        assert film["arriving"] == 1.0 and "stopped" not in film
+        # Not wanted after all: it's finished all the same.
+        assert sharing.want_device_film(
+            "default", device["id"], "dl-1", want=False, keeping=share.being_kept()
+        )
+        assert (uploads() / f"{upload}.part").is_file()
+    finally:
+        go_on.set()
+        sending.join(20)
+    assert answers[0][0] == 200 and share.being_kept() == []
+    assert sharing.device_films()[0]["films"][0]["here"] is True
+
+
+def test_a_film_half_sent_under_one_account_goes_on_under_another(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: a device's accounts are each paired on their own, so with another account
+    open on it, all of a film was sent again, and what had come of it was left lying."""
+    share.films = True
+    first = paired_with(share, monkeypatch, KID)
+    second = paired_with(share, monkeypatch, "p_other")
+    monkeypatch.setenv(config.PROFILE_ENV, "p_television")
+    television = paired(share, "Android TV")
+    monkeypatch.delenv(config.PROFILE_ENV)
+    upload = start(share, first)[1]["upload"]
+    half = len(FILM) // 2
+    assert put(share, first, upload, 0, FILM[:half])[0] == 200
+
+    # Another kind of device isn't it, nor is another film.
+    assert start(share, television)[1]["upload"] != upload
+    assert put(share, television, upload, half, FILM[half:])[0] == 404
+    assert start(share, second, title="Another Made-up Film")[1]["upload"] != upload
+    assert start(share, second, type="mp4")[1]["upload"] != upload
+    assert start(share, second, size=len(FILM) + 1)[1]["upload"] != upload
+
+    assert its_films(share, second, [device_film("dl-1")])[0] == 200
+    assert start(share, second)[1] == {"upload": upload, "have": half, "already": False}
+    theirs = next(d for d in sharing.device_films() if d["profile"] == "p_other")
+    assert theirs["films"][0]["arriving"] == pytest.approx(0.5)
+    # And back under the first, whose sending goes on too.
+    assert put(share, first, upload, half, FILM[half : half + 100])[0] == 200
+    status, answer = put(share, second, upload, half + 100, FILM[half + 100 :])
+    assert (status, answer["kept"]) == (200, True)
+    assert (movies() / "A Made-up Film (2021).mkv").read_bytes() == FILM
 
 
 def test_the_account_that_said_its_films_last_is_newest_though_its_list_is_the_same(
@@ -1747,6 +1906,9 @@ def test_a_movies_folder_on_a_disk_thats_away_isnt_an_empty_one(
     key = paired(share)
     folders = config.media_folders()
     keep(folders["movies"], "A Film (2020).mp4", b"a film")
+    keep(folders["media"], "A Video.mp4", b"a video")
+    listed = the_list(share, key)["movies"]
+    assert sorted(one["title"] for one in listed) == ["A Film (2020)", "A Video"]
     (film,) = ask(share, "/sync/v1/films", key=key)[1]["movies"]
     assert its_films(share, key, [device_film("dl-1")])[0] == 200
     (device,) = sharing.device_films()
@@ -1759,6 +1921,8 @@ def test_a_movies_folder_on_a_disk_thats_away_isnt_an_empty_one(
         assert "isn't connected" in answer["message"]
     assert list(uploads().glob("*")) == []
     assert sharing.device_films() == []
+    # Another folder altogether, not the one it had: nothing is known of what's in it.
+    assert [one["title"] for one in the_list(share, key)["movies"]] == ["A Video"]
     with pytest.raises(UserError, match="isn't connected"):
         sharing.want_device_film(device["profile"], device["device"], "dl-1")
     # A film it was told of before, asked for now: not gone, only out of reach.
@@ -1771,6 +1935,66 @@ def test_a_movies_folder_on_a_disk_thats_away_isnt_an_empty_one(
     share._film_files, share._films_built_at = {}, None  # the engine has started again since
     status, answer = ask(share, where, key=key)
     assert status == 500 and "isn't connected" in answer["message"]
+
+
+def test_a_phone_is_still_told_of_films_whose_disk_is_away(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: with the Movies folder's disk unplugged, a phone player's sync went well and
+    left it no films to choose from. What was there is named still, with what's in the other
+    folder now; one asked for says why it can't be had."""
+    share.films = True
+    key = paired(share)
+    folders = config.media_folders()
+    film = keep(folders["movies"], "A Film (2020).mp4", b"a film")
+    keep(folders["media"], "A Video.mp4", b"a video")
+    listed = the_list(share, key)["movies"]
+    assert sorted(one["title"] for one in listed) == ["A Film (2020)", "A Video"]
+
+    unplugged = film.with_name("elsewhere")
+    film.rename(unplugged)
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "on_disk_away", lambda folder: folder == folders["movies"])
+        keep(folders["media"], "Another Video.mp4", b"another video")
+        now = the_list(share, key)["movies"]
+        assert [one for one in now if one["kind"] == "movie"] == [
+            one for one in listed if one["kind"] == "movie"
+        ]
+        assert sorted(one["title"] for one in now) == ["A Film (2020)", "A Video", "Another Video"]
+        named = next(one for one in now if one["kind"] == "movie")["video"]["id"]
+        assert ask(share, "/sync/v1/files/" + quote(named, safe=""), key=key)[0] in (404, 500)
+    # Back, and it's what is really there again.
+    assert sorted(one["title"] for one in the_list(share, key)["movies"]) == [
+        "A Video", "Another Video"
+    ]  # fmt: skip
+    unplugged.rename(film)
+    assert len(the_list(share, key)["movies"]) == 3
+
+
+def test_a_device_isnt_asked_for_a_film_that_cant_be_kept(
+    share: sharing.Share, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: into a Movies folder the computer can only read, it was sent whole first."""
+    share.films = True
+    key = paired(share)
+    assert its_films(share, key, [device_film("dl-1")])[0] == 200
+    (device,) = sharing.device_films()
+    monkeypatch.setattr(config, "is_read_only", lambda folder: True)
+    status, answer = start(share, key)
+    assert (status, answer["error"]) == (500, "unavailable")
+    assert "can only read" in answer["message"] and list(uploads().glob("*")) == []
+    with pytest.raises(UserError, match="can only read"):
+        sharing.want_device_film(device["profile"], device["device"], "dl-1")
+    # One that's there already needs nothing written: the device is told so, as ever.
+    folder, name = naming.kept_place(
+        "movie", "A Made-up Film", year=2021, root=config.media_folders()["movies"]
+    )
+    place = config.media_folders()["movies"].joinpath(*folder)
+    place.mkdir(parents=True, exist_ok=True)
+    (place / f"{name}.mkv").write_bytes(FILM)
+    status, answer = start(share, key)
+    assert status == 200 and answer["already"] is True
+    monkeypatch.undo()
 
 
 def test_a_film_needs_room_on_the_computer(
@@ -1849,10 +2073,11 @@ def test_a_removed_profiles_devices_and_records_go(
     profile = config.current_profile()
     result(opened, "watching.set", profile=KID, watching=WATCHING)
     result(opened, "watching.set", profile=profile, watching={"watchlist": [title(9)]})
-    for key in (mine, theirs):
+    for key, name in ((mine, "My Film"), (theirs, "Their Film")):
         assert send_watching(share, key, {"watchlist": [title(5)]})[0] == 200
         assert its_films(share, key, [device_film("dl-1")])[0] == 200
-        assert put(share, key, start(share, key)[1]["upload"], 0, FILM[:100])[0] == 200
+        upload = start(share, key, title=name)[1]["upload"]
+        assert put(share, key, upload, 0, FILM[:100])[0] == 200
     codes = result(opened, "sharing.setup", profiles=[{"id": KID, "name": "Kid"},
                                                       {"id": profile, "name": "Me"}])  # fmt: skip
     setup = ask(share, "/sync/v1/setup", body={"code": codes["code"], "device": "iPad"})[1]

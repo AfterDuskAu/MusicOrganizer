@@ -293,7 +293,7 @@ final class FilmPlayer {
     }
 
     /// A few words over the picture, for a few seconds.
-    private func say(_ words: String) {
+    func say(_ words: String) {
         carriedOn = words
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(6))
@@ -504,7 +504,12 @@ final class FilmPlayer {
     /// "Carried on from 1:20:00, where another device left it.", for a few seconds (`say`).
     private(set) var carriedOn: String?
 
+    /// Play was pressed on its last picture, where the moon's After This Episode left it paused: whether the
+    /// app has gone on from there (2026-12-29: it did nothing).
+    @ObservationIgnored var onPlayAtEnd: (() -> Bool)?
+
     func togglePause() {
+        if paused, ended, onPlayAtEnd?() == true { return paused = false }
         if paused, let place = onPlayingOn?(time, pausedAt), place < duration {
             seek(to: place)
             (noted, notedFully) = (place, place)
@@ -747,7 +752,8 @@ final class FilmPlayer {
         mpv_get_property(mpv, "paused-for-cache", MPV_FORMAT_FLAG, &waiting)
         var idle: Int32 = 0
         mpv_get_property(mpv, "core-idle", MPV_FORMAT_FLAG, &idle)
-        buffering = waiting != 0 || (duration == 0 && idle != 0)
+        // (One whose length is never known isn't looking for its film once it has played and is paused.)
+        buffering = waiting != 0 || (duration == 0 && idle != 0 && !(paused && time > 0))
         lookAtSkip(waitingForBytes: waiting != 0)
         // Nothing loaded any more and it never had a length: it couldn't be opened.
         var nothing: Int32 = 0
@@ -782,7 +788,7 @@ final class FilmPlayer {
         // near its real end (its last minute or so, and never more than its last tenth):
         // a film whose stream stopped part way is left where it stopped, not taken for
         // finished and shut; and one from a web address is opened again there (`reopen`).
-        let nearItsEnd = duration - time <= min(max(60, duration * 0.02), duration * 0.1)
+        let nearItsEnd = FilmEnd.isReached(time: time, length: duration)
         // Gone back from its end, where it waited for the next episode or the owner: it isn't at its end
         // now. The player paused itself there (`keep-open`), and plays on unless the owner has paused it.
         if ended, endKnown, atEnd == 0 {
@@ -791,7 +797,7 @@ final class FilmPlayer {
             if !paused { mpv_set_property(mpv, "pause", MPV_FORMAT_FLAG, &off) }
             onGoneBack?()
         }
-        if atEnd != 0, duration > 0, nearItsEnd, !ended, !peeking {
+        if atEnd != 0, duration > 0 || nothing == 0, nearItsEnd, !ended, !peeking {
             ended = true
             remember()
             onEnded?()
@@ -894,10 +900,12 @@ struct FilmPlayerView: View {
             NextEpisodeCorner()
         }
         .overlay(alignment: .top) {
-            // Played on after a pause from where another device left it: said for a few seconds.
+            // Played on after a pause from where another device left it, or why the next episode didn't
+            // come: said for a few seconds.
             if let words = film.carriedOn {
                 Text(words)
                     .font(.callout)
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.6), in: Capsule())

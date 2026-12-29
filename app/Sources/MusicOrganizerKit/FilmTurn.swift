@@ -135,6 +135,15 @@ public enum FilmEnd: Equatable, Sendable {
     /// The next episode is found and played.
     case goesOn
 
+    /// Whether a film that has stopped at an end is at its own: in its last minute or so, and never more
+    /// than its last tenth (one whose stream stopped part way is left where it stopped). **One whose length
+    /// is never known** (some streams, and files with no index) has nothing to weigh it by: having played,
+    /// it's at its end (2026-12-29: it stood on its last picture for good, the screen kept on).
+    public static func isReached(time: Double, length: Double) -> Bool {
+        guard length > 0 else { return time > 0 }
+        return length - time <= min(max(60, length * 0.02), length * 0.1)
+    }
+
     /// - `coming`: another episode is on its way already: Next Episode (or Previous Episode) was pressed in
     ///   the last seconds, and its ways to play are being looked for or its torrent joined. **It's waited
     ///   for, over the last picture** (2026-12-24: the player shut, that episode was let go of with it, and

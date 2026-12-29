@@ -247,6 +247,11 @@ final class BrowserFindingTests: XCTestCase {
         XCTAssertEqual(try parts("", after: advert).count, 2)
         XCTAssertEqual(try parts("", period: #" duration="PT12S""#, after: advert).count, 3)
         XCTAssertEqual(try parts("").count, 5)
+        // Lengths past all reason don't stop the app.
+        XCTAssertEqual(try parts("", length: "PT1e300S").count, 100_000)
+        XCTAssertEqual(try parts(timeline(#"<S t="999999999999999" d="999999999999999" r="2"/>"#)).count, 3)
+        XCTAssertEqual(MediaQuality(seconds: .infinity).label, "size not known · " + MediaQuality.clock(1e15))
+        XCTAssertEqual([Int(bounded: .nan), Int(bounded: -2.5), Int(bounded: 1e300)], [0, -2, 1_000_000_000_000_000])
     }
 
     func testADASHWholeFileAndAListOfParts() throws {

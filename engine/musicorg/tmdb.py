@@ -87,6 +87,7 @@ from typing import Any
 
 from musicorg import config, fileops
 from musicorg.errors import MusicOrgError, ReplayMissError, UserError
+from musicorg.outside import a_list, a_whole_number, whole_number, words
 
 log = logging.getLogger(__name__)
 
@@ -381,7 +382,8 @@ def _read_facts() -> None:
 
     def title(key: Any) -> tuple[int, str] | None:
         media, _, number = str(key).partition(":")
-        return (int(number), media) if media in ("movie", "tv") and number.isdigit() else None
+        made = whole_number(number)
+        return (made, media) if media in ("movie", "tv") and made is not None else None
 
     for imdb_id, found in (kept.get("found") or {}).items():
         if not IMDB_ID.fullmatch(str(imdb_id)):
@@ -405,9 +407,10 @@ def _read_facts() -> None:
             _ratings.setdefault(made, said)
     for number, said in (kept.get("days") or {}).items():
         whole = isinstance(said, list) and len(said) == 3 and isinstance(said[2], (int, float))
-        if whole and str(number).isdigit():
+        film = whole_number(number)
+        if whole and film is not None:
             cinema, home = (day if isinstance(day, str) else None for day in said[:2])
-            _au_days.setdefault(int(number), (cinema, home, float(said[2])))
+            _au_days.setdefault(film, (cinema, home, float(said[2])))
     older_rule = kept.get("rule") != RATING_RULE
     for key, when in ({} if older_rule else kept.get("unrated") or {}).items():
         made = title(key)
@@ -524,7 +527,7 @@ def _find(imdb_id: str, kind: str) -> tuple[int, str, str | None] | None:
         results = body.get(name)
         if isinstance(results, list) and results and isinstance(results[0], dict):
             first = results[0]
-            if isinstance(first.get("id"), int):
+            if _has_id(first):
                 language = _language(first.get("original_language"))
                 found = (first["id"], "tv" if name == "tv_results" else "movie", language)
                 break
@@ -728,7 +731,7 @@ def _rating_of(tmdb_id: int, media: str) -> str | None:
             return said
     body = _ask(f"/tv/{tmdb_id}/content_ratings")
     said: dict[str, list[tuple[bool, str]]] = {}
-    for entry in body.get("results") or []:
+    for entry in a_list(body.get("results")):
         if not isinstance(entry, dict):
             continue
         country = entry.get("iso_3166_1")
@@ -803,11 +806,11 @@ def _keep_releases(tmdb_id: int, body: dict[str, Any]) -> list[tuple[str, int]]:
     (Australia's, else the UK's, else the US's: `_first_country`)."""
     releases: list[tuple[str, int]] = []
     said: dict[str, list[tuple[bool, str]]] = {}
-    for country in body.get("results") or []:
+    for country in a_list(body.get("results")):
         where = country.get("iso_3166_1") if isinstance(country, dict) else None
         if where not in (REGION, *FALLBACK):
             continue
-        for one in country.get("release_dates") or []:
+        for one in a_list(country.get("release_dates")):
             if not isinstance(one, dict):
                 continue
             kind = one.get("type") if isinstance(one.get("type"), int) else 0
@@ -939,7 +942,7 @@ def search(kind: str, query: str) -> dict[str, Any]:
     body = _ask(
         f"/search/{_media(kind)}", query=words, include_adult="false", language="en-US", page=1
     )
-    results = [r for r in body.get("results") or [] if isinstance(r, dict)]
+    results = [r for r in a_list(body.get("results")) if isinstance(r, dict)]
     with_poster = [r for r in results if _picture(r.get("poster_path"), "w342")]
     items = _items(with_poster, kind)
     # Each find's own popularity, by the id the item was given: `_items` noted which of
@@ -948,7 +951,7 @@ def search(kind: str, query: str) -> dict[str, Any]:
     said = {
         r["id"]: float(r["popularity"])
         for r in with_poster
-        if isinstance(r.get("id"), int) and isinstance(r.get("popularity"), int | float)
+        if _has_id(r) and isinstance(r.get("popularity"), int | float)
     }
     for item in items:
         with _lock:
@@ -981,10 +984,10 @@ def recommendations(kind: str, title_id: str) -> dict[str, Any]:
     met = {tmdb_id}
     results = []
     for body in answers:
-        for result in (body or {}).get("results") or []:
+        for result in a_list((body or {}).get("results")):
             if (
                 isinstance(result, dict)
-                and isinstance(result.get("id"), int)
+                and _has_id(result)
                 and result["id"] not in met
                 and _picture(result.get("poster_path"), "w342")
             ):
@@ -1002,7 +1005,7 @@ def recommendations(kind: str, title_id: str) -> dict[str, Any]:
 def _items(results: Any, kind: str) -> list[dict[str, Any]]:
     """Titles from one of TMDB's answers (a list's, a search's) as an add-on's `Item`s, by
     their IMDb ids; one TMDB has no IMDb id for is left out. Their languages are noted."""
-    listed = [r for r in results or [] if isinstance(r, dict) and isinstance(r.get("id"), int)]
+    listed = [r for r in a_list(results) if isinstance(r, dict) and _has_id(r)]
     if not listed:
         return []
     media = _media(kind)
@@ -1030,13 +1033,26 @@ def _item(
     return {
         "id": title_id,
         "type": kind,
-        "name": result.get("title") or result.get("name") or "",
+        "name": words(result.get("title")) or words(result.get("name")),
         "poster": _picture(result.get("poster_path"), "w342"),
         "poster_shape": "poster",
         "year": day[:4] if isinstance(day, str) and len(day) >= 4 else None,
         "rating": round(float(score), 1) if isinstance(score, int | float) and score > 0 else None,
-        "genres": [names[g] for g in result.get("genre_ids") or [] if g in names],
+        "genres": [
+            names[g] for g in a_list(result.get("genre_ids")) if isinstance(g, int) and g in names
+        ],
     }
+
+
+def _has_id(one: dict[str, Any]) -> bool:
+    """Whether it has an id of TMDB's own (a whole number the app can hold)."""
+    return isinstance(one.get("id"), int) and a_whole_number(one["id"]) is not None
+
+
+def _pages(body: dict[str, Any]) -> int:
+    """How many pages a list says it has; one, when it doesn't say."""
+    said = body.get("total_pages")
+    return said if isinstance(said, int) else 1
 
 
 def _picture(path: Any, size: str) -> str | None:
@@ -1053,7 +1069,7 @@ def _genre_names(media: str) -> dict[int, str]:
         body = {}
     names = {
         g["id"]: g["name"]
-        for g in body.get("genres") or []
+        for g in a_list(body.get("genres"))
         if isinstance(g, dict) and isinstance(g.get("id"), int) and isinstance(g.get("name"), str)
     }
     with _lock:
@@ -1115,20 +1131,21 @@ def details(kind: str, title_id: str) -> dict[str, Any]:
             _imdb[found] = imdb
     credits = body.get("credits") if isinstance(body.get("credits"), dict) else {}
     cast = []
-    for person in credits.get("cast") or []:
-        if not isinstance(person, dict) or not isinstance(person.get("id"), int):
+    for person in a_list(credits.get("cast")):
+        if not isinstance(person, dict) or not _has_id(person):
             continue
         cast.append({
             "person_id": person["id"],
-            "name": person.get("name") or "",
-            "character": person.get("character") or None,
+            "name": words(person.get("name")),
+            "character": words(person.get("character")) or None,
             "photo": _picture(person.get("profile_path"), "w185"),
         })  # fmt: skip
         if len(cast) >= CAST:
             break
 
-    def money(value: Any) -> int | None:
-        return value if isinstance(value, int) and value > 0 else None
+    def above_none(value: Any) -> int | None:
+        made = a_whole_number(value)
+        return made if made and made > 0 else None
 
     def text(value: Any) -> str | None:
         return value.strip() if isinstance(value, str) and value.strip() else None
@@ -1142,8 +1159,8 @@ def details(kind: str, title_id: str) -> dict[str, Any]:
     return {
         "tmdb_id": tmdb_id,
         "cast": cast,
-        "budget": money(body.get("budget")) if media == "movie" else None,
-        "revenue": money(body.get("revenue")) if media == "movie" else None,
+        "budget": above_none(body.get("budget")) if media == "movie" else None,
+        "revenue": above_none(body.get("revenue")) if media == "movie" else None,
         "name": text(body.get("title")) or text(body.get("name")),
         "poster": _picture(body.get("poster_path"), "w500"),
         "background": _picture(body.get("backdrop_path"), "w1280"),
@@ -1151,11 +1168,11 @@ def details(kind: str, title_id: str) -> dict[str, Any]:
         "rating": round(float(score), 1) if isinstance(score, int | float) and score > 0 else None,
         "genres": [
             g["name"]
-            for g in body.get("genres") or []
+            for g in a_list(body.get("genres"))
             if isinstance(g, dict) and text(g.get("name"))
         ],
         "description": text(body.get("overview")),
-        "runtime_min": runtime if isinstance(runtime, int) and runtime > 0 else None,
+        "runtime_min": above_none(runtime),
         "directors": _makers(body, credits, media),
         "trailer_video_id": _trailer(body),
     }
@@ -1173,11 +1190,11 @@ def _makers(body: dict[str, Any], credits: dict[str, Any], media: str) -> list[s
     series' creators; each once, `DIRECTORS` at most."""
     named = [
         person.get("name")
-        for person in credits.get("crew") or []
+        for person in a_list(credits.get("crew"))
         if isinstance(person, dict) and person.get("job") == "Director"
     ]
     if not named and media == "tv":
-        named = [p.get("name") for p in body.get("created_by") or [] if isinstance(p, dict)]
+        named = [p.get("name") for p in a_list(body.get("created_by")) if isinstance(p, dict)]
     makers: list[str] = []
     for name in named:
         if isinstance(name, str) and name.strip() and name.strip() not in makers:
@@ -1191,7 +1208,7 @@ def _trailer(body: dict[str, Any]) -> str | None:
     results = videos.get("results") if isinstance(videos, dict) else None
     trailers = [
         v
-        for v in results or []
+        for v in a_list(results)
         if isinstance(v, dict)
         and v.get("site") == "YouTube"
         and v.get("type") == "Trailer"
@@ -1219,7 +1236,7 @@ def episodes(kind: str, title_id: str) -> dict[str, Any]:
     body = _ask(f"/tv/{tmdb_id}", language="en-US")
     seasons = sorted({
         s["season_number"]
-        for s in body.get("seasons") or []
+        for s in a_list(body.get("seasons"))
         if isinstance(s, dict) and isinstance(s.get("season_number"), int)
         and s["season_number"] >= 0
     })  # fmt: skip
@@ -1235,7 +1252,7 @@ def episodes(kind: str, title_id: str) -> dict[str, Any]:
             season = answer.get(f"season/{number}")
             if not isinstance(season, dict):
                 continue
-            for raw in season.get("episodes") or []:
+            for raw in a_list(season.get("episodes")):
                 video = _episode(raw, title_id)
                 if video:
                     videos.append(video)
@@ -1247,8 +1264,8 @@ def _episode(raw: Any, imdb: str) -> dict[str, Any] | None:
     """One of TMDB's episodes in the shape of an add-on's `Video`."""
     if not isinstance(raw, dict):
         return None
-    season, number = raw.get("season_number"), raw.get("episode_number")
-    if not isinstance(season, int) or not isinstance(number, int):
+    season, number = (a_whole_number(raw.get(f"{one}_number")) for one in ("season", "episode"))
+    if season is None or number is None:
         return None
     name = raw.get("name")
     aired = raw.get("air_date")
@@ -1275,7 +1292,7 @@ def person(person_id: int) -> dict[str, Any]:
     )
     seen: set[tuple[str, int]] = set()
     credits = []
-    entries = [c for c in combined.get("cast") or [] if isinstance(c, dict)]
+    entries = [c for c in a_list(combined.get("cast")) if isinstance(c, dict)]
     entries.sort(
         key=lambda c: (
             -(c.get("popularity") or 0) if isinstance(c.get("popularity"), int | float) else 0
@@ -1283,7 +1300,7 @@ def person(person_id: int) -> dict[str, Any]:
     )
     for entry in entries:
         media = entry.get("media_type")
-        if media not in ("movie", "tv") or not isinstance(entry.get("id"), int):
+        if media not in ("movie", "tv") or not _has_id(entry):
             continue
         if (media, entry["id"]) in seen:
             continue
@@ -1293,18 +1310,18 @@ def person(person_id: int) -> dict[str, Any]:
         credits.append({
             "id": f"tmdb:{entry['id']}",
             "type": kind,
-            "name": entry.get("title") or entry.get("name") or "",
+            "name": words(entry.get("title")) or words(entry.get("name")),
             "poster": _picture(entry.get("poster_path"), "w342"),
             "year": day[:4] if isinstance(day, str) and len(day) >= 4 else None,
-            "character": entry.get("character") or None,
+            "character": words(entry.get("character")) or None,
         })  # fmt: skip
         if len(credits) >= CREDITS:
             break
     return {
         "id": person_id,
-        "name": body.get("name") or "",
+        "name": words(body.get("name")),
         "photo": _picture(body.get("profile_path"), "h632"),
-        "biography": body.get("biography") or None,
+        "biography": words(body.get("biography")) or None,
         "credits": credits,
     }
 
@@ -1328,12 +1345,8 @@ def releases(year: int, month: int) -> dict[str, Any]:
             with_release_type="|".join(str(k) for k in RELEASE_KINDS),
             **{"release_date.gte": first, "release_date.lte": last}, language="en-US",
         )  # fmt: skip
-        films += [
-            r
-            for r in body.get("results") or []
-            if isinstance(r, dict) and isinstance(r.get("id"), int)
-        ]
-        if page >= (body.get("total_pages") or 1):
+        films += [r for r in a_list(body.get("results")) if isinstance(r, dict) and _has_id(r)]
+        if page >= _pages(body):
             break
     days = _each(lambda r: _australian_day(r["id"], first, last), films)
     shown: list[dict[str, Any]] = []
@@ -1350,15 +1363,13 @@ def releases(year: int, month: int) -> dict[str, Any]:
             "/discover/tv", page=page, sort_by="popularity.desc", language="en-US",
             **{"first_air_date.gte": first, "first_air_date.lte": last},
         )  # fmt: skip
-        for result in body.get("results") or []:
-            day = result.get("first_air_date") if isinstance(result, dict) else None
-            if (
-                isinstance(result.get("id"), int)
-                and isinstance(day, str)
-                and first <= day[:10] <= last
-            ):
+        for result in a_list(body.get("results")):
+            if not isinstance(result, dict):
+                continue
+            day = result.get("first_air_date")
+            if _has_id(result) and isinstance(day, str) and first <= day[:10] <= last:
                 shown.append(_release(result, "series", day[:10]))
-        if page >= (body.get("total_pages") or 1):
+        if page >= _pages(body):
             break
     return {"releases": shown}
 
@@ -1375,7 +1386,7 @@ def _release(result: dict[str, Any], kind: str, day: str) -> dict[str, Any]:
     return {
         "id": f"tmdb:{result['id']}",
         "type": kind,
-        "name": result.get("title") or result.get("name") or "",
+        "name": words(result.get("title")) or words(result.get("name")),
         "poster": _picture(result.get("poster_path"), "w185"),
         "day": day,
     }

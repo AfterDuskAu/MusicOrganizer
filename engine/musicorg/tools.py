@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from musicorg.config import Config, config_path, on_disk_away
+from musicorg.config import READ_ONLY, Config, config_path, is_read_only, on_disk_away
 from musicorg.errors import ToolMissingError
 
 log = logging.getLogger(__name__)
@@ -570,6 +570,8 @@ def no_place_for(folder: Path, size: int, *, converting: bool = False) -> str | 
             "The disk that folder is on isn't connected. Connect it, or choose another folder in "
             "Settings → Downloads, then try again."
         )
+    if is_read_only(folder):
+        return READ_ONLY
     try:
         free = shutil.disk_usage(_nearest(folder)).free
     except OSError:

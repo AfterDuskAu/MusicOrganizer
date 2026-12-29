@@ -32,7 +32,7 @@ struct ArtistsPage: View {
                 GeometryReader { room in
                     let mine = max(230, room.size.width * Self.mineShare)
                     HStack(spacing: 0) {
-                        MineForArtist(name: opened.name)
+                        MineForArtist(name: model.everything.whose(opened.name, asked: opened.asked))
                             .frame(width: mine)
                         Divider()
                         ArtistDiscoverPane(page: page)
@@ -520,6 +520,10 @@ private struct ArtistPageBody: View {
                     .heading()
                     .lineLimit(2)
                     .textSelection(.enabled)
+                if let asked = page.nearestTo {
+                    Text("The music service has no artist called “\(asked)”. This is the nearest it found.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !info.numbers.isEmpty {
                     Text(info.numbers).foregroundStyle(.secondary)
                 }

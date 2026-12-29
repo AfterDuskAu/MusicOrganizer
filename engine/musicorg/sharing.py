@@ -111,6 +111,7 @@ the means without a new dependency, and an announcement made by the app ends wit
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import gzip
 import hashlib
@@ -129,7 +130,7 @@ import stat
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -150,6 +151,7 @@ from musicorg.errors import (
 from musicorg.index import open_index
 from musicorg.library import Library
 from musicorg.normalize import compare_key
+from musicorg.outside import as_json, from_json, split_url
 
 log = logging.getLogger(__name__)
 
@@ -298,6 +300,10 @@ MOST_PART = 256 * 1024 * 1024  # 256 MB in one request
 # a broken connection), up to this much.
 MAX_PART_DISCARD = 257 * 1024 * 1024
 UPLOAD_KEEP_S = 2 * 24 * 3600  # what has arrived waits this long after its last part
+# Nothing more of a film a device is sending has come for this long: it has stopped, and waits
+# for the app to be open on the device again.
+ARRIVING_QUIET_S = 120.0
+TELL_PARTS_S = 4.0  # the app hears of a film's parts no more often than this
 # A film from a device never fills a disk to its last gigabyte: the library's own records
 # (state.json, the index) still need room to be saved (`tools.room_for`).
 ROOM_TO_SPARE = tools.ROOM_TO_SPARE
@@ -309,6 +315,7 @@ NOT_SHARED = "This computer isn't sharing its films just now: that's switched on
 # Which code a pairing that's being saved was sent with (`Share._saving`).
 SAVING_NEW, SAVING_OLDER = "new", "older"
 FILMS_AWAY = "The computer's Movies folder is on a disk that isn't connected to it just now."
+FILMS_READ_ONLY = "The computer can only read its Movies folder, so nothing can be put in it."
 NOT_PAIRED_YET = (
     "The computer couldn't save the pairing just now: its disk may be full. Nothing was paired. "
     "Make some room on it, then try again."
@@ -705,6 +712,31 @@ def kept_media(
     return found
 
 
+# What was last found in the folders of kept films and videos: by which it is, and where.
+_Kept = dict[tuple[str, str], list[tuple[dict[str, Any], SharedFile]]]
+
+
+def _kept_or_last(
+    folders: dict[str, Path], before: _Kept | None
+) -> list[tuple[dict[str, Any], SharedFile]]:
+    """`kept_media`; and for a folder on a disk that isn't connected, what was in it when it
+    was last looked in (`before`, kept up here): its films haven't gone, and a phone was given
+    a list without them (2026-12-29). One of their files asked for meanwhile is refused with
+    why. Since the engine started: nothing is known of a disk that has been away longer."""
+    before = {} if before is None else before
+    away = {name for name, folder in folders.items() if folder and config.on_disk_away(folder)}
+    found = kept_media({name: one for name, one in folders.items() if name not in away})
+    for name, folder in folders.items():
+        videos = name == "media"
+        if name in away:
+            found += before.get((name, str(folder)), [])
+        else:
+            before[name, str(folder)] = [
+                one for one in found if (one[0]["kind"] == "video") == videos
+            ]
+    return found
+
+
 def _must_be_here(lib: Library) -> None:
     """The library's own folder is there. With its drive unplugged, its records read as none and
     its songs as gone: a phone's hearts, plays and listening were answered as taken and lost for
@@ -728,9 +760,11 @@ def the_list(
     *,
     films: dict[str, Path] | None = None,
     adult: bool = False,
+    kept_before: _Kept | None = None,
 ) -> tuple[dict[str, Any], dict[str, SharedFile]]:
     """The list of everything (format 1), and every file it names, by id. `films`: the
-    folders of kept films and videos to list too, when the owner has switched that on.
+    folders of kept films and videos to list too, when the owner has switched that on
+    (`kept_before`: what was in them, for when their disk isn't connected).
     `adult`: the films in the Movies folder's 18+ folder too (kind `adult`, 2026-10-17),
     when the phone asked for them and may have them (`Share.make_list` decides); without
     it none of them is named, and the revision is what it would be without them.
@@ -859,7 +893,7 @@ def the_list(
         for p in heard["playlists"]
     ]  # fmt: skip
     movies: list[dict[str, Any]] = []
-    for entry, main in kept_media(films) if films else []:
+    for entry, main in _kept_or_last(films, kept_before) if films else []:
         if main.adult and not adult:
             continue
         files[main.id] = main
@@ -1395,7 +1429,7 @@ def _moment(value: object, moment: str) -> str | None:
 
 def _revision(watching: dict[str, Any]) -> str:
     body = json.dumps(watching, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def set_watching(profile: str, sent: object) -> str:
@@ -1777,6 +1811,49 @@ def _arrived(uploads: Path, upload_id: str, note: dict[str, Any] | None) -> int:
     return min(int(note["have"]), about.st_size)
 
 
+def _notes(uploads: Path) -> list[dict[str, Any]]:
+    """The notes of every film that's arriving, or was."""
+    try:
+        names = sorted(path.stem for path in uploads.glob("u-*.json"))
+    except OSError:
+        return []
+    return [note for one in names if (note := _read_note(uploads, one)) is not None]
+
+
+def _note_of(
+    notes: list[dict[str, Any]],
+    upload_id: str,
+    kind: str | None,
+    place: tuple[tuple[str, ...] | list[str], str, str, int],
+) -> dict[str, Any] | None:
+    """The note of a film a device sends: its own (`upload_id`), else the very same film's
+    (its place, ending and size to the byte) from the same kind of device (`kind`). A device's
+    accounts are each paired on their own, and nothing says they're one device's: a film half
+    sent under one of them began again from nothing under another (2026-12-29)."""
+    own = next((note for note in notes if note["upload"] == upload_id), None)
+    if own is not None or not kind:
+        return own
+    folder, name, ending, size = place
+    return next(
+        (note for note in notes
+         if note.get("sent_by") == kind
+         and (note["folder"], note["name"], note["type"], note["size"])
+         == (list(folder), name, ending, size)),
+        None,
+    )  # fmt: skip
+
+
+def _has_stopped(uploads: Path, upload_id: str) -> bool:
+    """Whether nothing of a film a device was sending has come for `ARRIVING_QUIET_S`: the
+    app on it was closed, say, or it went to sleep. What it goes by is when its file was last
+    written, which is all the time while a part arrives."""
+    last = 0.0
+    for ending in (".part", ".json"):
+        with contextlib.suppress(OSError):
+            last = max(last, (uploads / f"{upload_id}{ending}").lstat().st_mtime)
+    return time.time() - last > ARRIVING_QUIET_S
+
+
 def _upload_id(
     profile: str,
     device_id: str,
@@ -1904,7 +1981,7 @@ def setup_plugins() -> list[dict[str, str]]:
         address, name = one.get("address"), one.get("name")
         if one.get("adult") is True or not isinstance(address, str) or not isinstance(name, str):
             continue
-        if urlsplit(address).scheme not in ("http", "https") or len(address) > 2000:
+        if split_url(address).scheme not in ("http", "https") or len(address) > 2000:
             continue
         given.append({"name": name, "address": address})
     return given
@@ -2218,15 +2295,18 @@ def _same_device(entry: dict[str, Any], profile: str, device_id: str) -> bool:
     return entry.get("profile") == profile and entry.get("device") == device_id
 
 
-def device_films() -> list[dict[str, Any]]:
+def device_films(keeping: Collection[str] = ()) -> list[dict[str, Any]]:
     """Each paired device's films as it last said them, for the app (`sharing.device_films`),
     each with whether it's in the Movies folder already (`here`), whether the owner asked
     for it (`wanted`), and how much of it has arrived while it's being sent (`arriving`,
-    0 to 1). Only devices still paired. Only looked at."""
+    0 to 1), with `stopped` when nothing more of it has come for a while: never one all here
+    that's being copied into the Movies folder (`keeping`, `Share.being_kept`), which can take
+    longer. Only devices still paired. Only looked at."""
     movies = config.media_folders()["movies"]
     if config.on_disk_away(movies):
         return []  # which of them are here can't be told, and none could be kept (2026-12-28)
     uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
+    notes = _notes(uploads)
     paired = {
         (profile, device["id"])
         for profile, listed in config.load_all_devices().items()
@@ -2253,9 +2333,13 @@ def device_films() -> list[dict[str, Any]]:
             shown["here"] = bool(name) and _named_already(movies.joinpath(*folder), name)
             shown["wanted"] = film["id"] in wanted and not shown["here"]
             upload = _upload_id(profile, device_id, folder, name, film["type"], film["size"])
-            note = _read_note(uploads, upload)
+            place = (folder, name, film["type"], film["size"])
+            note = _note_of(notes, upload, entry.get("kind"), place)
             if note is not None and not shown["here"]:
+                upload = note["upload"]
                 shown["arriving"] = min(_arrived(uploads, upload, note) / film["size"], 1.0)
+                if upload not in keeping and _has_stopped(uploads, upload):
+                    shown["stopped"] = True
             films.append(shown)
         answer.append({"device": device_id, "profile": profile,
                        "kind": entry.get("kind") or "Device", "at": entry.get("at"),
@@ -2263,16 +2347,22 @@ def device_films() -> list[dict[str, Any]]:
     return answer
 
 
-def want_device_film(profile: str, device_id: str, film_id: str, want: bool = True) -> bool:
+def want_device_film(
+    profile: str, device_id: str, film_id: str, want: bool = True, keeping: Collection[str] = ()
+) -> bool:
     """The owner asked for a device's film (or no longer wants it): the device is told at
     its next sync, and sends it. False when that device hasn't said it has that film; a
-    UserError when it couldn't be kept if it came (2026-12-28: it waited for ever)."""
+    UserError when it couldn't be kept if it came (2026-12-28: it waited for ever). No longer
+    wanted, what had arrived of it goes too, once it has stopped coming (2026-12-29); one
+    being copied into the Movies folder (`keeping`) is finished."""
     movies = config.media_folders()["movies"]
     if want and config.on_disk_away(movies):
         raise UserError(
             "Your Movies folder is on a disk that isn't connected. Connect it, then choose Get It "
             "again."
         )
+    if want and config.is_read_only(movies):
+        raise UserError(config.READ_ONLY)
     with _device_films_lock:
         kept = config.load_device_films()
         entry = next((e for e in kept if _same_device(e, profile, device_id)), None)
@@ -2291,6 +2381,17 @@ def want_device_film(profile: str, device_id: str, film_id: str, want: bool = Tr
         wanted = [w for w in entry.get("wanted") or [] if w != film_id]
         entry["wanted"] = [*wanted, film_id] if want else wanted
         config.save_device_films(kept)
+    if not want:
+        film = next(f for f in films if f.get("id") == film_id)
+        with contextlib.suppress(KeyError, TypeError, ValueError):  # a damaged line
+            folder, name = _film_place(film, movies)
+            place = (folder, name, film["type"], film["size"])
+            uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
+            own = _upload_id(profile, device_id, *place)
+            note = _note_of(_notes(uploads), own, entry.get("kind"), place)
+            upload = note["upload"] if note is not None else None
+            if upload and upload not in keeping and _has_stopped(uploads, upload):
+                _forget_arrived(upload, config.app_dirs().cache)
     return True
 
 
@@ -2384,12 +2485,7 @@ def _forget_its_watching(profile: str) -> None:
 def _uploads_of(profile: str) -> list[str]:
     """The films this profile's devices were sending that haven't all arrived."""
     uploads = config.app_dirs().cache / fileops.UPLOADS_DIR
-    try:
-        notes = [path.stem for path in uploads.glob("u-*.json")]
-    except OSError:
-        return []
-    found = ((one, _read_note(uploads, one)) for one in notes)
-    return [one for one, note in found if note is not None and note["profile"] == profile]
+    return [note["upload"] for note in _notes(uploads) if note["profile"] == profile]
 
 
 def forget_uploads_of(profile: str, skip: Iterable[str] = ()) -> None:
@@ -2485,9 +2581,12 @@ class Share:
         # them (2026-10-17): by the device's id in the list of paired devices. Only these
         # are given out, and only to that device.
         self._adult_files: dict[str, dict[str, SharedFile]] = {}
+        self._kept_before: _Kept = {}  # what was in the films' folders when last looked in
+        self._told_part_at: float | None = None  # when the app last heard a film was arriving
         self._film_files: dict[str, SharedFile] = {}  # the films list's, by id
         self._films_built_at: float | None = None
         self._uploading: set[str] = set()  # uploads a request is working on right now
+        self._keeping: set[str] = set()  # those all here, being copied into the Movies folder
         self._keep_lock = threading.Lock()  # one film is copied into the Movies folder at a time
         self._keeps: list[threading.Thread] = []  # those being copied, or waiting to be
         self._sent_here: set[tuple[Path, str]] = set()  # the films devices sent, since it began
@@ -2606,6 +2705,11 @@ class Share:
             self._setup_until = self._clock() + CODE_LIFE_S
             self._setup_profiles = list(profiles)
             return {"code": self._setup_code, "seconds": CODE_LIFE_S}
+
+    def being_kept(self) -> list[str]:
+        """The uploads that are all here and being copied into the Movies folder this moment."""
+        with self._lock:
+            return list(self._keeping)
 
     def leave_out(self, profile: str) -> list[str]:
         """A profile that was removed isn't one a set-up under way can pair with any more.
@@ -2786,6 +2890,7 @@ class Share:
         found, files = the_list(
             self.lib, self.info, self._remembered,
             films=config.media_folders() if self.films else None, adult=adult,
+            kept_before=self._kept_before,
         )  # fmt: skip
         theirs = {file_id: one for file_id, one in files.items() if one.adult}
         with self._lock:
@@ -3028,10 +3133,15 @@ class Share:
         if config.on_disk_away(movies):
             return 500, refusal("unavailable", FILMS_AWAY)
         profile, device = owner
-        # The same film from the same device is the same upload, so a retry carries on.
-        upload_id = _upload_id(profile, device["id"], folder, name, about["type"], about["size"])
         cache = config.app_dirs().cache
         uploads = cache / fileops.UPLOADS_DIR
+        # The same film from the same device is the same upload, so a retry carries on, under
+        # whichever of its accounts is open on it now (`_note_of`).
+        place = (folder, name, about["type"], about["size"])
+        upload_id = _upload_id(profile, device["id"], *place)
+        begun = _note_of(_notes(uploads), upload_id, device["device"], place)
+        if begun is not None:
+            upload_id = begun["upload"]
         with self._lock:
             working = upload_id in self._uploading
             if not working:
@@ -3056,10 +3166,13 @@ class Share:
                 if note is not None:
                     self._forget_upload(upload_id)
                 return 200, {"upload": upload_id, "have": 0, "already": True}
+            if config.is_read_only(movies):  # (one that's there already needs nothing written)
+                return 500, refusal("unavailable", FILMS_READ_ONLY)
             have = _arrived(uploads, upload_id, note)
             if note is not None and have == note["size"]:
                 # All of it arrived before, and it couldn't be kept then: try again now.
                 why = self._keep_upload(note)
+                self._tell()
                 if why is not None:
                     return 500, refusal("unavailable", why)
                 return 200, {"upload": upload_id, "have": 0, "already": True}
@@ -3071,7 +3184,8 @@ class Share:
                     "it, then try again.",
                 )
             note = {"upload": upload_id, "profile": profile, "device": device["id"],
-                    "kind": about["kind"], "folder": list(folder), "name": name,
+                    "sent_by": device["device"], "kind": about["kind"],
+                    "folder": list(folder), "name": name,
                     "type": about["type"], "size": about["size"], "have": have,
                     "at": _now()}  # fmt: skip
             config.ensure_app_dir(cache)
@@ -3114,7 +3228,10 @@ class Share:
         try:
             profile, device = owner
             note = _read_note(uploads, upload_id)
-            if note is None or (note["profile"], note["device"]) != (profile, device["id"]):
+            if note is None or not (
+                (note["profile"], note["device"]) == (profile, device["id"])
+                or note.get("sent_by") == device["device"]  # another account's of it
+            ):
                 return 404, gone, False  # another device's is as good as none
             found = _CONTENT_RANGE.fullmatch((content_range or "").strip())
             if found is None:
@@ -3142,14 +3259,27 @@ class Share:
                     "bad_request", "Only part of that part arrived. Carry on from what has."
                 ), "have": note["have"]}, True  # fmt: skip
             if note["have"] < note["size"]:
+                self._tell_of_a_part()
                 return 200, {"have": note["have"]}, True
             why = self._keep_upload(note)
+            self._tell()  # it's in the Movies folder now, or it couldn't be put there
             if why is not None:
                 return 500, {**refusal("unavailable", why), "have": note["have"]}, True
             return 200, {"have": note["have"], "kept": True}, True
         finally:
             with self._lock:
                 self._uploading.discard(upload_id)
+
+    def _tell_of_a_part(self) -> None:
+        """The app hears that more of a film has arrived, every few seconds at most: until
+        2026-12-29 it heard nothing after the first moment, and a film asked for with Get It
+        stood at "Waiting" until its page was opened again."""
+        now = self._clock()
+        with self._lock:
+            if self._told_part_at is not None and now - self._told_part_at < TELL_PARTS_S:
+                return
+            self._told_part_at = now
+        self._tell()
 
     def _keep_upload(self, note: dict[str, Any]) -> str | None:
         """Copy a film that has all arrived into the Movies folder, under the name it was
@@ -3186,10 +3316,16 @@ class Share:
         # Copying a big film takes a while: the device is syncing all that time.
         worker = threading.Thread(target=keep, name="sharing-keep", daemon=True)
         self._keeps = [one for one in self._keeps if one.is_alive()] + [worker]
-        worker.start()
-        while worker.is_alive():
-            worker.join(KEEP_CHECK_S)
-            self.busy()
+        with self._lock:
+            self._keeping.add(note["upload"])
+        try:
+            worker.start()
+            while worker.is_alive():
+                worker.join(KEEP_CHECK_S)
+                self.busy()
+        finally:
+            with self._lock:
+                self._keeping.discard(note["upload"])
         why = outcome[0] if outcome else _why_not_kept(RuntimeError())
         if why is None:
             self._forget_upload(note["upload"])
@@ -3469,7 +3605,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             length = max(0, min(int(self.headers.get("Content-Length") or 0), MAX_BODY))
-            asked = json.loads(self.rfile.read(length) or b"{}")
+            asked = from_json(self.rfile.read(length) or b"{}")
             code, device, its_id = str(asked.get("code", "")), asked.get("device"), asked.get("id")
             given = asked.get("setup")
         except (ValueError, AttributeError):
@@ -3542,7 +3678,7 @@ class _Handler(BaseHTTPRequestHandler):
             ))  # fmt: skip
             return
         try:
-            sent = json.loads(body or b"{}").get("changes", [])
+            sent = from_json(body or b"{}").get("changes", [])
         except (ValueError, AttributeError, RecursionError):
             self._answer(400, refusal("bad_request", "That isn't a list of changes."))
             return
@@ -3639,7 +3775,7 @@ class _Handler(BaseHTTPRequestHandler):
             ))  # fmt: skip
             return
         try:
-            sent = json.loads(body or b"{}")
+            sent = from_json(body or b"{}")
         except (ValueError, RecursionError):
             self._answer(400, refusal("bad_request", "That isn't a list of what's been watched."))
             return
@@ -3699,7 +3835,7 @@ class _Handler(BaseHTTPRequestHandler):
             ))  # fmt: skip
             return
         try:
-            asked = json.loads(body or b"{}")
+            asked = from_json(body or b"{}")
         except (ValueError, RecursionError):
             self._answer(400, refusal("bad_request", "That isn't a list of films."))
             return
@@ -3733,7 +3869,7 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            asked = json.loads(body or b"{}")
+            asked = from_json(body or b"{}")
         except (ValueError, RecursionError):
             self._answer(400, refusal("bad_request", "That isn't a film to send."))
             return
@@ -3822,7 +3958,9 @@ class _Handler(BaseHTTPRequestHandler):
     # -- answers --
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        # (2026-12-29: one odd character in a change's id, and the device was hung up on, so it sent
+        # the same changes again at every sync.)
+        data = as_json(body)
         squeezed = len(data) > SQUEEZE_OVER and self._reads_gzip()
         if squeezed:  # text like this goes to about an eighth; the quickest setting is enough
             data = gzip.compress(data, compresslevel=1, mtime=0)

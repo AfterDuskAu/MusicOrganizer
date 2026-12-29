@@ -111,6 +111,24 @@ def on_disk_away(folder: Path) -> bool:
     return len(parts) > 2 and parts[1] == "Volumes" and not Path(*parts[:3]).exists()
 
 
+def is_read_only(folder: Path) -> bool:
+    """Whether nothing can be put in a folder, or in the nearest one above it that's there: a
+    disk this Mac can only read, or a share that only lets files be read (2026-12-29: it was
+    taken, and each video was then fetched whole five times over before it was found out). When
+    it can't be told, it's taken to be fine: what can't be written says so itself."""
+    try:
+        there = next((one for one in (folder, *folder.parents) if one.is_dir()), None)
+        return there is not None and not os.access(there, os.W_OK | os.X_OK)
+    except OSError:  # one above it can't be looked in, or its disk or share gives errors
+        return False
+
+
+READ_ONLY = (
+    "Nothing can be put in that folder: this computer can only read it. Choose another folder in "
+    "Settings → Downloads, then try again."
+)
+
+
 def media_folders() -> dict[str, Path]:
     """Where films (`movies`) and videos that aren't music (`media`) the owner keeps are
     put, outside the library: the folders chosen in the app's Settings → Downloads
@@ -985,6 +1003,11 @@ def save_media_folder(kind: str, folder: Path | None) -> Config:
         folder = folder.expanduser()
         if not folder.is_absolute() or not folder.is_dir():
             raise ConfigError(f"{folder} isn't a folder on this computer.")
+        if is_read_only(folder):
+            raise ConfigError(
+                f"Nothing can be put in {folder}: this computer can only read it. "
+                "Choose another folder."
+            )
         chosen[kind] = str(folder)
     config.save()
     return config

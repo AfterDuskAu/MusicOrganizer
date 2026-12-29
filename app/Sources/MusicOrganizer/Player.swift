@@ -115,6 +115,8 @@ final class Player {
     @ObservationIgnored var placeLeft: ((Track) -> Double)?
     /// These were asked for as songs, not as videos played as themselves.
     @ObservationIgnored var onSongsAsked: (([Track]) -> Void)?
+    /// The song that's in it plays again: from its start, or after a pause.
+    @ObservationIgnored var onPlayedAgain: (() -> Void)?
     /// The queue played to its end: this was its last song.
     @ObservationIgnored var onRanOut: ((Track) -> Void)?
     /// A trailer is over, and the songs are back.
@@ -293,6 +295,7 @@ final class Player {
     func queueNext(_ tracks: [Track]) {
         onSongsAsked?(tracks)
         if tracks.isEmpty { return }
+        guard current != nil else { return play(tracks) }  // (a song whose file has gone may be lined up)
         queue.queueNext(tracks) ? goOnIfRunOut() : play(tracks)
     }
 
@@ -300,6 +303,7 @@ final class Player {
     func queueLast(_ tracks: [Track]) {
         onSongsAsked?(tracks)
         if tracks.isEmpty { return }
+        guard current != nil else { return play(tracks) }
         queue.queueLast(tracks) ? goOnIfRunOut() : play(tracks)
     }
 
@@ -439,6 +443,7 @@ final class Player {
             queue.playsAgain()
             audio.play()
             isPlaying = true
+            onPlayedAgain?()
         }
         publishNowPlaying()
     }
@@ -456,6 +461,7 @@ final class Player {
     func previous() {
         if trailer != nil || clock.time > 3 || queue.position == 0 && queue.repeatMode != .all {
             seek(to: 0)
+            onPlayedAgain?()
         } else if let track = queue.back() {
             start(track)
         }
@@ -1040,7 +1046,7 @@ final class Player {
         isPlaying = playing
         clock.time = position
         clock.duration = length ?? track.durationS ?? 0
-        if changed { onTrackChange?(track) }
+        if changed { onTrackChange?(track) } else { onPlayedAgain?() }
         publishNowPlaying()
         lookAhead()
         publishCover(of: track)

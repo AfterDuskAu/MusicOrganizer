@@ -136,6 +136,8 @@ struct SongList: View {
     @State private var selection = Set<Int>()
     /// The whole list the selection's places are in, before any search (`PickedSongs`).
     @State private var listed: [Track] = []
+    /// The same for a playlist: its songs' ids, as they were when these places were picked.
+    @State private var pickedIn: [String] = []
     @State private var sortOrder: [KeyPathComparator<TrackRow>] = []
     /// Which columns show, and in what order: the owner's choice, kept for every list.
     @AppStorage("songColumns") private var columns = TableColumnCustomization<TrackRow>()
@@ -249,12 +251,17 @@ struct SongList: View {
             )
         }.value
         guard !Task.isCancelled else { return }
-        // What's picked stays the songs that were picked. A playlist's own changes set it.
-        if case .playlist = source {} else {
-            let picked = PickedSongs.following(selection, from: listed, to: worked.listed)
-            if selection != picked { selection = picked }
+        // What's picked stays the songs that were picked. A playlist's own changes set it, and which
+        // songs its places are among (`pickedIn`).
+        let picked: Set<Int>
+        if case .playlist = source {
+            picked = PickedSongs.following(selection, from: pickedIn, to: members)
+            pickedIn = members
+        } else {
+            picked = PickedSongs.following(selection, from: listed, to: worked.listed)
             listed = worked.listed
         }
+        if selection != picked { selection = picked }
         // Only what's different is set: a list shown again with the same songs in it
         // would otherwise have its table go through every row again.
         if rows != worked.rows { rows = worked.rows }
@@ -366,6 +373,7 @@ struct SongList: View {
         let (ids, at) = playlist.moving(places, to: place)
         guard ids != playlist.trackIds else { return }
         model.setTracks(ids, of: playlist)
+        pickedIn = ids
         selection = Set(at..<(at + places.filter(playlist.trackIds.indices.contains).count))
     }
 

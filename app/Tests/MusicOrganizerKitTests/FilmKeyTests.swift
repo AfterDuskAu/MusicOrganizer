@@ -48,6 +48,11 @@ final class FilmKeyTests: XCTestCase {
         XCTAssertEqual(FilmKey.subtitles(tracks, language: FilmLanguage.filmsOwn), .on(track(1, "tur")))
     }
 
+    /// 2026-12-29: "en-US" wasn't taken for English, so S put on the first language in the file.
+    func testAnAmericanTrackIsEnglishToo() {
+        XCTAssertEqual(FilmKey.subtitles([track(1, "tur"), track(2, "en-US")], language: "en"), .on(track(2, "en-US")))
+    }
+
     func testSTakesShowingSubtitlesOffAndDoesNothingForAFilmWithNone() {
         let showing = [track(1, "eng"), track(2, "fre", selected: true)]
         XCTAssertEqual(FilmKey.subtitles(showing, language: "en"), .off)

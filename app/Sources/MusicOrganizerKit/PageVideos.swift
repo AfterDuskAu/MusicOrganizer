@@ -78,7 +78,7 @@ public struct PageVideo: Decodable, Equatable, Hashable, Sendable, Identifiable 
     /// Its length as a clock shows it, "4:05" or "1:02:03"; empty when it isn't known.
     public var length: String {
         guard let durationS, durationS > 0 else { return "" }
-        let whole = Int(durationS.rounded())
+        let whole = Int(bounded: durationS.rounded())
         let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60)
         return hours > 0
             ? String(format: "%d:%02d:%02d", hours, minutes, seconds)

@@ -59,6 +59,60 @@ final class SeasonDownloadTests: XCTestCase {
         XCTAssertEqual(SeasonDownload.choices(in: ways, playing: true).map(\.stream.quality), ["1080p", "720p"])
     }
 
+    /// 2026-12-29: with every episode on this Mac, Play All asked the plugins for a quality all the same, and
+    /// fetched the first one again.
+    func testPlayAllNeedsNoQualityWhenAllOfItIsHere() {
+        let episodes = [episode(1), episode(2), episode(1, season: 2), episode(2, day: "2999-01-01", season: 2)]
+        func files(_ names: [String]) -> KeptShelf.Card? {
+            KeptShelf(
+                names.map {
+                    KeptFile(
+                        VideoFiles.File(
+                            url: movies.appendingPathComponent("Series/Made-up Show/\($0).mkv"), bytes: 1, added: Date()),
+                        in: movies)
+                }, titles: KeptTitles()
+            ).series.first
+        }
+        let all = files(["Season 1/Made-up Show S01E01", "Season 1/Made-up Show S01E02", "Season 2/Made-up Show S02E01"])
+        XCTAssertNotNil(all)
+        let today = "2026-12-29"
+        // The one not out yet isn't missed.
+        XCTAssertTrue(SeasonDownload.allHere(from: episodes[0], in: episodes, here: all, today: today))
+        // It goes on into the next season, which isn't here: that one needs a way to play.
+        let first = files(["Season 1/Made-up Show S01E01", "Season 1/Made-up Show S01E02"])
+        XCTAssertFalse(SeasonDownload.allHere(from: episodes[0], in: episodes, here: first, today: today))
+        // From the second season on, what's missing before it doesn't matter.
+        let second = files(["Season 2/Made-up Show S02E01"])
+        XCTAssertTrue(SeasonDownload.allHere(from: episodes[2], in: episodes, here: second, today: today))
+        XCTAssertFalse(SeasonDownload.allHere(from: episodes[0], in: episodes, here: second, today: today))
+        XCTAssertFalse(SeasonDownload.allHere(from: episodes[0], in: episodes, here: nil, today: today))
+    }
+
+    /// 2026-12-29: Next Episode, with a plugin that couldn't be asked, shut the one being watched for a page
+    /// with nothing on it to choose.
+    func testAnEpisodeBeingWatchedGoesOnWhenNobodyCanSayHowTheNextIsPlayed() throws {
+        func found(_ ways: [String], unasked: Bool) throws -> StreamsAnswer {
+            let sources = ways.isEmpty ? [] : try answer([("A", ways)]).sources
+            return StreamsAnswer(sources: sources, problems: unasked ? [.init(addon: "B", message: "Down.")] : [])
+        }
+        XCTAssertTrue(NextEpisode.staysPlaying(nil, playing: true))
+        XCTAssertTrue(NextEpisode.staysPlaying(try found([], unasked: true), playing: true))
+        // They all answered: none has it. Or there's something on its page to choose from.
+        XCTAssertFalse(NextEpisode.staysPlaying(try found([], unasked: false), playing: true))
+        XCTAssertFalse(NextEpisode.staysPlaying(try found([stream("720p")], unasked: true), playing: true))
+        // At its end, or with nothing in the player: there's nothing to go on with.
+        XCTAssertFalse(NextEpisode.staysPlaying(nil, playing: false))
+        // What's said over it.
+        XCTAssertEqual(
+            SeasonDownload.noWay(for: "Made-up Show S1 E2", playing: true, in: try found([], unasked: true)),
+            "No way to play Made-up Show S1 E2 was found, and some of your plugins couldn't be asked just now. "
+                + "Try again in a moment.")
+        XCTAssertEqual(
+            SeasonDownload.noWay(for: "Made-up Show S1 E2", playing: false, in: try found([], unasked: false)),
+            "None of your plugins has a way to download Made-up Show S1 E2.")
+        XCTAssertTrue(SeasonDownload.noWay(for: "x", playing: true, in: nil).contains("couldn't be asked"))
+    }
+
     // MARK: each episode's way
 
     func testTheSameQualityFromTheSamePluginElseTheNextPluginElseNone() throws {

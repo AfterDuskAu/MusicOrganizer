@@ -13,7 +13,16 @@ from pathlib import Path
 
 import pytest
 from test_rpc import Capture, code, opened, out, result, root, server  # noqa: F401  (fixtures)
-from test_sharing import OTHER, OTHER_ID, SONG, SONG_ID, filled, snapshot  # noqa: F401
+from test_sharing import (  # noqa: F401
+    OTHER,
+    OTHER_ID,
+    SONG,
+    SONG_ID,
+    VIDEO,
+    VIDEO_ID,
+    filled,
+    snapshot,
+)  # fmt: skip
 
 from musicorg import imports, listening, playlistfile, rpc
 from musicorg.errors import NotFoundError, UserError
@@ -243,6 +252,19 @@ def test_an_m3u_that_names_the_title_first_is_told_apart_by_its_files(tmp_path: 
         song("Clocks", "Coldplay", seconds=200),
         song("One More Time", "Daft Punk", seconds=320),
         song("Here", "Alessia Cara", seconds=215),
+    ]
+
+
+def test_a_file_address_is_a_file_however_its_written(tmp_path: Path) -> None:
+    """2026-12-29: "[2019] Album" was taken for a server's address, and the song left out
+    with nothing said; "Track #1" ended at its #."""
+    path = saved(tmp_path, "Loose.m3u8",
+                 "#EXTM3U\nfile://[2019] Album/A - One.mp3\nfile:///Rips/B - Track #1.mp3\n"
+                 "file://localhost/Rips/C%20-%20Two.mp3\n")  # fmt: skip
+    assert playlistfile.read(path)["tracks"] == [
+        song("One", "A"),
+        song("Track #1", "B"),
+        song("Two", "C"),
     ]
 
 
@@ -514,6 +536,17 @@ def test_a_playlist_of_the_librarys_is_saved_as_a_file(filled: Library, tmp_path
     assert wanted.read_bytes() == first == (tmp_path / "Morning (2).m3u8").read_bytes()
     # Nothing in the library was written, moved or touched: the songs are only named.
     assert snapshot(filled.root) == before
+
+
+def test_a_playlists_saved_videos_are_in_the_file_too(filled: Library, tmp_path: Path) -> None:  # noqa: F811
+    """2026-12-29: they were counted as songs that aren't in the library any more."""
+    (mix,) = [p for p in listening.create_playlist(filled, "Both") if p["name"] == "Both"]
+    for track_id in (SONG_ID, VIDEO_ID):
+        listening.add_to_playlist(filled, mix["id"], track_id)
+    saved = playlistfile.export(filled, mix["id"], tmp_path / "Both.m3u8")
+    assert (saved["songs"], saved["left_out"]) == (2, 0)
+    lines = (tmp_path / "Both.m3u8").read_text(encoding="utf-8").splitlines()
+    assert lines[3::2] == [str(filled.root.joinpath(*rel.split("/"))) for rel in (SONG, VIDEO)]
 
 
 def test_a_playlist_isnt_saved_where_it_mustnt_be(filled: Library, tmp_path: Path) -> None:  # noqa: F811

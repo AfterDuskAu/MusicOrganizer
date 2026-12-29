@@ -230,7 +230,7 @@ public struct MediaQuality: Equatable, Sendable {
     public init(_ choice: StreamChoice) {
         var bytes: Int?
         if let bandwidth = choice.bandwidth, let seconds = choice.seconds, seconds > 0 {
-            bytes = Int(Double(bandwidth) / 8 * seconds)
+            bytes = Int(bounded: Double(bandwidth) / 8 * seconds)
         }
         self.init(height: choice.height, bytes: bytes, seconds: choice.seconds, estimated: true)
     }
@@ -252,7 +252,7 @@ public struct MediaQuality: Equatable, Sendable {
 
     /// "4:05", "1:02:03".
     public static func clock(_ seconds: Double) -> String {
-        let whole = Int(seconds.rounded())
+        let whole = Int(bounded: seconds.rounded())
         let (hours, minutes, rest) = (whole / 3600, whole / 60 % 60, whole % 60)
         return hours > 0
             ? String(format: "%d:%02d:%02d", hours, minutes, rest)
@@ -294,7 +294,7 @@ extension MediaLinks {
                 last.contains(item.element.id) ? 1 : 0,
                 -(known?.height ?? -1),
                 -(known?.bytes ?? -1),
-                -Int(known?.seconds ?? -1),
+                -Int(bounded: known?.seconds ?? -1),
                 item.offset
             )
         }

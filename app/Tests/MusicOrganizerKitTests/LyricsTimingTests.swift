@@ -82,4 +82,48 @@ final class LyricsTimingTests: XCTestCase {
         XCTAssertEqual(given["duration_s"] as? Int, 201)
         XCTAssertEqual(given["video_type"] as? String, "MUSIC_VIDEO_TYPE_UGC")
     }
+
+    /// Lyrics looked up, taken away and read, put right on 2026-12-29.
+    func testTimesWrittenWithTwoColonsAreTimes() {
+        let lines = LRC.parse("[01:23:45]a\n[02:00:5]b")
+        XCTAssertEqual(lines.map(\.time), [83.45, 120.5])
+        XCTAssertEqual(lines.map(\.text), ["a", "b"])
+        XCTAssertEqual(LRC.parse("[01:23:4567]a\n[1:2:x]b\n[1:2:3:4]c"), [])
+    }
+
+    func testLyricsASongIsShownWithCanBeTakenAwayInEditDetails() throws {
+        func read(_ words: String) throws -> TrackLyrics {
+            try JSONDecoder().decode(TrackLyrics.self, from: Data(words.utf8))
+        }
+        let heard = try read(#"{"synced": "[00:01.00]La", "plain": null, "how": "heard"}"#).toEdit(shown: [])
+        XCTAssertTrue(heard.text == "[00:01.00]La" && heard.found)
+        // A song with words of its own has those, and one with none an empty box.
+        let shown = LRC.parse("[00:02.50]Published")
+        let own = try read(#"{"synced": "[00:01.00]La", "plain": "La", "how": "heard"}"#).toEdit(shown: shown)
+        XCTAssertTrue(own.text == "La" && !own.found)
+        let timed = try read(#"{"synced": "[00:01.00]La", "plain": "La"}"#).toEdit(shown: shown)
+        XCTAssertTrue(timed.text == "[00:01.00]La" && !timed.found)
+        let none = try read(#"{"synced": null, "plain": null}"#)
+        XCTAssertTrue(none.toEdit(shown: []).text.isEmpty && !none.toEdit(shown: []).found)
+        // Published ones, found as it played: kept nowhere but in the app.
+        let published = none.toEdit(shown: shown)
+        XCTAssertTrue(published.text == "[00:02.50]Published" && published.found)
+    }
+
+    func testALibrarysSongIsLookedUpAsTheSongItIs() {
+        let rip = Track(path: "Music/Band/Tune.mp3", title: "Tune", trackId: "t_1", sourceId: "vid")
+        var asked = LyricsLookUp.asked(title: "Tune", artist: "Band", album: "", length: 230, for: rip)
+        XCTAssertEqual(asked["path"] as? String, "Music/Band/Tune.mp3")
+        XCTAssertNil(asked["video_id"])  // the engine's to say, with its length
+        XCTAssertEqual(asked["duration_s"] as? Double, 230)
+        XCTAssertNil(asked["album"])
+        // One that isn't in the library is its own official track.
+        let found = Track(path: "yt:vid", title: "Tune", sourceId: "vid")
+        asked = LyricsLookUp.asked(title: "Tune", artist: "", album: "LP", length: nil, for: found)
+        XCTAssertEqual(asked["video_id"] as? String, "vid")
+        XCTAssertTrue(asked["path"] == nil && asked["duration_s"] == nil && asked["artist"] == nil)
+
+        XCTAssertTrue(LyricsLookUp.nothingTimed(shown: true).contains("nothing timed"))
+        XCTAssertTrue(LyricsLookUp.nothingTimed(shown: false).hasPrefix("No lyrics"))
+    }
 }

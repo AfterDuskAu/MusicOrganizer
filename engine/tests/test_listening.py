@@ -681,6 +681,31 @@ def test_a_song_joins_a_playlist_once(lib: Library) -> None:
         listening.add_to_playlist(lib, mix["id"], "")
 
 
+def test_an_edit_undone_gives_back_only_the_lyrics_it_took_away(lib: Library) -> None:
+    """2026-12-29: lyrics in none of a song's files, taken away in Edit Details."""
+    listening.refuse_lyrics(lib, "one", "b_1")
+    listening.refuse_lyrics(lib, "two", "b_2")
+    listening.refuse_lyrics(lib, "two", "b_3")  # taken away already
+    listening.allow_lyrics(lib, "b_3")
+    assert listening.lyrics_refused(lib) == {"one", "two"}
+    listening.allow_lyrics(lib, "b_1")
+    assert listening.lyrics_refused(lib) == {"two"}
+
+
+def test_a_song_joins_a_playlist_thats_in_deleted_items(lib: Library) -> None:
+    """2026-12-29: one that arrived while its playlist was deleted was never in it again."""
+    (mix,) = listening.create_playlist(lib, "Mix")
+    video = "vid" + "A1b2C3d4"
+    assert listening.wait_for(lib, mix["id"], [video]) == 1
+    listening.delete_playlist(lib, mix["id"])
+    assert listening.arrived(lib, video, "t_came") == 1
+    assert listening.add_to_playlist(lib, mix["id"], "t_put")
+    assert listening.get(lib)["playlists"] == []
+    listening.restore_playlist(lib, mix["id"])
+    assert listening.get(lib)["playlists"][0]["track_ids"] == ["t_came", "t_put"]
+    assert not listening.add_to_playlist(lib, "pl_gone", "t_put")
+
+
 def test_a_song_heard_to_the_end_from_youtube_is_remembered(lib: Library) -> None:
     assert listening.get(lib)["heard"] == []
     assert listening.heard(lib, "DuQGokwsWF8")["count"] == 1

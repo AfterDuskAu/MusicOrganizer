@@ -28,16 +28,39 @@ public struct DeviceFilms: Decodable, Sendable, Equatable {
         public let wanted: Bool
         /// How much of it has arrived (0 to 1) while it's being sent.
         public let arriving: Double?
+        /// Nothing more of it has come for a while: the app on the device was closed, say.
+        public let stopped: Bool?
 
         public init(
             id: String, kind: String = "movie", title: String, year: String? = nil, show: String? = nil,
             season: Int? = nil, episode: Int? = nil, type: String = "mkv", size: Int64, poster: String? = nil,
-            item: String? = nil, here: Bool = false, wanted: Bool = false, arriving: Double? = nil
+            item: String? = nil, here: Bool = false, wanted: Bool = false, arriving: Double? = nil,
+            stopped: Bool? = nil
         ) {
             (self.id, self.kind, self.title, self.year, self.show) = (id, kind, title, year, show)
             (self.season, self.episode, self.type, self.size) = (season, episode, type, size)
             (self.poster, self.item, self.here, self.wanted, self.arriving) = (poster, item, here, wanted, arriving)
+            self.stopped = stopped
         }
+
+        /// What its card shows under it.
+        public enum Standing: Equatable, Sendable {
+            /// It's arriving: how much of it is here.
+            case arriving(Double)
+            /// It waits for the app to be open on the device; and how much of it came before it stopped
+            /// (2026-12-29: the card said "Arriving 43%" for two days).
+            case waiting(Double?)
+            /// It can be asked for.
+            case offered
+        }
+
+        public var standing: Standing {
+            if let arriving { return stopped == true ? .waiting(arriving) : .arriving(arriving) }
+            return wanted ? .waiting(nil) : .offered
+        }
+
+        /// How much of it is here, for the card: never "100%" before it's kept.
+        public static func percent(_ part: Double) -> String { "\(min(Int((part * 100).rounded(.down)), 99))%" }
 
         public var isEpisode: Bool { !(show ?? "").isEmpty }
 
@@ -85,6 +108,12 @@ public struct DeviceFilms: Decodable, Sendable, Equatable {
 
     public init(devices: [Device] = []) { self.devices = devices }
 
+    /// One of them was asked for, or is arriving: what comes of it is looked for whichever page is showing
+    /// (2026-12-29: kept while another page showed, it wasn't among the films here till the page was opened).
+    public var isAwaited: Bool {
+        devices.contains { $0.films.contains { !$0.here && ($0.wanted || $0.arriving != nil) } }
+    }
+
     /// A film on a device, as the page shows it: once, however many of the device's accounts
     /// said they have it (each account of a device is paired on its own, and a device's
     /// downloads are the same in each), and every pairing that said so, to ask each.
@@ -114,8 +143,10 @@ public struct DeviceFilms: Decodable, Sendable, Equatable {
             let films = theirs.filter { !$0.here }.map { film -> Waiting in
                 let from = pairings.filter { $0.films.contains { $0.id == film.id } }
                 let said = from.flatMap { $0.films.filter { $0.id == film.id } }
-                // Arriving under any pairing, else asked for under any: shown so.
-                let shown = said.first { $0.arriving != nil } ?? said.first { $0.wanted } ?? film
+                // Arriving under any pairing, else stopped part way, else asked for under any: shown so.
+                let shown =
+                    said.first { $0.arriving != nil && $0.stopped != true } ?? said.first { $0.arriving != nil }
+                    ?? said.first { $0.wanted } ?? film
                 return Waiting(kind: kind, film: shown, from: from)
             }
             return films.isEmpty ? nil : (kind, films)

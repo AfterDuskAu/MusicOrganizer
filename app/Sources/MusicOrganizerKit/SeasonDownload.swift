@@ -56,6 +56,32 @@ public enum SeasonDownload {
         .sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }
     }
 
+    /// Whether Play All can play every episode from `first` on from its file: none of them needs a way to
+    /// play, so no quality is asked for (2026-12-29: a season downloaded whole asked the plugins all the
+    /// same, and wouldn't start without them). By the rule that plays each one after the one before.
+    public static func allHere(
+        from first: MediaDetails.Video, in episodes: [MediaDetails.Video], here: KeptShelf.Card?, today: String
+    ) -> Bool {
+        guard let here else { return false }
+        var one: MediaDetails.Video? = first
+        while let now = one {
+            guard here.file(season: now.season, episode: now.episode) != nil else { return false }
+            one = NextEpisode.after(now.id, in: episodes, today: today)
+        }
+        return true
+    }
+
+    /// What's said when an episode has no way to download it, or (`playing`) to play it. `found` nil: nobody
+    /// could be asked.
+    public static func noWay(for name: String, playing: Bool, in found: StreamsAnswer?) -> String {
+        guard let found else { return "Your plugins couldn't be asked just now. Try again in a moment." }
+        let what = playing ? "play" : "download"
+        return found.someUnasked
+            ? "No way to \(what) \(name) was found, and some of your plugins couldn't be asked just now. "
+                + "Try again in a moment."
+            : "None of your plugins has a way to \(what) \(name)."
+    }
+
     /// What's said once the season's downloads have been asked for: "Downloading 7
     /// episodes of Season 2. Not found in 1080p: E05." `waiting`: how many of them wait
     /// for another episode of the same torrent first. `unasked`: no way was found, but not every

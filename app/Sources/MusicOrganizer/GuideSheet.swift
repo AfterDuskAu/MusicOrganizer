@@ -150,7 +150,7 @@ struct GuideSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 question(
                     "I found \(Guided.what(batch.count, from: page.seeds)). "
-                        + Guided.downloadNote(minutes: batch.minutes, days: batch.days))
+                        + Guided.downloadNote(takes: batch.takes))
                 if let note = page.note {
                     Text(note).font(.callout).foregroundStyle(.secondary)
                 }

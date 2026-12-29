@@ -64,7 +64,7 @@ public enum LRC {
     /// Timed lyrics as text: one `[mm:ss.xx]words` line for each line with its time.
     public static func text(of timed: [(time: Double, text: String)]) -> String {
         timed.map { line in
-            let hundredths = Int((max(0, line.time) * 100).rounded())
+            let hundredths = Int(bounded: (max(0, line.time) * 100).rounded())
             return String(
                 format: "[%02d:%02d.%02d]%@", hundredths / 6000, hundredths / 100 % 60,
                 hundredths % 100, line.text)
@@ -80,9 +80,16 @@ public enum LRC {
         return thousandths / 1000
     }
 
-    /// "01:23.45" or "1:23" → seconds. Nil for anything else, such as "ar:Name".
+    /// "01:23.45" or "1:23" → seconds, and "01:23:45", as some write the hundredths: the engine
+    /// takes those too, and saved them as timed (2026-12-29: they never lit up). Nil for anything
+    /// else, such as "ar:Name".
     private static func seconds(_ stamp: Substring) -> Double? {
-        let parts = stamp.split(separator: ":", omittingEmptySubsequences: false)
+        var parts = stamp.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 3, (1...3).contains(parts[2].count), parts[2].allSatisfy(\.isNumber),
+            parts[1].allSatisfy(\.isNumber)
+        {
+            parts = [parts[0], "\(parts[1]).\(parts[2])"]
+        }
         guard parts.count == 2, let minutes = Int(parts[0]), minutes >= 0,
             parts[1].first?.isNumber == true, let secs = Double(parts[1]), secs >= 0
         else { return nil }

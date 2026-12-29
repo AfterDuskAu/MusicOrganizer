@@ -1350,11 +1350,23 @@ class QueueStore:
         if not rows:
             return None, {}
         batch_id = str(rows[0]["batch_id"])
+        return batch_id, self.tally_of(kind, batch_id)
+
+    def tally_of(self, kind: str, batch_id: str) -> dict[str, int]:
+        """How many of one batch's jobs of a kind are in each state."""
         counted = self._rows(
             "SELECT state, COUNT(*) AS n FROM jobs WHERE kind = ? AND batch_id = ? GROUP BY state",
             (kind, batch_id),
         )
-        return batch_id, {str(row["state"]): int(row["n"]) for row in counted}
+        return {str(row["state"]): int(row["n"]) for row in counted}
+
+    def batches(self, kind: str) -> list[str]:
+        """The batches with jobs of a kind, the newest first."""
+        rows = self._rows(
+            "SELECT batch_id FROM jobs WHERE kind = ? GROUP BY batch_id ORDER BY MAX(id) DESC",
+            (kind,),
+        )
+        return [str(row["batch_id"]) for row in rows]
 
     def copies(self, batch_id: str) -> tuple[int, int]:
         """Of a batch of songs copied in (`queue.copied`): how many have been, and how many

@@ -198,17 +198,22 @@ def lyrics_extras(query: ExtrasQuery) -> Extras | None:
 
 
 def cover_extras(query: ExtrasQuery) -> Extras | None:
-    if not query.album.browse_id:
-        # A SoundCloud track has no album: its own picture is its cover (2026-10-12). Nor
-        # has a fan's mashup, put up as a video and never released (2026-12-21).
-        found = query.candidate
-        upload = query.its_own and found.video_type == youtube.UPLOAD
-        if (youtube.is_soundcloud(found.video_id) or upload) and found.thumbnail:
-            own = artwork.art_from_url(found.thumbnail)
-            return Extras(cover=own.data, cover_mime=own.mime) if own is not None else None
-        return None
-    art = artwork.album_art(query.album.browse_id, cache=query.cache)
+    art = _cover(query.candidate, query.album.browse_id, query.cache, its_own=query.its_own)
     return Extras(cover=art.data, cover_mime=art.mime) if art is not None else None
+
+
+def _cover(
+    found: Candidate, browse_id: str | None, cache: Any, *, its_own: bool
+) -> artwork.Art | None:
+    """The cover for a file that is (`its_own`) or was matched to this track: its album's."""
+    if browse_id:
+        return artwork.album_art(browse_id, cache=cache)
+    # A SoundCloud track has no album: its own picture is its cover (2026-10-12). Nor
+    # has a fan's mashup, put up as a video and never released (2026-12-21).
+    upload = its_own and found.video_type == youtube.UPLOAD
+    if (youtube.is_soundcloud(found.video_id) or upload) and found.thumbnail:
+        return artwork.art_from_url(found.thumbnail)
+    return None
 
 
 EXTRAS: list[ExtrasHook] = [lyrics_extras, cover_extras]
@@ -2969,9 +2974,12 @@ def edit_job(ctx: JobContext) -> Outcome:
         change.lyrics = (lyrics.plain_from(synced) if synced else text) or tags.REMOVE
     if cover is not None:
         change.cover, change.cover_mime = cover, tags.JPEG
+    lrc = path.with_suffix(".lrc")
+    if text == "" and not lrc.is_file() and not tags.read_tags(path).lyrics:
+        # Emptied, with none of its own: what it was shown with is in none of its files.
+        listening.refuse_lyrics(ctx.lib, op.params.get("musicorg_id"), ctx.batch.batch_id)
     fileops.write_tags(ctx.batch, path, change)
 
-    lrc = path.with_suffix(".lrc")
     if synced:
         fileops.write_sidecar(ctx.batch, path, ".lrc", synced.encode("utf-8"))
     elif text is not None and lrc.is_file():
@@ -3441,6 +3449,47 @@ def _official_for(
     return official, candidate
 
 
+def lyrics_query(lib: Library, index: Index, rel_path: str, query: lyrics.Query) -> lyrics.Query:
+    """`query` for a song in the library, with what only the engine knows of it: its
+    official track and how long that is, and which version the file is, as `lyrics_job`
+    has them (2026-12-29: Karaoke took a rip for its track, and saved the album's timing
+    with it, every line half a minute early)."""
+    video_id, official_s = _official_track(lib, index, rel_path)
+    versions = query.versions
+    try:
+        current = tags.read_tags(browse.track_path(lib, rel_path))
+        if current.title == query.title:  # else it's being given another in Edit Details
+            versions = browse.versions_of(current, lib)
+    except MusicOrgError as exc:
+        log.info("lyrics: %s's tags couldn't be read: %s", rel_path, exc)
+    return replace(query, video_id=video_id, official_s=official_s, versions=versions)
+
+
+def _official_track(lib: Library, index: Index, rel_path: str) -> tuple[str | None, float | None]:
+    """A library song's official track, and its length: a download is its track. A rip has
+    its match's, which may be another cut (a music video's sound, with its intro). (None,
+    None) when the length isn't known: the track's timing can't be told to fit then."""
+    track = index.library_track(rel_path.replace("\\", "/"))
+    if track is None or not track.get("source_id"):
+        return None, None
+    if track.get("source") == "youtube_music":
+        return str(track["source_id"]), track.get("duration_s")
+    if not track.get("origin_path"):
+        return None, None
+    origin = state.normalise_path(Path(track["origin_path"]))
+    decisions, folders = state.decisions(lib.load_state().data), scan.source_folders(lib, index)
+    for item in index.items_in_states(DONE_STATES):
+        if state.normalise_path(Path(scan.item_path(folders, item))) != origin:
+            continue
+        chosen = _chosen(index, {**item, "state": "matched_user"}, decisions)
+        found = _Official(chosen["payload"] if chosen else None)
+        _, candidate = _official_for({origin: found}, track)
+        length = (candidate or {}).get("duration_s")
+        if candidate is not None and length:
+            return str(candidate["video_id"]), float(length)
+    return None, None
+
+
 def plan_lyrics(
     lib: Library,
     index: Index,
@@ -3541,7 +3590,9 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
     """`musicorg artwork [--missing]`: a plan giving library files their cover: the
     album's official cover, or the owner's `art_url`. With `missing`, only files with no
     cover or a cover that isn't square (a converter's video frame), and never one whose cover
-    the owner chose by hand (`browse.owner_covers`). A file with neither an official match nor
+    the owner chose by hand (`browse.owner_covers`); and a download that came without its
+    cover (the internet dropped, or it was refused) gets the one it would have had
+    (2026-12-29: it was never looked for again). A file with neither an official match nor
     an `art_url` gets no automatic cover."""
     officials = _officials(lib, index)
     chosen = browse.owner_covers(lib) if missing else set()
@@ -3554,7 +3605,10 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
             continue
         official, candidate = _official_for(officials, track)
         browse_id = (candidate or {}).get("album_browse_id")
-        if not browse_id and not official.art_url:
+        by_track = bool(browse_id or official.art_url)
+        came = missing and not by_track and track.get("source") in ("youtube_music", "soundcloud")
+        video_id = track.get("source_id") if came else None  # a download: its own track's
+        if not by_track and not video_id:
             skipped["no_official_cover"] = skipped.get("no_official_cover", 0) + 1
             continue
         if missing and track["musicorg_id"] in chosen:
@@ -3563,10 +3617,12 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
         if track["musicorg_id"] in waiting:
             skipped["on_its_way"] = skipped.get("on_its_way", 0) + 1
             continue
-        if missing and artwork.is_square(tags.read_tags(path).cover):
+        cover = tags.read_tags(path).cover if missing else None
+        # (A fan's upload has its video's picture, which isn't square and is all there is.)
+        if cover and (video_id or artwork.is_square(cover)):
             skipped["has_cover"] = skipped.get("has_cover", 0) + 1
             continue
-        albums.add(browse_id or official.art_url or "")
+        albums.add(browse_id or official.art_url or str(video_id))
         ops.append(
             fileops.PlanOp(
                 action="artwork",
@@ -3575,6 +3631,7 @@ def plan_artwork(lib: Library, index: Index, *, missing: bool = False) -> fileop
                     "musicorg_id": track["musicorg_id"],
                     "browse_id": browse_id,
                     "art_url": None if browse_id else official.art_url,
+                    "video_id": video_id,
                     "missing": missing,
                 },
             )  # fmt: skip
@@ -3709,6 +3766,12 @@ def artwork_job(ctx: JobContext) -> Outcome:
     with open_index(ctx.lib.paths, write=True) as index:
         if op.params.get("browse_id"):
             art = artwork.album_art(str(op.params["browse_id"]), cache=index)
+        elif op.params.get("video_id"):
+            video_id = str(op.params["video_id"])
+            soundcloud = youtube.is_soundcloud(video_id)
+            look = youtube.soundcloud_track if soundcloud else youtube.get_track
+            found = look(video_id)
+            art = found and _cover(found, found.album_browse_id, index, its_own=True)
         else:
             art = artwork.art_from_url(str(op.params["art_url"]))
     if art is None:
@@ -3752,8 +3815,9 @@ def undo(lib: Library, batch_id: str, *, dry_run: bool = False) -> fileops.UndoR
         jobs = store.jobs(batch_id=batch_id)
     if any(job["kind"] == "swap" for job in jobs):  # for `queue.tally`: how the last one stands
         with open_queue(lib.paths, write=True) as store:
-            store.set_meta(queue.SWAP_UNDONE, batch_id)
+            queue.note_swap_undone(store, batch_id)
     ops = [op for job in jobs if job["payload"].get("ops") for op in _ops(job["payload"])]
+    listening.allow_lyrics(lib, batch_id)
     record = fileops.read_batch(lib, batch_id)
     touched = _touched_paths(record)
     touched |= {

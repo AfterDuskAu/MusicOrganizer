@@ -64,7 +64,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 
 from musicorg import (
     applemusic,
@@ -86,6 +86,7 @@ from musicorg.errors import OfflineError, SignInError, UserError, YouTubeError, 
 from musicorg.index import Index
 from musicorg.library import Library
 from musicorg.normalize import parse_tags
+from musicorg.outside import split_url
 from musicorg.tags import TrackTags
 from musicorg.youtube import Candidate
 
@@ -125,7 +126,7 @@ def youtube_playlist_id(link: str, *, signed_in: bool = False) -> str:
     if not text:
         raise UserError("Paste a playlist's link first.")
     if "/" in text or "?" in text:
-        url = urlsplit(text if "://" in text else "https://" + text)
+        url = split_url(text if "://" in text else "https://" + text)
         if (url.hostname or "").lower() not in YOUTUBE_HOSTS:
             raise UserError("That isn't a YouTube or YouTube Music link.")
         ids = parse_qs(url.query).get("list") or []

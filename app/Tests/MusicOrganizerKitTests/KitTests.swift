@@ -1274,9 +1274,58 @@ final class SongVideoTests: XCTestCase {
             Guided.what(25, from: [Seed(kind: "lastfm", label: "your Last.fm")]),
             "25 songs like your most played on Last.fm")
         XCTAssertEqual(Guided.what(10, from: []), "10 songs")
-        XCTAssertTrue(Guided.downloadNote(minutes: 150, days: 1).contains("about 2½ hours"))
-        XCTAssertFalse(Guided.downloadNote(minutes: 150, days: 1).contains("daily limit"))
-        XCTAssertTrue(Guided.downloadNote(minutes: 400, days: 2).contains("over 2 days"))
+    }
+
+    func testWhatADownloadTakesIsSaidBeforeItStarts() {
+        let roomy = Guided.takes(25, minutes: 150, allowance: 25, limit: 250)
+        XCTAssertTrue(roomy.contains("about 2½ hours") && !roomy.contains("limit"))
+        XCTAssertTrue(Guided.downloadNote(takes: roomy).hasSuffix("anything you already have. " + roomy))
+        // 2026-12-29: the day's limit was used up, and the question said how many minutes it takes.
+        XCTAssertEqual(
+            Guided.takes(25, minutes: 50, allowance: 0, limit: 250),
+            "Your limit of 250 downloads in 24 hours is used up for now, so they start by themselves as it frees up.")
+        XCTAssertTrue(
+            Guided.takes(400, minutes: 800, days: 2, allowance: 250, limit: 250)
+                .hasSuffix("the other 150 start by themselves as it frees up, over about 2 days."))
+        XCTAssertTrue(
+            Guided.takes(1, minutes: 2, allowance: -4, limit: 250).contains("so it starts by itself as it frees up"))
+    }
+
+    private func song(_ n: Int, _ title: String, artist: String) -> Track {
+        Track(
+            path: "Music/\(artist)/\(n) \(title).m4a", title: title, artist: artist, albumArtist: artist,
+            trackId: "t_\(n)")
+    }
+
+    func testTheOwnersSideOfAnArtistsPageIsTheArtistTheyClicked() {
+        let library = Library(tracks: [song(1, "One", artist: "Some Uploader"), song(2, "Two", artist: "JAY-Z")])
+        // The service has no page for an uploader: what it found is the nearest, somebody else.
+        XCTAssertEqual(library.whose("Some Loader", asked: "Some Uploader"), "Some Uploader")
+        XCTAssertEqual(library.whose("JAY-Z", asked: "jayzee"), "JAY-Z")
+        XCTAssertEqual(library.whose("Air", asked: nil), "Air")
+        XCTAssertEqual(library.whose("Air", asked: "Nobody Here"), "Air")
+    }
+
+    func testASongDeletedIsNotInTheLibraryOnItsArtistsPage() {
+        func on(_ id: String, _ title: String, owned: Bool = true) -> ArtistSong {
+            ArtistSong(candidate: ImportCandidate(videoId: id, title: title, artists: ["Air"]), owned: owned)
+        }
+        let (one, two, twin) = (song(1, "One", artist: "Air"), song(2, "Two", artist: "Air"), song(3, "two", artist: "Air"))
+        let songs = [on("a", "One"), on("b", "Two"), on("c", "Three")]
+        let marks = { (gone: [Track], left: [Track]) in
+            ArtistSongs.after(losing: gone, songs, library: Library(tracks: left)).map(\.owned)
+        }
+        XCTAssertEqual(marks([one], [two]), [false, true, true])
+        XCTAssertEqual(marks([two], [one, twin]), [true, true, true])  // the other copy of it is still here
+        XCTAssertEqual(marks([song(4, "One", artist: "Phoenix")], []), [true, true, true])
+        // By the service's own id too, whatever its title is in the library now.
+        func renamed(_ id: String) -> Track {
+            Track(
+                path: "Music/Air/\(id).m4a", title: "Another Name", artist: "Somebody", albumArtist: "Somebody",
+                trackId: "t_\(id)", sourceId: id)
+        }
+        XCTAssertEqual(marks([renamed("a")], [two]), [false, true, true])
+        XCTAssertEqual(marks([one], [renamed("a")]), [true, true, true])
     }
 
     func testWhatADownloadStartedAutomaticallySays() {

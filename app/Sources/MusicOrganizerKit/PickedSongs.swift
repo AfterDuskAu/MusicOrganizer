@@ -28,6 +28,24 @@ public enum PickedSongs {
             })
     }
 
+    /// The same for a playlist, by its songs' ids, where a song may be more than once: its second line is
+    /// still its second line. One that has gone (deleted from the library, taken off on a paired phone)
+    /// isn't picked any more (2026-12-29: the highlight stayed at its places, over the songs after them,
+    /// and Remove from This Playlist, which asks nothing, was done to those).
+    public static func following(_ picked: Set<Int>, from before: [String], to after: [String]) -> Set<Int> {
+        guard before != after, !picked.isEmpty else { return picked }
+        var lines: [String: [Int]] = [:]
+        for (place, id) in after.enumerated() { lines[id, default: []].append(place) }
+        var met: [String: Int] = [:]
+        var now: Set<Int> = []
+        for (place, id) in before.enumerated() {
+            let turn = met[id, default: 0]
+            met[id] = turn + 1
+            if picked.contains(place), let there = lines[id], turn < there.count { now.insert(there[turn]) }
+        }
+        return now
+    }
+
     /// What Play in a song's right-click menu plays: with several picked, those songs and no others, in
     /// the list's order (2026-12-29: 3, 7 and 12 picked played 3, 4, 5…, while Play Next beside it took
     /// the three); with one, the list from there on, as a double click does.

@@ -6347,3 +6347,58 @@ in the middle of it no longer shows the last one's playlists until its own are r
 - A row on Home by two genres, one of which its list hasn't got, names only that one.
 
 **2026-12-29, 10:00. How the queue stands, quicker:** `queue.tally`, which the app asks as it opens since 28 December (is a run of Find Missing Lyrics or Covers still going?), took 25 seconds on the busy disk the first time the new version was opened, and the Downloads page waited behind it. It read every job there ever was, each with its plan. `queue.sqlite` has two more indexes now (`jobs_kind`, `jobs_batch_kind`), given to a queue made before them the first time it's opened for writing. Its version is the same, so an older engine opens it as before; if they can't be made (a full disk, another writer), it's only slower. The same answers on a copy of the owner's queue.
+
+2026-12-29, midday. **Lyrics, playlists and Settings → Downloads:** twelve, from two readings and a second reader's corrections.
+
+- **Karaoke and Find Timed Lyrics on a rip of a music video** took the album's timing and Karaoke saved it with the song, every line as early as the video's introduction is long. The app sent the file's own length as the official track's, which switched the check off. It says which song it is now, and the engine knows the rest, as Find Missing Lyrics does (`lyrics.find`'s `path`, `pipeline.lyrics_query`).
+- **Wrong lyrics a song is only shown with can be taken away** (timed by ear, or found as it played). A song with none of its own had an empty box in Edit Details, "Empty the box to remove the lyrics" under it, and they were back at every play. They're in the box, which says what they are; emptied, the song has none until it's given some, or that's undone (`listening.refuse_lyrics`).
+- **Times written `[01:23:45]`** were saved as timed and never lit up (`LRC.seconds`).
+- **Karaoke said no lyrics were found** with the song's words on the screen. It says nothing timed was found.
+- **Space held down in Sync by Tapping** timed a line at each repeat. It's one tap.
+- **Lyrics that couldn't be looked up** are looked up again when the song is played again, however it is, as the panel says.
+- **Play Next and Add to Queue did nothing** after a song whose file has gone was clicked with nothing else playing. They play.
+- **Songs picked in a playlist** that then left it (deleted from the library, or taken off on a paired phone) left the highlight on the songs that moved up, and Remove from This Playlist, which asks nothing, took those (`PickedSongs.following`).
+- **A folder this computer can only read** was taken for movies or videos, and each video was then fetched whole five times. It's refused in Settings, no video of the service's is fetched for one, and no device is asked to send a film to it (`config.is_read_only`).
+- **A song that arrived while its playlist was in Deleted Items** was never in it once it was put back, nor was one put in it then.
+- **A 256 swap stopped and started again is two**, and only the second could be undone. With it undone, or stopped before it had swapped a song, Settings says how the one before it stands, and that one can be undone too (`queue.tally`'s `earlier`).
+- **Export Playlist left out music videos** saved in the library, saying their files had gone.
+
+2026-12-29, afternoon. **Artists, covers and the day's limit:** four, from another reading.
+
+- **Find Missing Covers gives a download its cover.** One that came without it (the internet dropped, or it was refused) was passed over at every run, since only a rip's cover was looked for, and the app said every song had its cover. It's found as it would have been when the song came: its album's, or a SoundCloud track's or a fan's upload's own picture (`plan_artwork`, `artwork_job`'s `video_id`).
+- **An artist clicked in Mine keeps their songs on the left.** The service has no page for some of them (somebody who uploads their own, two artists together): it gives its nearest, whose name was then looked for in the library, which said "You have none of their songs yet." The page says it's the nearest that was found (`Library.whose`, `ArtistBrowser.nearestTo`).
+- **The question before several downloads says what's left of the day's limit**, as Download Automatically and imports do once they've started. With the limit used up it said "It takes about 50 minutes" (`Guided.takes`).
+- **A song deleted while its artist's page is open isn't "In your library" there any more**, and can be downloaded again (`ArtistSongs.after`).
+
+2026-12-29, evening. **The film player, films from devices, and odd answers from outside:** from three more readings, and
+from breaking good answers at random.
+
+- **Play All plays from the files on this Mac.** Its first episode was fetched again though it was here, and with no plugin to be reached it wouldn't start at all. With every episode from there on here, no quality is asked for (`SeasonDownload.allHere`).
+- **Play goes on after the moon's After This Episode.** It had paused on the episode's last picture, and Play did nothing: the next one is played now, as it would have been.
+- **S puts on English subtitles marked `en-US`.** It took them for another language and put on the first in the file.
+- **Next Episode leaves the film playing when the plugins can't be reached**, and says why over it. It shut the one being watched for a page with nothing to choose from (`NextEpisode.staysPlaying`, one rule with the paired video apps).
+- **Why a film couldn't be converted can be read** on its card in Videos → Movies/Series. It was cut off after its first words.
+- **A film whose length is never known shuts at its end.** It stood on its last picture for good, with the screen kept on, and showed the wheel while it was paused.
+- **Get It shows how far the film has come, and that it's here.** The engine told the app nothing after the first moment, so the card said "Waiting" until its page was opened again, with the film already in the Movies folder.
+- **A film that stopped coming says so.** With the app closed on the device half way, the card said "Arriving 43%" for two days. After two minutes with nothing new it's "43% here. Waiting for your iPad", and Don't Get It lets go of what had come (`sharing.device_films`'s `stopped`). One that's all here and being copied into the Movies folder, which can take longer, hasn't stopped.
+- **A film half sent under one of a device's accounts goes on under another.** It was all sent again. The same film, to the byte, from the same kind of device is one upload now.
+- **A phone player is still told of films whose disk isn't connected.** Its sync went well and left it none to choose from. What was there when the engine last looked is named, and one asked for meanwhile is refused with why. (After the engine has started again it knows nothing of them until the disk is back.)
+- **A film watched a second time was watched then.** Its mark kept the first day, so a Not Watched given on another device between the two took the mark off everywhere when it arrived (`Finished.playedAgain`). The paired video apps have the same rule to change.
+- The bear in the menu bar says when syncing couldn't start. It said "Bear Media is starting…" for good.
+- A web page or a stream that gives an absurd length or part number can't stop the app (`Int(bounded:)`,
+  `Int(listed:)`; `BrokenAnswersTests` breaks what the app itself reads at random, the same way each run).
+- A profile opened for the first time doesn't start with the last one's shuffle and repeat, and Return pressed
+  twice in New Playlist makes one playlist.
+- **One odd entry from a plugin or a website no longer loses the rest** (`outside`, a new small module: a
+  shape that isn't one is nothing). One address of "http://[" from one plugin hid every plugin's ways to play; a
+  name, a genre or a number of the wrong kind lost a whole list or page, TMDB's too. Found by breaking good
+  answers at random, tens of thousands of times, which `test_outside.py` now does a little of each time.
+- **Half an emoji from a paired device, or in lyrics found, is a "?".** One in a change's id, a playlist's name or a
+  film's title left the device with no answer, so it sent the same again at every sync (`outside.from_json`, `as_json`).
+- A link pasted that isn't one ("https://[…") is refused in the same plain words as any other.
+- A plugin's "2h 5min" is two hours and five minutes; it was read as 2 minutes. "0 min" is no length. An episode whose
+  season or number, or a torrent's file whose place, comes written as words ("1") isn't left out.
+- A playlist file's song in a folder like "[2019] Album", or named "Track #1", is found by its name (`file://` lines).
+- Import from Stremio counts a series whose watched record can't be read among those it couldn't line up.
+- **Play All starts only while you're still there.** With the plugins slow to answer, it could begin its first episode from the file here after another page, film or profile had been opened.
+- A paired device offering a film that's in the Movies folder already is told so when the folder can only be read, as before.

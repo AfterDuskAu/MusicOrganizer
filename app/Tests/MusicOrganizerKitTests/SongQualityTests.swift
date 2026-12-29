@@ -272,5 +272,16 @@ final class SwapStoppedTests: XCTestCase {
         }
         XCTAssertTrue(try read(#"{"batch_id":"b","total":1,"states":{"done":1},"held":null,"undone":true}"#).undone)
         XCTAssertFalse(try read(#"{"batch_id":null,"total":0,"states":{},"held":null}"#).undone)
+
+        // The one before it, which can be undone still (2026-12-29).
+        let before = try read(
+            #"{"batch_id":"a","total":9,"states":{"done":4,"cancelled":5},"undone":false,"earlier":"undone"}"#)
+        XCTAssertTrue(before.canUndo)
+        XCTAssertEqual(
+            SongQuality.progress(before),
+            "The last swap was undone. The one before it was stopped: 4 of 9 songs done.")
+        let none = QueueTally(batchId: "a", total: 9, states: ["done": 4], earlier: "nothing")
+        XCTAssertTrue(SongQuality.progress(none)!.hasPrefix("The last swap changed no songs. The one before it is over"))
+        XCTAssertNil(try read(#"{"batch_id":"b","total":1,"states":{"done":1},"undone":true,"earlier":null}"#).earlier)
     }
 }

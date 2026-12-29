@@ -128,6 +128,44 @@ public struct TrackLyrics: Decodable, Sendable {
     /// kept apart from them (`library.lyrics` gives it since 2026-12-23), and saving the sheet
     /// isn't to write it in with a word put right.
     public var saved: String { (how == nil ? synced : nil) ?? plain ?? "" }
+
+    /// What Edit Details puts in its box. A song with no lyrics of its own has the ones it's shown with
+    /// (`found`), so that wrong ones can be taken away (2026-12-29: the box was empty, "Empty the box to
+    /// remove the lyrics" under it, and they were back at every play): the ones timed by ear, which the
+    /// engine keeps, or `shown`, looked up as it played since the app opened.
+    public func toEdit(shown: [LyricLine]) -> (text: String, found: Bool) {
+        guard saved.isEmpty else { return (saved, false) }
+        if let synced, !synced.isEmpty { return (synced, true) }
+        return (LRC.text(of: shown.map { (time: $0.time, text: $0.text) }), !shown.isEmpty)
+    }
+}
+
+/// Looking a song's lyrics up by its names (`lyrics.find`), and what's said of it.
+public enum LyricsLookUp {
+    /// What's asked. For a song in the library, which song it is: the engine knows how long its official
+    /// track is, and the file may be another cut of it (2026-12-29: the file's own length was sent as the
+    /// track's, and Karaoke saved the album's timing with a rip of the music video).
+    public static func asked(
+        title: String, artist: String, album: String, length: Double?, for track: Track
+    ) -> [String: Any] {
+        var asked: [String: Any] = ["title": title]
+        if !artist.isEmpty { asked["artist"] = artist }
+        if !album.isEmpty { asked["album"] = album }
+        if let length { asked["duration_s"] = length }
+        if track.trackId != nil, track.videoId == nil, !track.isVideo {
+            asked["path"] = track.path
+        } else if let videoId = track.sourceId {
+            asked["video_id"] = videoId
+        }
+        return asked
+    }
+
+    /// Under the song's name once Karaoke has found nothing that's timed. `shown`: words are up already.
+    public static func nothingTimed(shown: Bool) -> String {
+        shown
+            ? "Only the plain lyrics it has already were found; nothing timed."
+            : "No lyrics were found for this song."
+    }
 }
 
 /// What Karaoke costs. Lining lyrics up with a video fetches the video's whole sound
@@ -1287,6 +1325,13 @@ public struct Library: Sendable {
         return ArtistsOwn(artist: artistsByKey[key], alsoOn: key.isEmpty ? [] : creditsByKey[key] ?? [])
     }
 
+    /// Whose songs go beside an artist's page: the artist asked for by name, when there are songs of
+    /// theirs here. The one the service found for it may be another (2026-12-29: "You have none of their
+    /// songs yet." of an artist clicked in this very library).
+    public func whose(_ found: String, asked: String?) -> String {
+        asked.flatMap { songs(of: $0).words == nil ? nil : $0 } ?? found
+    }
+
     /// Newest first: what came into the library most recently.
     public func recentlyAdded() -> [Track] {
         tracks.filter { $0.acquired != nil }
@@ -1619,10 +1664,18 @@ public func listenedTime(_ seconds: Double) -> String {
     return minutes == 0 ? "\(secs) sec" : "\(minutes) min \(secs) sec"
 }
 
+extension Int {
+    /// A whole number of what a web page, a plugin or a player said, whatever it said: one too big to hold,
+    /// or no number at all, stops the app if it's turned into one as it is (2026-12-29).
+    public init(bounded said: Double) {
+        self = said.isNaN ? 0 : Int(Swift.min(Swift.max(said, -1e15), 1e15))
+    }
+}
+
 /// "3:07", "1:02:45".
 public func clockTime(_ seconds: Double?) -> String {
     guard let seconds, seconds.isFinite, seconds >= 0 else { return "–:––" }
-    let whole = Int(seconds.rounded(.down))
+    let whole = Int(bounded: seconds.rounded(.down))
     let (hours, minutes, secs) = (whole / 3600, whole / 60 % 60, whole % 60)
     return hours > 0
         ? String(format: "%d:%02d:%02d", hours, minutes, secs)

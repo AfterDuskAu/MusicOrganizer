@@ -48,7 +48,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
-from urllib.parse import urlsplit
 
 from musicorg import addons, config, fileops, listening, naming, scan, state, tags, tools
 from musicorg.errors import (
@@ -61,6 +60,7 @@ from musicorg.errors import (
 )
 from musicorg.index import open_index
 from musicorg.library import Library
+from musicorg.outside import split_url
 
 log = logging.getLogger(__name__)
 
@@ -173,7 +173,7 @@ def _addons_to_export() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         address = one.get("address")
         if not isinstance(address, str) or (addons.for_child() and addons.is_adult(one)):
             continue
-        parts = urlsplit(address)
+        parts = split_url(address)
         is_plain = parts.path.strip("/") == "manifest.json" and not parts.query
         # A plain one goes as the engine keeps it (what its manifest said: nothing in
         # it is the owner's); of the other kind only the name is ever written down.

@@ -56,6 +56,9 @@ final class ArtistBrowser {
     struct Asked: Equatable {
         let name: String
         let artistId: String?
+        /// The name it was asked for by, when that's all there was: the artist found for it may be
+        /// another, the service's nearest (2026-12-29).
+        var asked: String?
     }
 
     @ObservationIgnored var lookUp: LookUp?
@@ -119,7 +122,9 @@ final class ArtistBrowser {
 
     /// An artist on the Discover list: by id when a search found them, else by name.
     func open(_ listed: ListedArtist) {
-        show(Asked(name: listed.name, artistId: listed.artistId), remember: true)
+        show(
+            Asked(name: listed.name, artistId: listed.artistId, asked: listed.artistId == nil ? listed.name : nil),
+            remember: true)
     }
 
     /// Look an artist up by name: typed in the box, or a song's artist.
@@ -127,8 +132,10 @@ final class ArtistBrowser {
         let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty else { return }
         // The artist already showing: nothing to ask.
-        if phase == .shown, info?.name.caseInsensitiveCompare(wanted) == .orderedSame { return }
-        show(Asked(name: wanted, artistId: nil), remember: true)
+        if phase == .shown, opened?.asked == wanted || info?.name.caseInsensitiveCompare(wanted) == .orderedSame {
+            return
+        }
+        show(Asked(name: wanted, artistId: nil, asked: wanted), remember: true)
     }
 
     /// One of the artists this one's listeners also play.
@@ -153,7 +160,7 @@ final class ArtistBrowser {
     private func show(_ asked: Asked, remember: Bool) {
         guard let lookUp else { return }
         if remember, phase == .shown, let info {
-            before.append(Asked(name: info.name, artistId: info.artistId))
+            before.append(Asked(name: info.name, artistId: info.artistId, asked: opened?.asked))
         }
         run += 1
         let mine = run
@@ -169,7 +176,7 @@ final class ArtistBrowser {
                 if found.found {
                     info = found
                     // As YouTube Music spells them, and by id from now on.
-                    opened = Asked(name: found.name, artistId: found.artistId)
+                    opened = Asked(name: found.name, artistId: found.artistId, asked: asked.asked)
                     phase = .shown
                 } else {
                     phase = .missing(asked.name)
@@ -179,6 +186,25 @@ final class ArtistBrowser {
                 phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// The name asked for, when the artist showing isn't called that.
+    var nearestTo: String? {
+        guard let info, let asked = opened?.asked, ArtistNames.key(asked) != ArtistNames.key(info.name) else {
+            return nil
+        }
+        return asked
+    }
+
+    /// The library lost these songs: they can be downloaded again, and aren't in it any more
+    /// (2026-12-29: they were "In your library" until the artist was opened again).
+    func lost(_ gone: [Track], from library: Library) {
+        guard !gone.isEmpty else { return }
+        func after(_ songs: [ArtistSong]) -> [ArtistSong] { ArtistSongs.after(losing: gone, songs, library: library) }
+        // (Read before it's written: both in one line is one change inside another, which stops the app.)
+        if let songs = info?.songs { info?.songs = after(songs) }
+        if let songs = allSongs { allSongs = after(songs) }
+        if let songs = album?.songs { album?.songs = after(songs) }
     }
 
     /// Every song of theirs, in place of the page's few. One request a hundred songs.

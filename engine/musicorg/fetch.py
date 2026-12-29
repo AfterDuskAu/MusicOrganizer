@@ -73,10 +73,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
-from urllib.parse import urlsplit
 
 from musicorg import convert, fileops, tools, youtube
 from musicorg.errors import FileOperationError, MusicOrgError, ReplayMissError, UserError
+from musicorg.outside import split_url, whole_number
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +169,7 @@ def check_address(url: str) -> str:
     """`url`, if it's one this module may fetch: a web address, not YouTube's or
     SoundCloud's. FetchError otherwise; ReplayMissError in replay mode for anything not
     on this computer."""
-    found = urlsplit(url.strip())
+    found = split_url(url.strip())
     host = (found.hostname or "").lower().rstrip(".")
     if found.scheme not in ("http", "https") or not host:
         raise FetchError("Only a web address (http or https) can be downloaded.")
@@ -528,7 +528,7 @@ class Fetcher:
         again while it's under way, it's the same download; one that ended starts afresh,
         with nothing of the last one."""
         for address in (page_url, media_url):
-            found = urlsplit(address.strip())
+            found = split_url(address.strip())
             host = (found.hostname or "").lower().rstrip(".")
             if found.scheme not in ("http", "https") or not host:
                 raise FetchError("Only a video from a web page (http or https) can be saved.")
@@ -843,7 +843,7 @@ class Fetcher:
         return kept if _same_folder(Path(kept).parent, root.joinpath(*job.folder)) else None
 
     def _run(self, job: _Fetch) -> None:
-        host = urlsplit(job.url).hostname or "the plugin"
+        host = split_url(job.url).hostname or "the plugin"
         # The same one, stopped a moment ago, may still be putting its files down.
         with self._lock:
             before = self._let_be.pop(job.id, None)
@@ -1015,7 +1015,7 @@ class Fetcher:
     def _answered(self, job: _Fetch, response: Any, host: str, roomy: bool) -> _Answer:
         """What an answer from the address is (`_Answer`). FetchError when it's no film
         at all, or there's no room for it (`roomy`: that has been looked at already)."""
-        final = (urlsplit(response.url).hostname or "").lower()
+        final = (split_url(response.url).hostname or "").lower()
         if final and _gated(final):
             raise FetchError(
                 "That address leads to YouTube or SoundCloud, which aren't downloaded here."
@@ -1036,7 +1036,7 @@ class Fetcher:
         if status not in (200, 206):
             raise FetchError(f"{host} answered with an error (HTTP {status}).")
         kind = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if kind in PLAYLIST_TYPES or urlsplit(job.url).path.lower().endswith(".m3u8"):
+        if kind in PLAYLIST_TYPES or split_url(job.url).path.lower().endswith(".m3u8"):
             return _Answer(playlist=True)
         if kind in PAGE_TYPES:
             raise FetchError(f"{host} gave a web page, not a film: nothing was downloaded.")
@@ -1055,7 +1055,7 @@ class Fetcher:
                 log.info("fetch: the address sent the whole film again; starting afresh")
             job.heard(0)
             length = response.headers.get("Content-Length") or ""
-            size = int(length) if length.isdigit() and coded == "identity" else None
+            size = whole_number(length) if coded == "identity" else None
         head = b""
         if job.have == 0:
             # A playlist of parts that doesn't say so: its first line says it.
@@ -1359,15 +1359,14 @@ def _content_range(header: str | None) -> tuple[int, int | None] | None:
         return None
     span, _, whole = header[len("bytes ") :].partition("/")
     first, _, _ = span.partition("-")
-    if not first.strip().isdigit():
-        return None
-    return int(first), int(whole) if whole.strip().isdigit() else None
+    start = whole_number(first)
+    return None if start is None else (start, whole_number(whole))
 
 
 def _ending(found: dict[str, Any], url: str) -> str:
     """The ending a fetched film is kept with: from what ffprobe says it is, else its
     address's, else `.mp4`."""
-    named = urlsplit(url).path.rsplit(".", 1)
+    named = split_url(url).path.rsplit(".", 1)
     asked = "." + named[1].lower() if len(named) == 2 and named[1].lower() in VIDEO_ENDINGS else ""
     kind = str((found.get("format") or {}).get("format_name") or "")
     for word, ending in FORMAT_ENDINGS:

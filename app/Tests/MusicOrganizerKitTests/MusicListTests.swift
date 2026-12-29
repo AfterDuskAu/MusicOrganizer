@@ -27,6 +27,19 @@ final class MusicListTests: XCTestCase {
         XCTAssertEqual(PickedSongs.following([5], from: [a], to: [a, b]), [])
     }
 
+    func testAPlaylistsPickedRowsFollowItsSongs() {
+        // The two picked were deleted from the library: the ones that moved up aren't picked.
+        XCTAssertEqual(PickedSongs.following([0, 1], from: ["a", "b", "c", "d"], to: ["c", "d"]), [])
+        XCTAssertEqual(PickedSongs.following([1, 3], from: ["a", "b", "c", "d"], to: ["b", "c", "d"]), [0, 2])
+        // A song that's in it twice: the line that was picked, and none once it's in it once.
+        XCTAssertEqual(PickedSongs.following([2], from: ["a", "b", "a"], to: ["n", "a", "b", "a"]), [3])
+        XCTAssertEqual(PickedSongs.following([2], from: ["a", "b", "a"], to: ["a", "b"]), [])
+        // The same list, a new order, and a place that isn't in it.
+        XCTAssertEqual(PickedSongs.following([0, 2], from: ["a", "b", "c"], to: ["a", "b", "c"]), [0, 2])
+        XCTAssertEqual(PickedSongs.following([0], from: ["a", "b", "c"], to: ["b", "c", "a"]), [2])
+        XCTAssertEqual(PickedSongs.following([7], from: ["a"], to: ["a", "b"]), [])
+    }
+
     func testAFoundSongIsHandedBackAsItWasFound() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

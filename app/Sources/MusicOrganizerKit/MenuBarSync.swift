@@ -224,8 +224,6 @@ public enum MenuBarSync {
         return startsAtLogin && !anotherRunning ? .menuBar : .quit
     }
 
-    /// The menu's first line: whether devices can sync now. `stopped`: the engine stopped, or
-    /// the library didn't open (2026-12-01: it said "starting…" for good, and nothing synced).
     /// Said when the profile that's open has syncing off while others have it on (2026-12-23, the
     /// second audit): the switch is each profile's own, and a video app's sync isn't the open
     /// profile's affair, so leaving the Mac on a child's or a new profile stopped everybody's devices
@@ -237,8 +235,13 @@ public enum MenuBarSync {
         return "Syncing is off in this profile, so no device syncs while it's open. \(who) \(have) it on."
     }
 
-    public static func heading(_ status: SharingStatus?, stopped: Bool = false) -> String {
+    /// The menu's first line: whether devices can sync now. `stopped`: the engine stopped, or
+    /// the library didn't open (2026-12-01: it said "starting…" for good, and nothing synced).
+    /// `failed`: Sync was asked for and couldn't start, which Settings → Sync says why (2026-12-29:
+    /// that was "starting…" for good too).
+    public static func heading(_ status: SharingStatus?, stopped: Bool = false, failed: Bool = false) -> String {
         if stopped { return "Syncing has stopped" }
+        if failed { return "Syncing couldn't start: see Sync Settings" }
         guard let status else { return "Bear Media is starting…" }
         guard status.on else { return "Syncing is off" }
         switch status.devices.count {

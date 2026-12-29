@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from musicorg import fileops, naming, tags
+from musicorg import fileops, listening, naming, tags
 from musicorg.errors import AudioError, NotFoundError, OutsideLibraryError
 from musicorg.index import Index
 from musicorg.library import Library
@@ -512,8 +512,12 @@ def owner_lyrics(lib: Library) -> set[str]:
     taken away), by MUSICORG_ID. Read from the journal as `typed_titles` is: an `edit`
     batch that changed a song's lyrics tag, or wrote or set aside its `.lrc`, and wasn't
     undone. A lyrics plan leaves these songs alone (2026-12-07): what the owner put
-    right by hand is never looked up again over them."""
-    return set(_from_journal("lyrics", lib, lambda: _owner_lyrics(lib)))
+    right by hand is never looked up again over them.
+
+    And the ones whose lyrics timed by ear they took away, which the journal says nothing
+    of (`listening.refuse_lyrics`)."""
+    found = set(_from_journal("lyrics", lib, lambda: _owner_lyrics(lib)))
+    return found | listening.lyrics_refused(lib)
 
 
 def _owner_lyrics(lib: Library) -> set[str]:

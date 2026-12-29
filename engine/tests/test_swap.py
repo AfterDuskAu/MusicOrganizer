@@ -447,9 +447,57 @@ def test_a_swap_undone_says_so(
     pipeline.undo(lib, batch_id)
     said.append(tally()["undone"])
     # Another swap, after it: that one hasn't been undone.
-    swap(lib, index)
+    _, second = swap(lib, index)
     said.append(tally()["undone"])
     assert said == [False, False, True, False]
+    pipeline.undo(lib, second)
+    assert (tally()["undone"], tally()["earlier"]) == (True, None)  # nor can the first be again
+
+
+def test_the_swap_before_the_one_undone_can_be_undone_too(lib: Library, signed_in: None) -> None:
+    """2026-12-29: a swap stopped and started again is two, and only the second could be."""
+
+    def tally() -> dict[str, Any]:
+        server = rpc.Server(io.BytesIO(), rpc.Writer(io.BytesIO()))
+        server.lib = lib
+        try:
+            return server.queue_tally({"kind": "swap"})
+        finally:
+            server.lib = None
+
+    with open_queue(lib.paths, write=True) as store:
+        for batch, states in (("one", ("done", "cancelled")), ("empty", ("cancelled",)),
+                              ("two", ("done", "done"))):  # fmt: skip
+            swapped(store, batch, states)
+    assert (tally()["batch_id"], tally()["undone"], tally()["earlier"]) == ("two", False, None)
+    with open_queue(lib.paths, write=True) as store:
+        queue.note_swap_undone(store, "two")
+    said = tally()
+    assert (said["batch_id"], said["undone"], said["earlier"]) == ("one", False, "undone")
+    assert (said["total"], said["states"]) == (2, {"done": 1, "cancelled": 1})
+    with open_queue(lib.paths, write=True) as store:
+        queue.note_swap_undone(store, "one")
+        assert queue.undone_swaps(store) == ["two", "one"]
+    assert (tally()["batch_id"], tally()["undone"], tally()["earlier"]) == ("two", True, None)
+
+    # The newest stopped before it had swapped one, or none was offered: the one before it is told.
+    with open_queue(lib.paths, write=True) as store:
+        swapped(store, "three", ("done",))
+        swapped(store, "four", ("queued", "cancelled"))
+    assert (tally()["batch_id"], tally()["earlier"]) == ("four", None)  # it's still going
+    with open_queue(lib.paths, write=True) as store:
+        swapped(store, "five", ("cancelled", "needs_review"))
+    assert (tally()["batch_id"], tally()["earlier"]) == ("three", "nothing")
+    with open_queue(lib.paths, write=True) as store:
+        queue.note_swap_undone(store, "three")
+    assert (tally()["batch_id"], tally()["undone"], tally()["earlier"]) == ("five", False, None)
+
+
+def swapped(store: Any, batch: str, states: tuple[str, ...]) -> None:
+    """A swap with a song in each of these states."""
+    store.add_jobs([{"batch_id": batch, "kind": "swap"} for _ in states], "2026-12-29")
+    for job, now in zip(store.jobs(batch_id=batch), states, strict=True):
+        store.update_job(job["id"], "2026-12-29", state=now)
 
 
 def test_a_swap_can_be_stopped(
@@ -1038,11 +1086,11 @@ def test_settings_can_say_how_far_the_swap_has_got(
     try:
         assert srv.queue_tally({"kind": "swap"}) == {
             "batch_id": None, "total": 0, "states": {}, "held": None,
-            "undone": False}  # fmt: skip
+            "undone": False, "earlier": None}  # fmt: skip
         _, batch_id = swap(lib, index)
         assert srv.queue_tally({"kind": "swap"}) == {
             "batch_id": batch_id, "total": 1, "states": {"done": 1}, "held": None,
-            "undone": False}  # fmt: skip
+            "undone": False, "earlier": None}  # fmt: skip
     finally:
         srv.shutdown()
 

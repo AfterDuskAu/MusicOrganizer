@@ -44,9 +44,9 @@ import json
 import os
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from musicorg.errors import ReplayMissError, UserError
+from musicorg.outside import split_url, whole_seconds
 
 SITE = "https://music.apple.com"
 PAGE_HOSTS = frozenset({"music.apple.com", "geo.music.apple.com", "embed.music.apple.com"})
@@ -87,7 +87,7 @@ def _http(url: str) -> str | None:
             url, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT_S, stream=True
         ) as response:
             # Followed redirects stay on Apple Music's own site.
-            if (urlsplit(str(response.url)).hostname or "").lower() not in PAGE_HOSTS:
+            if (split_url(str(response.url)).hostname or "").lower() not in PAGE_HOSTS:
                 raise AppleMusicError("Apple Music sent that link somewhere that isn't its own.")
             if response.status_code == 404:
                 return None
@@ -113,7 +113,7 @@ def parse_link(link: str) -> tuple[str, str, str]:
     text = link.strip()
     if not text:
         raise AppleMusicError("Paste a playlist's link first.")
-    url = urlsplit(text if "://" in text else "https://" + text)
+    url = split_url(text if "://" in text else "https://" + text)
     host = (url.hostname or "").lower()
     if host not in PAGE_HOSTS | OLD_HOSTS:
         raise AppleMusicError("That isn't an Apple Music link.")
@@ -218,12 +218,7 @@ def _song(
     if not title:
         return None
     artist = _text(raw.get("artistName")) or _first_title(raw.get("subtitleLinks")) or album_artist
-    duration = raw.get("duration")
-    seconds = (
-        round(duration / 1000)
-        if isinstance(duration, int | float) and not isinstance(duration, bool) and duration > 0
-        else None
-    )
+    seconds = whole_seconds(raw.get("duration"))
     return {
         "title": title,
         # Apple writes several artists as one name ("Calvin Harris & Dua Lipa"): the song

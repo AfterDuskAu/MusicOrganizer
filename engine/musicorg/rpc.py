@@ -124,6 +124,7 @@ from musicorg.errors import (
     YouTubeBlockedError,
 )
 from musicorg.index import GaveWay, open_for_rebuild, open_index, open_queue
+from musicorg.outside import as_json
 
 log = logging.getLogger(__name__)
 
@@ -433,11 +434,9 @@ class Writer:
         self._lock = threading.Lock()
 
     def send(self, message: dict[str, Any]) -> None:
-        # Half an emoji (a plugin that cuts its words at so many characters sends one) can't be
-        # written as UTF-8: it's a "?" (2026-12-24; it ended the thread that was answering, and
-        # the app waited for that answer for good).
-        line = json.dumps(message, ensure_ascii=False, default=str).encode("utf-8", "replace")
-        line += b"\n"
+        # (One that couldn't be written ended the thread that was answering, and the app waited for
+        # that answer for good: 2026-12-24.)
+        line = as_json(message, default=str) + b"\n"
         with self._lock:
             try:
                 self._stream.write(line)
@@ -2807,7 +2806,12 @@ class Server:
         """The films each paired video app said it has downloaded (2026-11-10, section 3),
         with whether each is here already, asked for, or arriving. Read from what the
         devices said: works with sharing off too."""
-        return {"devices": sharing.device_films()}
+        return {"devices": sharing.device_films(self._being_kept())}
+
+    def _being_kept(self) -> list[str]:
+        """The devices' films being copied into the Movies folder this moment."""
+        share = self._share
+        return share.being_kept() if share is not None else []
 
     def sharing_film_titles(self, params: dict[str, Any]) -> dict[str, Any]:
         """Which title each film in the Movies folder is, from the app (2026-12-23), for a
@@ -2838,9 +2842,9 @@ class Server:
                 "Your devices can't send films just now. Switch on “Share your movies and "
                 "downloaded videos too” in Settings → Sync, then choose Get It again.",
             )
-        if not sharing.want_device_film(profile, device, film, want):
+        if not sharing.want_device_film(profile, device, film, want, self._being_kept()):
             raise RpcError(USER_ERROR, "That device hasn't said it has that film.")
-        return {"devices": sharing.device_films()}
+        return {"devices": sharing.device_films(self._being_kept())}
 
     # -- methods: what's watched, for a paired video app (2026-10-16) --
 
@@ -2960,9 +2964,11 @@ class Server:
         }  # fmt: skip
 
     def lyrics_find(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Lyrics for a song being played from YouTube Music. Looked up, never saved.
-        `complete` is false when somewhere that may have them couldn't be asked: nothing
-        found isn't then that there are none."""
+        """Lyrics for a song being played from YouTube Music, or with `path` for one in the
+        library (Karaoke, Edit Details), whose official track may be another cut
+        (`pipeline.lyrics_query`). Looked up, never saved. `complete` is false when
+        somewhere that may have them couldn't be asked: nothing found isn't then that
+        there are none."""
         length = want(params, "duration_s", (int, float))
         query = lyrics.Query(
             title=need(params, "title", str),
@@ -2972,7 +2978,10 @@ class Server:
             video_id=want(params, "video_id", str),
             official_s=float(length) if length is not None else None,
         )
+        path = want(params, "path", str)
         with self._index(write=True) as index:  # the index keeps the answer for next time
+            if path is not None:
+                query = pipeline.lyrics_query(self._library(), index, path, query)
             found = lyrics.find(query, cache=index)
         return {
             "synced": found.synced, "plain": found.plain, "source": found.source,
@@ -2990,12 +2999,24 @@ class Server:
     def queue_tally(self, params: dict[str, Any]) -> dict[str, Any]:
         """How the newest batch of one kind of job stands, by each state's count: for a
         batch that runs for days and isn't in Downloads (the 256 swap, 2026-12-07,
-        whose line in Settings says how far it's got). No batch: a `batch_id` of null."""
+        whose line in Settings says how far it's got). No batch: a `batch_id` of null.
+
+        A swap that has been undone, or is over and swapped nothing, gives way to the one
+        before it that swapped something and hasn't been undone, so that one can be too:
+        `earlier` (2026-12-29) says which of the two the newest was ("undone", "nothing"),
+        and is null when it's the newest that's told."""
         kind = need(params, "kind", str)
         with open_queue(self._library().paths, write=False) as store:
             batch_id, states = store.tally(kind)
             problem = store.meta(queue.SIGN_IN_PROBLEM) if kind in queue.SIGN_IN_KINDS else None
-            undone = kind == "swap" and store.meta(queue.SWAP_UNDONE) == batch_id
+            gone = queue.undone_swaps(store) if kind == "swap" else []
+            undone, earlier = batch_id in gone, None
+            over = batch_id is not None and not (states.keys() & {"done", "queued", "running"})
+            for one in store.batches(kind) if kind == "swap" and (undone or over) else []:
+                if one not in gone and (then := store.tally_of(kind, one)).get("done"):
+                    earlier = "undone" if undone else "nothing"
+                    batch_id, states, undone = one, then, False
+                    break
             if kind in queue.SIGN_IN_KINDS and store.meta(queue.PAUSED) == "1":
                 problem = "Downloads are paused. Resume is on the Downloads page."
         return {
@@ -3003,7 +3024,7 @@ class Server:
             # Why its songs are waiting (the swap's sign-in, or the owner's pause: 2026-12-25),
             # while some are.
             "held": problem if states.get("queued") else None,
-            "undone": batch_id is not None and undone,
+            "undone": batch_id is not None and undone, "earlier": earlier,
         }  # fmt: skip
 
     def queue_copied(self, params: dict[str, Any]) -> dict[str, Any]:

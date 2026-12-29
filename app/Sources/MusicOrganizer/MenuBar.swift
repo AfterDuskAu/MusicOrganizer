@@ -59,7 +59,7 @@ struct MenuBarMenu: View {
 
     var body: some View {
         let _ = MainWindowNet.keep(openWindow)
-        Text(MenuBarSync.heading(model.sharing, stopped: model.syncingStopped))
+        Text(MenuBarSync.heading(model.sharing, stopped: model.syncingStopped, failed: model.syncingFailed))
         ForEach(MenuBarSync.devices(model.sharing), id: \.self) { line in
             Text(line)
         }

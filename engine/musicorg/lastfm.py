@@ -31,10 +31,10 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
 
 from musicorg import config
 from musicorg.errors import ReplayMissError, UserError
+from musicorg.outside import a_whole_number, split_url
 
 log = logging.getLogger(__name__)
 
@@ -163,7 +163,7 @@ def username(text: str) -> str:
     """A username as typed, or taken from a profile's address (last.fm/user/NAME)."""
     name = text.strip()
     if "/" in name:
-        url = urlsplit(name if "://" in name else "https://" + name)
+        url = split_url(name if "://" in name else "https://" + name)
         parts = [part for part in url.path.split("/") if part]
         if (url.hostname or "").lower() in PROFILE_HOSTS and len(parts) >= 2 and parts[0] == "user":
             name = parts[1]
@@ -260,13 +260,7 @@ def _read(
 
 def _number(value: Any) -> int | None:
     """Last.fm's numbers arrive as text."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value)
-    return None
+    return a_whole_number(value)
 
 
 def _song(entry: Any) -> dict[str, Any] | None:

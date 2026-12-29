@@ -296,6 +296,7 @@ def test_which_video_a_mark_is_of() -> None:
     assert same(mark, youtube.page_mark({**news, "id": "other"}))  # its site names it anew
     assert same(mark, youtube.page_mark({**news, "title": "Tonight's News!"}))
     assert not same(mark, youtube.page_mark({**news, "duration": 300}))
+    assert same(mark, youtube.page_mark({**news, "duration": float("inf")}))  # no length at all
     other = youtube.page_mark({"id": "b", "title": "Another", "duration": None})
     assert not same(mark, other)
     # A plain page's id is only its own name: its file's is the video's.

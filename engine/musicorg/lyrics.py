@@ -91,6 +91,7 @@ from rapidfuzz import fuzz
 from musicorg import __version__, youtube
 from musicorg.errors import OfflineError, ReplayMissError, YouTubeError
 from musicorg.normalize import SOFT_VERSION_KINDS, compare_key, parse_title
+from musicorg.outside import a_whole_number, whole_words
 
 log = logging.getLogger(__name__)
 
@@ -339,7 +340,7 @@ def _lrclib(query: Query, cache: Any | None) -> _Records:
     ids: set[Any] = set()
     same = []
     for other in known:
-        key = other.get("id")
+        key = a_whole_number(other.get("id"))
         if key in ids or (other is not record and not _same_song(query, other)):
             continue
         ids.add(key)
@@ -456,7 +457,7 @@ def _live(path: str, params: dict[str, Any]) -> Any:
     if response.status_code != 200:
         raise YouTubeError(f"LRCLIB answered HTTP {response.status_code}; try again later.")
     try:
-        return response.json()
+        return whole_words(response.json())
     except ValueError as exc:
         raise YouTubeError("LRCLIB gave an answer we can't read.") from exc
 
@@ -546,11 +547,12 @@ def _best_timing(
     if trusted is not None and OUTVOTED * mine >= _near_count(known, seconds):
         return trusted, None, None
     best: tuple[int, _Timed] | None = None
-    ids = {record.get("id")} if record is not None else set()
+    ids = {a_whole_number(record.get("id"))} if record is not None else set()
     for other in records:
-        if other.get("id") in ids or other.get("instrumental"):
+        key = a_whole_number(other.get("id"))
+        if key in ids or other.get("instrumental"):
             continue
-        ids.add(other.get("id"))
+        ids.add(key)
         timed = _Timed.of_record(other)
         if (
             timed is None

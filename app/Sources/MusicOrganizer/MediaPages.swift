@@ -1927,7 +1927,7 @@ struct MovieView: View {
                         Button("\(way.stream.qualityLabel) · \(way.addon)") {
                             if ask.play {
                                 if let first = ask.episodes.first {
-                                    model.playAll(film, from: first, by: way, episodes: details.videos)
+                                    model.playAll(film, from: first, by: way, episodes: goesOnBy)
                                 }
                             } else {
                                 model.downloadSeason(
@@ -2119,7 +2119,17 @@ struct MovieView: View {
     /// be played from, and the owner chooses the quality (and with it the plugin) from its ways.
     private func askSeason(_ wanted: [MediaDetails.Video], season: Int, play: Bool = false) {
         guard let first = wanted.first else { return }
+        let isHere = play && !apart && model.fileHere(of: first, in: film) != nil
+        func playFromHere() { model.playAll(film, from: first, by: nil, episodes: goesOnBy) }
+        // Every one of them is on this Mac: there's no quality to choose, and nobody to ask.
+        if isHere,
+            SeasonDownload.allHere(
+                from: first, in: goesOnBy ?? details?.videos ?? [], here: here, today: MediaDetails.Video.now())
+        {
+            return playFromHere()
+        }
         if play { askingPlayAll = true } else { askingSeason = true }
+        let clicked = model.standing
         Task {
             defer { if play { askingPlayAll = false } else { askingSeason = false } }
             // The page's own answer, unless there's nothing to choose in it and asking again may bring more.
@@ -2130,17 +2140,18 @@ struct MovieView: View {
                     "addon.streams", ["type": film.type, "id": first.id, "adult": false, "again": true],
                     as: StreamsAnswer.self)
             }
+            guard model.standing.profile == clicked.profile else { return }  // another profile's now
+            // Nothing starts by itself once the owner has gone on to something else.
+            if isHere, model.standing != clicked { return }
             guard let answer else {
-                model.notice = "Your plugins couldn't be asked just now. Try again in a moment."
+                if isHere { return playFromHere() }
+                model.notice = SeasonDownload.noWay(for: first.name(in: film.name), playing: play, in: nil)
                 return
             }
             let choices = SeasonDownload.choices(in: answer, playing: play)
             guard !choices.isEmpty else {
-                model.notice =
-                    answer.someUnasked
-                    ? "No way to \(play ? "play" : "download") \(first.name(in: film.name)) was found, and some of "
-                        + "your plugins couldn't be asked just now. Try again in a moment."
-                    : "None of your plugins has a way to \(play ? "play" : "download") \(first.name(in: film.name))."
+                if isHere { return playFromHere() }
+                model.notice = SeasonDownload.noWay(for: first.name(in: film.name), playing: play, in: answer)
                 return
             }
             seasonAsk = SeasonAsk(
@@ -2793,6 +2804,12 @@ struct MoviesSeriesView: View {
                 await model.lookAtDeviceFilms()
             }
         }
+        // One that stops arriving says nothing: looked at again each minute while any is (2026-12-29).
+        .task(id: isActive && model.deviceFilms.isAwaited) {
+            while isActive, model.deviceFilms.isAwaited, (try? await Task.sleep(for: .seconds(60))) != nil {
+                await model.lookAtDeviceFilms()
+            }
+        }
         // While it shows, a device's sync has its films looked at again (Get It's progress).
         .onChange(of: isActive, initial: true) { model.deviceFilmsShown = isActive }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -3039,11 +3056,14 @@ struct KeptCard: View {
                     year: card.year, rating: nil, genres: [])
             MediaCard(item: item, marks: model.marks(of: item))
             let note = card.files.first.flatMap { model.conversionNotes[$0.file.url.path] }
+            // (Why it couldn't be converted is a sentence: it was cut off after its first words.)
             Text(note ?? card.line)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .lineLimit(note == nil ? 1 : 3)
                 .monospacedDigit()
+                .help(note ?? "")
         }
     }
 }
@@ -3063,25 +3083,29 @@ struct DeviceFilmCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-            if let arriving = film.arriving {
-                ProgressView(value: arriving).levelTint()
+            switch film.standing {
+            case .arriving(let part):
+                ProgressView(value: part).levelTint()
                     .frame(width: 120)
-                Text("Arriving \(Int((arriving * 100).rounded(.down)))%")
+                Text("Arriving \(DeviceFilms.Film.percent(part))")
                     .font(.caption)
                     .monospacedDigit()
-            } else if film.wanted {
-                Text("Waiting for your \(waiting.kind)")
+            case .waiting(let part):
+                Text((part.map { "\(DeviceFilms.Film.percent($0)) here. " } ?? "") + "Waiting for your \(waiting.kind)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .help(
-                        "It comes over the next time the app is open on your \(waiting.kind), on the "
-                            + "same network as this Mac. Right-click to stop waiting for it.")
+                        "\(part == nil ? "It" : "The rest of it") comes over the next time the app is open on your "
+                            + "\(waiting.kind), on the same network as this Mac."
+                            + (film.wanted ? " Right-click to stop waiting for it." : ""))
                     .contextMenu {
-                        Button("Don't Get It") { Task { await model.getFromDevice(waiting, wanted: false) } }
+                        if film.wanted {
+                            Button("Don't Get It") { Task { await model.getFromDevice(waiting, wanted: false) } }
+                        }
                     }
-            } else {
+            case .offered:
                 Button("Get It") {
                     asking = true
                     Task {

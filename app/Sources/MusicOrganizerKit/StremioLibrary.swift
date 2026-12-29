@@ -115,7 +115,7 @@ public enum StremioLibrary {
 
         public init?(_ text: String) {
             let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard parts.count >= 3, let length = Int(parts[parts.count - 2]),
+            guard parts.count >= 3, let length = Int(parts[parts.count - 2]), (0...1_000_000).contains(length),
                 let packed = Data(base64Encoded: parts[parts.count - 1]), let bits = Self.inflate(packed)
             else { return nil }
             anchor = parts[..<(parts.count - 2)].joined(separator: ":")
@@ -228,8 +228,10 @@ public enum StremioLibrary {
                     plan.finished[item.id] = when
                     plan.moviesWatched += 1
                 }
-            } else if let field = state.watched, let watched = Watched(field) {
-                if let videos = found?.videos, let episodes = watched.episodes(in: stremioOrder(videos)) {
+            } else if let field = state.watched, !field.isEmpty {
+                if let watched = Watched(field), let videos = found?.videos,
+                    let episodes = watched.episodes(in: stremioOrder(videos))
+                {
                     for episode in episodes { plan.finished[episode] = when }
                     plan.episodesWatched += episodes.count
                     if !episodes.isEmpty { plan.seriesWithEpisodes += 1 }

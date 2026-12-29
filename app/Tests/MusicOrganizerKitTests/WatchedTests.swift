@@ -51,6 +51,27 @@ final class WatchedTests: XCTestCase {
         XCTAssertTrue(done.contains("tt2:1:1"))
     }
 
+    /// 2026-12-29: watched on day 1 and again on day 3, with a Not Watched given on another device on day 2 that
+    /// comes here on day 4: the newest word was "watched", and it was unmarked everywhere.
+    func testWatchedAgainIsTheNewerWord() {
+        var done = Finished()
+        XCTAssertTrue(done.played("tt1", to: 5900, of: 6000, now: day("2026-10-01")))
+        let opened = day("2026-10-03")
+        // Part way through the second showing it's as it was; past nine tenths it was watched then, once.
+        XCTAssertFalse(done.playedAgain("tt1", to: 3000, of: 6000, opened: opened, now: opened + 3000))
+        XCTAssertTrue(done.playedAgain("tt1", to: 5500, of: 6000, opened: opened, now: opened + 5500))
+        XCTAssertFalse(done.playedAgain("tt1", to: 5600, of: 6000, opened: opened, now: opened + 5600))
+        XCTAssertEqual(done.day(of: "tt1"), opened + 5500)
+        XCTAssertFalse(done.take(unmarked: "tt1", at: day("2026-10-02")))
+        XCTAssertTrue(done.contains("tt1"))
+        // One given after it still takes it off.
+        XCTAssertTrue(done.take(unmarked: "tt1", at: day("2026-10-04")))
+        // Never watched, or first watched in this very showing: nothing to put later.
+        XCTAssertFalse(done.playedAgain("tt2", to: 5900, of: 6000, opened: opened))
+        XCTAssertTrue(done.played("tt3", to: 5500, of: 6000, now: opened + 5500))
+        XCTAssertFalse(done.playedAgain("tt3", to: 5900, of: 6000, opened: opened, now: opened + 5900))
+    }
+
     func testWhatWasWatchedBeforeIsTakenIn() {
         var history = WatchHistory()
         history.watched(.init(id: "m1", kind: .movie, name: "Done", seconds: 5500, length: 6000))
