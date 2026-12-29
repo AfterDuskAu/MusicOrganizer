@@ -6445,3 +6445,6 @@ from breaking good answers at random.
   where it now says not all of it came (`fetch._Parts.left_out`; it wasn't kept either way). Two came of Chocolatey's
   launcher on Windows, which can be stopped with the real ffmpeg going on: the real one is used there. The rest were the
   tests' own: too tight for a slow machine, or names and moves Windows doesn't allow.
+- **A film picked up again in its last tenth isn't noted as half watched.** While its length is in doubt, for its first
+  twenty seconds, where it is was weighed by twice that length; it isn't noted meanwhile, and a jump back doesn't keep the
+  doubt (`FilmLength.isInDoubt`, found by the tablet).

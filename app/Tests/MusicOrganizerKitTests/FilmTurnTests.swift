@@ -297,16 +297,25 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertFalse(FilmPositions.isOver(3010, of: length.weighed(3011, at: 3010, whole: false)))
         XCTAssertEqual(length.weighed(3011, at: 3010, whole: true), 3011)
         for second in 11...100 { length.said(3001 + Double(second), at: 3000 + Double(second)) }
-        XCTAssertTrue(length.isSoFar)
+        XCTAssertTrue(length.isSoFar && !length.isInDoubt)  // it grows: its place is noted by a length that says so
         // Opened again in its last tenth, its connection lost: a length that stays is its own.
         var lost = FilmLength(openedAt: 5700)
         lost.said(6000, at: 0)
         XCTAssertTrue(lost.isSoFar)
-        lost.said(6000, at: 5719)
-        XCTAssertTrue(lost.isSoFar)
+        for second in 0...19 { lost.said(6000, at: 5700 + Double(second)) }
+        XCTAssertTrue(lost.isSoFar && lost.isInDoubt)  // where it is isn't noted: it'd be half way
         lost.said(6000, at: 5720)
-        XCTAssertFalse(lost.isSoFar)
+        XCTAssertFalse(lost.isSoFar || lost.isInDoubt)
         XCTAssertEqual(lost.weighed(6000, at: 5720, whole: false), 6000)
+        // Jumped back meanwhile: what has played is counted, wherever that is, and never the jump.
+        var back = FilmLength(openedAt: 5700)
+        for second in 0...10 { back.said(6000, at: 5700 + Double(second)) }
+        for second in 0...9 { back.said(6000, at: 60 + Double(second)) }
+        XCTAssertTrue(back.isInDoubt)
+        back.said(6000, at: 5000)
+        XCTAssertTrue(back.isInDoubt)
+        back.said(6000, at: 5001)
+        XCTAssertFalse(back.isInDoubt)
         // Gone on with part way, as any film is.
         var film = FilmLength(openedAt: 3000)
         film.said(6000, at: 3000)

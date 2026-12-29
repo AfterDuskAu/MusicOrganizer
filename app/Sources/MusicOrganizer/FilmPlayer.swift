@@ -454,7 +454,7 @@ final class FilmPlayer {
     /// every ten seconds while it plays, only the app's small note does (`PlaceNow`, 2026-12-23:
     /// each was the whole history and every film's place written out, a megabyte and more).
     private func remember(full: Bool = true) {
-        guard let remembered, duration > 0, !peeking else { return }
+        guard let remembered, duration > 0, !peeking, !said.isInDoubt || wholeRead || ended else { return }
         guard full else {
             guard FilmPositions.hasMoved(time, since: noted) else { return }
             noted = time

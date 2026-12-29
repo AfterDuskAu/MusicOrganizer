@@ -199,9 +199,16 @@ public struct FilmLength: Equatable, Sendable {
     private let opened: Double
     private var grows = false
     private var doubted = false
+    /// Where it was at the last word, and how much has played while it's been in doubt.
+    private var last = 0.0
+    private var played = 0.0
     /// Only what has been read of it so far.
     public var isSoFar: Bool { grows || doubted }
-    /// How long a doubted length has to stay the same, playing, to be the film's.
+    /// Not known yet to be the film's or not: where it is isn't noted meanwhile (2026-12-29, the tablet's
+    /// find: weighed by twice as much, one opened again in its last tenth was noted at half way).
+    public var isInDoubt: Bool { doubted && !grows }
+    /// How long a doubted length has to stay the same, playing, to be the film's. (What has played is
+    /// counted, wherever in the film: a jump back doesn't keep the doubt.)
     public static let steadyS = 20.0
 
     public init(openedAt opened: Double = 0) { self.opened = opened }
@@ -210,13 +217,17 @@ public struct FilmLength: Equatable, Sendable {
     /// past it.
     public mutating func said(_ length: Double, at time: Double = 0) {
         guard length > 0 else { return }
+        let step = time - last
+        last = time
         guard let first else {
             self.first = length
             doubted = opened > 0 && FilmPositions.isOver(opened, of: length)
             return
         }
         if length > first + max(1, first * 0.02) { grows = true }
-        if doubted, time >= opened + Self.steadyS, length <= first + 1 { doubted = false }
+        guard doubted, length <= first + 1 else { return }
+        if step > 0, step < 2 { played += step }  // (more is a jump: it's looked at four times a second)
+        if played >= Self.steadyS { doubted = false }
     }
 
     /// The length to weigh `time` by. `whole`: all of the film has been read, so what's said is its length.
