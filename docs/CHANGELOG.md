@@ -6413,3 +6413,35 @@ from breaking good answers at random.
 - Import from Stremio counts a series whose watched record can't be read among those it couldn't line up.
 - **Play All starts only while you're still there.** With the plugins slow to answer, it could begin its first episode from the file here after another page, film or profile had been opened.
 - A paired device offering a film that's in the Movies folder already is told so when the folder can only be read, as before.
+- **A film for adults is never a video, whichever folders are chosen.** With one folder for movies and videos, or a
+  videos folder that holds the Movies folder, the 18+ folder's films were on Home and Videos → Channel, remembered,
+  opened in a child's profile, and in a profile's export (`transfer.gather`, `KeptPlace.of`, `VideoFiles.ofVideos`). The
+  phone's list always had this right.
+- **The privacy policy says everything that's asked without a click:** your plugins, every few hours, about the series you
+  follow, and which film each file in the Movies folder is; TMDB, about what your plugins list; the table torrent
+  programs share (the DHT). It also names the folders to delete, and says what the home network is told while syncing
+  is on. A camera's or a screen recorder's own file names are no longer asked of plugins (`KeptShelf.Card.isHomeMade`).
+- **A picture whose address may hold a key isn't in an export or a day's copy** (`SettingsCarrier.mayHoldAKey`): some
+  plugins give posters from an address with the owner's set-up in it. And the browser window leaves no note of where a
+  saved video was.
+- **What's waiting in the queue is found among what's waiting again.** The index `queue.tally` was given that morning was
+  taken by SQLite for every question naming a kind of job, each second while something downloads, so all the downloads
+  ever made were read (never installed). A plan's jobs, asked for by every Download, Edit Details and Delete, have an
+  index too: they were read out of every job there is.
+- **Films and series aren't pushed out of the watch history by videos.** It keeps a thousand; with a few videos a day, a
+  film left part way was gone from Continue Watching in some months, its place with it (`WatchHistory.fitting`).
+- Settings no longer holds up the rest of the app while the engine reads the log of what was deleted (`library.removed`).
+- **Gone on with, a film that doesn't say its length isn't watched ten seconds later.** Opened at 50:00, it says it's
+  50:01 long (`FilmLength(openedAt:)`).
+- A film marked watched by hand starts at its beginning by every way to play it. After one that never started, the next
+  opened at the old place, and it was back in Continue Watching (`WatchHistory.watched`'s `over`).
+- A page's orange tick says where the episode will open. One watched further on a paired device said this Mac's older
+  place. And Edit → Undo of Mark as Not Watched keeps the place of an episode being watched again.
+- **A soundtrack's songs are their own artists'.** Opened from an album's page, each was credited to the album's artist, so
+  one downloaded from there was kept as "Various Artists" and no lyrics were found for it; a guest on an album was left
+  out too (`youtube.AlbumTrack.artists`). An album's answer kept without them is asked for again when its page is opened.
+- **GitHub's own runs of the tests pass again, as they hadn't since 27 December.** (The iMac's always had.) One was a fault
+  to be: with ffmpeg 9.1, newer than the iMac's, a film without its last part said "couldn't be downloaded: no details"
+  where it now says not all of it came (`fetch._Parts.left_out`; it wasn't kept either way). Two came of Chocolatey's
+  launcher on Windows, which can be stopped with the real ffmpeg going on: the real one is used there. The rest were the
+  tests' own: too tight for a slow machine, or names and moves Windows doesn't allow.

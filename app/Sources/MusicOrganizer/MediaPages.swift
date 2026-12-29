@@ -895,9 +895,9 @@ struct ChannelsView: View {
         // is, 2026-10-17: a video deleted in the Finder stayed listed).
         .task(id: "\(model.keptArrived) \(model.videosFolder?.path ?? "") \(isActive) \(backInFront)") {
             guard isActive else { return }
-            let folder = model.videosFolder
+            let (folder, movies) = (model.videosFolder, model.moviesFolder)
             (kept, away) = await Task.detached {
-                (folder.map(VideoFiles.inside) ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
+                (folder.map { VideoFiles.ofVideos($0, movies: movies) } ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
             }.value
             looked = true
         }

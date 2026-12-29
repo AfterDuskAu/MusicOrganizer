@@ -86,7 +86,9 @@ def test_a_streams_pieces_are_put_together_and_kept(made: dict[str, bytes]) -> N
     kept = Path(status["kept_path"])
     assert kept == videos_folder() / "A Stream.mp4"  # an MPEG-TS stream is kept as an MP4
     assert streams(kept) == ["audio", "video"]
-    assert left_in_cache() == [f"{started['id']}.json"]  # only the note that it was kept
+    # Not even a note of where it was, since 2026-12-29: the window keeps no history, and the page's
+    # address was here for two days after a save. (It's never carried on, so nothing read it.)
+    assert left_in_cache() == []
 
 
 def test_a_picture_and_its_sound_that_came_apart_are_joined(made: dict[str, bytes]) -> None:

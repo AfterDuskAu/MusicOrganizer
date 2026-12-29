@@ -946,14 +946,10 @@ final class AppModel {
     /// 2026-11-07): on a series' list of episodes and a movie's page only, never on a card
     /// (the owner there: "only shows up in series, when looking at the list of episodes ...
     /// and looking at a movies title page. not in home, Watchlist, or movie/series finder").
-    /// What this Mac noted (`begun`), else the Continue Watching place, which paired devices
-    /// share: a movie's own, or its series' episode last played.
+    /// The Continue Watching place, which paired devices share (a movie's own, or its series' episode
+    /// last played), else what this Mac noted (`begun`): what it opens by, too (`WatchHistory.left`).
     func howFar(_ id: String, series: String? = nil) -> Double? {
-        guard !finished.contains(id) else { return nil }
-        if let part = begun.progress(of: id) { return part }
-        guard let entry = history.entries.first(where: { $0.id == (series ?? id) }) else { return nil }
-        if series != nil, entry.episodeId != id { return nil }
-        return entry.isUnfinished ? entry.progress : nil
+        history.howFar(series ?? id, episode: series == nil ? nil : id, begun: begun, finished: finished)
     }
 
     /// The owner had caught up with this series, and a new episode has come out since.
@@ -1085,6 +1081,8 @@ final class AppModel {
         /// The title in Continue Watching that was being watched again, though watched before: a
         /// mark put back now would be newer than its place there, and it would leave.
         var carriedOn: String?
+        /// Those marked not watched that had been left part way since they were watched: the same.
+        var leftSince: [String] = []
         /// The film or the series, or a pasted list's titles, whose names go by the mark (`nameMarked`).
         var named: [MediaItem] = []
     }
@@ -1123,6 +1121,7 @@ final class AppModel {
         let changed = finished.changed(by: ids, watched: watched)
         let caughtUp = series.flatMap { seriesProgress.series[$0.id]?.caughtUp }
         let again = watched ? nil : watchedAgain(series?.id ?? ids.first)
+        let leftSince = watched ? [] : begun.leftSince(finished, of: changed)
         Bench.time("markWatched") {
             // Changed on copies and put back whole (`@Observable`'s properties aren't changed in place).
             var (done, progress) = (finished, seriesProgress)
@@ -1137,7 +1136,7 @@ final class AppModel {
             ? nil
             : MarkMade(
                 ids: changed, watched: watched, series: series, caughtUp: caughtUp, carriedOn: again,
-                named: title.map { [$0] } ?? [])
+                leftSince: leftSince, named: title.map { [$0] } ?? [])
     }
 
     /// This title, when it's watched and being watched again: part way, or a series gone back to.
@@ -1160,7 +1159,7 @@ final class AppModel {
         // In one go, however many: a pasted list of fifty, each kept and drawn on its own, would
         // hold the window still.
         Bench.time("markWatched") {
-            var (done, progress, seen) = (finished, seriesProgress, history)
+            var (done, progress, seen, left) = (finished, seriesProgress, history, begun)
             for one in marks {
                 let changed = done.changed(by: one.ids, watched: !one.watched)
                 if !changed.isEmpty {
@@ -1168,14 +1167,19 @@ final class AppModel {
                         MarkMade(
                             ids: changed, watched: !one.watched, series: one.series,
                             caughtUp: one.series.flatMap { progress.series[$0.id]?.caughtUp },
-                            carriedOn: one.carriedOn, named: one.named))
+                            carriedOn: one.carriedOn, leftSince: one.leftSince, named: one.named))
                 }
                 progress.marked(one.ids, watched: !one.watched, of: one.series?.id, in: &done)
                 if let series = one.series { progress.putBack(caughtUp: one.caughtUp, of: series.id) }
                 // Watched before, and being watched again: still in Continue Watching.
                 if !one.watched, let id = one.carriedOn { seen.stillBeingWatched(id) }
+                if !one.watched { left.stillLeft(one.leftSince) }
             }
             (finished, seriesProgress) = (done, progress)
+            if left != begun {
+                begun = left
+                keepBegun()
+            }
             if seen != history {
                 history = seen
                 keepHistory()
@@ -2182,8 +2186,9 @@ final class AppModel {
     }
 
     /// Something has started playing: it goes to the front of what's been watched.
-    func watching(_ entry: WatchHistory.Entry) {
-        history.watched(entry)
+    /// `over`: where it was left before is done with (`WatchHistory.watched`).
+    func watching(_ entry: WatchHistory.Entry, over: Bool = false) {
+        history.watched(entry, over: over)
         keepHistory()
     }
 
@@ -3831,7 +3836,7 @@ final class AppModel {
             // Where it got to is the history's own to say (`WatchHistory.watched`): it came with where
             // it was when it was clicked, and it may have played on since, another way.
             (entry.seconds, entry.length) = (0, 0)
-            watching(entry)
+            watching(entry, over: left?.seconds == 0)
         }
         askingStillWatching = false
         filmApart = !remembering
@@ -5117,7 +5122,7 @@ final class AppModel {
         // looked for once more to say (`KeptTitles.sure`, for paired video apps).
         while let card = keptShelf.all.first(where: {
             !keptAsked.contains($0.key)
-                && ($0.item == nil ? looksUp($0.key) : keptTitles.needsCheck($0.key))
+                && ($0.item == nil ? looksUp($0.key) && !$0.isHomeMade : keptTitles.needsCheck($0.key))
         }) {
             keptAsked.insert(card.key)
             defer { keptAnswers += 1 }

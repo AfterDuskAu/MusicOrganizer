@@ -1138,6 +1138,23 @@ public struct PartWatched: Equatable, Sendable {
         }
     }
 
+    /// Which of these were left part way since they were last watched: they're being watched again.
+    public func leftSince(_ finished: Finished, of ids: [String]) -> [String] {
+        ids.filter { id in
+            guard let part = parts[id], let marked = finished.day(of: id) else { return false }
+            return part.at >= marked
+        }
+    }
+
+    /// Their marks have just been put back on them (Edit → Undo): still left where they were, a second later
+    /// than the marks, as Continue Watching's is (`WatchHistory.stillBeingWatched`).
+    public mutating func stillLeft(_ ids: [String], now: Date = Date()) {
+        for id in ids {
+            guard let part = parts[id] else { continue }
+            parts[id] = Part(progress: part.progress, at: now.addingTimeInterval(1), seconds: part.seconds)
+        }
+    }
+
     // MARK: kept in the app's settings (a profile's, like the rest of its records)
 
     public static let key = "partWatched"
@@ -1205,5 +1222,16 @@ extension WatchHistory {
         let place = entry == nil ? begun.place(of: own) : entry?.place
         let watched = finished.day(of: own).map { FilmPositions.Place(seconds: 0, at: $0) }
         return [place, watched].compactMap { $0 }.max { $0.at < $1.at }
+    }
+
+    /// How far it got there, 0 to 1, for its orange tick: nil when it isn't part way through, or is watched.
+    /// By the same word as `left` goes by (2026-12-29: this Mac's own note came first, so one watched further
+    /// on a paired device said 40% and opened at 70%).
+    public func howFar(_ id: String, episode: String?, begun: PartWatched, finished: Finished) -> Double? {
+        let own = episode ?? id
+        guard !finished.contains(own) else { return nil }
+        guard let entry = entries.first(where: { $0.id == id && $0.episodeId == episode && $0.length > 0 })
+        else { return begun.progress(of: own) }
+        return entry.isUnfinished ? entry.progress : nil
     }
 }

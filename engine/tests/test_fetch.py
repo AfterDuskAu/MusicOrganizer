@@ -452,7 +452,11 @@ GONE = Page(b"", status=404)
     ],
 )
 def test_a_playlist_with_a_part_that_never_comes_isnt_kept(
-    site: tuple[Site, str], parts: Path, playlist: str, lost: str
+    site: tuple[Site, str],
+    parts: Path,
+    playlist: str,
+    lost: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ffmpeg leaves the part out and ends well: a film with a hole in it was kept as done."""
     served, address = site
@@ -464,6 +468,17 @@ def test_a_playlist_with_a_part_that_never_comes_isnt_kept(
     assert ended["kept_path"] is None and "Not all of the film came" in ended["keep_error"]
     assert not movies().exists() or list(movies().iterdir()) == []
     assert left_in_cache() == []
+
+    # A newer ffmpeg (9.1) ends badly when the last one never came, and says no more: the same.
+    class Newer(subprocess.Popen):  # type: ignore[type-arg]
+        def wait(self, timeout: float | None = None) -> int:
+            return super().wait(timeout) or 8
+
+    with monkeypatch.context() as newer:
+        newer.setattr(subprocess, "Popen", Newer)
+        fetching.keep(url, "A Film")
+        ended = waited(fetching, url)
+    assert ended["kept_path"] is None and "Not all of the film came" in ended["keep_error"]
     # The part is there again: Download gets all of it.
     del served.pages[f"/{lost}"]
     fetching.keep(url, "A Film")

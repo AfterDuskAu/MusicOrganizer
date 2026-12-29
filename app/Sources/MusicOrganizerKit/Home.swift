@@ -344,6 +344,8 @@ public struct WatchHistory: Equatable, Sendable {
 
     /// Entries kept at most (1,000 since 2026-10-16: a Stremio import brings a few hundred).
     public static let most = 1000
+    /// The videos watched last stay, however many films and series there are.
+    static let leastVideos = 200
     public private(set) var entries: [Entry]
 
     /// The entries, put in order of when each was last watched, the latest first (a tie
@@ -360,19 +362,36 @@ public struct WatchHistory: Equatable, Sendable {
     /// A video starting again (it comes with its length and no place) keeps the place it was left
     /// at, unless it was watched past nine tenths (2026-12-23, the second audit: clicked on its
     /// channel's page, in Video Finder or on the calendar, an hour into a podcast was wiped).
-    public mutating func watched(_ entry: Entry) {
+    /// `over`: it's been watched since it was left there, so that place is done with, and it's at its end
+    /// (2026-12-29: a film marked watched by hand, then played by a way that never started, had its old place
+    /// back, dated now: the next way opened there, and it was in Continue Watching again, on every device).
+    public mutating func watched(_ entry: Entry, over: Bool = false) {
         var fresh = entry
         if let old = entries.first(where: { $0.id == entry.id }),
             entry.length == 0 || (entry.seconds < FilmPositions.startS && old.isUnfinished),
             old.episodeId == entry.episodeId || entry.episodeId == nil
         {
-            (fresh.seconds, fresh.length) = (old.seconds, old.length)
+            (fresh.seconds, fresh.length) = (over && old.isUnfinished ? old.length : old.seconds, old.length)
         }
         // Played from its file now, it's still known how it was played before that.
         if fresh.lastPlayed == nil { fresh.lastPlayed = entries.first { $0.id == entry.id }?.played }
         entries.removeAll { $0.id == entry.id }
         entries.insert(fresh, at: 0)
-        if entries.count > Self.most { entries.removeLast(entries.count - Self.most) }
+        entries = Self.fitting(entries)
+    }
+
+    /// The entries there's room for, the latest first as given. **Videos make way before films and series**
+    /// (2026-12-29: with a few videos a day, a film left part way was gone from Continue Watching some months
+    /// on, and its place with it, with nothing said), but for the last `leastVideos` of them.
+    static func fitting(_ entries: [Entry]) -> [Entry] {
+        guard entries.count > most else { return entries }
+        let videos = entries.lazy.filter { $0.kind == .video }.count
+        var tooMany = min(entries.count - most, max(videos - leastVideos, 0))
+        var kept: [Entry] = []
+        for entry in entries.reversed() {
+            if tooMany > 0, entry.kind == .video { tooMany -= 1 } else { kept.append(entry) }
+        }
+        return Array(kept.reversed().prefix(most))
     }
 
     /// Where something has got to. It's being watched now, so it's the one watched last:

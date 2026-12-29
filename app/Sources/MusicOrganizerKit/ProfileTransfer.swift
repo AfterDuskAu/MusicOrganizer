@@ -405,6 +405,55 @@ public enum SettingsCarrier {
     /// they went with the address, and after an import Continue Watching couldn't go on to the
     /// next episode of anything until each series had been played once by hand).
     static func cleaned(_ key: String, _ data: Data) -> Data {
+        guard records.contains(key) else { return data }
+        return withoutKeyedPictures(withoutAddresses(key, data))
+    }
+
+    /// The pictures' addresses that may hold a key left out of a record (2026-12-29: a plugin may give its
+    /// posters from an address with the owner's own set-up in it, and they went as they came). The title
+    /// goes all the same, without its picture. With none, the record is as it was, to the byte.
+    static func withoutKeyedPictures(_ data: Data) -> Data {
+        guard data.range(of: Data("http".utf8)) != nil,
+            let all = try? JSONSerialization.jsonObject(with: data)
+        else { return data }
+        var found = false
+        func clean(_ value: Any) -> Any {
+            if let list = value as? [Any] { return list.map(clean) }
+            guard var table = value as? [String: Any] else { return value }
+            for (name, one) in table {
+                if name == "poster" || name == "picture", let address = one as? String, mayHoldAKey(address) {
+                    table[name] = nil
+                    found = true
+                } else {
+                    table[name] = clean(one)
+                }
+            }
+            return table
+        }
+        let kept = clean(all)
+        return found ? (try? JSONSerialization.data(withJSONObject: kept)) ?? data : data
+    }
+
+    /// Whether an address may have a key or a set-up written into it: a name and a password, a question's
+    /// answer that's a code or is called a key, or a folder that's a code. A code is twelve letters and
+    /// digits or more in one piece, both kinds in it. (A picture's own name is often one, and is only that.)
+    static func mayHoldAKey(_ address: String) -> Bool {
+        guard let parts = URLComponents(string: address) else { return true }
+        if parts.user != nil || parts.password != nil { return true }
+        func isCode(_ text: Substring) -> Bool {
+            text.split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.contains {
+                $0.count >= 12 && $0.contains(where: \.isLetter) && $0.contains(where: \.isNumber)
+            }
+        }
+        let asked = parts.queryItems ?? []
+        if asked.contains(where: { one in
+            let name = one.name.lowercased()
+            return ["key", "token", "auth", "secret", "pass"].contains(where: name.contains) || isCode((one.value ?? "")[...])
+        }) { return true }
+        return parts.path.split(separator: "/").dropLast().contains(where: isCode)
+    }
+
+    private static func withoutAddresses(_ key: String, _ data: Data) -> Data {
         if key == WatchHistory.key {
             // Read entry by entry (2026-12-23, a second reader: read whole, one entry a newer build
             // wrote failed the lot and it went as it was, addresses and all). One this build can't

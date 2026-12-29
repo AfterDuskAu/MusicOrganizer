@@ -630,9 +630,13 @@ final class ReleasedQuickTests: XCTestCase {
     /// Reading a long series' episodes is quick enough to do while a page scrolls.
     func testReadingAThousandIsQuick() {
         let days = (0..<1000).map { "2020-01-01T0\($0 % 9)：00:00.000Z".replacingOccurrences(of: "：", with: ":") }
-        let began = Date()
-        for text in days { _ = Released.date(text) }
-        XCTAssertLessThan(Date().timeIntervalSince(began), 0.05)
+        // The quickest of five: a busy Mac may hold any one of them up.
+        let took = (0..<5).map { _ in
+            let began = Date()
+            for text in days { _ = Released.date(text) }
+            return Date().timeIntervalSince(began)
+        }
+        XCTAssertLessThan(took.min() ?? 1, 0.05)
     }
 
     /// 2026-12-29: an episode left part way, with another played since, was known only for the one way it had
@@ -681,5 +685,96 @@ final class ReleasedQuickTests: XCTestCase {
         // What was noted before this (no seconds) is read as it was.
         let old = Data(#"{"tt6":{"progress":0.4,"at":0}}"#.utf8)
         XCTAssertEqual((try? JSONDecoder().decode([String: PartWatched.Part].self, from: old))?["tt6"]?.progress, 0.4)
+    }
+
+    /// 2026-12-29: how far a page says an episode got is where it opens: this Mac's own note came first, so
+    /// one watched further on a paired device said 40% and opened at 70%.
+    func testAPageSaysHowFarAnEpisodeWillOpen() {
+        func at(_ hour: Double) -> Date { Date(timeIntervalSince1970: 1_800_000_000 + hour * 3600) }
+        var (begun, finished) = (PartWatched(), Finished())
+        func history(_ seconds: Double, _ length: Double = 1000) -> WatchHistory {
+            var made = WatchHistory.Entry(id: "tt5", kind: .series, name: "S", seconds: seconds, length: length, at: at(3))
+            made.episodeId = "tt5:1:4"
+            return WatchHistory([made])
+        }
+        func far(_ known: WatchHistory, _ episode: String = "tt5:1:4") -> Double? {
+            known.howFar("tt5", episode: episode, begun: begun, finished: finished)
+        }
+        begun.noted("tt5:1:4", at: 400, of: 1000, now: at(1))
+        begun.noted("tt5:1:2", at: 250, of: 1000, now: at(1))
+        XCTAssertEqual(far(history(700)), 0.7)
+        XCTAssertEqual(far(history(700), "tt5:1:2"), 0.25)  // another episode of it: what's noted here
+        XCTAssertNil(far(history(700), "tt5:1:9"))
+        XCTAssertNil(far(history(12)))  // started afresh since, and shut at once: it opens at 0:00
+        XCTAssertEqual(far(history(0, 0)), 0.4)  // only opened since, never played
+        _ = finished.played("tt5:1:4", to: 990, of: 1000, now: at(4))
+        XCTAssertNil(far(history(700)))
+    }
+
+    /// 2026-12-29: marked watched by hand, then played by a way that never started: its old place was dated
+    /// now, so the next way opened there, and it was in Continue Watching again.
+    func testAFilmMarkedWatchedStartsAtItsBeginningByEveryWay() {
+        func at(_ hour: Double) -> Date { Date(timeIntervalSince1970: 1_800_000_000 + hour * 3600) }
+        func entry(_ seconds: Double, _ length: Double, _ hour: Double) -> WatchHistory.Entry {
+            WatchHistory.Entry(id: "tt1", kind: .movie, name: "A Film", seconds: seconds, length: length, at: at(hour))
+        }
+        var (history, finished) = (WatchHistory([entry(2400, 6000, 1)]), Finished())
+        finished.mark("tt1", watched: true, now: at(2))
+        func left() -> FilmPositions.Place? {
+            history.left("tt1", episode: nil, begun: PartWatched(), finished: finished)
+        }
+        XCTAssertEqual(left()?.seconds, 0)
+        history.watched(entry(0, 0, 3), over: left()?.seconds == 0)
+        XCTAssertEqual(left()?.seconds, 0)
+        XCTAssertFalse(history.entries[0].isPartWay(finished: finished))
+        // One that isn't watched keeps its place, as ever.
+        history = WatchHistory([entry(2400, 6000, 1)])
+        history.watched(entry(0, 0, 3))
+        XCTAssertEqual(history.entries[0].seconds, 2400)
+    }
+
+    /// 2026-12-29: an episode being watched again, marked Not Watched and put back (Edit → Undo): the mark is
+    /// newer than its place, and it opened at 0:00.
+    func testAMarkPutBackKeepsWhereAnEpisodeWasLeft() {
+        func at(_ hour: Double) -> Date { Date(timeIntervalSince1970: 1_800_000_000 + hour * 3600) }
+        var (begun, finished) = (PartWatched(), Finished())
+        for id in ["a", "b", "c"] { finished.mark(id, watched: true, now: at(2)) }
+        begun.noted("a", at: 480, of: 1200, now: at(3))  // being watched again
+        begun.noted("b", at: 300, of: 1200, now: at(1))  // left there before it was watched
+        XCTAssertEqual(begun.leftSince(finished, of: ["a", "b", "c", "d"]), ["a"])
+        for id in ["a", "b"] {
+            finished.mark(id, watched: false, now: at(4))
+            finished.mark(id, watched: true, now: at(5))
+        }
+        let none = WatchHistory()
+        XCTAssertEqual(none.left("s", episode: "a", begun: begun, finished: finished)?.seconds, 0)  // the fault
+        begun.stillLeft(["a", "d"], now: at(5))
+        XCTAssertEqual(none.left("s", episode: "a", begun: begun, finished: finished)?.seconds, 480)
+        XCTAssertEqual(none.left("s", episode: "b", begun: begun, finished: finished)?.seconds, 0)
+        XCTAssertNil(begun.parts["d"])
+    }
+
+    /// 2026-12-29: with a few videos a day, a film left part way went from Continue Watching some months on.
+    func testVideosMakeWayBeforeFilmsAndSeries() {
+        func at(_ hour: Int) -> Date { Date(timeIntervalSince1970: 1_800_000_000 + Double(hour) * 3600) }
+        func one(_ id: String, _ kind: WatchHistory.Entry.Kind, _ hour: Int) -> WatchHistory.Entry {
+            .init(id: id, kind: kind, name: id, seconds: 600, length: 6000, at: at(hour))
+        }
+        var history = WatchHistory([one("film", .movie, 0)])
+        for hour in 1...WatchHistory.most { history.watched(one("v\(hour)", .video, hour)) }
+        XCTAssertEqual(history.entries.count, WatchHistory.most)
+        XCTAssertEqual(history.unfinished(.movie).map(\.id), ["film"])
+        XCTAssertEqual(history.entries.first?.id, "v\(WatchHistory.most)")
+        XCTAssertFalse(history.entries.contains { $0.id == "v1" })
+        // The same as a sync's or an import's are put with these.
+        history.merge([one("another", .movie, -5)])
+        XCTAssertEqual(Set(history.unfinished(.movie).map(\.id)), ["film", "another"])
+        XCTAssertEqual(history.entries.count, WatchHistory.most)
+        // The videos watched last are never pushed out by films.
+        history = WatchHistory((0..<WatchHistory.most).map { one("m\($0)", .movie, $0) })
+        history.watched(one("new", .video, 5000))
+        XCTAssertEqual(history.entries.count, WatchHistory.most)
+        XCTAssertEqual(history.entries.first?.id, "new")
+        XCTAssertFalse(history.entries.contains { $0.id == "m0" })
     }
 }

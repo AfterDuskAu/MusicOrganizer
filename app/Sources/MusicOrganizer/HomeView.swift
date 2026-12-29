@@ -1150,9 +1150,9 @@ private struct DownloadedVideoCards: View {
             }
         }
         .task(id: "\(model.keptArrived) \(model.videosFolder?.path ?? "") \(backInFront)") {
-            let folder = model.videosFolder
+            let (folder, movies) = (model.videosFolder, model.moviesFolder)
             (files, away) = await Task.detached {
-                (folder.map(VideoFiles.inside) ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
+                (folder.map { VideoFiles.ofVideos($0, movies: movies) } ?? [], folder.map { KeptShelf.onDiskAway($0) } ?? false)
             }.value
             looked = true
         }

@@ -95,6 +95,46 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertEqual(Array(kept.keys), ["/Movies/A Film.mp4"])
     }
 
+    /// 2026-12-29: a plugin may give its posters from an address with the owner's own key in it.
+    func testAPicturesAddressThatMayHoldAKeyNeverTravels() throws {
+        let here = try scratch()
+        let made = "a1" + String(repeating: "b2", count: 9)  // as a plugin's set-up might hold
+        func item(_ id: String, _ poster: String) -> MediaItem {
+            MediaItem(
+                id: id, type: "movie", name: "Film \(id)", poster: poster, posterShape: "poster", year: nil,
+                rating: nil, genres: [])
+        }
+        let usual = "https://pictures.invalid/poster/small/tt0111161/img"
+        var list = Watchlist()
+        list.toggle(item("tt1", "https://posters.invalid/\(made)/poster/tt1.jpg"))
+        list.toggle(item("tt2", usual))
+        list.save(in: here)
+        var history = WatchHistory()
+        history.watched(.watching(item("tt3", "https://posters.invalid/p/tt3.jpg?apikey=short")))
+        history.save(in: here)
+        let written = String(decoding: try JSONSerialization.data(withJSONObject: SettingsCarrier.pack(from: here)), as: UTF8.self)
+        XCTAssertFalse(written.isEmpty)
+        for key in [Watchlist.key, WatchHistory.key] {
+            let kept = SettingsCarrier.cleaned(key, try XCTUnwrap(here.data(forKey: key)))
+            let said = String(decoding: kept, as: UTF8.self)
+            XCTAssertFalse(said.contains(made))
+            XCTAssertFalse(said.contains("apikey"))
+        }
+        let there = try scratch()
+        there.set(SettingsCarrier.cleaned(Watchlist.key, try XCTUnwrap(here.data(forKey: Watchlist.key))), forKey: Watchlist.key)
+        let back = Watchlist.saved(in: there).items
+        XCTAssertEqual(Set(back.map(\.id)), ["tt1", "tt2"])
+        XCTAssertNil(back.first { $0.id == "tt1" }?.poster)
+        XCTAssertEqual(back.first { $0.id == "tt2" }?.poster, usual)
+        // The usual ones, whose own names are codes, stay; a record with none to leave out is as it was.
+        for address in [
+            usual, "https://pictures.invalid/t/p/w500/aB3dE5fG7hJ9kL1m.jpg", "https://pictures.invalid/a/poster_images/7442/small.jpg?1",
+        ] { XCTAssertFalse(SettingsCarrier.mayHoldAKey(address), address) }
+        XCTAssertTrue(SettingsCarrier.mayHoldAKey("https://" + ["name", "word"].joined(separator: ":") + "@pictures.invalid/a.jpg"))
+        let plain = Data(#"[{"id":"tt2","poster":"https://pictures.invalid/a.jpg"}]"#.utf8)
+        XCTAssertEqual(SettingsCarrier.withoutKeyedPictures(plain), plain)
+    }
+
     // MARK: an import adds to the watching here (2026-12-23, the second audit)
 
     private let start = Date(timeIntervalSince1970: 1_800_000_000)

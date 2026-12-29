@@ -179,6 +179,7 @@ SLOW_METHODS = frozenset(
      "media.move",  # to another drive, a film is copied
      "profile.contents", "profile.import",  # walk the library; a dry run reads every tag
      "library.set_aside",  # walks `_Replaced/` (2026-12-25)
+     "library.removed",  # reads the whole journal, each time Settings is shown (2026-12-29)
      # TMDB (2026-11-05): a question for each title asked about, four at a time.
      "tmdb.connect", "tmdb.facts", "tmdb.catalog", "tmdb.details", "tmdb.person", "tmdb.imdb",
      "tmdb.calendar",

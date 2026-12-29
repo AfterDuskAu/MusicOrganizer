@@ -102,16 +102,17 @@ def songs(lib: Library, index: Index, playlist_id: str) -> dict[str, Any]:
 def album(lib: Library, index: Index, browse_id: str) -> dict[str, Any]:
     """One album's, EP's or single's songs, in its order: `{browse_id, title, year,
     artists, thumbnail, songs}`. A track YouTube Music lists without an id (one that
-    can't be played) is left out."""
+    can't be played) is left out. Each song has its own artists: a soundtrack's were all
+    "Various Artists", and were kept as that when downloaded (2026-12-29)."""
     if not youtube.PLAYLIST_ID.fullmatch(browse_id):
         raise UserError("That isn't an album's id.")
-    found = youtube.get_album(browse_id, cache=index)
+    found = youtube.get_album(browse_id, cache=index, own_artists=True)
     cover = found.thumbnails[-1][0] if found.thumbnails else None
     tracks = [
         Candidate(
             video_id=track.video_id,
             title=track.title,
-            artists=found.artists,
+            artists=track.artists or found.artists,
             album=found.title,
             album_browse_id=browse_id,
             duration_s=track.duration_s,

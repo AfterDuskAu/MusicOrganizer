@@ -228,6 +228,43 @@ def test_an_albums_songs_in_its_order(lib: Library) -> None:
     assert second["duration_s"] and second["owned"] is False
 
 
+def test_a_soundtracks_songs_have_their_own_artists(
+    lib: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-29: they were all "Various Artists", kept as that when downloaded, and no lyrics
+    were found for them."""
+
+    def song(video_id: str, title: str, *names: str) -> dict[str, Any]:
+        return {"videoId": video_id, "title": title, "duration_seconds": 200,
+                "artists": [{"name": name, "id": None} for name in names]}  # fmt: skip
+
+    asked: list[str] = []
+
+    def answer(kind: str, key: str, _call: Any) -> dict[str, Any]:
+        asked.append(key)
+        return {"title": "A Film's Songs", "artists": [{"name": "Various Artists", "id": None}],
+                "year": "2026", "trackCount": 3, "thumbnails": [],
+                "tracks": [song("aaaaaaaaaaa", "One", "First Singer"),
+                           song("bbbbbbbbbbb", "Two", "Second Singer", "A Guest"),
+                           song("ccccccccccc", "Three")]}  # fmt: skip
+
+    monkeypatch.setattr(youtube, "_fetch", answer)
+    with open_index(lib.paths, write=True) as index:
+        # Read before this, for a download's album: the answer was kept without them.
+        old = answer("album", "", None)
+        for track in old["tracks"]:
+            del track["artists"]
+        index.put_search("album MPREb_film", old)
+        asked.clear()
+        assert youtube.get_album("MPREb_film", cache=index).tracks[0].artists == ()
+        assert asked == []  # a download's own reading has no need of them
+        for _ in range(2):
+            found = artist.album(lib, index, "MPREb_film")
+            assert [s["artists"] for s in found["songs"]] == [
+                ["First Singer"], ["Second Singer", "A Guest"], ["Various Artists"]]  # fmt: skip
+        assert found["artists"] == ["Various Artists"] and asked == ["MPREb_film"]
+
+
 # ---- over RPC ----------------------------------------------------------------------------
 
 

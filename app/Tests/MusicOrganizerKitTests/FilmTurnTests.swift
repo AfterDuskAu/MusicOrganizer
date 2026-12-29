@@ -288,6 +288,31 @@ final class FilmTurnTests: XCTestCase {
         XCTAssertEqual(length.weighed(630, at: 600, whole: true), 630)
     }
 
+    /// 2026-12-29: the same film gone on with at 50:00 says it's 50:01 long, and was marked watched ten
+    /// seconds on.
+    func testAFilmThatDoesntSayItsLengthIsntWatchedWhenItsGoneOnWith() {
+        var length = FilmLength(openedAt: 3000)
+        for second in 0...10 { length.said(3001 + Double(second), at: 3000 + Double(second)) }
+        XCTAssertTrue(length.isSoFar)
+        XCTAssertFalse(FilmPositions.isOver(3010, of: length.weighed(3011, at: 3010, whole: false)))
+        XCTAssertEqual(length.weighed(3011, at: 3010, whole: true), 3011)
+        for second in 11...100 { length.said(3001 + Double(second), at: 3000 + Double(second)) }
+        XCTAssertTrue(length.isSoFar)
+        // Opened again in its last tenth, its connection lost: a length that stays is its own.
+        var lost = FilmLength(openedAt: 5700)
+        lost.said(6000, at: 0)
+        XCTAssertTrue(lost.isSoFar)
+        lost.said(6000, at: 5719)
+        XCTAssertTrue(lost.isSoFar)
+        lost.said(6000, at: 5720)
+        XCTAssertFalse(lost.isSoFar)
+        XCTAssertEqual(lost.weighed(6000, at: 5720, whole: false), 6000)
+        // Gone on with part way, as any film is.
+        var film = FilmLength(openedAt: 3000)
+        film.said(6000, at: 3000)
+        XCTAssertFalse(film.isSoFar)
+    }
+
     func testAFilmsOwnLengthStaysAsItIs() {
         var length = FilmLength()
         for said in [0, 6000, 6000, 6000, 6000.9] { length.said(said) }  // a packet past it, at its end

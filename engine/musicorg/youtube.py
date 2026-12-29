@@ -179,6 +179,7 @@ class AlbumTrack:
     duration_s: int | None
     is_explicit: bool | None
     video_type: str | None
+    artists: tuple[str, ...] = ()  # its own: a soundtrack's songs aren't the album's artist's
 
 
 @dataclass(frozen=True)
@@ -263,16 +264,23 @@ def get_track(video_id: str) -> Candidate | None:
 
 
 ALBUM_KEEP = ("title", "artists", "year", "trackCount", "isExplicit", "thumbnails")
-ALBUM_TRACK_KEEP = ("videoId", "title", "trackNumber", "duration_seconds", "duration",
+ALBUM_TRACK_KEEP = ("videoId", "title", "artists", "trackNumber", "duration_seconds", "duration",
                     "isExplicit", "videoType")  # fmt: skip
 
 
-def get_album(browse_id: str, *, cache: SearchCache | None = None) -> Album:
+def get_album(
+    browse_id: str, *, cache: SearchCache | None = None, own_artists: bool = False
+) -> Album:
     """An album's details. With `cache` (the index), an answer younger than 30 days is
     reused, so a library with many songs from one album asks YouTube Music once (step
-    09c). Only the fields the engine uses are kept (thumbnails too, for step 10's art)."""
+    09c). Only the fields the engine uses are kept (thumbnails too, for step 10's art).
+    `own_artists`: each song's own are needed, so an answer kept without them (before
+    2026-12-29) is asked for again."""
     key = f"album {browse_id}"
     raw = None if cache is None else cache.cached_search(key, max_age_days=SEARCH_CACHE_DAYS)
+    if own_artists and isinstance(raw, dict) and isinstance(raw.get("tracks"), list):
+        if not all("artists" in t for t in raw["tracks"] if isinstance(t, dict)):
+            raw = None
     if raw is None:
         raw = _fetch("album", browse_id, lambda client: client.get_album(browse_id))
         if cache is not None and isinstance(raw, dict) and isinstance(raw.get("tracks"), list):
@@ -293,6 +301,7 @@ def get_album(browse_id: str, *, cache: SearchCache | None = None) -> Album:
             duration_s=_int(t.get("duration_seconds")) or parse_length(t.get("duration")),
             is_explicit=t.get("isExplicit") if isinstance(t.get("isExplicit"), bool) else None,
             video_type=t.get("videoType"),
+            artists=_names(t.get("artists")),
         )
         for t in raw["tracks"]
         if isinstance(t, dict)

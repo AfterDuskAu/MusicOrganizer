@@ -1294,6 +1294,7 @@ def test_a_song_put_in_a_playlist_on_a_phone(share: sharing.Share, filled: Libra
     assert playlists(filled) == [MORNING, ("Evening", [OTHER_ID, SONG_ID])]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows never moves an open library's folder")
 def test_a_library_that_isnt_there_takes_nothing_and_lists_nothing(
     share: sharing.Share, filled: Library
 ) -> None:

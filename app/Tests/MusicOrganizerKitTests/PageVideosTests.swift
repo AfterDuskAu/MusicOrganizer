@@ -136,6 +136,17 @@ final class PageVideosTests: XCTestCase {
         let clips = URL(fileURLWithPath: "/Volumes/Big/Clips", isDirectory: true)
         XCTAssertEqual(
             KeptPlace.of(clips.appendingPathComponent("a.mp4"), movies: movies, videos: clips), .video)
+        // One folder for both, or a videos folder that holds the Movies folder (2026-12-29): a film for adults
+        // was taken for a video, so it was remembered, and opened in a child's profile.
+        let home = movies.deletingLastPathComponent()
+        for folder in [movies, home] {
+            XCTAssertEqual(
+                KeptPlace.of(movies.appendingPathComponent("18+/A Film.mp4"), movies: movies, videos: folder), .adult)
+        }
+        XCTAssertEqual(
+            KeptPlace.of(movies.appendingPathComponent("A Film (2020).mp4"), movies: movies, videos: home), .movie)
+        XCTAssertEqual(KeptPlace.of(home.appendingPathComponent("a.mp4"), movies: movies, videos: home), .video)
+        XCTAssertEqual(KeptPlace.of(movies.appendingPathComponent("a.mp4"), movies: movies, videos: movies), .video)
     }
 
     func testEighteenIsNeverOfferedInAChildsProfile() {

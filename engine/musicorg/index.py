@@ -1055,9 +1055,15 @@ CREATE TABLE queue_meta (
 # What `tally` is answered from (2026-12-29): how a kind of job stands was read out of every job
 # there ever was, plans and all, 25 s on the busy disk as the app opened. A queue made before
 # them is given them the next time it's opened for writing; only the time taken changes.
+# **`jobs_kind` is only for a question that names no state.** SQLite, with nothing measured of the
+# table, takes it for one that does too, and reads every download there ever was to find the few
+# waiting: those questions say `+kind`, which no index is used for (`jobs_state` answers them).
+# `jobs_plan` is for "was this plan put in already?", asked by every Download, Edit Details and
+# Delete, which read every job too.
 _QUEUE_INDEXES = {
     "jobs_kind": "CREATE INDEX IF NOT EXISTS jobs_kind ON jobs (kind)",
     "jobs_batch_kind": "CREATE INDEX IF NOT EXISTS jobs_batch_kind ON jobs (batch_id, kind, state)",
+    "jobs_plan": "CREATE INDEX IF NOT EXISTS jobs_plan ON jobs (plan_id)",
 }
 _JOB_COLUMNS = ("id", "batch_id", "plan_id", "kind", "item_id", "payload_json", "state",
                 "attempts", "next_attempt_at", "last_error", "reason", "created_at",
@@ -1217,7 +1223,8 @@ class QueueStore:
             where.append(f"state IN ({', '.join('?' for _ in states)})")
             params.extend(states)
         if kind is not None:
-            where.append("kind = ?")
+            alone = states is None and state is None and batch_id is None and plan_id is None
+            where.append("kind = ?" if alone else "+kind = ?")  # `_QUEUE_INDEXES`
             params.append(kind)
         if plan_id is not None:
             where.append("plan_id = ?")
@@ -1235,7 +1242,7 @@ class QueueStore:
         """What jobs of this kind in this state last said (`last_error`), of those with
         `naming` anywhere in what they were to do: read without taking every job apart."""
         rows = self._rows(
-            "SELECT last_error FROM jobs WHERE kind = ? AND state = ? "
+            "SELECT last_error FROM jobs WHERE +kind = ? AND state = ? "
             "AND last_error IS NOT NULL AND instr(payload_json, ?) > 0 ORDER BY id",
             (kind, state, json.dumps(naming, ensure_ascii=False)),
         )
@@ -1245,7 +1252,7 @@ class QueueStore:
         """Whether the last job of this kind that ended in these words had `naming` in what it
         was to do."""
         rows = self._rows(
-            "SELECT instr(payload_json, ?) > 0 AS its FROM jobs WHERE kind = ? AND state = ? "
+            "SELECT instr(payload_json, ?) > 0 AS its FROM jobs WHERE +kind = ? AND state = ? "
             "AND last_error = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
             (json.dumps(naming, ensure_ascii=False), kind, state, words),
         )
@@ -1305,7 +1312,7 @@ class QueueStore:
         """When the first queued job of this kind may be tried; None when one may be now."""
         rows = self._rows(
             "SELECT MIN(COALESCE(next_attempt_at, '')) AS at FROM jobs "
-            "WHERE state = 'queued' AND kind = ?",
+            "WHERE state = 'queued' AND +kind = ?",
             (kind,),
         )
         return (rows[0]["at"] or None) if rows else None
@@ -1317,7 +1324,7 @@ class QueueStore:
         marks = ", ".join("?" for _ in states)
         rows = self._rows(
             f"SELECT id, state, reason, last_error FROM jobs WHERE state IN ({marks}) "
-            "AND kind = ? ORDER BY id",
+            "AND +kind = ? ORDER BY id",
             (*states, kind),
         )
         return [(row["id"], row["state"], row["reason"], row["last_error"]) for row in rows]
@@ -1328,7 +1335,7 @@ class QueueStore:
             return 0
         marks = ", ".join("?" for _ in kinds)
         rows = self._rows(
-            f"SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND kind IN ({marks})",
+            f"SELECT COUNT(*) AS n FROM jobs WHERE state = 'queued' AND +kind IN ({marks})",
             tuple(kinds),
         )
         return int(rows[0]["n"]) if rows else 0

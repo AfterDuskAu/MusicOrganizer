@@ -276,6 +276,6 @@ extension WatchHistory {
             if taken.lastPlayed == nil { taken.lastPlayed = byId[other.id]?.played }
             byId[other.id] = taken
         }
-        self = WatchHistory(Array(byId.values.sorted { $0.at > $1.at }.prefix(Self.most)))
+        self = WatchHistory(Self.fitting(byId.values.sorted { $0.at > $1.at }))
     }
 }

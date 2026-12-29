@@ -169,7 +169,7 @@ def batch_ended(lib: Library, batch_id: str) -> bool:
 # ---- the happy path, the pace, the cap -------------------------------------------------
 
 
-def _read_by(lib: Library, sql: str, params: tuple[str, ...]) -> str:
+def _read_by(lib: Library, sql: str, params: tuple[Any, ...]) -> str:
     """How SQLite says it answers: by an index, or by reading every job."""
     with open_queue(lib.paths, write=False) as store:
         return " ".join(
@@ -184,6 +184,7 @@ def test_how_a_kind_stands_isnt_read_out_of_every_job(lib: Library) -> None:
     with sqlite3.connect(lib.paths.queue_file) as conn:  # a queue from before the indexes
         conn.execute("DROP INDEX jobs_kind")
         conn.execute("DROP INDEX jobs_batch_kind")
+        conn.execute("DROP INDEX jobs_plan")
     conn.close()
     asked: list[tuple[str, tuple[str, ...]]] = []
     with open_queue(lib.paths, write=False) as store:  # one only read stays as it is
@@ -202,6 +203,39 @@ def test_how_a_kind_stands_isnt_read_out_of_every_job(lib: Library) -> None:
         assert store.tally("replace") == before and store.tally("swap") == (None, {})
     assert "USING INDEX jobs_kind" in _read_by(lib, *asked[0])
     assert "COVERING INDEX jobs_batch_kind" in _read_by(lib, *asked[1])
+
+
+def test_the_few_downloads_waiting_arent_found_by_reading_every_one(lib: Library) -> None:
+    """2026-12-29, the same day: given an index of their kinds, SQLite took it for every question
+    that names a kind, and what's waiting was looked for among every download ever made, each
+    second while one was under way. And a plan's jobs were looked for among every job there is."""
+    enqueue(lib, 3)
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+    with open_queue(lib.paths, write=True) as store:
+        rows = store._rows
+
+        def noted(sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+            asked.append((sql, tuple(params)))
+            return rows(sql, params)
+
+        store._rows = noted  # type: ignore[method-assign]
+        waiting = [
+            store.jobs(kind="replace", state="queued"),
+            store.jobs(kind="replace", states=["queued", "running"]),
+            store.standing("replace", ["queued", "running"]),
+        ]
+        assert [len(found) for found in waiting] == [3, 3, 3]
+        assert store.count_queued(["replace", "swap"]) == 3
+        assert store.first_try_at("replace") is None
+        assert store.last_words("replace", state="queued", naming="x") == []
+        assert store.last_said_by("replace", "x", state="queued", naming="x") is False
+        by_state, asked = asked, []
+        assert store.jobs(plan_id="none") == [] and len(store.jobs(kind="replace")) == 3
+    assert len(by_state) == 7
+    for sql, params in by_state:
+        assert "INDEX jobs_state" in _read_by(lib, sql, params), sql
+    assert "INDEX jobs_plan" in _read_by(lib, *asked[0])
+    assert "INDEX jobs_kind" in _read_by(lib, *asked[1])
 
 
 def test_a_queue_that_cant_have_its_indexes_yet_still_opens(

@@ -40,6 +40,19 @@ final class LegalTests: XCTestCase {
         XCTAssertTrue(leaves.contains("never the file's name, size"))
     }
 
+    /// What the app asks without a click, and whom (2026-12-29: none of it was said).
+    func testThePrivacyPolicySaysWhatIsAskedByItself() throws {
+        let leaves = try XCTUnwrap(Legal.privacy.first { $0.heading == "What leaves this computer" }).text
+        XCTAssertTrue(leaves.contains("your plugins are asked every few hours about the series you follow"))
+        XCTAssertTrue(leaves.contains("The names of the video files in your Movies folder are asked of your plugins"))
+        XCTAssertTrue(leaves.contains("TMDB is asked for its own lists"))
+        XCTAssertTrue(leaves.contains("the table torrent programs share among themselves"))
+        let sync = try XCTUnwrap(Legal.privacy.first { $0.heading == "Sync with your devices" }).text
+        XCTAssertTrue(sync.contains("tells your home network its name"))
+        let stays = try XCTUnwrap(Legal.privacy.first { $0.heading == "What stays on this computer" }).text
+        for place in ["Application Support", "Preferences", "Caches", "Logs"] { XCTAssertTrue(stays.contains(place)) }
+    }
+
     /// Update the Downloader (2026-12-24) asks the internet for something the app never did.
     func testThePrivacyPolicySaysADownloaderIsFetchedOnlyWhenAskedFor() throws {
         let leaves = try XCTUnwrap(Legal.privacy.first { $0.heading == "What leaves this computer" }).text

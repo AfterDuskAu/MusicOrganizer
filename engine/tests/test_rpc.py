@@ -897,6 +897,8 @@ def test_the_room_songs_set_aside_take(opened: rpc.Server) -> None:
     (replaced / "2026-12-01" / ".DS_Store").write_bytes(b"x" * 500)
     assert result(opened, "library.set_aside") == {"files": 2, "bytes": 3020}
     assert "library.set_aside" in rpc.SLOW_METHODS
+    # Nor behind the log of what was deleted, which reads the whole journal (2026-12-29).
+    assert "library.removed" in rpc.SLOW_METHODS
 
 
 def test_search(opened: rpc.Server) -> None:
@@ -2215,6 +2217,7 @@ def test_songs_missed_are_looked_for_again_by_themselves(
     assert len(result(opened, "library.tracks", look=True)["tracks"]) == 1  # no telling yet
     missed = opened._missed_thread
     assert missed is not None and out.notes("library.changed") == []
+    time.sleep(0.05)  # (Windows' clock goes on 16 ms at a time)
     turns[0].set()
     until = time.monotonic() + 10
     while len(out.notes("library.changed")) < 1:  # still away: it's said to have gone

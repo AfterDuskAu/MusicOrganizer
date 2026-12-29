@@ -97,7 +97,14 @@ jobs:
 
       - name: Install ffmpeg (Windows)
         if: runner.os == 'Windows'
-        run: choco install ffmpeg -y --no-progress
+        # The real one is put before Chocolatey's launcher of the same name: stopping that one
+        # leaves the real one running, with its file still open (2026-12-29).
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $exe = Get-ChildItem (Join-Path $env:ChocolateyInstall "lib\ffmpeg") -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found in Chocolatey's folder" }
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install deno (Windows)
         if: runner.os == 'Windows'

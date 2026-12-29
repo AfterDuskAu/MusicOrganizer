@@ -159,6 +159,18 @@ public struct KeptShelf: Equatable, Sendable {
                 .split(separator: " ").joined(separator: " ")
         }
 
+        /// A loose file with a camera's, a phone's or a screen recorder's own name: the owner's, no film. No
+        /// plugin is asked about it (2026-12-29: the Mac's Movies folder is where such things go, and each
+        /// one's name was sent to every plugin with a search).
+        public var isHomeMade: Bool {
+            guard !isShow, let file = files.first, file.year == nil else { return false }
+            return file.title.range(of: Self.homeMade, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+
+        private static let homeMade =
+            #"^((img|mvi|mov|vid|dsc|dscn|dscf|gopr|g[hx]\d\d|pxl|clip|p)[ _-]?\d{4,}|\d{8}[ _-]\d{4,}"#
+            + #"|screen ?(recording|shot|cast)|(new|audio|video) recording|movie on \d|untitled|whatsapp video)"#
+
         /// What it's looked up as: a series, or a movie.
         public var type: String { isShow ? "series" : "movie" }
 

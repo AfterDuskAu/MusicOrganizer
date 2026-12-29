@@ -118,6 +118,15 @@ def gather(lib: Library) -> dict[str, list[File]]:
     in_music = _files(lib.paths.music)
     folders = config.media_folders()
     movies, media = folders["movies"], folders["media"]
+    # Never the films for adults (2026-10-17): they're only ever listed on the Mac's own 18+
+    # page, and an export may be made from a child's profile. Not as videos either, where the
+    # videos folder is the Movies folder or holds it (2026-12-29).
+    adult = movies / naming.ADULT_DIR
+    not_films, not_videos = [adult, media], [adult]
+    top, videos_top = movies.resolve(), media.resolve()
+    if top != videos_top and naming.is_within(top, videos_top):
+        # The Movies folder is in the videos folder: what's in it goes as films, once.
+        not_films, not_videos = [adult], [adult, movies]
     return {
         "music": [
             (path, PurePosixPath(naming.MUSIC_DIR) / rel)
@@ -129,14 +138,13 @@ def gather(lib: Library) -> dict[str, list[File]]:
             for path, rel in in_music
             if _is_saved_video(rel)
         ]
-        + [(path, PurePosixPath("Videos") / rel) for path, rel in _videos_only(_files(media))],
+        + [
+            (path, PurePosixPath("Videos") / rel)
+            for path, rel in _videos_only(_files(media, leaving_out=not_videos))
+        ],
         "movies": [
             (path, PurePosixPath("Movies") / rel)
-            # Never the films for adults (2026-10-17): they're only ever listed on the
-            # Mac's own 18+ page, and an export may be made from a child's profile.
-            for path, rel in _videos_only(
-                _files(movies, leaving_out=(media, movies / naming.ADULT_DIR))
-            )
+            for path, rel in _videos_only(_files(movies, leaving_out=not_films))
         ],
     }
 
@@ -361,7 +369,9 @@ def import_profile(
         films = _files(folder / "Movies", leaving_out=[folder / "Movies" / naming.ADULT_DIR])
         kept += [(p, rel, folders["movies"]) for p, rel in _videos_only(films)]
     if "videos" in wanted:
-        kept += [(p, rel, folders["media"]) for p, rel in _videos_only(_files(folder / "Videos"))]
+        # An export made before 2026-12-29 may hold films for adults here too (`gather`).
+        videos = _files(folder / "Videos", leaving_out=[folder / "Videos" / naming.ADULT_DIR])
+        kept += [(p, rel, folders["media"]) for p, rel in _videos_only(videos)]
     films = _films_to_bring(kept)
     if not dry_run:
         _check_room(

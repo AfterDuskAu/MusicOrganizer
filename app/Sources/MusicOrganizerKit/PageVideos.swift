@@ -159,16 +159,31 @@ public enum KeptPlace: String, CaseIterable, Sendable, Identifiable {
             guard path.hasPrefix(top + "/") else { return nil }
             return path.dropFirst(top.count + 1).split(separator: "/").map(String.init)
         }
-        // The videos folder first: it's most often inside Movies.
-        if inside(videos) != nil { return .video }
+        // The 18+ folder before anything, wherever the videos folder is (2026-12-29: with one folder for both,
+        // a film for adults was taken for a video: remembered, and opened in a child's profile).
+        if let kept = inside(movies), kept.count > 1, kept[0].lowercased() == VideoFiles.adultFolderName {
+            return .adult
+        }
+        // Then the videos folder: it's most often inside Movies. (Holding the Movies folder, it has what's
+        // not in that one.)
+        if inside(videos) != nil, !(inside(movies) != nil && holds(videos, movies)) { return .video }
         guard let parts = inside(movies) else { return nil }
         guard parts.count > 1 else { return .movie }
         switch parts[0].lowercased() {
         case "series": return .series
         case "anime": return .anime
-        case VideoFiles.adultFolderName: return .adult
         default: return .movie
         }
+    }
+
+    /// Whether the second folder is inside the first (the same folder isn't).
+    private static func holds(_ outer: URL?, _ inner: URL?) -> Bool {
+        guard let outer, let inner else { return false }
+        let (top, path) = (
+            outer.standardizedFileURL.resolvingSymlinksInPath().path,
+            inner.standardizedFileURL.resolvingSymlinksInPath().path
+        )
+        return path.hasPrefix(top + "/")
     }
 }
 

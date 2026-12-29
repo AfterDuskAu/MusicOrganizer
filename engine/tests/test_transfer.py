@@ -4,6 +4,7 @@ it may be made, and what an import brings into a library."""
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -121,6 +122,43 @@ def test_an_export_takes_every_kind_of_film_the_movies_folder_keeps() -> None:
     # left out of an export while each kept its own list.
     assert transfer.VIDEO_ENDINGS == fileops.MEDIA_TRASH_ENDINGS == naming.KEPT_VIDEO_ENDINGS
     assert {".3gp", ".ogv", ".mkv", ".mp4"} <= transfer.VIDEO_ENDINGS
+
+
+def test_a_film_for_adults_isnt_exported_as_a_video_either(
+    lib: Library, filled: dict[str, Any], tmp_path: Path
+) -> None:
+    """2026-12-29: with one folder chosen for both, or a videos folder that holds the Movies
+    folder, the 18+ folder's films went as videos, from a child's profile too."""
+    movies = config.media_folders()["movies"]
+    (movies / "18+" / "Later").mkdir()
+    (movies / "18+" / "Later" / "Another.mp4").write_bytes(b"adults")
+    for folder, films, videos in (
+        # One folder for both: everything else in it, once.
+        (movies, [], ["A Film (2020).mp4", "Series/A Show/A Show S01E01.mkv", "Videos/A Talk.mp4"]),
+        # The Movies folder inside it: its films go as films, and only so.
+        (movies.parent, ["A Film (2020).mp4", "Series/A Show/A Show S01E01.mkv"], ["b.mp4"]),
+    ):
+        config.save_media_folder("media", folder)
+        (movies.parent / "b.mp4").write_bytes(b"clip")
+        found = transfer.gather(lib)
+        assert sorted(
+            rel.as_posix() for _, rel in found["movies"] if "Videos/" not in str(rel)
+        ) == [f"Movies/{name}" for name in films]
+        kept = [rel.as_posix() for _, rel in found["videos"]]
+        assert sorted(name for name in kept if name.startswith("Videos/")) == [
+            f"Videos/{name}" for name in videos
+        ]
+        assert "18+" not in "".join(rel.as_posix() for files in found.values() for _, rel in files)
+    # Nor brought in from an export made before that.
+    old = tmp_path / "Bear Media Export"
+    (old / "Videos" / "18+").mkdir(parents=True)
+    (old / "Videos" / "18+" / "A Film for Adults.mp4").write_bytes(b"adults")
+    (old / "Videos" / "A Clip.mp4").write_bytes(b"clip")
+    (old / "export.json").write_text(json.dumps({"format": 1, "parts": {"videos": {"files": 2}}}))
+    (tmp_path / "clips").mkdir()
+    config.save_media_folder("media", tmp_path / "clips")
+    transfer.import_profile(lib, old, parts=["videos"])
+    assert files_in(tmp_path / "clips") == ["A Clip.mp4"]
 
 
 def test_no_sign_in_is_ever_in_an_export(
@@ -614,7 +652,8 @@ def test_a_film_whose_name_was_taken_isnt_brought_in_again_and_again(
     shutil.rmtree(folders["movies"])
     folders["movies"].mkdir()
     (folders["movies"] / "A Film (2020).mp4").write_bytes(b"another film of that name")
-    (exported / "Movies" / "Who?.mp4").write_bytes(b"who")
+    who = "Who_.mp4" if os.name == "nt" else "Who?.mp4"  # (Windows has no such name)
+    (exported / "Movies" / who).write_bytes(b"who")
     other = another_library(tmp_path)
     try:
         first = transfer.import_profile(other, exported, parts=["movies"])

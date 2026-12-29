@@ -159,14 +159,15 @@ final class AdultDownloadsTests: XCTestCase {
     }
 
     func testVideosMoviesLeavesTheFolderFor18Out() throws {
-        let movies = FileManager.default.temporaryDirectory
+        let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("adultfolder-\(UUID().uuidString)")
+        let movies = home.appendingPathComponent("Movies", isDirectory: true)
         let theirs = VideoFiles.adultFolder(in: movies)
         let videos = movies.appendingPathComponent("Videos", isDirectory: true)
         for folder in [theirs, videos] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
-        defer { try? FileManager.default.removeItem(at: movies) }
+        defer { try? FileManager.default.removeItem(at: home) }
         XCTAssertEqual(theirs.lastPathComponent, "18+")
         for name in ["A Film.mp4", "18+/For Adults.mkv", "Videos/A Talk.mp4"] {
             try Data("x".utf8).write(to: movies.appendingPathComponent(name))
@@ -174,6 +175,11 @@ final class AdultDownloadsTests: XCTestCase {
         XCTAssertEqual(VideoFiles.inside(movies, leavingOut: [videos, theirs]).map(\.name), ["A Film"])
         XCTAssertEqual(VideoFiles.inside(theirs).map(\.name), ["For Adults"])
         XCTAssertEqual(VideoFiles.inside(movies, leavingOut: [URL]()).count, 3)
+        // Nor on Videos → Channel or Home, whichever folder is chosen for videos (2026-12-29).
+        XCTAssertEqual(VideoFiles.ofVideos(videos, movies: movies).map(\.name), VideoFiles.inside(videos).map(\.name))
+        XCTAssertFalse(VideoFiles.ofVideos(movies, movies: movies).map(\.name).contains("For Adults"))
+        XCTAssertEqual(VideoFiles.ofVideos(movies, movies: movies).count, 2)
+        XCTAssertEqual(VideoFiles.ofVideos(home, movies: movies), [])
         XCTAssertEqual(VideoFiles.inside(movies, leavingOut: [movies]).count, 3)  // never itself
     }
 }

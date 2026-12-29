@@ -188,18 +188,35 @@ public enum FilmEnd: Equatable, Sendable {
 ///
 /// One that grows is only that. What's weighed by it (watched, its place, Next Episode, the moon) goes by a
 /// length with as much again to come, until all of it has been read, or it has played to its end.
+///
+/// **Nor is one that's hardly longer than where it was opened.** No film is ever gone on with past its nine
+/// tenths, so an end just ahead of that place is only what's been read: the same film opened at 50:00 said it
+/// was 50:01 long, and was marked watched ten seconds later. (One opened again in its last tenth, its
+/// connection lost, is the exception: a length that stays as it is while it plays is its own.)
 public struct FilmLength: Equatable, Sendable {
     private var first: Double?
+    /// Where it was opened: 0 at its beginning.
+    private let opened: Double
+    private var grows = false
+    private var doubted = false
     /// Only what has been read of it so far.
-    public private(set) var isSoFar = false
+    public var isSoFar: Bool { grows || doubted }
+    /// How long a doubted length has to stay the same, playing, to be the film's.
+    public static let steadyS = 20.0
 
-    public init() {}
+    public init(openedAt opened: Double = 0) { self.opened = opened }
 
-    /// The player's word now. A film's own stays as it is, but for a packet or two past it.
-    public mutating func said(_ length: Double) {
+    /// The player's word now, with the film at `time`. A film's own stays as it is, but for a packet or two
+    /// past it.
+    public mutating func said(_ length: Double, at time: Double = 0) {
         guard length > 0 else { return }
-        guard let first else { return self.first = length }
-        if length > first + max(1, first * 0.02) { isSoFar = true }
+        guard let first else {
+            self.first = length
+            doubted = opened > 0 && FilmPositions.isOver(opened, of: length)
+            return
+        }
+        if length > first + max(1, first * 0.02) { grows = true }
+        if doubted, time >= opened + Self.steadyS, length <= first + 1 { doubted = false }
     }
 
     /// The length to weigh `time` by. `whole`: all of the film has been read, so what's said is its length.

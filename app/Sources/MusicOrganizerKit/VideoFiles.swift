@@ -42,6 +42,14 @@ public enum VideoFiles {
     /// ones, and what's inside a package (a Final Cut library, say), are left alone.
     public static func inside(_ folder: URL) -> [File] { inside(folder, leavingOut: []) }
 
+    /// The videos folder's own (Home's row, Videos → Channel): never what's in the Movies folder where that's
+    /// inside it, which has a page of its own, and never the Movies folder's 18+ folder, which only Videos →
+    /// 18+ lists (2026-12-29: with one folder for both, or the videos folder holding the Movies folder, a film
+    /// for adults was listed on both, in a child's profile too).
+    public static func ofVideos(_ videos: URL, movies: URL?) -> [File] {
+        inside(videos, leavingOut: movies.map { [$0, adultFolder(in: $0)] } ?? [])
+    }
+
     /// The same, without what's in any of these folders inside it (Videos, in Movies, and
     /// its 18+ folder: each has a page of its own).
     public static func inside(_ folder: URL, leavingOut others: [URL]) -> [File] {

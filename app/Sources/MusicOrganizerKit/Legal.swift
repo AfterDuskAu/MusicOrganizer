@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "24 December 2026"
+    public static let dated = "29 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -55,15 +55,28 @@ public enum Legal {
         Part(
             heading: "What stays on this computer",
             text: "Your library, playlists, favourites, play counts, listening time, what "
-                + "you've watched, your settings and your sign-ins are kept on this computer, "
-                + "in your library's folder and the app's own settings folder. Deleting those "
-                + "deletes them."),
+                + "you've watched, your settings and your sign-ins are kept on this computer: "
+                + "in your library's folder, and in your own Library folder, where the app has a "
+                + "folder in Application Support and its settings in Preferences. Pictures and "
+                + "other things it can fetch again are kept for a while in Caches there, and a "
+                + "log of what the app did in Logs. Deleting those deletes them. (Films and "
+                + "videos you've downloaded are in your Movies folder.)"),
         Part(
             heading: "What leaves this computer",
-            text: "Only what it takes to do what you ask. A search, a song or video played "
+            text: "Only what it takes to do what you ask, and to keep up with what you follow. "
+                + "A search, a song or video played "
                 + "or downloaded, lyrics and covers looked up, and a plugin's lists and films "
                 + "are each asked of the service or plugin that has them, which sees what was "
                 + "asked for and your internet address, as it would in a web browser. "
+                + "While the app is open, or in the menu bar, your plugins are asked every few "
+                + "hours about the series you follow or have watched, to find their new episodes. "
+                + "The names of the video files in your Movies folder are asked of your plugins "
+                + "too, to find which film or series each one is, with its picture; never those "
+                + "in its 18+ folder, those a camera or a screen recording named, or anything of "
+                + "the files themselves. If you've given the app a TMDB key, TMDB is asked for "
+                + "its own lists, pages and searches, and about the titles your plugins list and "
+                + "those on your Watchlist: their language, their rating and the day they come "
+                + "out. "
                 + "A song whose lyrics nobody has timed may have a few of the words heard in "
                 + "it searched for on the music service, to find which song they're from. A film "
                 + "played or downloaded from a torrent is fetched from, and sent on to, other "
@@ -74,7 +87,11 @@ public enum Legal {
                 + "which see them and your internet address, to ask how many people have each "
                 + "one; nobody connects to this computer for it, and nothing is downloaded. "
                 + "Playing or downloading one tells the same trackers too, to find the people "
-                + "who have it, and while it's open they list this computer among them. "
+                + "who have it, and while it's open they list this computer among them. They're "
+                + "looked for in the table torrent programs share among themselves as well (the "
+                + "DHT), so computers that don't have the film see its id and your internet "
+                + "address too; the app stays in that table for up to half an hour after the "
+                + "last film from a torrent is shut. "
                 + "When a film or episode you've opened has no subtitles in your standard "
                 + "language, those of your plugins that offer subtitles are told which film "
                 + "or episode it is, as when they're asked for its ways to play, and never "
@@ -139,7 +156,9 @@ public enum Legal {
                 + "code for each profile here from which nothing about it can be read, and is "
                 + "told whether its own profile here is a child's, with the ratings it may see "
                 + "and when they were last changed, so that a change made here applies there "
-                + "too. With "
+                + "too. While it's switched on, this Mac tells your home network its name, so that "
+                + "your devices can find it, and a device there that isn't paired is told the "
+                + "library's name, and nothing else of it. With "
                 + "Settings → Sync's menu bar switch on, closing Bear Media leaves it in the menu "
                 + "bar, where it goes on syncing in the same way until you quit it from there. "
                 + "With the switch under it on as well, it starts there by itself when you log in "

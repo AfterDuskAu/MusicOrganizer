@@ -1,6 +1,6 @@
 # Terms of Use
 
-Bear Media. Last changed 24 December 2026.
+Bear Media. Last changed 29 December 2026.
 
 ## What this app is
 

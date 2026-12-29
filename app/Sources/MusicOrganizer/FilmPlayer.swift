@@ -168,6 +168,7 @@ final class FilmPlayer {
         {
             mpv_set_property_string(made, "start", String(Int(place)))
             (noted, notedFully) = (place.rounded(.down), place.rounded(.down))
+            said = FilmLength(openedAt: place)
         }
         let location = address.isFileURL ? address.path : address.absoluteString
         (streamed, reopened, coming, connectionLost) = (address.isFileURL ? nil : location, nil, nil, false)
@@ -634,8 +635,8 @@ final class FilmPlayer {
         coming = (location, options, now, now)
         load(location, options)
         // Its length is read afresh: until then the spinner shows, and if it can't be opened
-        // again, it's tried again (`look`).
-        (duration, said, wholeRead) = (0, FilmLength(), false)
+        // again, it's tried again (`look`). One that was the film's own isn't doubted again.
+        (duration, said, wholeRead) = (0, FilmLength(openedAt: said.isSoFar ? time : 0), false)
     }
 
     private func load(_ location: String, _ options: [String]) {
@@ -756,7 +757,7 @@ final class FilmPlayer {
         var length = 0.0
         if mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &length) >= 0 {
             duration = length
-            if coming == nil { said.said(length) }  // (while it's opened again, mpv still answers for the one before)
+            if coming == nil { said.said(length, at: time) }  // (while it's opened again, mpv still answers for the one before)
         }
         if said.isSoFar { wholeRead = isWholeRead(mpv) }
         var waiting: Int32 = 0

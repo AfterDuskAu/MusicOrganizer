@@ -527,7 +527,9 @@ def test_a_look_that_fails_never_ends_the_keeping_awake_for_good(
     kept = Kept()
     monkeypatch.setattr(tools, "keep_awake", kept)
     monkeypatch.setattr(tools.AwakeWhile, "LOOK_S", 0.01)
-    monkeypatch.setattr(tools.AwakeWhile, "LINGER_S", 0.05)
+    monkeypatch.setattr(
+        tools.AwakeWhile, "LINGER_S", 1.0
+    )  # (two looks took a slow Mac longer than 0.05)
     answers: list[bool | None | Exception] = [RuntimeError("one bad look")] * 3
     then: bool | None = True
 

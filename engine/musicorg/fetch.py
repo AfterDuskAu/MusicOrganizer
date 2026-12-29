@@ -106,6 +106,7 @@ PROBE_S = 60  # how long ffprobe is given to read a playlist's length
 PART_TRIES = 5
 PLAYLIST_QUIET_S = 180.0
 LEAST_OF_IT = 0.9
+NO_DETAILS = "no details"  # ffmpeg ended badly and didn't say why
 COPYING_STOP_S = 4.0  # how long a copy into the Movies folder is given to stop, and clear up
 RATE_S = 5.0  # how fast it's arriving is reckoned over this long
 FINISHED_KEPT = 50  # fetches that ended are remembered this many, for the app to ask about
@@ -348,7 +349,7 @@ class _Parts:
         self.alive_at = time.monotonic()  # when it last said or wrote anything
         self.finishing = False  # it has them all, and is putting the file's index first
         self.stalled = False  # it was stopped for getting nothing (`Fetcher._watch`)
-        self.problem = "no details"
+        self.problem = NO_DETAILS
         self._chosen = False  # it has chosen its picture and sound
         self._cut = False
         self._lost: set[str] = set()  # the playlists with a part missing
@@ -377,6 +378,11 @@ class _Parts:
         return self._cut or bool(
             self._lost & self._used or (ended and not self._used and self._lost)
         )
+
+    def left_out(self) -> bool:
+        """Whether a part it left out is all it ended badly for: ffmpeg 9.1 does without the
+        film's last one, where 9.0 ends well, and says nothing else of it (2026-12-29)."""
+        return self.problem == NO_DETAILS and self.missing(ended=True)
 
 
 @dataclass
@@ -1192,9 +1198,9 @@ class Fetcher:
         problem = None
         if parts.stalled:
             problem = f"{host} stopped sending the film. Press Download to try again."
-        elif code != 0 and not given_up:
+        elif code != 0 and not (given_up or parts.left_out()):
             problem = f"{host}'s film couldn't be downloaded: {parts.problem}"
-        elif parts.missing(ended=True) or 0 < job.done_s < length * LEAST_OF_IT:
+        elif code != 0 or parts.missing(ended=True) or 0 < job.done_s < length * LEAST_OF_IT:
             problem = (
                 f"Not all of the film came from {host}, so it wasn't kept. Press Download to "
                 "try again."
@@ -1304,6 +1310,8 @@ class Fetcher:
                  "video" if job.page is not None else "film",
                  "videos" if job.to_videos else "Movies")  # fmt: skip
         self._let_go(job)
+        if job.browser:
+            return  # never carried on, and the window keeps nothing of where it has been
         try:
             # Remembered for its two days, so the same film asked for again (the app
             # carrying on a download it didn't hear the end of) isn't fetched twice.
