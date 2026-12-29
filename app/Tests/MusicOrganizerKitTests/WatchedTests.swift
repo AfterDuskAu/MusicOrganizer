@@ -634,4 +634,52 @@ final class ReleasedQuickTests: XCTestCase {
         for text in days { _ = Released.date(text) }
         XCTAssertLessThan(Date().timeIntervalSince(began), 0.05)
     }
+
+    /// 2026-12-29: an episode left part way, with another played since, was known only for the one way it had
+    /// been played: in another quality it started at 0:00.
+    func testAnEpisodeLeftPartWayIsFoundWhicheverWayItsPlayed() {
+        func at(_ hour: Double) -> Date { Date(timeIntervalSince1970: 1_800_000_000 + hour * 3600) }
+        let show = MediaItem(
+            id: "tt5", type: "series", name: "Made-up Show", poster: nil, posterShape: "poster", year: nil, rating: nil,
+            genres: [])
+        var (history, begun, finished) = (WatchHistory(), PartWatched(), Finished())
+        func entry(_ episode: String, _ seconds: Double, _ when: Date) -> WatchHistory.Entry {
+            var made = WatchHistory.Entry.watching(show)
+            (made.episodeId, made.seconds, made.length, made.at) = (episode, seconds, 1200, when)
+            return made
+        }
+        func left(_ episode: String) -> Double? {
+            history.left("tt5", episode: episode, begun: begun, finished: finished)?.seconds
+        }
+        // Episode 4 is left at 8:00, and then episode 3 is watched to its end.
+        begun.noted("tt5:1:4", at: 480, of: 1200, now: at(1))
+        history = WatchHistory([entry("tt5:1:3", 1190, at(3))])
+        _ = finished.played("tt5:1:3", to: 1190, of: 1200, now: at(2))
+        XCTAssertEqual(left("tt5:1:4"), 480)
+        XCTAssertEqual(left("tt5:1:3"), 0)
+        XCTAssertNil(left("tt5:1:5"))
+        // This way's own place, kept later, is still the one; an older one isn't.
+        let known = history.left("tt5", episode: "tt5:1:4", begun: begun, finished: finished)
+        XCTAssertEqual(FilmPositions.start(own: .init(seconds: 600, at: at(4)), history: known), 600)
+        XCTAssertEqual(FilmPositions.start(own: .init(seconds: 60, at: at(0)), history: known), 480)
+        // Watched to its end since, another way: not at the old place this way has.
+        _ = finished.played("tt5:1:4", to: 1190, of: 1200, now: at(5))
+        begun.noted("tt5:1:4", at: 1190, of: 1200, now: at(5))
+        let watched = history.left("tt5", episode: "tt5:1:4", begun: begun, finished: finished)
+        XCTAssertNil(FilmPositions.start(own: .init(seconds: 480, at: at(1)), history: watched))
+        // Part way through it again after that: there.
+        begun.noted("tt5:1:4", at: 300, of: 1200, now: at(6))
+        XCTAssertEqual(left("tt5:1:4"), 300)
+        // Played last and gone back to its start: it starts there, whatever was noted before.
+        history = WatchHistory([entry("tt5:1:4", 5, at(7))])
+        XCTAssertNil(FilmPositions.start(own: nil, history: history.left("tt5", episode: "tt5:1:4", begun: begun, finished: finished)))
+        // Opened last and never played (its film didn't start): where it was left before that.
+        var opened = entry("tt5:1:4", 0, at(8))
+        opened.length = 0
+        history = WatchHistory([opened])
+        XCTAssertEqual(left("tt5:1:4"), 300)
+        // What was noted before this (no seconds) is read as it was.
+        let old = Data(#"{"tt6":{"progress":0.4,"at":0}}"#.utf8)
+        XCTAssertEqual((try? JSONDecoder().decode([String: PartWatched.Part].self, from: old))?["tt6"]?.progress, 0.4)
+    }
 }

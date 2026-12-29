@@ -114,10 +114,11 @@ public struct FilmOpening: Equatable, Sendable {
 
     /// Another way to play it opens. `left`: where the history has it, which is another device's when it's
     /// later than this one was lost. The place is as of now, so that a way that never starts doesn't make an
-    /// older one the later.
+    /// older one the later. (One watched to its end has a `left` of 0: lost in its last tenth, it isn't begun
+    /// again for that. 2026-12-29, found by the tablet.)
     public func anotherWay(left: FilmPositions.Place?, now: Date = Date()) -> FilmOpening {
         guard let reached else { return self }
-        let place = left.map { $0.at > reached.at ? $0 : reached } ?? reached
+        let place = left.map { $0.seconds > 0 && $0.at > reached.at ? $0 : reached } ?? reached
         return FilmOpening(reached: FilmPositions.Place(seconds: place.seconds, at: now))
     }
 }

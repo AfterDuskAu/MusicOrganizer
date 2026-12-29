@@ -3795,9 +3795,10 @@ final class AppModel {
     func playFilm(_ address: URL, title: String, key: String? = nil, remembering: Bool = true, asked: Int? = nil) {
         if player.isGoing { player.toggle() }
         let (to, now) = (turn.film(asked), Date())
-        // Where the history has it left, the same episode's only: as it is now, before it's watched now.
-        let left = to?.entry.flatMap { entry in history.entries.first { $0.id == entry.id } }
-            .flatMap { $0.episodeId == to?.episode?.episodeId ? $0.place : nil }
+        // Where it was left, whichever way it was played: as it is now, before it's watched now.
+        let left = to?.entry.flatMap {
+            history.left($0.id, episode: to?.episode?.episodeId, begun: begun, finished: finished)
+        }
         // The next episode, started by itself, starts at its beginning: where it was
         // left another time isn't where anyone expects it to carry on from. Otherwise a
         // film this way to play hasn't been opened by before starts where it was left

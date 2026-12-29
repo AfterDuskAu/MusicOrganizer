@@ -306,4 +306,16 @@ final class FilmTurnTests: XCTestCase {
         // One watched before starts at its beginning: the series is being watched again.
         XCTAssertFalse(NextEpisode.startsWhereLeft("tt9:1:3", finished: finished))
     }
+
+    /// 2026-12-29: one lost in its last tenth is watched, which is noted a moment after: another way to play it
+    /// goes on from there all the same, and not from its beginning.
+    func testAnotherWayToPlayAFilmLostNearItsEndGoesOnFromThere() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let lost = FilmOpening().lost(begun: true, at: 1140, when: now)
+        let watched = FilmPositions.Place(seconds: 0, at: now.addingTimeInterval(1))
+        XCTAssertEqual(lost.anotherWay(left: watched, now: now.addingTimeInterval(2)).reached?.seconds, 1140)
+        // Another device's place, later than that, is still gone on from.
+        let elsewhere = FilmPositions.Place(seconds: 1150, at: now.addingTimeInterval(1))
+        XCTAssertEqual(lost.anotherWay(left: elsewhere, now: now.addingTimeInterval(2)).reached?.seconds, 1150)
+    }
 }

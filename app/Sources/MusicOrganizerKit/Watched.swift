@@ -1100,6 +1100,12 @@ public struct PartWatched: Equatable, Sendable {
     public struct Part: Codable, Equatable, Sendable {
         public let progress: Double
         public let at: Date
+        /// The same in seconds (2026-12-29); nil in what was noted before then.
+        public let seconds: Double?
+
+        public init(progress: Double, at: Date, seconds: Double? = nil) {
+            (self.progress, self.at, self.seconds) = (progress, at, seconds)
+        }
     }
 
     /// Films and episodes remembered at most: the one watched longest ago is forgotten first.
@@ -1112,6 +1118,11 @@ public struct PartWatched: Equatable, Sendable {
     /// How far it got, 0 to 1, while it's begun and not past nine tenths; nil otherwise.
     public func progress(of id: String) -> Double? { parts[id]?.progress }
 
+    /// Where that is, and when it was left there.
+    public func place(of id: String) -> FilmPositions.Place? {
+        parts[id].flatMap { part in part.seconds.map { FilmPositions.Place(seconds: $0, at: part.at) } }
+    }
+
     /// It was at `seconds` of `length`. Hardly begun (`FilmPositions.startS`), what was noted
     /// before stays; past nine tenths (`Finished.mark`) it's forgotten, being watched.
     public mutating func noted(_ id: String, at seconds: Double, of length: Double, now: Date = Date()) {
@@ -1121,7 +1132,7 @@ public struct PartWatched: Equatable, Sendable {
             parts[id] = nil
             return
         }
-        parts[id] = Part(progress: progress, at: now)
+        parts[id] = Part(progress: progress, at: now, seconds: seconds)
         while parts.count > Self.most, let oldest = parts.min(by: { $0.value.at < $1.value.at }) {
             parts[oldest.key] = nil
         }
@@ -1176,4 +1187,23 @@ public enum WatchedShown {
     /// What a list says when everything it found is watched and the switch is off.
     public static let allWatched =
         "Everything found here has been watched. Click Watched in the bar to show watched titles again."
+}
+
+extension WatchHistory {
+    /// Where a film, or an episode of the series `id`, was left, whichever way it was played, and when: for
+    /// opening it there (`FilmPositions.start`, beside the place this way to play has of its own).
+    ///
+    /// The history has it for what was last played of a title. **Any other episode's is what this Mac noted of
+    /// it (`begun`)** (2026-12-29, one rule for every app): left part way some other day, with another episode
+    /// played since, it was known only for the one way it had been played, and in another quality or from
+    /// another plugin it started at 0:00, though its page said how far it had got. **And one watched to its end
+    /// since starts at its beginning** (a place of 0), or it opened at an old place another way had.
+    public func left(_ id: String, episode: String?, begun: PartWatched, finished: Finished) -> FilmPositions.Place? {
+        let own = episode ?? id
+        // Once it has played, the history's word is the newest there is: gone back to its start, it starts there.
+        let entry = entries.first { $0.id == id && $0.episodeId == episode && $0.length > 0 }
+        let place = entry == nil ? begun.place(of: own) : entry?.place
+        let watched = finished.day(of: own).map { FilmPositions.Place(seconds: 0, at: $0) }
+        return [place, watched].compactMap { $0 }.max { $0.at < $1.at }
+    }
 }
