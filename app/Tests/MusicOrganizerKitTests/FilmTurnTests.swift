@@ -274,4 +274,27 @@ final class FilmTurnTests: XCTestCase {
         all.goesOn(with: nil)
         XCTAssertNil(all.series)
     }
+
+    /// 2026-12-29: a film that doesn't say its length has the player say how much of it has been read: nine
+    /// tenths of that is minutes in, on a slow connection, and it was marked watched.
+    func testAFilmThatDoesntSayItsLengthIsntWatchedMinutesIn() {
+        var length = FilmLength()
+        for said in [2.09, 4.09, 6.04, 8.08, 9.8] { length.said(said) }
+        XCTAssertTrue(length.isSoFar)
+        let weighed = length.weighed(630, at: 600, whole: false)
+        XCTAssertFalse(600 >= weighed * Finished.mark)
+        XCTAssertFalse(NextEpisode.isOffered(time: 600, duration: weighed))
+        // All of it read, or played to its end: what's said is its length.
+        XCTAssertEqual(length.weighed(630, at: 600, whole: true), 630)
+    }
+
+    func testAFilmsOwnLengthStaysAsItIs() {
+        var length = FilmLength()
+        for said in [0, 6000, 6000, 6000, 6000.9] { length.said(said) }  // a packet past it, at its end
+        XCTAssertFalse(length.isSoFar)
+        XCTAssertEqual(length.weighed(6000.9, at: 5500, whole: false), 6000.9)
+        var short = FilmLength()
+        for said in [3.0, 3.02] { short.said(said) }
+        XCTAssertFalse(short.isSoFar)
+    }
 }

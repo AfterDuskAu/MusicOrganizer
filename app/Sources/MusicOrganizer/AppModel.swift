@@ -4106,7 +4106,7 @@ final class AppModel {
     /// the pause when it's up.
     private func lookAtSleepTimer(_ timer: SleepTimer) {
         guard film.isOpen else { return }
-        let left = timer.left(time: film.time, length: film.duration)
+        let left = timer.left(time: film.time, length: film.weighedLength)
         let whole = left.map { max($0, 0).rounded(.up) }
         if whole != sleepLeft { sleepLeft = whole }
         if !film.paused { film.soften(SleepTimer.loudness(left: left)) }

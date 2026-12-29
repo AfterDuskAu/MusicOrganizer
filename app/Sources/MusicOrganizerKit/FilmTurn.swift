@@ -178,3 +178,31 @@ public enum FilmEnd: Equatable, Sendable {
     /// (`cutOff`): there's nothing more of the film to go back to.
     public static func letsGo(byItself: Bool, cutOff: Bool) -> Bool { byItself && !cutOff }
 }
+
+/// A film's length as the player says it, and whether it's the film's at all (2026-12-29, one rule for every
+/// app). For one that doesn't say how long it is (made while it's sent, a file with no index), the player says
+/// how much of it has been read so far, more each second. Nine tenths of that can come minutes in, on a slow
+/// connection: the film was marked watched, everywhere by the sync, its place was let go of, and Next Episode
+/// was offered.
+///
+/// One that grows is only that. What's weighed by it (watched, its place, Next Episode, the moon) goes by a
+/// length with as much again to come, until all of it has been read, or it has played to its end.
+public struct FilmLength: Equatable, Sendable {
+    private var first: Double?
+    /// Only what has been read of it so far.
+    public private(set) var isSoFar = false
+
+    public init() {}
+
+    /// The player's word now. A film's own stays as it is, but for a packet or two past it.
+    public mutating func said(_ length: Double) {
+        guard length > 0 else { return }
+        guard let first else { return self.first = length }
+        if length > first + max(1, first * 0.02) { isSoFar = true }
+    }
+
+    /// The length to weigh `time` by. `whole`: all of the film has been read, so what's said is its length.
+    public func weighed(_ length: Double, at time: Double, whole: Bool) -> Double {
+        isSoFar && !whole ? max(length, time * 2, time + 600) : length
+    }
+}

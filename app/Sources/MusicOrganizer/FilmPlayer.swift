@@ -19,6 +19,12 @@ final class FilmPlayer {
     private(set) var paused = false
     private(set) var time = 0.0
     private(set) var duration = 0.0
+    /// Whether its length is the film's, or only what has been read of it so far (`FilmLength`).
+    @ObservationIgnored private var said = FilmLength()
+    /// All of it has been read, as last looked at: asked only for a film that doesn't say its length.
+    @ObservationIgnored private var wholeRead = false
+    /// The length its place is weighed by. (The bar has the player's own.)
+    var weighedLength: Double { said.weighed(duration, at: time, whole: wholeRead || ended) }
     /// Waiting for more of the film to arrive.
     private(set) var buffering = false
     private(set) var problem: String?
@@ -105,6 +111,7 @@ final class FilmPlayer {
         (waitingSubtitles, handedSubtitles, comingSubtitles) = ([], [], nil)
         (toldTracks, subtitlesChosen) = (false, false)
         (paused, time, duration, buffering, problem) = (false, 0, 0, true, nil)
+        (said, wholeRead) = (FilmLength(), false)
         guard let made = mpv_create() else {
             problem = FilmStart.playerCouldntStart
             return
@@ -452,18 +459,18 @@ final class FilmPlayer {
             noted = time
             // A file with no title known has no note of the app's to cover it (a quit that doesn't
             // shut the player, or a crash, would lose up to the last pause): kept here, as before.
-            if onPlace?(time, duration, false) != true {
+            if onPlace?(time, weighedLength, false) != true {
                 var places = FilmPositions.saved()
-                places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
+                places.watched(remembered, to: time, of: weighedLength, subtitlesLater: subtitlesLater)
                 places.save()
             }
             return
         }
         guard FilmPositions.hasMoved(time, since: notedFully) else { return }
         (noted, notedFully) = (time, time)
-        _ = onPlace?(time, duration, true)
+        _ = onPlace?(time, weighedLength, true)
         var places = FilmPositions.saved()
-        places.watched(remembered, to: time, of: duration, subtitlesLater: subtitlesLater)
+        places.watched(remembered, to: time, of: weighedLength, subtitlesLater: subtitlesLater)
         places.save()
         // Moved along the bar while it's paused: this is the newest word on where it is, and its own
         // note isn't another device's (`togglePause`).
@@ -628,7 +635,7 @@ final class FilmPlayer {
         load(location, options)
         // Its length is read afresh: until then the spinner shows, and if it can't be opened
         // again, it's tried again (`look`).
-        duration = 0
+        (duration, said, wholeRead) = (0, FilmLength(), false)
     }
 
     private func load(_ location: String, _ options: [String]) {
@@ -747,7 +754,11 @@ final class FilmPlayer {
         var seconds = 0.0
         if mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seconds) >= 0 { time = seconds }
         var length = 0.0
-        if mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &length) >= 0 { duration = length }
+        if mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &length) >= 0 {
+            duration = length
+            if coming == nil { said.said(length) }  // (while it's opened again, mpv still answers for the one before)
+        }
+        if said.isSoFar { wholeRead = isWholeRead(mpv) }
         var waiting: Int32 = 0
         mpv_get_property(mpv, "paused-for-cache", MPV_FORMAT_FLAG, &waiting)
         var idle: Int32 = 0
@@ -813,6 +824,19 @@ final class FilmPlayer {
         looks += 1
         if looks % 4 == 0 { readTracks() }
         if looks % 40 == 0 { remember(full: false) }
+    }
+
+    /// Whether the player has read all of the film (`demuxer-cache-state`'s "eof").
+    private func isWholeRead(_ mpv: OpaquePointer) -> Bool {
+        var state = mpv_node()
+        guard mpv_get_property(mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &state) >= 0 else { return false }
+        defer { mpv_free_node_contents(&state) }
+        guard state.format == MPV_FORMAT_NODE_MAP, let map = state.u.list?.pointee else { return false }
+        for index in 0..<Int(map.num) {
+            guard let key = map.keys[index], String(cString: key) == "eof" else { continue }
+            return map.values[index].format == MPV_FORMAT_FLAG && map.values[index].u.flag != 0
+        }
+        return false
     }
 
     private func set(_ name: String, _ value: Double) {
@@ -1300,7 +1324,7 @@ private struct NextEpisodeCorner: View {
 
     var body: some View {
         if let next = model.nextEpisode, !model.askingStillWatching,
-            NextEpisode.isOffered(time: model.film.time, duration: model.film.duration)
+            NextEpisode.isOffered(time: model.film.time, duration: model.film.weighedLength)
         {
             NextEpisodeButton(next: next, finding: model.findingNextEpisode) { model.playNextEpisode() }
         }
