@@ -2487,6 +2487,7 @@ final class AppModel {
             }
             let done = await playEpisode(
                 next, of: series, like: played, apart: false, episodes: episodes,
+                afresh: !NextEpisode.startsWhereLeft(next.id, finished: finished),
                 while: { self.isStillWanted(series.id, opened: opened) })
             if !done, isStillWanted(series.id, opened: opened) { openEpisode(next.id, of: series) }
         }

@@ -6383,6 +6383,8 @@ from breaking good answers at random.
 - **A film that stopped coming says so.** With the app closed on the device half way, the card said "Arriving 43%" for two days. After two minutes with nothing new it's "43% here. Waiting for your iPad", and Don't Get It lets go of what had come (`sharing.device_films`'s `stopped`). One that's all here and being copied into the Movies folder, which can take longer, hasn't stopped.
 - **A film half sent under one of a device's accounts goes on under another.** It was all sent again. The same film, to the byte, from the same kind of device is one upload now.
 - **A phone player is still told of films whose disk isn't connected.** Its sync went well and left it none to choose from. What was there when the engine last looked is named, and one asked for meanwhile is refused with why. (After the engine has started again it knows nothing of them until the disk is back.)
+- **A series' card on Home goes on with an episode where it was left.** One begun some other day, with the one before it
+  watched since, started again at 0:00 and its place went (`NextEpisode.startsWhereLeft`, as in the video apps).
 - **A film that doesn't say how long it is isn't marked watched minutes in.** The player gives how much of it has been
   read so far; nine tenths of that is soon there on a slow connection, and the film was marked watched everywhere, its
   place let go of, and Next Episode offered (`FilmLength`, as in the video apps).

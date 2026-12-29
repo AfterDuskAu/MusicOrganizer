@@ -297,4 +297,13 @@ final class FilmTurnTests: XCTestCase {
         for said in [3.0, 3.02] { short.said(said) }
         XCTAssertFalse(short.isSoFar)
     }
+
+    /// 2026-12-29: a series' card on Home goes on with an episode begun some other day, where it was left.
+    func testAnEpisodeBegunAnotherDayGoesOnFromItsCard() {
+        var finished = Finished()
+        _ = finished.played("tt9:1:3", to: 1190, of: 1200)
+        XCTAssertTrue(NextEpisode.startsWhereLeft("tt9:1:4", finished: finished))
+        // One watched before starts at its beginning: the series is being watched again.
+        XCTAssertFalse(NextEpisode.startsWhereLeft("tt9:1:3", finished: finished))
+    }
 }

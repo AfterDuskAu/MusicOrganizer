@@ -165,6 +165,12 @@ public enum NextEpisode {
         return (next ?? videos.first { $0.id == last })?.season
     }
 
+    /// Whether the episode a series' card goes on with starts where it was left, or at its beginning
+    /// (2026-12-29, one rule with the video apps): from its place, but one watched before, which a series being
+    /// watched again has come to. One begun some other day and left, with the one before it watched since,
+    /// started again at 0:00 from its card though its page said how far it had got, and its place went.
+    public static func startsWhereLeft(_ next: String, finished: Finished) -> Bool { !finished.contains(next) }
+
     /// The owner's rule for how the next episode is played: **the same quality from the
     /// same source**; failing that, **the next source that has that quality** (in the
     /// owner's order of add-ons); and failing that nothing, and the app opens the
