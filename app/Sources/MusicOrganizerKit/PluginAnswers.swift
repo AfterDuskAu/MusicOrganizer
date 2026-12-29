@@ -9,6 +9,26 @@ public struct PluginAsked: Codable, Equatable, Sendable {
     public init(addonId: String, answered: Bool) { (self.addonId, self.answered) = (addonId, answered) }
 }
 
+/// Each plugin is read again from its address once a week, quietly (2026-12-30, the video apps' rule): what a
+/// plugin has was read when it was added and never again, so “New” stayed on the year it was added in. The
+/// computer's, as the plugins are.
+public enum PluginsAgain {
+    public static let key = "pluginsReadAgain"
+    public static let every: TimeInterval = 7 * 86_400
+    /// With none answering (no internet), not again sooner than this.
+    public static let afterNone: TimeInterval = 3600
+
+    /// `last`: when they were last read, `tried`: when they were last asked for. A time ahead of the clock
+    /// (it was wrong then) counts for nothing.
+    public static func isDue(last: Date?, tried: Date?, now: Date = Date()) -> Bool {
+        func over(_ since: Date?, _ wait: TimeInterval) -> Bool {
+            guard let since, since <= now else { return true }
+            return now.timeIntervalSince(since) >= wait
+        }
+        return over(last, every) && over(tried, afterNone)
+    }
+}
+
 /// An answer put together from several plugins, which says who was asked.
 public protocol SaysWhoAnswered {
     var asked: [PluginAsked]? { get }

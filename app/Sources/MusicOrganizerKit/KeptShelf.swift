@@ -168,8 +168,11 @@ public struct KeptShelf: Equatable, Sendable {
         }
 
         private static let homeMade =
-            #"^((img|mvi|mov|vid|dsc|dscn|dscf|gopr|g[hx]\d\d|pxl|clip|p)[ _-]?\d{4,}|\d{8}[ _-]\d{4,}"#
-            + #"|screen ?(recording|shot|cast)|(new|audio|video) recording|movie on \d|untitled|whatsapp video)"#
+            #"^((img|mvi|mov|vid|dsc|dscn|dscf|gopr|g[hx]\d\d|pxl|clip)[ _-]?\d{4,}|p[ _-]?\d{5,}|\d{8}[ _-]\d{4,}"#
+            // (A clip edited on an iPhone, and an iPad's own screen recording: 2026-12-30.)
+            + #"|img_e\d{4}|rpreplay_final"#
+            + #"|screen ?(recording|shot|cast)|(new|audio|video) recording|movie on \d|whatsapp video"#
+            + #"|untitled([ _-]?\d{1,3})?$)"#
 
         /// What it's looked up as: a series, or a movie.
         public var type: String { isShow ? "series" : "movie" }

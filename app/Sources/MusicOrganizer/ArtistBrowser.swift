@@ -85,8 +85,16 @@ final class ArtistBrowser {
 
     /// Ask YouTube Music which artists go by what's typed: the Discover list. The page
     /// goes back to its two lists if an artist was open.
-    func search() {
-        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    func search() { search(for: query) }
+
+    /// One that couldn't be made, made again as it was (2026-12-30).
+    func searchAgain() {
+        guard searchProblem != nil, !searching else { return }
+        search(for: searched)
+    }
+
+    private func search(for words: String) {
+        let wanted = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty, let findArtists else { return }
         close()
         searchRun += 1

@@ -356,6 +356,29 @@ final class MediaBrowser {
             await reading.value
         }
         await readTMDBGenres(model)
+        readAgainIfDue(model)
+    }
+
+    /// When the plugins were last read again, or tried to be, while the app runs.
+    @ObservationIgnored private var triedAgain: Date?
+
+    /// Each plugin read afresh once a week (`PluginsAgain`), beside whatever else is going on: nothing waits for
+    /// it, and a page showing one of its lists changes only if that list has.
+    func readAgainIfDue(_ model: AppModel) {
+        let last = UserDefaults.standard.object(forKey: PluginsAgain.key) as? Date
+        guard loaded, !addons.isEmpty, PluginsAgain.isDue(last: last, tried: triedAgain) else { return }
+        triedAgain = Date()
+        let (mine, before) = (profile, changes)
+        Task {
+            guard let answer = try? await model.ask("addon.read_again", [:], as: AddonsAnswer.self),
+                answer.answered ?? 0 > 0
+            else { return }
+            UserDefaults.standard.set(Date(), forKey: PluginsAgain.key)
+            // Changed in Settings meanwhile, or another profile's now: the engine has them, and the next
+            // reading of the list brings them.
+            guard profile == mine, changes == before, answer.addons != addons else { return }
+            addons = answer.addons
+        }
     }
 
     private func read(_ model: AppModel, again: Bool, for mine: Int) async {

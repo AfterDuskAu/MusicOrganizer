@@ -759,7 +759,8 @@ final class FilmPlayer {
             duration = length
             if coming == nil { said.said(length, at: time) }  // (while it's opened again, mpv still answers for the one before)
         }
-        if said.isSoFar { wholeRead = isWholeRead(mpv) }
+        // (Once it has been: gone back into from its end, it's still as long as that. 2026-12-30.)
+        if said.isSoFar, !wholeRead { wholeRead = isWholeRead(mpv) }
         var waiting: Int32 = 0
         mpv_get_property(mpv, "paused-for-cache", MPV_FORMAT_FLAG, &waiting)
         var idle: Int32 = 0

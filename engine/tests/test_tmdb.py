@@ -9,6 +9,7 @@ a key. The keys here are made up while the tests run, so the file holds none.
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1283,6 +1284,39 @@ def test_a_persons_films_and_series_the_most_talked_about_first(fake: FakeTmdb) 
 
 
 # ---- the calendar's General -----------------------------------------------------------------
+
+
+def test_a_film_whose_australian_day_moves_is_on_its_new_one(
+    fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-30: its days were kept for as long as the app ran, so it was on neither."""
+    set_up()
+    film = {"id": 1, "title": "Moved", "release_date": "2027-01-01"}
+    fake.answers["/discover/movie"] = {"page": 1, "total_pages": 1, "results": [film]}
+    fake.answers["/discover/tv"] = {"page": 1, "total_pages": 1, "results": []}
+    fake.answers["/movie/1/release_dates"] = au_releases(("2027-01-01", 3, "M"))
+
+    def days(year: int, month: int) -> list[str]:
+        return [one["day"] for one in tmdb.releases(year, month)["releases"]]
+
+    def asked() -> int:
+        return sum(path == "/movie/1/release_dates" for path, _, _ in fake.asked)
+
+    assert days(2027, 1) == ["2027-01-01"]
+    fake.answers["/movie/1/release_dates"] = au_releases(("2027-02-18", 3, "M"))
+    before = asked()
+    assert days(2027, 1) == ["2027-01-01"] and asked() == before  # not a day old yet
+    now = time.time()
+    monkeypatch.setattr(tmdb.time, "time", lambda: now + 86401)
+    assert days(2027, 1) == [] and days(2027, 2) == ["2027-02-18"]
+    # TMDB doesn't answer for its days: as they were before.
+    monkeypatch.setattr(tmdb.time, "time", lambda: now + 3 * 86401)
+
+    def away(_params: dict[str, Any]) -> Any:
+        raise tmdb.TmdbError("TMDB can't be reached just now.")
+
+    fake.answers["/movie/1/release_dates"] = away
+    assert days(2027, 2) == ["2027-02-18"]
 
 
 def test_the_months_films_on_their_australian_day_and_new_series(fake: FakeTmdb) -> None:

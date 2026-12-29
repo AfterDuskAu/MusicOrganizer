@@ -1761,6 +1761,14 @@ def _entries(raw: Any) -> list[Any]:
     return entries if isinstance(entries, list) else []
 
 
+def _day_here(stamp: float) -> str:
+    """The day a video was put up, on this computer's own calendar (2026-12-30: it was the day in
+    London, so in Brisbane one put up before ten in the morning was a day early on the calendar).
+    One known only to the day comes as that day's midnight in London: it's that day anywhere."""
+    whole_day = stamp % 86400 == 0
+    return datetime.fromtimestamp(stamp, UTC if whole_day else None).strftime("%Y-%m-%d")
+
+
 def _video_result(entry: Any) -> VideoResult | None:
     if not isinstance(entry, dict):
         return None
@@ -1771,7 +1779,7 @@ def _video_result(entry: Any) -> VideoResult | None:
         return None
     stamp = entry.get("timestamp") or entry.get("release_timestamp")
     published = (
-        datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%d")
+        _day_here(stamp)
         if isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
         else None
     )

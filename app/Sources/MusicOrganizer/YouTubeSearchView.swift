@@ -111,7 +111,12 @@ struct MusicSearchResults: View {
                     .padding(.vertical, 8)
                 Divider()
             }
-            if let problem = model.youtubeProblem, model.youtubeUploads.isEmpty {
+            if let problem = model.youtubeProblem, model.youtubeFailed {
+                TryAgainNote(problem: problem) { model.tryYouTubeSearchAgain() }
+                    .multilineTextAlignment(.center)
+                    .padding(40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let problem = model.youtubeProblem, model.youtubeUploads.isEmpty {
                 Text(problem)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

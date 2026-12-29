@@ -1319,8 +1319,9 @@ def add(text: str) -> list[dict[str, Any]]:
     there = next((one for one in current if _place(one["base"]) == _place(fresh["base"])), None)
     others = [one for one in current if one is not there]
     # Read afresh, an add-on keeps its place in the list, the id the list knows it by,
-    # and the owner's mark as adults-only.
-    fresh["adult"] = is_adult(fresh) or (there is not None and is_adult(there))
+    # and the owner's word on whether it's for adults only.
+    if there is not None:
+        fresh = _by_the_owners_word(fresh, there)
     fresh = _told_apart(fresh, others, known_as=there["id"] if there else None)
     if there is not None:
         current = [fresh if one is there else one for one in current]
@@ -1332,6 +1333,48 @@ def add(text: str) -> list[dict[str, Any]]:
     none_given = never and config.addons_offered() is None
     config.save_addons(current, offered=[] if none_given else None)
     return _shown(current)
+
+
+def _by_the_owners_word(fresh: dict[str, Any], there: dict[str, Any]) -> dict[str, Any]:
+    """An add-on read afresh, with what the owner said of the one that's in the list (`mark_adult`):
+    for adults only though it doesn't say so, or not though it does. Only the first was kept until
+    2026-12-30, so "Not Adults Only" would have gone at the next reading, once a week."""
+    says_not = there.get("not_adult") is True
+    kept = {**fresh, "adult": (is_adult(fresh) and not says_not) or is_adult(there)}
+    return {**kept, "not_adult": True} if says_not else kept
+
+
+def read_again() -> tuple[list[dict[str, Any]], int]:
+    """Each add-on in the owner's list read afresh from its address, and how many answered: once a
+    week, as the app asks (2026-12-30, the video apps' rule). What an add-on has was read when it
+    was added and never again, so a list by year stayed on the year it was added in, and a list its
+    maker added or took away was missed.
+
+    One that doesn't answer stays as it was. Each keeps its place, the id the list knows it by and
+    the owner's word on whether it's for adults only, and the list is the one there is once they've
+    been read: what the owner took out or moved meanwhile stays so."""
+    from musicorg import config
+
+    kept = config.load_addons()
+    if not kept:
+        return listed(), 0
+    asked = [one["address"] for one in kept if isinstance(one.get("address"), str)]
+    fresh = {
+        address: answer for address, answer in zip(asked, _at_once(asked, load), strict=True)
+        if not isinstance(answer, AddonError)
+    }  # fmt: skip
+    before = config.load_addons() or []
+    current = list(before)
+    for place, one in enumerate(before):
+        answer = fresh.get(one.get("address"))
+        if answer is None:
+            continue
+        answer = _by_the_owners_word(answer, one)
+        others = current[:place] + current[place + 1 :]
+        current[place] = _told_apart(answer, others, known_as=one["id"])
+    if current != before:
+        config.save_addons(current)
+    return _shown(current), len(fresh)
 
 
 def _place(base: str) -> str:
@@ -1376,7 +1419,11 @@ def mark_adult(addon_id: str, on: bool) -> list[dict[str, Any]]:
     current = _everything()
     if not any(one["id"] == addon_id for one in current):
         raise AddonError("That add-on isn't in your list any more.")
-    current = [{**one, "adult": on} if one["id"] == addon_id else one for one in current]
+    # That it isn't is written down beside it, for when it's read again (`_by_the_owners_word`).
+    current = [
+        {**one, "adult": on, "not_adult": not on} if one["id"] == addon_id else one
+        for one in current
+    ]
     config.save_addons(current)
     return current
 

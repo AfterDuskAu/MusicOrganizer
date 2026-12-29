@@ -326,6 +326,7 @@ _languages: dict[tuple[int, str], str | None] = {}
 _ratings: dict[tuple[int, str], str | None] = {}
 _imdb: dict[tuple[int, str], str | None] = {}
 _au_dates: dict[int, list[tuple[str, int]]] = {}  # a film's Australian (day, kind) releases
+_au_read_at: dict[int, float] = {}  # and when they were asked for
 # The day a film is first in Australia's cinemas, the day it's first at home there (None for no
 # day known), and when TMDB said so (`_days_of`).
 _au_days: dict[int, tuple[str | None, str | None, float]] = {}
@@ -348,7 +349,16 @@ def _forget_answers() -> None:
             _write_timer.cancel()
             _write_timer = None
         _written_at = 0.0
-        for kept in (_found, _languages, _ratings, _imdb, _au_dates, _au_days, _genres):
+        for kept in (
+            _found,
+            _languages,
+            _ratings,
+            _imdb,
+            _au_dates,
+            _au_read_at,
+            _au_days,
+            _genres,
+        ):
             kept.clear()
         _missing_at.clear()
         _unrated_at.clear()
@@ -794,11 +804,19 @@ def _note_rating(key: tuple[int, str], said: str | None) -> None:
 
 def _film_releases(tmdb_id: int) -> list[tuple[str, int]]:
     """A film's Australian releases, (day, kind), and its Australian rating kept (the
-    theatrical release's, else the first given)."""
+    theatrical release's, else the first given). Asked again once they're a day old (2026-12-30:
+    a film whose day moved stayed on the old one, or left the calendar, until the app was quit)."""
     with _lock:
-        if tmdb_id in _au_dates:
-            return _au_dates[tmdb_id]
-    return _keep_releases(tmdb_id, _ask(f"/movie/{tmdb_id}/release_dates"))
+        kept = _au_dates.get(tmdb_id)
+        if kept is not None and 0 <= time.time() - _au_read_at.get(tmdb_id, 0.0) < 86400:
+            return kept
+    try:
+        body = _ask(f"/movie/{tmdb_id}/release_dates")
+    except TmdbError as exc:
+        if kept is None or _refused(exc):
+            raise
+        return kept  # as it was before, while TMDB can't be asked
+    return _keep_releases(tmdb_id, body)
 
 
 def _keep_releases(tmdb_id: int, body: dict[str, Any]) -> list[tuple[str, int]]:
@@ -827,6 +845,7 @@ def _keep_releases(tmdb_id: int, body: dict[str, Any]) -> list[tuple[str, int]]:
 
     with _lock:
         _au_dates[tmdb_id] = releases
+        _au_read_at[tmdb_id] = time.time()
         _au_days[tmdb_id] = (first(CINEMA_KINDS), first(HOME_KINDS), time.time())
         _ratings[(tmdb_id, "movie")] = found
     return releases

@@ -13,7 +13,7 @@ public enum Legal {
     }
 
     /// The day these words were last changed.
-    public static let dated = "29 December 2026"
+    public static let dated = "30 December 2026"
 
     public static let terms: [Part] = [
         Part(
@@ -69,7 +69,8 @@ public enum Legal {
                 + "are each asked of the service or plugin that has them, which sees what was "
                 + "asked for and your internet address, as it would in a web browser. "
                 + "While the app is open, or in the menu bar, your plugins are asked every few "
-                + "hours about the series you follow or have watched, to find their new episodes. "
+                + "hours about the series you follow or have watched, to find their new episodes, "
+                + "and once a week what lists they have. "
                 + "The names of the video files in your Movies folder are asked of your plugins "
                 + "too, to find which film or series each one is, with its picture; never those "
                 + "in its 18+ folder, those a camera or a screen recording named, or anything of "

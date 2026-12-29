@@ -113,6 +113,20 @@ final class NextEpisodeTests: XCTestCase {
         XCTAssertNil(NextEpisode.before("unknown", in: all))
     }
 
+    /// A double episode given twice by one id was the next one after itself, for ever.
+    func testAfterADoubleEpisodeGivenTwiceByOneIdComesTheOneAfterIt() throws {
+        let list = [("x", 1), ("x", 2), ("y", 3)].map { id, number in
+            #"{"id":"\#(id)","title":"E\#(number)","season":1,"episode":\#(number),"released":"2020-01-01T00:00:00.000Z"}"#
+        }
+        for order in [list, list.reversed()] {
+            let all = try decode("[" + order.joined(separator: ",") + "]", as: [MediaDetails.Video].self)
+            XCTAssertEqual(NextEpisode.after("x", in: all)?.id, "y")
+            XCTAssertNil(NextEpisode.after("y", in: all))
+            XCTAssertEqual(NextEpisode.before("y", in: all)?.id, "x")
+            XCTAssertNil(NextEpisode.before("x", in: all))
+        }
+    }
+
     func testOfferedAtNinetyFivePercent() {
         XCTAssertFalse(NextEpisode.isOffered(time: 1300, duration: 1440))  // 90%
         XCTAssertTrue(NextEpisode.isOffered(time: 1368, duration: 1440))  // 95%

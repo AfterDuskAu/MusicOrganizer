@@ -3,6 +3,8 @@ on 2026-10-07 and trimmed, are replayed: the network is never reached."""
 
 from __future__ import annotations
 
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -48,6 +50,27 @@ def test_a_channel_and_its_newest_videos() -> None:
     assert {(v.channel, v.channel_id) for v in channel.videos} == {("NASA", NASA)}
     with pytest.raises(youtube.YouTubeError):
         youtube.channel_videos("not-a-channel")
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="a clock's zone can't be set here")
+def test_a_video_is_on_the_day_it_was_put_up_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-30: one put up at 4 AM on New Year's Day in Brisbane was on 31 December."""
+    monkeypatch.setenv("TZ", "Australia/Brisbane")
+    time.tzset()
+    try:
+        put_up = datetime(2026, 12, 31, 18, tzinfo=UTC).timestamp()
+        entry = {"id": "abcdefghijk", "title": "T"}
+        found = youtube._video_result({**entry, "timestamp": put_up})
+        assert found is not None and found.published == "2027-01-01"
+        # Known only to the day ("3 days ago"): that day, west of London too.
+        monkeypatch.setenv("TZ", "America/Los_Angeles")
+        time.tzset()
+        day_only = datetime(2026, 12, 31, tzinfo=UTC).timestamp()
+        found = youtube._video_result({**entry, "timestamp": day_only})
+        assert found is not None and found.published == "2026-12-31"
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_only_videos_are_kept_from_a_listing() -> None:

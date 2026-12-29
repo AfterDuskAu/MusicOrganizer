@@ -447,15 +447,28 @@ struct TryAgainNote: View {
     let problem: String
     var alignment = HorizontalAlignment.center
     let again: () -> Void
-    @Environment(AppModel.self) private var model
 
     var body: some View {
         VStack(alignment: alignment, spacing: 8) {
             Text(problem).foregroundStyle(.secondary)
             Button("Try Again", action: again)
         }
-        .onChange(of: model.internetBack) { again() }
+        .againWithTheInternet(again)
     }
+}
+
+/// A look-up that failed, asked again by itself when the internet is back (2026-12-30: Music Finder's
+/// pages waited for their Try Again, where the film pages came back by themselves).
+private struct WithTheInternet: ViewModifier {
+    let again: () -> Void
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View { content.onChange(of: model.internetBack) { again() } }
+}
+
+extension View {
+    /// Asked again when the internet is back, while this (what it says it couldn't have) is on the page.
+    func againWithTheInternet(_ again: @escaping () -> Void) -> some View { modifier(WithTheInternet(again: again)) }
 }
 
 /// Channels found by a search, in a grid: Explore's Learning and Podcasts. Asked once

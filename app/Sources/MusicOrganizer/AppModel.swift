@@ -195,6 +195,8 @@ final class AppModel {
     static let youtubeMost = 100
     static let soundCloudMost = 50
     private(set) var youtubeProblem: String?
+    /// That's why the search couldn't be made, not that nothing was found: it can be tried again.
+    private(set) var youtubeFailed = false
     /// In a child's profile: the songs the last search left out for having no clean version.
     private(set) var youtubeKidsNote: String?
     /// The owner's downloads that haven't arrived: waiting, downloading, or ended without
@@ -3404,6 +3406,7 @@ final class AppModel {
                 // The new day's copy of the records: as they stand now, before its first change.
                 self.noteRecordsCopy()
                 Task { await self.giveRecordsCopy() }
+                self.media.readAgainIfDue(self)
             }
         }
     }
@@ -7671,7 +7674,7 @@ final class AppModel {
         let mine = youtubeAsked.next()
         youtubeSearched = (query, source)
         youtubeSearching = true
-        youtubeProblem = nil
+        (youtubeProblem, youtubeFailed) = (nil, false)
         if !more { youtubeKidsNote = nil }
         // SoundCloud is asked for fifty at most.
         let onSoundCloud = source == .soundCloud
@@ -7698,7 +7701,11 @@ final class AppModel {
             } catch {
                 guard youtubeAsked.isNewest(mine) else { return }
                 // Show More that fails leaves the results on the page.
-                if more { notice = error.localizedDescription } else { youtubeProblem = error.localizedDescription }
+                if more {
+                    notice = error.localizedDescription
+                } else {
+                    (youtubeProblem, youtubeFailed) = (error.localizedDescription, true)
+                }
             }
             youtubeSearching = false
         }
@@ -7734,6 +7741,13 @@ final class AppModel {
         let typed = youtubeQuery.trimmingCharacters(in: .whitespaces)
         runYouTubeSearch(
             for: typed.isEmpty ? youtubeSearched?.query ?? "" : typed, at: .saved(), limit: Self.youtubeStep)
+    }
+
+    /// A search that couldn't be made, made again as it was: its own words, whatever has been typed since
+    /// (2026-12-30: made as the Mac woke, it said only why, with nothing to press).
+    func tryYouTubeSearchAgain() {
+        guard youtubeFailed, !youtubeSearching, let shown = youtubeSearched else { return }
+        runYouTubeSearch(for: shown.query, at: shown.source, limit: Self.youtubeStep)
     }
 
     /// Music Finder's search is put away, one still on its way too: the page shows its tabs again.

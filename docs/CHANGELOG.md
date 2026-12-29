@@ -6448,3 +6448,26 @@ from breaking good answers at random.
 - **A film picked up again in its last tenth isn't noted as half watched.** While its length is in doubt, for its first
   twenty seconds, where it is was weighed by twice that length; it isn't noted meanwhile, and a jump back doesn't keep the
   doubt (`FilmLength.isInDoubt`, found by the tablet).
+
+### The turn of the year, and the music pages with no internet (2026-12-30)
+
+- **The Watchlist's films stay on the calendar over the new year.** Only films of this year and next were asked about, so on
+  1 January every film of 2026 left it, its day at home still to come. Last year's are asked about too (`ReleaseDays.wanted`).
+- **Each plugin is read again once a week** (`PluginsAgain`, `addon.read_again`), as the video apps do: what a plugin has was
+  read when it was added and never again, so in January "New" stayed on 2026, and a list its maker added was never seen. It keeps
+  its place, its id and the owner's word on whether it's for adults only, both ways (`not_adult`: "Not Adults Only" was undone
+  when the plugin was added again); one that doesn't answer stays as it was. The privacy policy says so.
+- **A channel's video is on the calendar on this Mac's own day**: one put up between midnight and ten in the morning was a day
+  early (`youtube._day_here`).
+- **A film whose Australian day moves is on its new one** within a day, where it stayed on the old one, or left the calendar's
+  General altogether, until the app was quit (`tmdb._film_releases`).
+- **An export made before ten in the morning has today's date** in its name, not yesterday's.
+- **A search in Music Finder that couldn't be made has Try Again**, and so has one for an artist: made as the Mac woke, each said
+  only why. What's New, Find, Playlists, Covers & Remixes and both searches ask again by themselves when the internet is back, as the
+  film pages did (`againWithTheInternet`).
+- A clip edited on an iPhone and an iPad's screen recording are known as home-made too, so their names aren't asked of
+  plugins; "Untitled" only when that's the whole name, so a film that begins with it is found (`KeptShelf.Card.isHomeMade`).
+- **A double episode a plugin gives twice by one id is no longer the next one after itself.** It would have played again at each end,
+  and Play All with it on this Mac would have stopped the app (`NextEpisode.after`, `before`; found by the iPad's second reader).
+- A film that didn't say its length, played to its end and gone back into, isn't noted as half watched: once all of it has been
+  read, its length stays known.

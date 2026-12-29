@@ -80,6 +80,8 @@ public struct AddonsAnswer: Decodable, Sendable {
     /// What the app's own plugins that couldn't be read yet have lists of ("anime"): they aren't among
     /// these (2026-12-28). Nil from an engine before then.
     public let unread: [String]?
+    /// How many of them answered, when each was read again (`PluginsAgain`).
+    public let answered: Int?
 }
 
 /// A film or a channel as a list shows it (the engine's Item).

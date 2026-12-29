@@ -357,6 +357,7 @@ struct PicksView: View {
             Message(symbol: "exclamationmark.triangle", title: "That didn't work", text: problem) {
                 Button("Try Again") { page.again() }
             }
+            .againWithTheInternet { page.again() }
         } else if page.picks.isEmpty {
             Text(page.note ?? empty)
                 .foregroundStyle(.secondary)

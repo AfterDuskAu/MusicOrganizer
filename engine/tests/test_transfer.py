@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +117,21 @@ def test_an_export_holds_what_was_ticked_and_says_so(
     again = transfer.export_profile(lib, drive, parts=["records"], profile="D", today="2026-10-12")
     assert Path(again["folder"]).name == "Bear Media Export D 2026-10-12 (2)"
     assert files_in(Path(again["folder"])) == ["export.json", "records/state.json"]
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="a clock's zone can't be set here")
+@pytest.mark.parametrize("hours", [14, -12])  # at any moment, one of them isn't on London's day
+def test_an_export_is_named_for_this_computers_day(
+    monkeypatch: pytest.MonkeyPatch, hours: int
+) -> None:
+    monkeypatch.setenv("TZ", f"HERE{-hours}")
+    time.tzset()
+    try:
+        here = datetime.now(timezone(timedelta(hours=hours))).date().isoformat()
+        assert transfer._today() == here
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_an_export_takes_every_kind_of_film_the_movies_folder_keeps() -> None:

@@ -128,10 +128,11 @@ final class KeptShelfTests: XCTestCase {
         for name in [
             "IMG_1234.MOV", "MVI_0042.mov", "GOPR0123.MP4", "GX010123.MP4", "20260104_153012.mp4", "PXL_20260104_1.mp4",
             "Screen Recording 2026-01-04 at 3.45.12 pm.mov", "Movie on 4-1-2026 at 3.45 pm.mov", "Untitled.mov",
+            "IMG_E1234.MOV", "RPReplay_Final1767500000.mp4", "Untitled 2.mov", "IMG_2019.MOV",
         ] { XCTAssertTrue(homeMade(name), name) }
         for name in [
             "Nosferatu.mkv", "1917.mkv", "Untitled (2009).mkv", "The Clip.mkv", "2001 A Space Odyssey.mkv", "Pi.mkv",
-            "Vidocq.mkv", "Movie Movie.mkv", "Series/Img 2024/Season 1/Img 2024 S01E01.mkv",
+            "Vidocq.mkv", "Movie Movie.mkv", "Untitled Horror Movie.mkv", "P 2005.mkv", "Series/Img 2024/Season 1/Img 2024 S01E01.mkv",
         ] { XCTAssertFalse(homeMade(name), name) }
     }
 

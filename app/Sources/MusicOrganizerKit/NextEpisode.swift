@@ -44,17 +44,11 @@ public enum NextEpisode {
         [kept, here].compactMap { $0 }.first { $0.contains { $0.id == id } }
     }
 
-    /// The episode after this one: the next in its season, or the first of the next
-    /// season there is. Nil after the last one, for a special (season 0, which leads
-    /// nowhere), and for one that isn't out yet (`today` is the day, "2026-10-12", as
-    /// the add-on writes an episode's own day).
     /// The episode before `id` (the owner, 2026-11-09, for every app: "A previous episode and
     /// after button"): the one before it in its season, or the last of the season before;
     /// never a special (season 0). Nil for the first episode, and for a special.
     public static func before(_ id: String, in videos: [MediaDetails.Video]) -> MediaDetails.Video? {
-        guard let now = videos.first(where: { $0.id == id }), let season = now.season, season > 0,
-            let episode = now.episode
-        else { return nil }
+        guard let (season, episode) = numbers(of: id, in: videos).min(by: <) else { return nil }
         let earlier = videos.compactMap { video -> (MediaDetails.Video, Int, Int)? in
             guard let itsSeason = video.season, itsSeason > 0, let itsEpisode = video.episode,
                 itsSeason < season || (itsSeason == season && itsEpisode < episode)
@@ -64,12 +58,24 @@ public enum NextEpisode {
         return earlier.max { ($0.1, $0.2) < ($1.1, $1.2) }?.0
     }
 
+    /// Where an episode is in its series, never a special. More than one place when a plugin gives a double
+    /// episode twice by one id: what comes after it comes after the last of them, and what's before it before
+    /// the first (2026-12-30: it was the next one after itself, for ever, and Play All stopped the app).
+    private static func numbers(of id: String, in videos: [MediaDetails.Video]) -> [(Int, Int)] {
+        videos.compactMap { video in
+            guard video.id == id, let season = video.season, season > 0, let episode = video.episode else { return nil }
+            return (season, episode)
+        }
+    }
+
+    /// The episode after this one: the next in its season, or the first of the next
+    /// season there is. Nil after the last one, for a special (season 0, which leads
+    /// nowhere), and for one that isn't out yet (`today` is the day, "2026-10-12", as
+    /// the add-on writes an episode's own day).
     public static func after(
         _ id: String, in videos: [MediaDetails.Video], today: String? = nil
     ) -> MediaDetails.Video? {
-        guard let now = videos.first(where: { $0.id == id }), let season = now.season, season > 0,
-            let episode = now.episode
-        else { return nil }
+        guard let (season, episode) = numbers(of: id, in: videos).max(by: <) else { return nil }
         func number(_ video: MediaDetails.Video) -> (Int, Int)? {
             guard let season = video.season, season > 0, let episode = video.episode else { return nil }
             return (season, episode)

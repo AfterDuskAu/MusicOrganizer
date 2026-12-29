@@ -161,8 +161,9 @@ public struct ReleaseDays: Decodable, Equatable, Sendable {
         public let facts: [One]
     }
 
-    /// The Watchlist's films worth asking about: of this year or next, or with no year (those that
-    /// aren't out yet, or have only just come out), each once.
+    /// The Watchlist's films worth asking about: of last year, this one or next, or with no year (those that
+    /// aren't out yet, or have only just come out), each once. (Last year's since 2026-12-30: on 1 January every
+    /// film of the year before left the calendar, its day at home still to come.)
     public static func wanted(_ items: [MediaItem], now: Date = Date(), in timeZone: TimeZone = .current) -> [MediaItem] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -171,7 +172,7 @@ public struct ReleaseDays: Decodable, Equatable, Sendable {
         return items.filter { item in
             guard item.type == "movie", seen.insert(item.id).inserted else { return false }
             guard let said = item.year.flatMap({ Int($0.prefix(4)) }) else { return true }
-            return said == year || said == year + 1
+            return (year - 1...year + 1).contains(said)
         }
     }
 }

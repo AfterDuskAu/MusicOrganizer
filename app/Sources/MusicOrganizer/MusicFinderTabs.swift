@@ -88,6 +88,7 @@ struct FoundPlaylistsView: View {
                 Message(symbol: "exclamationmark.triangle", title: "That didn't work", text: problem) {
                     Button("Try Again") { model.findPlaylists() }
                 }
+                .againWithTheInternet { model.findPlaylists() }
             } else if model.foundPlaylists.isEmpty {
                 Text(model.playlistsNote ?? "No playlists were found. Try Different Playlists.")
                     .foregroundStyle(.secondary)
@@ -187,6 +188,7 @@ struct FoundPlaylistPage: View {
                     Button("Try Again") { model.open(playlist) }
                     Button("Back") { model.closePlaylist() }
                 }
+                .againWithTheInternet { model.open(playlist) }
             } else {
                 if let note = model.playlistKidsNote {
                     Text(note).font(.callout).foregroundStyle(.secondary)

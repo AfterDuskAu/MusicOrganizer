@@ -170,7 +170,8 @@ SLOW_METHODS = frozenset(
      # Add-ons and video lookups wait on the network too (an add-on for up to 8 seconds).
      # Answered on the main line they held up every other request the app made
      # meanwhile, a favourite or a list of songs included (found 2026-10-07).
-     "addon.list", "addon.add", "addon.restore", "addon.catalog", "addon.details", "addon.streams",
+     "addon.list", "addon.add", "addon.restore", "addon.read_again",
+     "addon.catalog", "addon.details", "addon.streams",
      "addon.search", "addon.subtitles", "addon.subtitle_text",
      "video.search", "channel.videos", "channel.search",
      "torrent.scrape",  # asks trackers, for up to three seconds (2026-11-12)
@@ -671,6 +672,7 @@ class Server:
             "addon.order": self.addon_order,
             "addon.mark": self.addon_mark,
             "addon.restore": self.addon_restore,
+            "addon.read_again": self.addon_read_again,
             "addon.catalog": self.addon_catalog,
             "addon.search": self.addon_search,
             "addon.details": self.addon_details,
@@ -1825,6 +1827,10 @@ class Server:
 
     def addon_restore(self, params: dict[str, Any]) -> dict[str, Any]:
         return _addons(addons.restore())
+
+    def addon_read_again(self, params: dict[str, Any]) -> dict[str, Any]:
+        listed, answered = addons.read_again()
+        return {**_addons(listed), "answered": answered}
 
     def addon_catalog(self, params: dict[str, Any]) -> dict[str, Any]:
         skip = want(params, "skip", int, 0) or 0

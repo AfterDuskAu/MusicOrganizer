@@ -1100,6 +1100,115 @@ def test_a_new_starting_add_on_that_cant_be_reached_is_tried_next_time(
     assert [one["name"] for one in addons.listed()] == ["Cinemeta", "Anime Kitsu"]
 
 
+# ---- each read again once a week (2026-12-30) ------------------------------------------------
+
+
+def by_year(*years: str, **more: Any) -> dict[str, Any]:
+    """A made-up add-on with a list by year, the newest first."""
+    return {
+        "id": "invalid.example.years", "name": "Years", "version": "1.0.0",
+        "resources": ["catalog"], "types": ["movie"],
+        "catalogs": [{"type": "movie", "id": "year", "name": "New",
+                      "extra": [{"name": "genre", "options": list(years), "isRequired": True}]}],
+        **more,
+    }  # fmt: skip
+
+
+def test_a_new_year_in_a_plugins_list_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """What an add-on has was read when it was added and never again: in January, New was 2026's."""
+    years, other = "https://years.example.invalid", "https://other.example.invalid"
+    says: dict[str, Any] = {
+        f"{years}/manifest.json": by_year("2026", "2025"),
+        f"{other}/manifest.json": by_year("2026", id="invalid.example.other", name="Other"),
+    }
+
+    def answer(url: str) -> Any:
+        if says.get(url) is None:
+            raise addons.AddonError("Couldn't be reached.")
+        return says[url]
+
+    monkeypatch.setattr(addons, "_http", answer)
+    config.save_addons([], offered=list(addons.STARTING))
+    addons.add(f"{years}/manifest.json")
+    addons.add(f"{other}/manifest.json")
+    addons.mark_adult("invalid.example.years", True)
+
+    def genres() -> dict[str, list[str]]:
+        return {
+            one["id"]: next(
+                e["options"] for e in one["catalogs"][0]["extra"] if e["name"] == "genre"
+            )
+            for one in addons.listed()
+        }
+
+    # The new year comes to one, with a new id and name of its own too; the other can't be reached.
+    says[f"{years}/manifest.json"] = by_year(
+        "2027", "2026", id="invalid.example.renamed", name="By Year"
+    )
+    says[f"{other}/manifest.json"] = None
+    given, answered = addons.read_again()
+    assert answered == 1 and given == addons.listed()
+    # In its place, by the id the list knows it by, and still for adults only by the owner's mark.
+    assert genres() == {
+        "invalid.example.years": ["2027", "2026"],
+        "invalid.example.other": ["2026"],
+    }
+    assert [one["name"] for one in given] == ["By Year", "Other"]
+    assert [addons.is_adult(one) for one in given] == [True, False]
+    # A child's profile isn't given that one, and it's read again all the same.
+    says[f"{years}/manifest.json"] = by_year("2028")
+    monkeypatch.setattr(addons, "_for_child", True)
+    given, answered = addons.read_again()
+    assert [one["id"] for one in given] == ["invalid.example.other"] and answered == 1
+    monkeypatch.setattr(addons, "_for_child", False)
+    assert genres()["invalid.example.years"] == ["2028"]
+    # None reached: nothing changes, and nobody answered.
+    says.clear()
+    assert addons.read_again() == (addons.listed(), 0)
+
+
+def test_not_adults_only_is_kept_when_its_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The weekly reading took the plugin's own word again: gone from every page, nothing said."""
+    films = "https://years.example.invalid/manifest.json"
+    monkeypatch.setattr(addons, "_http", lambda url: by_year("2026", behaviorHints={"adult": True}))
+    config.save_addons([], offered=list(addons.STARTING))
+    addons.add(films)
+    assert addons.is_adult(addons.listed()[0])  # by its own word
+    addons.mark_adult("invalid.example.years", False)
+    for read in (addons.read_again, addons.read_again, lambda: addons.add(films)):
+        read()
+        assert not addons.is_adult(addons.listed()[0])
+    # Marked again it's for adults only, and one taken out and added again is by its own word.
+    addons.mark_adult("invalid.example.years", True)
+    addons.read_again()
+    assert addons.is_adult(addons.listed()[0])
+    addons.mark_adult("invalid.example.years", False)
+    addons.remove("invalid.example.years")
+    addons.add(films)
+    assert addons.is_adult(addons.listed()[0])
+
+
+def test_one_taken_out_while_theyre_read_again_stays_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    years, other = "https://years.example.invalid", "https://other.example.invalid"
+
+    def answer(url: str) -> Any:
+        if reading and url.startswith(other):
+            config.save_addons([one for one in kept if one["id"] != "invalid.example.years"])
+        named = {} if url.startswith(years) else {"id": "invalid.example.other", "name": "Other"}
+        return by_year("2027" if reading else "2026", **named)
+
+    reading = False
+    monkeypatch.setattr(addons, "_http", answer)
+    monkeypatch.setattr(addons, "ADDONS_AT_ONCE", 1)
+    config.save_addons([], offered=list(addons.STARTING))
+    addons.add(f"{years}/manifest.json")
+    kept = addons.add(f"{other}/manifest.json")
+    reading = True
+    given, _ = addons.read_again()
+    assert [one["id"] for one in given] == ["invalid.example.other"] and given == addons.listed()
+    assert "2027" in str(given)
+
+
 # ---- add-ons for adults only (the owner, 2026-10-08) ---------------------------------------
 
 GROWN = "https://adults.example.invalid/x"

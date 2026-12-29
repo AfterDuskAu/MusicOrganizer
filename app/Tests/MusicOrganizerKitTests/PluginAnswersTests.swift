@@ -4,6 +4,19 @@ import XCTest
 
 /// A plugin gone quiet is named in Settings → Plugins (2026-12-25).
 final class PluginAnswersTests: XCTestCase {
+    func testEachPluginIsReadAgainOnceAWeek() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func ago(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3600) }
+        XCTAssertTrue(PluginsAgain.isDue(last: nil, tried: nil, now: now))
+        XCTAssertFalse(PluginsAgain.isDue(last: ago(24 * 6), tried: nil, now: now))
+        XCTAssertTrue(PluginsAgain.isDue(last: ago(24 * 7), tried: ago(24 * 7), now: now))
+        // None answered: not at every click, but again in an hour.
+        XCTAssertFalse(PluginsAgain.isDue(last: nil, tried: ago(0.5), now: now))
+        XCTAssertTrue(PluginsAgain.isDue(last: nil, tried: ago(1), now: now))
+        // Read while the clock was a year ahead: not waited for.
+        XCTAssertTrue(PluginsAgain.isDue(last: ago(-24 * 365), tried: nil, now: now))
+    }
+
     private var calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!

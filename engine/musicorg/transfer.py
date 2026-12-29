@@ -201,6 +201,11 @@ def _forbidden(lib: Library) -> list[Path]:
     return banned
 
 
+def _today() -> str:
+    """This computer's own day (2026-12-30: London's until then, in the morning still yesterday)."""
+    return datetime.now().date().isoformat()
+
+
 def export_profile(
     lib: Library,
     parent: Path,
@@ -216,7 +221,7 @@ def export_profile(
     hands over of its own settings and records, kept as it's given."""
     wanted = _parts(parts)
     forbidden = _forbidden(lib)
-    day = today or datetime.now(UTC).strftime("%Y-%m-%d")
+    day = today or _today()
     name = f"Bear Media Export {' '.join(profile.split()) or 'Profile'} {day}"
     found = gather(lib)
     todo: list[tuple[str, Path, PurePosixPath]] = [

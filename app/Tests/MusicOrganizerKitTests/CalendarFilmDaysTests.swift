@@ -11,14 +11,17 @@ final class CalendarFilmDaysTests: XCTestCase {
             genres: [])
     }
 
-    func testOnlyFilmsOfThisYearOrNextOrWithNoYearAreAskedAbout() throws {
+    func testOnlyFilmsOfTheYearsEitherSideOrWithNoYearAreAskedAbout() throws {
         let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
         let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-23T10:00:00Z"))
         let asked = ReleaseDays.wanted(
             [film("a", "2026"), film("b", "2027"), film("c", "2025"), film("d", nil), film("e", "2028"),
-             film("s", "2026", "series"), film("a", "2026")],  // fmt: skip
+             film("f", "2024"), film("s", "2026", "series"), film("a", "2026")],  // fmt: skip
             now: now, in: utc)
-        XCTAssertEqual(asked.map(\.id), ["a", "b", "d"])
+        XCTAssertEqual(asked.map(\.id), ["a", "b", "c", "d"])
+        // On New Year's Day the films of the year before are still there: many are only just coming out at home.
+        let newYear = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-01T00:30:00Z"))
+        XCTAssertEqual(ReleaseDays.wanted([film("a", "2026"), film("c", "2025")], now: newYear, in: utc).map(\.id), ["a"])
     }
 
     func testEachFilmIsOnItsDaysInCinemasAndAtHomeAndABadDayIsLeftOut() {

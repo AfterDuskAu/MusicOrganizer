@@ -192,7 +192,10 @@ private struct DiscoverList: View {
         if page.searching {
             waiting("Asking the music service who goes by “\(page.searched)”…")
         } else if let problem = page.searchProblem {
-            note(problem)
+            TryAgainNote(problem: problem) { page.searchAgain() }
+                .multilineTextAlignment(.center)
+                .padding(30)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let found = page.results {
             if found.isEmpty {
                 note("The music service found no artist called “\(page.searched)”.")
