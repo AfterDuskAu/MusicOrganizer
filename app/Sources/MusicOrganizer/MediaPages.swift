@@ -1263,6 +1263,9 @@ struct MovieFinderView: View {
                                 search: search, also: second, language: language)
                         }
                     }
+                    // A plugin added or taken out while a search is showing: what it finds is part of
+                    // the search (2026-12-30: it stayed as it was until the words were changed).
+                    .onChange(of: media.addons.map(\.id).sorted()) { if everywhere { list.askAgain() } }
                 }
             } else if apart, media.loaded, isAdult || !media.unread.contains(kind) {
                 Message(

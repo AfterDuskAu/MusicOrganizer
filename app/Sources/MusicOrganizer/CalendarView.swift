@@ -56,6 +56,8 @@ struct CalendarView: View {
             header
             if general, let releasesProblem {
                 Text(releasesProblem).foregroundStyle(.secondary).padding(.bottom, 10)
+            } else if general, shown.isEmpty, let found = releases[monthKey] {
+                Text(noRelease(of: found.map(\.item))).foregroundStyle(.secondary).padding(.bottom, 10)
             } else if !general, model.calendarSeries.isEmpty, model.followedChannels.isEmpty, films.isEmpty {
                 Text(
                     "Give a series a heart, put one on your Watchlist, or follow a channel, and its new "
@@ -192,6 +194,14 @@ struct CalendarView: View {
         let rules = model.titleRules(language: OriginalLanguage.all)
         let found = (releases[monthKey] ?? []).filter { model.titles.shows($0.item, rules, languageToo: false) }
         return CalendarEntry.byDay(CalendarEntry.releases(found))
+    }
+
+    /// Why a month that has been read shows nothing on General.
+    private func noRelease(of found: [MediaItem]) -> String {
+        let rules = model.titleRules(language: OriginalLanguage.all)
+        return rules.noRelease(
+            any: !found.isEmpty, waiting: model.titles.isWaiting(found, rules, languageToo: false),
+            trouble: model.titles.trouble(of: found, rules, languageToo: false))
     }
 
     /// The Watchlist's films on their first days in Australian cinemas and at home (2026-12-23),

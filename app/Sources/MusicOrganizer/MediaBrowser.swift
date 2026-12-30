@@ -259,12 +259,18 @@ final class MediaList {
     /// Every plugin asked for some words (the owner, 2026-10-13: a search "searches the
     /// whole database", whichever list is chosen), and what they found put together. With a
     /// key, TMDB too, the standard plugin (2026-11-11): asked at once, its finds first, then the
-    /// plugins', each title once.
+    /// plugins', each title once. TMDB's are shown as soon as they've come (2026-12-30: nothing was
+    /// until the slowest plugin had answered), with the spinner under them, and the plugins' go
+    /// after them, so nothing on the page moves. Asked again, what's on show stays until the answer.
     func search(_ model: AppModel, type: String, words: String) async {
         let wanted = "search|\(type)|\(words)"
         let byHand = wantsFresh
+        let again = readsAgain(wanted)
         guard let ticket = begin(wanted) else { return }
-        (items, cursor, more, reading) = ([], 0, false, nil)
+        if !again {
+            (items, cursor, more, reading) = ([], 0, false, nil)
+            shownFor = nil  // (what was on show has gone; the finds that come first aren't all of it)
+        }
         // Try Again, or the internet is back: one of the app's own plugins that couldn't be read, and may
         // have it, is read first. The search alone would only have said so again.
         if byHand, model.media.unread.contains(type) { await model.media.load(model, again: true) }
@@ -273,29 +279,41 @@ final class MediaList {
         async let fromTMDB: [MediaItem]? = asksTMDB
             ? (try? await model.ask("tmdb.search", ["type": type, "query": words], as: TMDBFound.self))?.items
             : []
-        let answer: Result<MediaSearchAnswer, Error>
-        do {
-            answer = .success(
-                try await model.ask("addon.search", ["type": type, "query": words], as: MediaSearchAnswer.self))
-        } catch {
-            answer = .failure(error)
-        }
+        async let fromPlugins = pluginsFind(model, type: type, words: words)
         let theirs = await fromTMDB
-        guard end(ticket, showing: wanted) else { return }
         let first = theirs ?? []
+        if !again, !first.isEmpty, askings.isNewest(ticket) { items = first }
+        let answer = await fromPlugins
+        guard end(ticket, showing: wanted) else { return }
         let known = Set(first.map(\.id))
+        var all = first
+        let none: (problem: String, failed: Bool)
         switch answer {
         case .success(let found):
-            items = first + found.items.filter { !known.contains($0.id) }
-            if items.isEmpty {
-                (problem, failed) = NothingFound.said(
-                    words: words, problems: found.problems, tmdbAnswered: theirs != nil,
-                    unread: model.media.unread.contains(type))
-            }
+            all += found.items.filter { !known.contains($0.id) }
+            none = NothingFound.said(
+                words: words, problems: found.problems, tmdbAnswered: theirs != nil,
+                unread: model.media.unread.contains(type))
         case .failure(let error):
             // The plugins couldn't be asked: what TMDB found, if anything.
-            items = first
-            if items.isEmpty { (problem, failed) = (error.localizedDescription, true) }
+            none = (error.localizedDescription, true)
+        }
+        if again, all.isEmpty, none.failed {
+            // Nobody could be asked this time: what's here stays.
+            if byHand { notRefreshed = Self.fromBefore }
+            return
+        }
+        items = all
+        if all.isEmpty { (problem, failed) = none }
+    }
+
+    /// What every plugin finds for some words, or why they couldn't be asked.
+    private func pluginsFind(_ model: AppModel, type: String, words: String) async -> Result<MediaSearchAnswer, Error> {
+        do {
+            return .success(
+                try await model.ask("addon.search", ["type": type, "query": words], as: MediaSearchAnswer.self))
+        } catch {
+            return .failure(error)
         }
     }
 }

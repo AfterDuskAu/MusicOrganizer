@@ -243,6 +243,16 @@ public struct TitleRules: Equatable, Sendable {
         return "\(nothing) \(made ?? "is shown"), as TMDB has it. The choice is in Settings → Plugins → TMDB."
     }
 
+    /// Said over a month of the calendar's General that shows nothing: `any`, there are releases in it, and
+    /// a child's ratings leave all of them out, for now (`waiting`) or for good (2026-12-30: the month was
+    /// simply empty, as if nothing came out in it).
+    public func noRelease(any: Bool, waiting: Bool, trouble: String?) -> String {
+        if let needsKey { return needsKey }
+        guard any else { return "TMDB lists nothing for this month." }
+        if waiting { return trouble ?? "Looking up what this month's films and series are rated…" }
+        return trouble.map(Self.unknown) ?? "None of this month's films and series is rated for this profile."
+    }
+
     /// Said where titles are left out because TMDB couldn't say what they are, and why it couldn't.
     public static func unknown(_ trouble: String) -> String {
         "\(trouble) What isn't known yet is left out; it's asked again in ten minutes."

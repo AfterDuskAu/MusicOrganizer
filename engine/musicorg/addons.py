@@ -664,6 +664,9 @@ def _page_tried(
 
 
 SEARCH_PAGES = 3  # of one add-on's answer to a search, when it has pages
+# An add-on whose search has taken this long is asked nothing more of it (2026-12-30): four slow
+# answers one after another held every search up for half a minute. What it gave counts.
+SEARCH_FOR_S = 8.0
 
 
 def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any]:
@@ -731,6 +734,7 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
         pages: list[list[dict[str, Any]]] = []
         wide: list[dict[str, Any]] = []
         own: set[str] = set()
+        began = time.monotonic()
         try:
             skip = 0
             for _ in range(SEARCH_PAGES):
@@ -739,10 +743,10 @@ def search(addons: list[dict[str, Any]], kind: str, query: str) -> dict[str, Any
                 fresh = {item["id"] for item in page["items"]} - own
                 own |= fresh
                 # An add-on that takes no notice of `skip` sends the same again: stop.
-                if not fresh or not page["more"]:
+                if not fresh or not page["more"] or time.monotonic() - began >= SEARCH_FOR_S:
                     break
                 skip = page["next_skip"]
-            if wider is not None:
+            if wider is not None and time.monotonic() - began < SEARCH_FOR_S:
                 wide = catalog(addon, kind, listing_id, search=wider)["items"]
         except AddonError as exc:
             return pages, wide, exc
@@ -1311,13 +1315,20 @@ def add(text: str) -> list[dict[str, Any]]:
     from musicorg import config
 
     ask_in_full()  # the owner's click, as Try Again is
-    fresh = load(text)
+    address = manifest_address(text)
+    raw = _http(address)
+    fresh = read_manifest(address, raw)
     never = config.load_addons() is None
     if _for_child and is_adult(fresh):
         raise AddonError("That add-on is for adults only, and this is a child's profile.")
     current = _everything()
     there = next((one for one in current if _place(one["base"]) == _place(fresh["base"])), None)
     others = [one for one in current if one is not there]
+    if there is None and _to_be_set_up(raw, address):
+        raise AddonError(
+            f"{fresh['name']} has to be set up on its own page first. Open "
+            f"{fresh['base']}/configure in a browser, then paste the address it gives you here."
+        )
     # Read afresh, an add-on keeps its place in the list, the id the list knows it by,
     # and the owner's word on whether it's for adults only.
     if there is not None:
@@ -1333,6 +1344,18 @@ def add(text: str) -> list[dict[str, Any]]:
     none_given = never and config.addons_offered() is None
     config.save_addons(current, offered=[] if none_given else None)
     return _shown(current)
+
+
+def _to_be_set_up(raw: Any, address: str) -> bool:
+    """Whether an add-on says it does nothing until it's set up (the format's own word,
+    `behaviorHints.configurationRequired`), at an address with nothing set up in it: until
+    2026-12-30 it was added as if it were ready, and nothing ever said why it had nothing to
+    play. What's set up goes in the address, so one with anything more in it is taken at the
+    owner's word."""
+    hints = raw.get("behaviorHints") if isinstance(raw, dict) else None
+    needs = isinstance(hints, dict) and hints.get("configurationRequired") is True
+    url = split_url(address)
+    return needs and url.path == MANIFEST and not url.query
 
 
 def _by_the_owners_word(fresh: dict[str, Any], there: dict[str, Any]) -> dict[str, Any]:

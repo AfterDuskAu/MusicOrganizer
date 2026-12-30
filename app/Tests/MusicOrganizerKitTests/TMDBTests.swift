@@ -74,6 +74,24 @@ final class TMDBTests: XCTestCase {
         XCTAssertEqual(TitleRules.of(language: "en", ratings: nil, key: true).wanted(languageToo: true), ["language"])
     }
 
+    func testAMonthOfTheCalendarWithNothingShownSaysWhy() {
+        // 2026-12-30: on a child's profile it was an empty month, as if nothing came out in it.
+        let child = TitleRules(ratings: ["G", "PG"])
+        XCTAssertEqual(
+            child.noRelease(any: true, waiting: true, trouble: nil),
+            "Looking up what this month's films and series are rated…")
+        XCTAssertEqual(child.noRelease(any: true, waiting: true, trouble: "TMDB is away."), "TMDB is away.")
+        XCTAssertEqual(
+            child.noRelease(any: true, waiting: false, trouble: "TMDB is away."), TitleRules.unknown("TMDB is away."))
+        XCTAssertEqual(
+            child.noRelease(any: true, waiting: false, trouble: nil),
+            "None of this month's films and series is rated for this profile.")
+        XCTAssertEqual(child.noRelease(any: false, waiting: false, trouble: nil), "TMDB lists nothing for this month.")
+        // No key to find a rating by: that's why, whatever else there is.
+        let without = TitleRules.of(language: "", ratings: ["G"], key: false)
+        XCTAssertEqual(without.noRelease(any: true, waiting: false, trouble: nil), without.needsKey)
+    }
+
     func testAFinderWithNothingKeptSaysWhy() {
         XCTAssertEqual(TitleRules(ratings: ["G"]).noneKept(trouble: nil), "Nothing here is rated for this profile.")
         XCTAssertEqual(

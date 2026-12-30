@@ -185,6 +185,8 @@ import os
 /// - `recentremove=<id>`: Home's Recently Watched, Remove From This Row
 /// - `child=<profile id>`: that profile made a child's, or not one any more, as Settings → Profile does,
 ///   and the plugins then listed (only with a scratch library)
+/// - `plugin=<address>`: that plugin added, or taken out if it's in the list, as Settings → Plugins does
+///   (only with a scratch library)
 /// - `rating=<profile id>+<rating>`: that rating ticked or unticked for a child's profile
 /// - `nosuggest=<n>`: Don't Suggest This on What's New's nth card (after `picks`)
 /// - `profile=<id>`: another profile switched to, as Settings → Profile does (only one whose

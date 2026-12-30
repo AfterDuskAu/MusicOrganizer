@@ -6489,3 +6489,10 @@ from breaking good answers at random.
 - Pressing the button with nothing that can go in a playlist did nothing; it says so.
 
 2026-12-30, Customise Home: a row made in a Finder from two genres, taken off the page (or lost to Start Again), was in no list any more, so a slip couldn't be put right and nothing said it had gone. It stays among the ticks for as long as the sheet is open, to be put back; it goes once the sheet is shut. Nothing kept is changed.
+
+2026-12-30, evening: searching, adding a plugin, and a child's calendar. From readers of whole journeys in the video apps, whose faults the Mac had too:
+
+- **A search in a Finder showed nothing until the slowest plugin had answered.** With a TMDB key, TMDB's finds are shown as soon as they've come, with the spinner going on under them, and the plugins' go after them, so nothing on the page moves. An add-on whose search has taken 8 seconds is asked nothing more of it (four slow answers in a row were half a minute); what it gave counts.
+- **A search asked again** (⌘R) keeps what's on show until the answer, and through the internet being away; until now it was emptied first. One that's showing is asked again when a plugin is added or taken out.
+- **A plugin that has to be set up first** (`behaviorHints.configurationRequired`, at an address with nothing set up in it) was added as if it were ready, and nothing ever said why it had nothing to play. It says to open its own page, and paste the address that gives.
+- **The calendar's General on a child's profile** could be an empty month with no reason given. It says which: still looking up the ratings, TMDB couldn't say, or none of that month's is rated for the profile.

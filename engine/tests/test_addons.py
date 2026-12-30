@@ -1041,6 +1041,56 @@ def test_a_search_asks_every_add_on_at_once(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(asked) == 5 and took < 1.8, took  # one after another: 2.3 s
 
 
+def test_a_slow_search_is_asked_nothing_more_after_a_while(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-30: an add-on that takes seven seconds for each of its answers held a search up for
+    half a minute, page after page and then the wider question. What it gave counts, and the slow
+    one hasn't failed."""
+    clock = [100.0]
+    asked: list[str] = []
+
+    def http(url: str) -> Any:
+        asked.append(url)
+        clock[0] += 7.0
+        return titles(*((f"tt{len(asked)}{n}", f"Avengers {len(asked)}{n}") for n in range(100)))
+
+    monkeypatch.setattr(addons, "_http", http)
+    monkeypatch.setattr(addons, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    slow = searchable("Slow", "https://slow.invalid", pages=True)
+    found = addons.search([slow], "movie", "avengers")
+    assert len(asked) == 2 and not any("the%20" in url for url in asked), asked
+    assert len(found["items"]) == 200 and found["problems"] == []
+    # A quick one is asked everything, as ever.
+    asked.clear()
+    monkeypatch.setattr(addons, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    addons.search([slow], "movie", "avengers")
+    assert len(asked) == addons.SEARCH_PAGES + 1 and "the%20" in asked[-1]
+
+
+def test_an_add_on_that_must_be_set_up_first_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-30: it was added as if it were ready, and nothing ever said why it had nothing."""
+    manifest = {
+        "id": "org.test.setup", "name": "Setup", "version": "1.0.0", "types": ["movie"],
+        "resources": ["stream"], "catalogs": [], "behaviorHints": {"configurationRequired": True},
+    }  # fmt: skip
+    monkeypatch.setattr(addons, "_http", lambda url: manifest)
+    monkeypatch.setattr(addons, "_starting", lambda due: {})
+    before = addons.listed()
+    with pytest.raises(addons.AddonError) as said:
+        addons.add("stremio://setup.invalid/manifest.json")
+    assert said.value.message == (
+        "Setup has to be set up on its own page first. Open https://setup.invalid/configure "
+        "in a browser, then paste the address it gives you here."
+    )
+    assert addons.listed() == before
+    # Set up: what was chosen is in its address, whatever its manifest still says.
+    added = addons.add("https://setup.invalid/quality=1080p/manifest.json")
+    assert [one["name"] for one in added][-1] == "Setup"
+    assert addons.add("https://setup.invalid/manifest.json?quality=720p")
+    # One that only can be set up is ready as it is.
+    manifest["behaviorHints"] = {"configurable": True, "configurationRequired": False}
+    assert addons.add("https://setup.invalid/manifest.json")
+
+
 # ---- anime (the owner, 2026-10-08) ---------------------------------------------------------
 
 

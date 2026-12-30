@@ -1815,6 +1815,13 @@ struct MainView: View {
                 model.setChild(id, !profile.isChild)
                 try? await Task.sleep(for: .seconds(3))
                 Bench.say("BENCH child: \(!profile.isChild), plugins \(model.media.addons.map(\.name))")
+            } else if step.name.hasPrefix("plugin="), UnseenCopy.isScratch(model.root?.path) {
+                let address = String(step.name.dropFirst("plugin=".count))
+                let there = model.media.addons.first { $0.address == address }
+                let trouble = await model.media.change(
+                    model, there == nil ? "addon.add" : "addon.remove",
+                    there.map { ["addon_id": $0.id] } ?? ["address": address])
+                Bench.say("BENCH plugin: \(trouble ?? "done"), now \(model.media.addons.map(\.name))")
             } else if step.name.hasPrefix("rating=") {
                 // A child's profile's rating ticked or unticked, as Settings → Profile does:
                 // `rating=kid+PG`.
