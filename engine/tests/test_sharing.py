@@ -1966,3 +1966,34 @@ def test_a_loopback_setting_never_takes_the_port_devices_know(
     monkeypatch.setenv(sharing.LOOPBACK_ENV, str(sharing.DEVICES_PORT))
     with pytest.raises(sharing.UserError, match="can't be 38521, the port paired devices sync"):
         sharing.Share(filled)
+
+
+def test_a_song_whose_disk_is_away_is_said_so_and_never_gone(
+    share: sharing.Share, filled: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-30: a phone copying songs as the library's drive was unplugged was told the Movies
+    folder's was; and by an engine that had just started, that the song was gone."""
+    key = paired(share)
+    song = named(share, key)[0]["Song"]
+    listed = next(one for one in the_list(share, key)["tracks"] if one["id"] == song)
+    where = "/sync/v1/files/" + quote(listed["audio"]["id"], safe="")
+    assert ask(share, where, key=key)[0] == 200
+
+    with monkeypatch.context() as unplugged:
+        unplugged.setattr(config, "on_disk_away", lambda folder: True)
+        status, answer = ask(share, where, key=key)
+        assert (status, answer["error"]) == (500, "unavailable")
+        assert "music library" in answer["message"] and "Movies" not in answer["message"]
+
+    def not_there(lib: Library) -> None:
+        raise StateError("The library's folder isn't there. Is its drive connected?")
+
+    with monkeypatch.context() as unplugged:
+        unplugged.setattr(sharing, "_must_be_here", not_there)
+        unplugged.setattr(share, "_files", {})
+        unplugged.setattr(share, "_built_at", None)
+        status, answer = ask(share, where, key=key)
+        assert (status, answer["error"]) == (500, "unavailable")
+    assert ask(share, where, key=key)[0] == 200
+    status, answer = ask(share, "/sync/v1/files/made-up", key=key)
+    assert (status, answer["error"]) == (404, "not_found")

@@ -6471,3 +6471,7 @@ from breaking good answers at random.
   and Play All with it on this Mac would have stopped the app (`NextEpisode.after`, `before`; found by the iPad's second reader).
 - A film that didn't say its length, played to its end and gone back into, isn't noted as half watched: once all of it has been
   read, its length stays known.
+
+**A phone is told which disk is unplugged (2026-12-30, the same day).** A song asked for while the library's drive was away was answered with the Movies folder's sentence; a video in a Videos folder of its own now has its own too. And a file asked for while the list couldn't be made (an engine just started, the drive away) was 404, "The computer doesn't have that file any more", which a device may take as gone: it's 500 `unavailable`, so what a device has is kept.
+
+**What's playing pauses when the Mac is put to sleep (2026-12-30, the same day).** A film, a video or a song went on by itself the moment the Mac woke, before anybody had signed in, and a film then played on unseen (after a night, on to its end, and the next episode after it). It pauses now as the Mac goes to sleep, a film's place noted, and nothing follows it by itself until somebody presses something. Played on, a film goes on from where another device has left it since, as after any pause. The hidden copy has a step for it (`macsleeps`).

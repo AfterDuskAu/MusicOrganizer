@@ -315,6 +315,8 @@ NOT_SHARED = "This computer isn't sharing its films just now: that's switched on
 # Which code a pairing that's being saved was sent with (`Share._saving`).
 SAVING_NEW, SAVING_OLDER = "new", "older"
 FILMS_AWAY = "The computer's Movies folder is on a disk that isn't connected to it just now."
+VIDEOS_AWAY = "The computer's Videos folder is on a disk that isn't connected to it just now."
+LIBRARY_AWAY = "The computer's music library is on a disk that isn't connected to it just now."
 FILMS_READ_ONLY = "The computer can only read its Movies folder, so nothing can be put in it."
 NOT_PAIRED_YET = (
     "The computer couldn't save the pairing just now: its disk may be full. Nothing was paired. "
@@ -747,6 +749,14 @@ def _must_be_here(lib: Library) -> None:
 
 def _is_films_away(exc: Exception) -> bool:
     return isinstance(exc, UserError) and exc.message == FILMS_AWAY
+
+
+def _whats_away(file: Path, lib: Library) -> str:
+    """Which folder's disk isn't connected, for a file that was asked for: a song's was said to be
+    the Movies folder's (2026-12-30)."""
+    if file.is_relative_to(lib.root):
+        return LIBRARY_AWAY
+    return FILMS_AWAY if file.is_relative_to(config.media_folders()["movies"]) else VIDEOS_AWAY
 
 
 def _folder_key(folder: Path) -> str:
@@ -3564,11 +3574,17 @@ class _Handler(BaseHTTPRequestHandler):
                     shared = share.file(file_id, device["id"])
                 if shared is None and share.films:
                     shared = share.film_file(file_id)
-                away = shared is not None and config.on_disk_away(shared.path)
+                away = None
+                if shared is not None and config.on_disk_away(shared.path):
+                    away = _whats_away(shared.path, share.lib)
             except (MusicOrgError, OSError) as exc:
-                shared, away = None, _is_films_away(exc)
+                # The list couldn't be made, so nothing is known of the file (2026-12-30).
+                log.warning("sharing: a file asked for couldn't be looked for: %s", exc)
+                shared, away = None, "The computer couldn't read its library just now. Try again."
+                if _is_films_away(exc):
+                    away = FILMS_AWAY
             if away:  # not gone: a video app deletes what it has of a film that is (2026-12-28)
-                self._answer(500, refusal("unavailable", FILMS_AWAY))
+                self._answer(500, refusal("unavailable", away))
                 return
             if shared is None or not self._send(shared):
                 self._answer(

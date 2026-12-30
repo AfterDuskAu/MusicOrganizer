@@ -213,6 +213,7 @@ import os
 ///   `key` (an arrow), `bar`, or mpv's own word (`skip=-10@2|relative+exact`)
 /// - `film`: whether a film is open and playing, where it has got to and how loud, written out
 /// - `state`: the page showing, the song rows picked and whether the app is in front, written out
+/// - `macsleeps`: what macOS says to every app as the Mac is put to sleep, said to this one alone
 /// - `hide`, `show`: the app hidden, and brought back
 /// - `shrink`, `grow`: the window put in the Dock, and brought back
 /// - `wait`: nothing, to see what the app does by itself
@@ -1038,6 +1039,9 @@ enum Bench {
         }
         switch name {
         case "fullscreen": window?.toggleFullScreen(nil)
+        case "macsleeps":
+            // As macOS says it to every app before the Mac sleeps (which it doesn't, here).
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.willSleepNotification, object: NSWorkspace.shared)
         case "hide": NSApp.hide(nil)
         case "show":
             NSApp.unhide(nil)

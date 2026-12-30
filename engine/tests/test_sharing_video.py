@@ -1962,7 +1962,12 @@ def test_a_phone_is_still_told_of_films_whose_disk_is_away(
         ]
         assert sorted(one["title"] for one in now) == ["A Film (2020)", "A Video", "Another Video"]
         named = next(one for one in now if one["kind"] == "movie")["video"]["id"]
-        assert ask(share, "/sync/v1/files/" + quote(named, safe=""), key=key)[0] in (404, 500)
+        status, answer = ask(share, "/sync/v1/files/" + quote(named, safe=""), key=key)
+        assert (status, answer["error"]) == (404, "not_found")  # (its file is away; its disk isn't)
+        patched.setattr(config, "on_disk_away", lambda path: path.is_relative_to(folders["movies"]))
+        status, answer = ask(share, "/sync/v1/files/" + quote(named, safe=""), key=key)
+        assert (status, answer["error"]) == (500, "unavailable")
+        assert "Movies folder" in answer["message"]
     # Back, and it's what is really there again.
     assert sorted(one["title"] for one in the_list(share, key)["movies"]) == [
         "A Video", "Another Video"

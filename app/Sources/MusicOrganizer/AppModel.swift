@@ -2949,6 +2949,12 @@ final class AppModel {
                 self?.stopEngine()
             }
         }
+        // The Mac is put to sleep: it says so to every app first.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.macGoesToSleep() }
+        }
         // Leaving macOS's full screen by its own means (the green button, the menu)
         // puts the video back in the page as well.
         NotificationCenter.default.addObserver(
@@ -4128,6 +4134,13 @@ final class AppModel {
     private func sleepTimerGoesOff() {
         sleepWatch?.cancel()
         (sleepTimer, sleepLeft) = (nil, nil)
+        pauseWithNobodyThere()
+        film.soften(1)
+        if Bench.isOn { Bench.say("BENCH film: the sleep timer went off, paused at \(Int(film.time)) s") }
+    }
+
+    /// The film pauses with nobody at it, and nothing follows it by itself until somebody is (`ownerIsHere`).
+    private func pauseWithNobodyThere() {
         asleep = true
         // Nor does what was coming by itself, its torrent being joined.
         if turn.asked?.byItself == true {
@@ -4135,8 +4148,15 @@ final class AppModel {
             letGoOfAsked()
         }
         film.pause()
-        film.soften(1)
-        if Bench.isOn { Bench.say("BENCH film: the sleep timer went off, paused at \(Int(film.time)) s") }
+    }
+
+    /// The Mac is put to sleep with something playing: it pauses, as in every player, its place noted
+    /// (2026-12-30: it went on by itself the moment the Mac woke, its sound with it, before anybody had
+    /// so much as signed in; a film then played on unseen). Play goes on with it.
+    private func macGoesToSleep() {
+        if player.isGoing { player.toggle() }
+        if film.isOpen { pauseWithNobodyThere() }
+        if Bench.isOn { Bench.say("BENCH sleep: song or video playing: \(player.isGoing), film paused: \(film.paused)") }
     }
 
     /// A click or a key in the player: the owner is there, and the count starts again.
