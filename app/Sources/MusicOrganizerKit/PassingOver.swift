@@ -29,11 +29,20 @@ public struct PassingOver: Sendable, Equatable {
         if inARow > 0, seconds >= Self.playing { inARow = 0 }
     }
 
-    /// The song that was started can't be played: whether to go on to the next.
-    public mutating func goesOn() -> Bool {
-        guard byItself, inARow < Self.mostInARow else { return false }
+    /// The song that was started can't be played: whether to go on to the next. Never with the library's
+    /// disk away (`diskAway`): none after it can be played either, so the music waits at this one
+    /// (2026-12-30: three were passed over, and never heard once the disk was back).
+    public mutating func goesOn(diskAway: Bool = false) -> Bool {
+        guard byItself, !diskAway, inARow < Self.mostInARow else { return false }
         inARow += 1
         return true
+    }
+
+    /// Why a song of the library's can't be played: its file isn't there (`missing`), or can't be read.
+    public static func why(_ title: String, missing: Bool, diskAway: Bool) -> String {
+        if diskAway { return "The disk your music is on isn't connected. Connect it, then press Play." }
+        return missing
+            ? "“\(title)” isn't where the library says it is. Try File → Refresh." : "“\(title)” couldn't be played."
     }
 }
 

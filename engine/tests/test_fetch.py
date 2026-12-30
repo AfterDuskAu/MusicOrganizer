@@ -345,6 +345,24 @@ def test_a_film_that_changed_meanwhile_starts_again(
     assert Path(ended["kept_path"]).name == "A Film.mp4"
 
 
+def test_a_film_that_changed_starts_again_where_the_address_gives_no_version(
+    site: tuple[Site, str], mp4: bytes, mkv: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-30: with no ETag to go by, the rest was taken from the file that's there now, and
+    half of one film and half of another was kept as whole. Their lengths tell."""
+    assert len(mkv) != len(mp4)
+    served, address = site
+    served.pages["/a"] = Page(mkv, "video/x-matroska", etag=None)
+    url = address + "/a"
+    stopped_after(fetcher(), url, 2, monkeypatch)
+    served.pages["/a"] = Page(mp4, etag=None)
+    again = fetcher()
+    again.keep(url, "A Film")
+    ended = waited(again, url)
+    assert any(one["range"] == f"bytes={2 * fetch.PART_BYTES}-" for one in served.asked)
+    assert Path(ended["kept_path"]).read_bytes() == mp4
+
+
 def test_an_address_that_takes_no_ranges_starts_again(site: tuple[Site, str], mkv: bytes) -> None:
     served, address = site
     served.pages["/film.mkv"] = Page(mkv, "video/x-matroska", etag=None)

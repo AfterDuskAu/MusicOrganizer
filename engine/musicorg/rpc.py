@@ -505,6 +505,45 @@ def _genre_reading(value: Any) -> dict[str, Any] | None:
 # ---- the server ------------------------------------------------------------------------
 
 
+class _Telling:
+    """Tells the app of something at most every so often, and never not at all: one held back is
+    told when its time comes (2026-12-30: a swap that ended within half a minute of the one before
+    was told with a later one, and until then that song, under its new name, was passed over or
+    wouldn't play)."""
+
+    def __init__(self, every: float, tell: Callable[[], None]) -> None:
+        self._every, self._tell = every, tell
+        self._told: float | None = None
+        self._later: threading.Timer | None = None
+        self._lock = threading.Lock()
+
+    def __call__(self) -> None:
+        with self._lock:
+            if self._later is not None:
+                return  # it will be told, and what's told then is how things are by then
+            waits = 0.0
+            if self._told is not None:
+                waits = self._every - (time.monotonic() - self._told)
+            if waits > 0:
+                self._later = threading.Timer(waits, self._say)
+                self._later.daemon = True
+                self._later.start()
+                return
+        self._say()
+
+    def _say(self) -> None:
+        with self._lock:
+            self._told, self._later = time.monotonic(), None
+        self._tell()
+
+    def settle(self) -> None:
+        """All of it is about to be told another way: nothing more is said later."""
+        with self._lock:
+            if self._later is not None:
+                self._later.cancel()
+                self._later = None
+
+
 @dataclass
 class _Job:
     job_id: str
@@ -1002,19 +1041,19 @@ class Server:
             if self.stopping.is_set() or self._rebuilding.is_set():
                 return  # (a rebuild starts the queue again when it's done)
 
-            told = [0.0]
+            swapped = _Telling(
+                SWAP_TELL_EVERY_S,
+                lambda: self.writer.notify(
+                    "library.changed", {"tracks_added": 0, "tracks_changed": 1}
+                ),
+            )
 
             def ended(job: dict[str, Any], job_state: str) -> None:
                 # A swapped song has a new file, and often a new name: the app reads the
                 # library again as the swap goes, not only when the run stops, hours on. And
                 # a song copied in is there to be played (2026-12-24).
-                if job["kind"] not in ("swap", "adopt") or job_state != "done":
-                    return
-                now = time.monotonic()
-                if now - told[0] >= SWAP_TELL_EVERY_S:
-                    told[0] = now
-                    self.writer.notify("library.changed", {"tracks_added": 0,
-                                                           "tracks_changed": 1})  # fmt: skip
+                if job["kind"] in ("swap", "adopt") and job_state == "done":
+                    swapped()
 
             def target() -> None:
                 # Awake until a wait that follows the run has the computer itself: let go of
@@ -1036,6 +1075,7 @@ class Server:
                             self._worker_stops, self._worker_problem = 0, None
                             done = result.counts.get("done", 0)
                             if done:
+                                swapped.settle()
                                 changed = {"tracks_added": 0, "tracks_changed": done}
                                 self.writer.notify("library.changed", changed)
                             if result.resume_at is not None:

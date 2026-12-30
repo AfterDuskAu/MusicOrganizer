@@ -4,6 +4,19 @@ import XCTest
 
 /// A song that can't be played doesn't end the music (2026-12-23).
 final class PassingOverTests: XCTestCase {
+    func testNothingIsPassedOverWithTheLibrarysDiskAway() {
+        // 2026-12-30: three songs were, and "Try File → Refresh" was said of the fourth.
+        var passing = PassingOver()
+        passing.starting(byItself: true)
+        for _ in 0..<5 { XCTAssertFalse(passing.goesOn(diskAway: true)) }
+        XCTAssertTrue(passing.goesOn())  // and those tries weren't counted
+        let away = "The disk your music is on isn't connected. Connect it, then press Play."
+        XCTAssertEqual(PassingOver.why("One", missing: true, diskAway: true), away)
+        XCTAssertEqual(PassingOver.why("One", missing: false, diskAway: true), away)
+        XCTAssertEqual(PassingOver.why("One", missing: false, diskAway: false), "“One” couldn't be played.")
+        XCTAssertTrue(PassingOver.why("One", missing: true, diskAway: false).hasSuffix("Try File → Refresh."))
+    }
+
     func testASongThatWasClickedStopsWithItsMessage() {
         var passing = PassingOver()
         XCTAssertFalse(passing.goesOn())

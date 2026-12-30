@@ -703,8 +703,9 @@ final class Player {
         guard let root else { return }
         let url = root.appendingPathComponent(track.path, isDirectory: false)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            let why = "“\(track.title)” isn't where the library says it is. Try File → Refresh."
-            if playing, goesOn(past: track, because: why) { return }
+            let away = KeptShelf.onDiskAway(root)
+            let why = PassingOver.why(track.title, missing: true, diskAway: away)
+            if playing, goesOn(past: track, because: why, diskAway: away) { return }
             if passing.byItself {
                 // The song before has ended: this one is what's showing, and Play tries it again.
                 wait(for: track, at: position, playing: false)
@@ -720,8 +721,10 @@ final class Player {
     /// row at most, and why is said while the music goes on (`PassingOver`). False when it stops
     /// here: it was clicked, or there's nothing after it to go on to. `turnedAway`: the service
     /// refused it, so the next one is the next in the library.
-    private func goesOn(past track: Track, because why: String, turnedAway: Bool = false) -> Bool {
-        guard passing.goesOn(), let next = queue.goOn(turnedAway: turnedAway), next != track else { return false }
+    private func goesOn(
+        past track: Track, because why: String, turnedAway: Bool = false, diskAway: Bool = false
+    ) -> Bool {
+        guard passing.goesOn(diskAway: diskAway), let next = queue.goOn(turnedAway: turnedAway), next != track else { return false }
         PlayerLog.note("passed over: \(why)")
         start(next, byItself: true, passedOver: why)
         return true
@@ -1209,11 +1212,12 @@ final class Player {
             playSong(track, insteadAt: position, inVideoTime: true, playing: playing)
             return
         }
+        let away = loaded == .file && root.map { KeptShelf.onDiskAway($0) } == true
         let why =
             loaded == .file
-            ? "“\(track.title)” couldn't be played."
+            ? PassingOver.why(track.title, missing: false, diskAway: away)
             : "“\(track.title)” can't be played from the service right now. Try it again in a minute."
-        if playing, goesOn(past: track, because: why) { return }
+        if playing, goesOn(past: track, because: why, diskAway: away) { return }
         audio.pause()
         isPlaying = false
         isBuffering = false

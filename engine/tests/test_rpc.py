@@ -2434,3 +2434,23 @@ def test_the_queue_starts_whatever_goes_wrong_with_the_songs_waiting_for_a_playl
     result(server, "engine.hello", client="pytest")
     assert result(server, "library.open", root=str(root)) == {"status": "open"}
     assert started == [True]
+
+
+def test_a_swap_held_back_is_told_when_its_time_comes() -> None:
+    """2026-12-30: a song swapped within half a minute of the last telling was told with a later
+    one, or as the run ended, and until then it was passed over under its old name."""
+    told: list[float] = []
+    telling = rpc._Telling(0.3, lambda: told.append(time.monotonic()))
+    telling()
+    assert len(told) == 1  # the first at once
+    telling()
+    telling()
+    assert len(told) == 1
+    deadline = time.monotonic() + 5
+    while len(told) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(told) == 2 and told[1] - told[0] >= 0.29  # both held back, told once
+    telling()
+    telling.settle()  # the end of the run tells it all
+    time.sleep(0.4)
+    assert len(told) == 2

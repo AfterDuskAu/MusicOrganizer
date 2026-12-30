@@ -5376,6 +5376,7 @@ final class AppModel {
                     var places = FilmPositions.saved()
                     places.moved(from: path, to: moved.path)
                     places.save()
+                    film.moved(from: path, to: moved.path)
                 } catch {
                     stayed.append(KeptTrash.Stayed(path: path, why: error.localizedDescription))
                 }
@@ -5486,7 +5487,10 @@ final class AppModel {
                 // Each row's note: under way, waiting its turn, ended (`FilmConversion.notes`).
                 let before = conversionNotes
                 conversionNotes = said.notes(over: before)
-                if let last = said.last, last.saved != nil, FilmConversion.isUnderWay(before[last.path]) {
+                if let last = said.last, let copy = last.saved, FilmConversion.isUnderWay(before[last.path]) {
+                    var places = FilmPositions.saved()
+                    places.copied(from: last.path, to: copy)
+                    places.save()
                     keptArrived += 1  // the lists look again: the copy is there
                 }
                 if said.isGoing { continue }

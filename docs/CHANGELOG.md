@@ -6496,3 +6496,10 @@ from breaking good answers at random.
 - **A search asked again** (⌘R) keeps what's on show until the answer, and through the internet being away; until now it was emptied first. One that's showing is asked again when a plugin is added or taken out.
 - **A plugin that has to be set up first** (`behaviorHints.configurationRequired`, at an address with nothing set up in it) was added as if it were ready, and nothing ever said why it had nothing to play. It says to open its own page, and paste the address that gives.
 - **The calendar's General on a child's profile** could be an empty month with no reason given. It says which: still looking up the ratings, TMDB couldn't say, or none of that month's is rated for the profile.
+
+2026-12-30, night: files that change under what's using them. A reader asked that one question of everything on the Mac; the sharing server and the queue of songs held up, and four things didn't:
+
+- **A film downloaded from a web address, cut off and carried on,** could be half of one file and half of another where the address gives no version of its own (no ETag, no Last-Modified) and has another file by then. The rest being of another length now starts it again from nothing.
+- **During a swap to 256 kbps,** a song swapped within half a minute of the last one the app was told of wasn't told until a later one, and under its new name was passed over, or wouldn't play when clicked. One held back is told when its half minute is up (`_Telling`).
+- **The library's disk unplugged while music plays:** three songs were passed over and the fourth said to try Refresh. The music waits at the song whose turn it is, and says the disk isn't connected; Play goes on with that song.
+- **A home-made video's place** is kept when it's converted (the copy opens where the first was left), and when it's moved to another disk while it's being watched.

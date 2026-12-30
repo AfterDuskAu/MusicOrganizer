@@ -1051,7 +1051,10 @@ class Fetcher:
             response.raw.decode_content = True  # it's the film's bytes that are kept
         if status == 206:
             got = _content_range(response.headers.get("Content-Range"))
-            if got is None or got[0] != job.have:
+            # (Of another length than before, it's another file by now: half of each was kept as
+            # the film, where the address says no version of its own: 2026-12-30.)
+            another = got is not None and None not in (got[1], job.size) and got[1] != job.size
+            if got is None or got[0] != job.have or another:
                 job.heard(0)  # an answer that doesn't follow on: started again
                 job.size = None
                 return _Answer()

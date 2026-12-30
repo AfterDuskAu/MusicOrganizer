@@ -82,6 +82,14 @@ final class FilmPlayer {
     private(set) var connectionLost = false
     /// The file that's playing, by its path; nil for a film from a torrent or the web.
     @ObservationIgnored private var file: String?
+
+    /// The file that's open is in another folder now (Move To, minutes long to another disk): its place is
+    /// noted by where it is (2026-12-30: by where it had been, so it opened where it was as the move ended).
+    func moved(from old: String, to new: String) {
+        if remembered == old { remembered = new }
+        if file == old { file = new }
+    }
+
     /// Hears that it couldn't be opened again in all that time, in words for the owner: the app
     /// lets it go and offers another way to play it (`AppModel.giveUp`).
     @ObservationIgnored var onLost: ((String) -> Void)?

@@ -173,6 +173,17 @@ final class PageVideosTests: XCTestCase {
         XCTAssertNil(places.place(of: "/Movies/B.mkv"))
     }
 
+    func testAConvertedCopyOpensWhereTheFirstWasLeft() {
+        var places = FilmPositions()
+        places.watched("/Movies/Videos/A.avi", to: 600, of: 6000)
+        places.copied(from: "/Movies/Videos/A.avi", to: "/Movies/Videos/A.mp4")
+        XCTAssertEqual(places.place(of: "/Movies/Videos/A.mp4"), 600)
+        XCTAssertEqual(places.place(of: "/Movies/Videos/A.avi"), 600)  // still there, if it's kept
+        places.watched("/Movies/Videos/A.mp4", to: 900, of: 6000)
+        places.copied(from: "/Movies/Videos/A.avi", to: "/Movies/Videos/A.mp4")
+        XCTAssertEqual(places.place(of: "/Movies/Videos/A.mp4"), 900)  // its own word stays
+    }
+
     func testADownloadSaysWhichFolderItWentTo() {
         XCTAssertEqual(TorrentStatus.place(of: "/Users/me/Movies/A (2001).mkv"), "your Movies folder")
         XCTAssertEqual(TorrentStatus.place(of: "/Users/me/Movies/Videos/A.mp4"), "your Videos folder")

@@ -220,6 +220,13 @@ public struct FilmPositions: Equatable, Sendable {
         places[new] = place
     }
 
+    /// A file converted: the copy beside it opens where the first was left (2026-12-30: at its beginning,
+    /// and with the first in the Trash the place was gone). One the copy has of its own stays.
+    public mutating func copied(from old: String, to new: String) {
+        guard old != new, places[new] == nil, let place = places[old] else { return }
+        places[new] = place
+    }
+
     // MARK: kept in the app's settings
 
     public static let key = "filmPositions"
