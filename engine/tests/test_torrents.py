@@ -1542,6 +1542,71 @@ def test_one_that_stops_each_time_is_said_to_have_failed_and_tried_more_slowly(
     assert handle.again == 6 and joined.status()["state"] != "failed"
 
 
+class LonelyHandle(HandleOfBoth):
+    """A torrent whose sharers come and go, and what it was asked to do about that."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.came, self.sent, self.progress = 0, 0, 50_000
+        self.asked: list[float] = []
+        self.dht: list[float] = []
+        self.now = 0.0
+
+    def is_valid(self) -> bool:
+        return True
+
+    def status(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            state="downloading", progress_ppm=self.progress, is_seeding=False,
+            num_peers=1, num_seeds=0, download_rate=0, total_payload_download=self.came,
+        )  # fmt: skip
+
+    def force_reannounce(self) -> None:
+        self.asked.append(self.now)
+
+    def force_dht_announce(self) -> None:
+        self.dht.append(self.now)
+
+
+def test_a_film_nobody_sends_any_more_has_its_sharers_asked_for_again(tmp_path: Path) -> None:
+    """2026-12-30: with the internet away some minutes, libtorrent gave up on every sharer it had,
+    and the film stood still until its trackers' next turn, often half an hour later."""
+    handle = LonelyHandle()
+    player = torrents.Player(tmp_path)
+    joined = torrents._Joined(handle, HASH, 0, tmp_path / "torrents")
+
+    def looks(until: float) -> None:
+        while handle.now < until:
+            handle.now += 2.0
+            handle.came += handle.sent
+            player._ask_again(joined, handle.now)
+
+    handle.sent = 5_000
+    looks(100)
+    assert handle.asked == []  # it's coming
+    handle.sent = 0  # (the one still connected has no more of it than is here)
+    looks(158)
+    assert handle.asked == []  # a minute with nothing of it, and it's asked
+    looks(420)
+    assert handle.asked == [160.0, 280.0, 400.0] and handle.dht == [160.0]
+    # After half an hour of nobody, less often.
+    looks(5000)
+    late = [when for when in handle.asked if when > 100.0 + torrents.ASK_SOON_FOR_S]
+    assert late and all(b - a >= torrents.ASK_LATER_S for a, b in zip(late, late[1:], strict=False))
+    # Some of it came, and no more: a minute first, and then as at the start.
+    before, handle.sent = len(handle.asked), 5_000
+    looks(5010)
+    handle.sent = 0
+    looks(5070)
+    assert len(handle.asked) == before + 1 and handle.asked[-1] == 5070.0
+    # All of it here, or being left: nobody is needed.
+    handle.progress = 1_000_000
+    looks(6000)
+    handle.progress, joined.closed = 50_000, True
+    looks(7000)
+    assert len(handle.asked) == before + 1
+
+
 def test_a_full_disk_is_said_and_the_film_carries_on_once_theres_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

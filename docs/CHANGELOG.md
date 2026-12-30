@@ -6515,3 +6515,10 @@ from breaking good answers at random.
 - **The URL page:** a video chosen while another was still being looked at stays the one chosen.
 - **A picture's size** changed and changed back before the first had come stays as it is.
 - **Import Playlists:** the playlists asked for, and the folder being copied in, before another profile was chosen (or another account signed in) aren't shown on the new one's page. **A download that couldn't be started** isn't said there either.
+
+2026-12-30, near midnight: every app's faults put right since 22 December were looked for in the other apps. The Mac still had four:
+
+- **A film from a torrent stood still for up to half an hour after the internet had been away some minutes.** libtorrent tries a sharer it lost three times and gives up on it, and its trackers are next asked when they allow it by themselves. A film still arriving that nothing has come of for a minute now has its trackers asked again, every two minutes (every ten after half an hour) and never sooner than each allows, and its sharers are tried again within seconds (`Player._ask_again`).
+- **A film that waits for more of itself** keeps the Mac's screen on for five minutes, not all night.
+- **An episode played from its file, from its series' page or its card,** never had the next one follow it, though from Home's card it did: the next is looked for the way the series was last played from a plugin.
+- **What was looked for and not found while the Mac's clock was ahead** (a file's title, "no Australian rating", a film's days) was believed until that day came. It's asked for again.

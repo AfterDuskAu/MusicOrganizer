@@ -444,10 +444,10 @@ public struct KeptTitles: Codable, Equatable, Sendable {
     }
 
     /// Whether to look for this card's title by its name: not known, and not looked for
-    /// in vain in the last week.
+    /// in vain in the last week. (One missed while the clock was ahead is looked for again: 2026-12-30.)
     public func shouldLookUp(_ key: String, now: Date = Date()) -> Bool {
         guard titles[key] == nil else { return false }
-        guard let when = missed[key] else { return true }
+        guard let when = missed[key], when <= now else { return true }
         return now.timeIntervalSince(when) > Self.missWait
     }
 

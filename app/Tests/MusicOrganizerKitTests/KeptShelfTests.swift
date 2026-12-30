@@ -173,6 +173,8 @@ final class KeptShelfTests: XCTestCase {
         titles.notFound("film:x", at: now)
         XCTAssertFalse(titles.shouldLookUp("film:x", now: now.addingTimeInterval(3600)))
         XCTAssertTrue(titles.shouldLookUp("film:x", now: now.addingTimeInterval(KeptTitles.missWait + 1)))
+        // Missed while the clock was a year ahead: it isn't waited for until then (2026-12-30).
+        XCTAssertTrue(titles.shouldLookUp("film:x", now: now.addingTimeInterval(-365 * 86400)))
         titles.note(item("tt9", "movie", "X"), for: "film:x", sure: true)
         XCTAssertFalse(titles.shouldLookUp("film:x", now: now.addingTimeInterval(KeptTitles.missWait + 1)))
     }

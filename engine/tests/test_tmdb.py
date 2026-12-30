@@ -291,6 +291,32 @@ def test_a_films_days_are_kept_and_asked_again_until_both_have_come(
     assert "/movie/203/release_dates" not in fake.paths()
 
 
+def test_what_was_noted_with_the_clock_ahead_is_asked_again(
+    fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-30: "no Australian rating", noted on a Mac whose clock was a year ahead, was believed
+    for that year and two weeks more, and the film kept from a child all that time."""
+    set_up()
+    now = datetime(2027, 12, 23, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(tmdb.time, "time", lambda: now)
+    want = ["language", "rating", "days"]
+    fake.answers["/movie/401"] = {"id": 401, "original_language": "en"}
+    fake.answers["/movie/401/release_dates"] = {"results": []}
+    asked = [{"id": "tmdb:401", "type": "movie"}]
+    assert tmdb.facts(asked, want)["tmdb:401"] == {"language": "en", "rating": None, "days": {}}
+    # One whose rating is known (never asked again for that), and its day.
+    fake.answers["/movie/402"] = {"id": 402, "original_language": "en"}
+    fake.answers["/movie/402/release_dates"] = au_releases(("2028-02-10", 3, "PG"))
+    rated = [{"id": "tmdb:402", "type": "movie"}]
+    assert tmdb.facts(rated, want)["tmdb:402"]["days"] == {"cinema": "2028-02-10"}
+    now = datetime(2026, 12, 23, tzinfo=UTC).timestamp()  # the clock put right
+    fake.answers["/movie/401/release_dates"] = au_releases(("2027-01-14", 3, "G"))
+    told = tmdb.facts(asked, want)["tmdb:401"]
+    assert told == {"language": "en", "rating": "G", "days": {"cinema": "2027-01-14"}}
+    fake.answers["/movie/402/release_dates"] = au_releases(("2028-03-09", 3, "PG"))  # moved
+    assert tmdb.facts(rated, want)["tmdb:402"]["days"] == {"cinema": "2028-03-09"}
+
+
 def test_whats_known_is_given_when_tmdb_cant_be_asked_again(
     fake: FakeTmdb, monkeypatch: pytest.MonkeyPatch
 ) -> None:

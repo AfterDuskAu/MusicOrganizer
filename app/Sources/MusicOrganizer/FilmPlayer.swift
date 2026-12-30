@@ -732,6 +732,8 @@ final class FilmPlayer {
     /// couldn't be opened (2026-12-23: nothing held it, so a Mac set to turn its screen off did so in
     /// the middle of a film).
     @ObservationIgnored private var screenOn: NSObjectProtocol?
+    /// Since when it has been waiting for more of itself (`ScreenLit`).
+    @ObservationIgnored private var waitingSince: Date?
 
     private func keepScreenOn(_ on: Bool) {
         if on, screenOn == nil {
@@ -745,6 +747,7 @@ final class FilmPlayer {
 
     private func shut() {
         keepScreenOn(false)
+        waitingSince = nil
         clock?.invalidate()
         clock = nil
         if let mpv {
@@ -759,7 +762,8 @@ final class FilmPlayer {
     /// Read where the film is. Asked four times a second, which is plenty for a slider.
     private func look() {
         guard let mpv else { return }
-        keepScreenOn(!paused && !ended && problem == nil)
+        waitingSince = buffering ? waitingSince ?? Date() : nil
+        keepScreenOn(ScreenLit.isHeld(moves: !paused && !ended && problem == nil, waitingSince: waitingSince))
         var seconds = 0.0
         if mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &seconds) >= 0 { time = seconds }
         var length = 0.0

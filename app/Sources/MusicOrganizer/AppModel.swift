@@ -4235,7 +4235,7 @@ final class AppModel {
         play(
             stream, title: first.name(in: series.name), watching: .watching(series, episode: first),
             episode: EpisodeNow(
-                series: series, episodeId: first.id, played: played ?? Self.playedFromFile, episodes: episodes),
+                series: series, episodeId: first.id, played: played ?? lastPlayed(series), episodes: episodes),
             afresh: true, all: true)
     }
 
@@ -4292,7 +4292,8 @@ final class AppModel {
         // the usual quality, at a click (2026-12-24, `UsualWay`). One that follows by itself never is:
         // Settings → Player's switch is for a way like the last one's.
         var (way, like) = (found.flatMap { NextEpisode.way(in: $0, like: played) }, played)
-        if played == Self.playedFromFile, !apart, start == .byHand, let usual = usualWay {
+        let noneLikeIt = way == nil && turn.playing?.stream.isFile == true
+        if played == Self.playedFromFile || noneLikeIt, !apart, start == .byHand, let usual = usualWay {
             (way, like) = (await wayAsUsual(in: found), usual)
             guard wanted() else { return false }
         }
@@ -5248,6 +5249,13 @@ final class AppModel {
     /// with none yet its page opens for the owner to choose.
     static let playedFromFile = NextEpisode.Played(addonId: "", quality: "file")
 
+    /// How a series was last played from a plugin, for the episode after one played from its file (2026-12-30:
+    /// from its page or its card the next one was never found, though from Home's card it was). A file's own way
+    /// when that isn't known.
+    private func lastPlayed(_ series: MediaItem) -> NextEpisode.Played {
+        history.entries.first { $0.id == series.id }?.played ?? Self.playedFromFile
+    }
+
     /// Play a film or an episode that's on this Mac, from its file: as its title when
     /// that's known (so it counts as watched, and Continue Watching has it), otherwise as
     /// a plain file. An episode leads on to the next as from its page: played as `next` says
@@ -5286,7 +5294,7 @@ final class AppModel {
         play(
             stream, title: video.name(in: item.name), watching: .watching(item, episode: video),
             episode: EpisodeNow(
-                series: item, episodeId: video.id, played: next ?? Self.playedFromFile, episodes: episodes))
+                series: item, episodeId: video.id, played: next ?? lastPlayed(item), episodes: episodes))
     }
 
     /// A card's files to the Trash, after the owner's yes: a film and any copy of it, or

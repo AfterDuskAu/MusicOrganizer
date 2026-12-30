@@ -193,6 +193,15 @@ STALLED_S = 600.0
 TCP_HEAD_START_S = 5.0
 RETRY_AFTER_S = 2
 RETRY_FOR_S = 15.0
+# A film still arriving that nothing has come of for a while has its sharers asked for again
+# (`Player._ask_again`, 2026-12-30, as the tablet's app has it): after this long, then this
+# often for the first half hour, and more slowly after that. Once the internet had been away
+# some minutes a film stood still until its trackers were next asked by themselves, often half
+# an hour later.
+NOTHING_FOR_S = 60.0
+ASK_AGAIN_S = 120.0
+ASK_LATER_S = 600.0
+ASK_SOON_FOR_S = 1800.0
 KEEP_S = 24 * 3600  # what arrived of a film stays in the cache this long after it was played
 SWEEP_EVERY_S = 600
 CHUNK = 256 * 1024
@@ -1019,6 +1028,13 @@ class _Joined:
     mends: int = 0
     mended_with: int = -1
     mend_at: float = 0.0
+    # Since when nothing of it has come, with some of it still to come, and how much had by then;
+    # when its sharers were last asked for again for that, and how many times
+    # (`Player._ask_again`).
+    nothing_since: float | None = None
+    nothing_after: int = 0
+    asked_again_at: float | None = None
+    asked_again: int = 0
     # Lets go of sharers (by address) holding up a piece the player waits for
     # (`_free_stuck`); the player's, which turns them away from every torrent for a while.
     let_go: Callable[[list[str]], None] | None = field(default=None, repr=False)
@@ -2136,8 +2152,9 @@ class Player:
         """Tell libtorrent how to reach sharers (`transport_settings`): over TCP alone while a
         film is being joined (`joining`) or is in its first seconds (`TCP_HEAD_START_S`), so
         every sharer then listed is tried over TCP; over uTP too otherwise, for those TCP
-        couldn't reach (and hole-punched to). For a while after a film's head start, a sharer
-        that couldn't be reached is tried again within seconds (`RETRY_FOR_S`). Told only when
+        couldn't reach (and hole-punched to). For a while after a film's head start, and after its
+        sharers were asked for again (`_ask_again`), one that couldn't be reached is tried again
+        within seconds (`RETRY_FOR_S`). Told only when
         the answer changes; looked at again every couple of seconds (`_close_idle`)."""
         apply = getattr(self._session, "apply_settings", None)  # a test's stand-in has none
         if apply is None:
@@ -2145,7 +2162,13 @@ class Player:
         now = time.monotonic()
         ages = [now - one.since for one in list(self._joined.values()) if not one.closed]
         head_start = joining or any(age < TCP_HEAD_START_S for age in ages)
-        retrying = not head_start and any(age < TCP_HEAD_START_S + RETRY_FOR_S for age in ages)
+        retrying = not head_start and (
+            any(age < TCP_HEAD_START_S + RETRY_FOR_S for age in ages)
+            or any(
+                one.asked_again_at is not None and now - one.asked_again_at < RETRY_FOR_S
+                for one in list(self._joined.values()) if not one.closed
+            )
+        )  # fmt: skip
         with self._transport_lock:
             if (head_start, retrying) == self._transport_told:
                 return
@@ -2901,6 +2924,38 @@ class Player:
         except RuntimeError as exc:  # libtorrent's own trouble: looked at again in 2 s
             log.info("torrents: a stopped film couldn't be started again: %s", exc)
 
+    def _ask_again(self, joined: _Joined, now: float) -> None:
+        """Nothing of a film that's still arriving has come for a while: its trackers and the
+        DHT are asked who has it, now and then (`NOTHING_FOR_S`). Whatever took its sharers away
+        (the router, the Mac asleep, a VPN put on), libtorrent tries one it lost three times, a
+        minute or two apart, and then gives up on it; nobody is left to try until the trackers'
+        next turn. By what has come, not by who is connected: somebody else who only has as much
+        of it as is here is no help. Asked no sooner than each tracker allows (libtorrent holds
+        to that), and one that lists a sharer has it tried again."""
+        if joined.closed or not joined.handle.is_valid():
+            return
+        told = joined.handle.status()
+        whole = told.progress_ppm >= 1_000_000 or told.is_seeding
+        came = int(getattr(told, "total_payload_download", 0))
+        if whole or joined.nothing_since is None or came != joined.nothing_after:
+            joined.nothing_since, joined.nothing_after = None if whole else now, came
+            joined.asked_again = 0
+            return
+        still = now - joined.nothing_since
+        every = ASK_AGAIN_S if still < ASK_SOON_FOR_S else ASK_LATER_S
+        last = joined.asked_again_at if joined.asked_again else None
+        if still < NOTHING_FOR_S or (last is not None and now - last < every):
+            return
+        ask = getattr(joined.handle, "force_reannounce", None)
+        if ask is None:
+            return  # (a test's stand-in)
+        joined.asked_again_at, joined.asked_again = now, joined.asked_again + 1
+        ask()
+        if joined.asked_again % 3 == 1:  # the DHT, which holds to no pace of its own, less often
+            joined.handle.force_dht_announce()
+        if joined.asked_again == 1:
+            log.info("torrents: nothing of a film had come for a while: who has it is asked again")
+
     def _close_idle(self) -> None:
         swept = time.monotonic()
         while not self._stopping.wait(LOOK_S):
@@ -2935,6 +2990,7 @@ class Player:
     def _look_at(self, joined: _Joined, now: float) -> None:
         """A film joined, looked in on every couple of seconds (`_close_idle`)."""
         self._mend(joined, now)
+        self._ask_again(joined, now)
         # Being kept: its details are waited for here if nothing is playing it, and it's
         # saved once it has all arrived.
         save_now = joined.wanted and not joined.saving and joined.ready(0) and joined.all_here()

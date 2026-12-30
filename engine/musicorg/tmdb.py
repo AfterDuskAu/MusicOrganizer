@@ -372,7 +372,9 @@ def _facts_path() -> tuple[Path, Path]:
 
 
 def _fresh(when: float | None) -> bool:
-    return when is not None and time.time() - when < UNRATED_FOR_S
+    """Noted less than two weeks ago. One noted while the clock was ahead isn't (2026-12-30: it was
+    believed until that day came, and two weeks more)."""
+    return when is not None and 0 <= time.time() - when < UNRATED_FOR_S
 
 
 def _read_facts() -> None:
@@ -771,7 +773,7 @@ def _days_of(tmdb_id: int) -> dict[str, str] | None:
         cinema, home, when = known
         today = datetime.fromtimestamp(time.time(), UTC).date().isoformat()
         over = cinema is not None and home is not None and max(cinema, home) < today
-        if not over and time.time() - when >= DAYS_FOR_S:
+        if not over and not 0 <= time.time() - when < DAYS_FOR_S:
             known = None
     if known is None:
         try:

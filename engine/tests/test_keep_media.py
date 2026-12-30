@@ -643,13 +643,21 @@ def test_sharers_are_reached_over_tcp_first_and_over_utp_after_a_head_start(
     first.since = now - torrents.TCP_HEAD_START_S - torrents.RETRY_FOR_S - 1
     player._tell_transport()
     assert session.told[2:] == [settled]
+    # Its sharers asked for again, nothing of it having come for a while (`_ask_again`): those
+    # that couldn't be reached are tried again within seconds then too.
+    first.asked_again_at = now
+    player._tell_transport()
+    assert session.told[3:] == [retrying]
+    first.asked_again_at = now - torrents.RETRY_FOR_S - 1
+    player._tell_transport()
+    assert session.told[4:] == [settled]
     # Another film joined (the next episode): its own head start, then uTP again.
     joined("b" * 40, 0)
     player._tell_transport()
-    assert session.told[3:] == [tcp_only]
+    assert session.told[5:] == [tcp_only]
     del player._joined["b" * 40]
     player._tell_transport()
-    assert session.told[4:] == [settled]
+    assert session.told[6:] == [settled]
 
 
 # ---- sent on freely while arriving, at the owner's limit after (2026-10-12) -------------------
