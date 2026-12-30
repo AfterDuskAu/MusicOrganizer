@@ -6487,3 +6487,5 @@ from breaking good answers at random.
 - **An import named like one of the owner's playlists** was mixed into it while the page said "Makes your playlist". The page says so before the button is pressed: "You already have a playlist called “Summer”, with 34 songs: these join it."
 - **A single in an M3U** ("Artist - Title", in a folder named after the song) was read as the title and then the artist.
 - Pressing the button with nothing that can go in a playlist did nothing; it says so.
+
+2026-12-30, Customise Home: a row made in a Finder from two genres, taken off the page (or lost to Start Again), was in no list any more, so a slip couldn't be put right and nothing said it had gone. It stays among the ticks for as long as the sheet is open, to be put back; it goes once the sheet is shut. Nothing kept is changed.

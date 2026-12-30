@@ -215,6 +215,11 @@ public struct HomeLayout: Equatable, Sendable {
         shown = shown.map { seen.contains($0) ? wanted.next() ?? $0 : $0 }
     }
 
+    /// The rows on the page that the owner made in a Finder. Customise Home lists the ones that were
+    /// there as it opened for as long as it's open, on the page or off it (2026-12-30: one taken off
+    /// was in no list any more, so a slip couldn't be put right, and nothing said it had gone).
+    public var made: [HomeSection] { shown.compactMap(HomeSection.init(customID:)) }
+
     /// The rows to draw: the chosen ones that are still on offer, in order.
     public func sections(from all: [HomeSection]) -> [HomeSection] {
         let known = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

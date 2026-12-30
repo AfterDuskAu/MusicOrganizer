@@ -3578,6 +3578,10 @@ final class HomeTests: XCTestCase {
         }
         layout.set(custom.id, shown: true)
         XCTAssertEqual(layout.sections(from: all).last, custom)
+        // Customise Home lists what was made as it opened: taken off, it can be put back (2026-12-30).
+        XCTAssertEqual(layout.made, [custom])
+        XCTAssertFalse(all.contains(custom))
+        XCTAssertEqual(HomeLayout().made, [])
         // Dragged into another order; a chosen row that isn't listed just now stays, last.
         var dragged = HomeLayout(["a", "b", "c", "d"])
         dragged.arrange(["c", "a", "c", "x", "b"])

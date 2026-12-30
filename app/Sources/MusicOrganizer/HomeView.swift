@@ -1168,6 +1168,8 @@ private struct HomeOverview: View {
     let all: [HomeSection]
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// The rows made in a Finder that were on the page as this opened (`HomeLayout.made`).
+    @State private var made: [HomeSection] = []
 
     var body: some View {
         let shown = model.homeLayout.sections(from: all)
@@ -1231,7 +1233,7 @@ private struct HomeOverview: View {
             List {
                 ForEach(HomeSection.Group.allCases, id: \.self) { group in
                     Section(group.title) {
-                        ForEach(all.filter { $0.group == group }) { section in
+                        ForEach((all + made).filter { $0.group == group }) { section in
                             Toggle(
                                 section.title,
                                 isOn: Binding(
@@ -1243,6 +1245,7 @@ private struct HomeOverview: View {
             }
         }
         .frame(width: 720, height: Self.height)
+        .onAppear { made = model.homeLayout.made }
     }
 
     /// As tall as the screen has room for, up to 980 points (the owner, 2026-10-12: at
