@@ -2081,7 +2081,7 @@ def no_room_for_videos(folder: Path) -> str | None:
     if on_disk_away(folder):
         return (
             "The disk your videos folder is on isn't connected. Connect it, or choose another "
-            "folder in Settings → Downloads, then try again."
+            "folder in Settings → Plugins → Downloads, then try again."
         )
     if is_read_only(folder):
         return READ_ONLY

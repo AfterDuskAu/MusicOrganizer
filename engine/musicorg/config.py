@@ -125,7 +125,7 @@ def is_read_only(folder: Path) -> bool:
 
 READ_ONLY = (
     "Nothing can be put in that folder: this computer can only read it. Choose another folder in "
-    "Settings → Downloads, then try again."
+    "Settings → Plugins → Downloads, then try again."
 )
 
 

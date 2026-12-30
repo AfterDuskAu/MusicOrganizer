@@ -568,7 +568,7 @@ def no_place_for(folder: Path, size: int, *, converting: bool = False) -> str | 
     if on_disk_away(folder):
         return (
             "The disk that folder is on isn't connected. Connect it, or choose another folder in "
-            "Settings → Downloads, then try again."
+            "Settings → Plugins → Downloads, then try again."
         )
     if is_read_only(folder):
         return READ_ONLY

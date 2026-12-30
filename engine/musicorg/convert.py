@@ -70,7 +70,7 @@ SAYS_ITS_LENGTH = frozenset({"mov", "mp4", "matroska", "webm", "avi", "asf"})
 # and the film as it came is let go of).
 LEFT_OUT = (
     "Its subtitles are pictures, which phones and tablets can't show, so they were left out. "
-    "To keep films just as they come, switch the conversion off in Settings → Downloads."
+    "To keep films just as they come, switch the conversion off in Settings → Plugins → Downloads."
 )
 NICE = "/usr/bin/nice"  # macOS and Linux: runs a program at a lower priority
 

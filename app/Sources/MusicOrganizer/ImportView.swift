@@ -530,7 +530,7 @@ struct ImportView: View {
                 .controlSize(.large)
                 .disabled(copying)
                 .help(
-                    "Copies these \(found.copies) songs into your library, about "
+                    (found.copies == 1 ? "Copies this song" : "Copies these \(found.copies) songs") + " into your library, about "
                         + "\(Int(found.megabytes.rounded())) MB. The folder isn't changed.")
             }
         case .copied(let stands):
@@ -718,8 +718,8 @@ struct ImportView: View {
                     || (songs == 0 && counts.owned == 0 && counts.queued == 0))
             .help(
                 songs > 0
-                    ? "\(makes) \"\(page.name)\" and downloads these \(songs) songs into "
-                        + "it, with nothing more to click. They count towards your daily limit."
+                    ? "\(makes) \"\(page.name)\" and downloads \(songs == 1 ? "this song" : "these \(songs) songs") into "
+                        + "it, with nothing more to click. \(songs == 1 ? "It counts" : "They count") towards your daily limit."
                     : joins == nil
                         ? "Makes your playlist \"\(page.name)\" from the songs you already have"
                         : "Adds the songs you already have to your playlist \"\(page.name)\"")

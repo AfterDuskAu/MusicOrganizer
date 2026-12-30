@@ -2473,7 +2473,8 @@ private struct StatusFooter: View {
                 DailyLimitCounter(use: use)
                     .padding(.bottom, 3)
             }
-            Text("\(model.library.tracks.count.formatted()) songs")
+            let songs = model.library.tracks.count
+            Text(songs == 1 ? "1 song" : "\(songs.formatted()) songs")
             // As many as the sidebar's Not Identified Yet has.
             let unidentified = model.library.unconfirmed.count
             if unidentified > 0 {

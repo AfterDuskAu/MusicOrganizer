@@ -6503,3 +6503,5 @@ from breaking good answers at random.
 - **During a swap to 256 kbps,** a song swapped within half a minute of the last one the app was told of wasn't told until a later one, and under its new name was passed over, or wouldn't play when clicked. One held back is told when its half minute is up (`_Telling`).
 - **The library's disk unplugged while music plays:** three songs were passed over and the fourth said to try Refresh. The music waits at the song whose turn it is, and says the disk isn't connected; Play goes on with that song.
 - **A home-made video's place** is kept when it's converted (the copy opens where the first was left), and when it's moved to another disk while it's being watched.
+
+2026-12-30, later that night: every button, switch, menu and place the apps' sentences name was looked for in the app by its name. All were there but one place: a folder that can't be written, a disk that's away and a conversion without its subtitles sent you to "Settings → Downloads", which is Settings → Plugins → Downloads. And one song is "1 song" under the sidebar and in the import page's hints.

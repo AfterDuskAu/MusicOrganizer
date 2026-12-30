@@ -45,7 +45,7 @@ final class StremioImporter {
         var said = [
             "In its Library: \(library.count) (\(count("series")) series, \(count("movie")) movies, "
                 + "\(count("anime")) anime). They go on your Watchlist.",
-            "Watched: \(movies.count) movies, and episodes of \(series.count) series.",
+            "Watched: \(movies.count == 1 ? "1 movie" : "\(movies.count) movies"), and episodes of \(series.count) series.",
             "Left part way: \(partWay.count), to carry on with where you left off.",
         ]
         let leftOut = items.count - taken.count
