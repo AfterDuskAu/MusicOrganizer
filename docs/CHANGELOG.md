@@ -6505,3 +6505,13 @@ from breaking good answers at random.
 - **A home-made video's place** is kept when it's converted (the copy opens where the first was left), and when it's moved to another disk while it's being watched.
 
 2026-12-30, later that night: every button, switch, menu and place the apps' sentences name was looked for in the app by its name. All were there but one place: a folder that can't be written, a disk that's away and a conversion without its subtitles sent you to "Settings → Downloads", which is Settings → Plugins → Downloads. And one song is "1 song" under the sidebar and in the import page's hints.
+
+2026-12-30, the end of the evening: what was clicked earlier no longer takes over once you've gone on to something else.
+
+- **A card clicked in Home's Continue Watching or New Episodes** whose film or episode is still being found starts nothing once another page, a title's page or Settings has been opened, or music put on: it opened over the song, and over whatever was being read. The same card clicked again is a click of its own (`CardClicked`, `WhereClicked`). A torrent still being joined doesn't open over music put on since either.
+- **Download Season's and Play All's question** waits for the page it was asked on: it could come up over a film started while the plugins were asked.
+- **Paste a List:** nothing can be ticked or unticked while the ticked ones are being added (one ticked then was never marked, and its line went as if it had been).
+- **Edit Details:** the lyrics' box waits while timed lyrics are looked for; what was typed meanwhile went as they came.
+- **The URL page:** a video chosen while another was still being looked at stays the one chosen.
+- **A picture's size** changed and changed back before the first had come stays as it is.
+- **Import Playlists:** the playlists asked for, and the folder being copied in, before another profile was chosen (or another account signed in) aren't shown on the new one's page. **A download that couldn't be started** isn't said there either.

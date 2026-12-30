@@ -2159,6 +2159,9 @@ struct MovieView: View {
             guard model.standing.profile == clicked.profile else { return }  // another profile's now
             // Nothing starts by itself once the owner has gone on to something else.
             if isHere, model.standing != clicked { return }
+            // Nor is anything asked over a film started meanwhile, or another page (2026-12-30): once this one is
+            // in sight again.
+            guard await model.mayAsk(from: clicked) else { return }
             guard let answer else {
                 if isHere { return playFromHere() }
                 model.notice = SeasonDownload.noWay(for: first.name(in: film.name), playing: play, in: nil)

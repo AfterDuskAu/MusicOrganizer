@@ -124,7 +124,7 @@ private struct PasteListCard: View {
                     // Not while it's still looking: the lines not reached yet would be left out.
                     .disabled(picked == 0 || job.adding || job.working)
                 ForEach(job.shown) { reading in
-                    PastedLineRow(reading: reading) { job.tap($0, in: reading) }
+                    PastedLineRow(reading: reading, settled: job.adding) { job.tap($0, in: reading) }
                 }
             }
             SideNote(footer)
@@ -166,6 +166,8 @@ private struct PasteListCard: View {
 /// One pasted line: what was typed, and under it the titles found for it, each a poster to click.
 private struct PastedLineRow: View {
     let reading: PastedList.Reading
+    /// What's ticked is being added: nothing more is ticked, or unticked, until it's done.
+    let settled: Bool
     let tap: (String) -> Void
 
     var body: some View {
@@ -205,6 +207,7 @@ private struct PastedLineRow: View {
                                     PastedOption(item: item, ticked: reading.chosen.contains(item.id)) {
                                         tap(item.id)
                                     }
+                                    .disabled(settled)
                                     .id(item.id)
                                 }
                             }
@@ -424,9 +427,10 @@ final class PasteJob {
         (asked, isCut) = ([], false)
     }
 
-    /// A click on one of a line's options (the owner: "1 tap and it deselects or selects").
+    /// A click on one of a line's options (the owner: "1 tap and it deselects or selects"). Not while what's
+    /// ticked is being added (2026-12-30: one ticked then was never marked, and its line went as if it had been).
     func tap(_ id: String, in reading: PastedList.Reading) {
-        guard let at = readings.firstIndex(where: { $0.id == reading.id }) else { return }
+        guard !adding, let at = readings.firstIndex(where: { $0.id == reading.id }) else { return }
         readings[at] = PastedList.tapped(id, in: readings[at])
     }
 

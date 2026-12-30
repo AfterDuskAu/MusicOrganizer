@@ -325,11 +325,12 @@ struct PageVideosView: View {
                     let read = video.read(one)
                     if let at = videos.firstIndex(where: { $0.id == video.id }) {
                         videos[at] = read
-                        chosen = read.id
+                        // Another one clicked meanwhile stays the one chosen (2026-12-30).
+                        if chosen == video.id { chosen = read.id }
                     }
                 } else if found.videos.isEmpty {
                     readProblems[video.id] = found.note ?? "No video was found there."
-                } else {
+                } else if chosen == video.id {
                     (typed, lookedAt) = (video.url, URL(string: video.url))
                     show(found)
                 }

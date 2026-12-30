@@ -75,7 +75,7 @@ struct EditSheet: View {
                         .disabled(looking || lyricsAsLoaded == nil)
                         .help("Look this song up by its title and artist, and fill the box with what's found")
                     Button("Sync by Tapping…") { tapping = true }
-                        .disabled(LRC.words(of: lyrics).isEmpty)
+                        .disabled(looking || LRC.words(of: lyrics).isEmpty)
                         .help("Play the song and tap as each line starts, to time the words yourself")
                 }
                 .controlSize(.small)
@@ -83,7 +83,8 @@ struct EditSheet: View {
                     .font(.body.monospaced())
                     .frame(height: 190)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
-                    .disabled(lyricsAsLoaded == nil)
+                    // Nor while others are looked for (2026-12-30): what was typed meanwhile went as they came.
+                    .disabled(lyricsAsLoaded == nil || looking)
                 Text(lyricsNote ?? (lyricsAsLoaded == nil
                     ? "Reading this song's lyrics…"
                     : "Type or paste the words. Lines that start with a time, like [01:23.45], light up "

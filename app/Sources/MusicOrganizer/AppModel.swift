@@ -444,7 +444,9 @@ final class AppModel {
     }
     /// The page of the sidebar that's showing (the main view says): what a film's or a
     /// series' page is opened over.
-    @ObservationIgnored var pageShowing: SidebarItem = .songs
+    @ObservationIgnored var pageShowing: SidebarItem = .songs {
+        didSet { pageChanged() }
+    }
     /// What's open over each page of the sidebar, the last opened on top, for Back to go to
     /// the page that was showing before (`BackTrail`; the owner, 2026-11-11: "Back should
     /// always go to the page it was on previously and in the same spot in the scroll").
@@ -469,6 +471,7 @@ final class AppModel {
         // Only when something's open over it: every page kept reads the trail, so clearing an
         // empty one drew about twenty cards out of sight again at every click (2026-12-26).
         if trail.isCovered(entry) { trail.clear(entry) }
+        pageChanged()
         artistCameFrom = nil
     }
 
@@ -476,6 +479,7 @@ final class AppModel {
     /// as it was left.
     func openOver(_ page: OverPage, on base: SidebarItem? = nil) {
         trail.open(page, on: base ?? pageShowing)
+        pageChanged()
     }
 
     /// Another page shown, as itself (Home's View More): nothing left open over it.
@@ -487,6 +491,13 @@ final class AppModel {
     /// Back, from the page on top of `base`'s trail: the one under it shows again.
     func goBack(on base: SidebarItem) {
         trail.back(on: base)
+        pageChanged()
+    }
+
+    /// Another page is in sight, or another title's: a card clicked on the one before, whose film or episode
+    /// is still being found, starts nothing here (`CardClicked`).
+    private func pageChanged() {
+        if startingEpisode != nil { cardClicked.moved(to: standing) }
     }
 
     /// The clicks on one page's row, for that page to watch.
@@ -2279,25 +2290,24 @@ final class AppModel {
     /// An episode begun on another device, played here from where it was left there, like the series
     /// was last played on this Mac (`NextEpisode.way`); its page, at that episode, when it can't be.
     private func carryOn(_ id: String, of series: MediaItem, like played: NextEpisode.Played) {
-        guard startingEpisode != series.id else { return }
-        startingEpisode = series.id
-        let (opened, profile) = (filmsOpened, profiles.currentId)
+        guard let click = cardClicked.clicked(series.id, at: standing) else { return }
+        let profile = profiles.currentId
         Task {
-            defer { if startingEpisode == series.id { startingEpisode = nil } }
+            defer { cardDone(click) }
             var episodes = seriesEpisodes[series.id]
             if episodes == nil {
                 episodes = await episodesToRead(series)
                 guard profiles.currentId == profile else { return }
                 if let episodes { learn(series, episodes: episodes) }
             }
-            guard isStillWanted(series.id, opened: opened) else { return }
+            guard isStillWanted(click) else { return }
             guard let episodes, let one = episodes.first(where: { $0.id == id }) else {
                 openEpisode(id, of: series)
                 return
             }
             _ = await playEpisode(
                 one, of: series, like: played, apart: false, episodes: episodes, afresh: false,
-                while: { self.isStillWanted(series.id, opened: opened) })
+                while: { self.isStillWanted(click) })
         }
     }
 
@@ -2305,16 +2315,14 @@ final class AppModel {
     /// (`UsualWay`, 2026-12-24): the click on its card is the click to play it, and only then is a
     /// torrent joined. Nothing that fits: its page opens, to choose.
     private func startAsUsual(_ item: MediaItem, entry: WatchHistory.Entry) {
-        guard startingEpisode != item.id else { return }
-        startingEpisode = item.id
-        let (opened, profile) = (filmsOpened, profiles.currentId)
+        guard let click = cardClicked.clicked(item.id, at: standing) else { return }
         Task {
-            defer { if startingEpisode == item.id { startingEpisode = nil } }
+            defer { cardDone(click) }
             guard await ratingsAllow(item) else { return }
             let found = try? await ask(
                 "addon.streams", ["type": item.type, "id": item.id, "adult": false], as: StreamsAnswer.self)
             let way = await wayAsUsual(in: found)
-            guard profiles.currentId == profile, isStillWanted(item.id, opened: opened) else { return }
+            guard isStillWanted(click) else { return }
             guard let way else {
                 open(item)
                 return
@@ -2403,9 +2411,15 @@ final class AppModel {
     }
 
     /// The series whose next episode is being found, after a click on its card in Home's
-    /// Continue Watching or New Episodes (the card shows it). A later click, or anything
-    /// else played meanwhile, takes its place, and the episode isn't played.
-    private(set) var startingEpisode: String?
+    /// Continue Watching or New Episodes (the card shows it), or the film. A later click, anything
+    /// else played meanwhile, or another page looked at takes its place, and it isn't played.
+    var startingEpisode: String? { cardClicked.id }
+    private var cardClicked = CardClicked<WhereClicked<SidebarItem>>()
+
+    /// What was asked for by a click on a card has come, or can't.
+    private func cardDone(_ click: Int) {
+        if startingEpisode != nil { cardClicked.ends(click) }
+    }
 
     /// Home's New Episodes: the series with episodes out that the owner hasn't watched
     /// ("+1, +2"), the one whose latest came out last first (the owner, 2026-10-18).
@@ -2457,18 +2471,17 @@ final class AppModel {
     /// on its series' page with its ways to play showing; with none to carry on with, the
     /// series' page opens.
     private func continueSeries(_ series: MediaItem, entry: WatchHistory.Entry?) {
-        guard startingEpisode != series.id else { return }
-        startingEpisode = series.id
-        let (opened, profile) = (filmsOpened, profiles.currentId)
+        guard let click = cardClicked.clicked(series.id, at: standing) else { return }
+        let profile = profiles.currentId
         Task {
-            defer { if startingEpisode == series.id { startingEpisode = nil } }
+            defer { cardDone(click) }
             var episodes = seriesEpisodes[series.id]
             if episodes == nil {
                 episodes = await episodesToRead(series)
                 guard profiles.currentId == profile else { return }
                 if let episodes { learn(series, episodes: episodes) }
             }
-            guard isStillWanted(series.id, opened: opened) else { return }
+            guard isStillWanted(click) else { return }
             let today = MediaDetails.Video.now()  // by the moment each comes out (2026-12-23)
             // A series being watched again carries on with the one after, watched before or not.
             let next: MediaDetails.Video? =
@@ -2495,8 +2508,8 @@ final class AppModel {
             let done = await playEpisode(
                 next, of: series, like: played, apart: false, episodes: episodes,
                 afresh: !NextEpisode.startsWhereLeft(next.id, finished: finished),
-                while: { self.isStillWanted(series.id, opened: opened) })
-            if !done, isStillWanted(series.id, opened: opened) { openEpisode(next.id, of: series) }
+                while: { self.isStillWanted(click) })
+            if !done, isStillWanted(click) { openEpisode(next.id, of: series) }
         }
     }
 
@@ -2510,26 +2523,30 @@ final class AppModel {
             today: today)
     }
 
-    /// Where the owner was when they clicked, for something that starts once an answer has come: the profile,
-    /// the page, and the films opened by then. Changed since, they've gone on to something else (2026-12-29).
-    struct Standing: Equatable {
-        let profile: String
-        let films: Int
-        let page: SidebarItem
-        let over: String?
-        let away: Bool
-    }
-
-    var standing: Standing {
-        Standing(
+    /// Where the owner is, for something that starts, or is asked, once an answer has come.
+    var standing: WhereClicked<SidebarItem> {
+        WhereClicked(
             profile: profiles.currentId, films: filmsOpened, page: pageShowing, over: trail.top(on: pageShowing)?.id,
             away: inMenuBar)
     }
 
-    /// The next episode of a series clicked in Home is still wanted: no other card was
-    /// clicked, nothing else was played and no film was opened since (`opened`).
-    private func isStillWanted(_ series: String, opened: Int) -> Bool {
-        startingEpisode == series && filmsOpened == opened && !film.isOpen
+    /// A question asked for there, and ready now (`WhereClicked.question`): true once the page that was clicked
+    /// is in sight with nothing over it, at once as a rule; false when that page has been shut meanwhile, or
+    /// another profile chosen.
+    func mayAsk(from clicked: WhereClicked<SidebarItem>) async -> Bool {
+        while true {
+            switch clicked.question(at: standing, filmOpen: film.isOpen, open: trail.pages(on: clicked.page).map(\.id)) {
+            case .now: return true
+            case .never: return false
+            case .later: try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    /// The film or episode a card clicked in Home is of is still wanted: no other card was clicked, nothing
+    /// else was played, no film was opened and no other page looked at since.
+    private func isStillWanted(_ click: Int) -> Bool {
+        cardClicked.isWanted(click, at: standing) && !film.isOpen
     }
 
     /// Every ten seconds: where the video that's playing has got to (a video played as
@@ -2857,6 +2874,11 @@ final class AppModel {
         // Played as a video before, and as a song now, by the same id: it's a song (2026-12-29: it stayed a
         // video until the app was opened again, in Home's Continue Watching and begun part way).
         player.onSongsAsked = { [weak self] songs in self?.exactVideos.subtract(songs.compactMap(\.videoId)) }
+        // Music put on while a film was still being found or joined: the film doesn't open over it
+        // (2026-12-30, as a video played has done since the audits).
+        player.onSongsPlayed = { [weak self] in
+            if let self, !film.isOpen { letGoOfAsked() }
+        }
         // The one that's on, played again: its lyrics are looked for again, as the panel says.
         player.onPlayedAgain = { [weak self] in self?.askForLyricsAgain() }
         player.placeLeft = { [weak self] track in self?.placeLeft(of: track) ?? 0 }
@@ -4670,7 +4692,7 @@ final class AppModel {
         askingStillWatching = false
         (movedOn, trying) = (0, nil)  // one started by itself says its own after (`moveOn`)
         // Something else played: a next episode being found from Home isn't wanted now.
-        startingEpisode = nil
+        if startingEpisode != nil { cardClicked.letGo() }
         switch stream.kind {
         case "url":
             guard let url = stream.url.flatMap(URL.init(string:)) else {
@@ -5084,10 +5106,10 @@ final class AppModel {
             let room = try? movies.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             return (files, room?.volumeAvailableCapacityForImportantUsage, false)
         }.value
-        moviesOnDiskAway = away
         // Only the latest look counts: one begun earlier (of the folder before the engine's
         // settings came, say) may end after it, and would put back what's gone.
         guard look == keptLooks else { return }
+        moviesOnDiskAway = away
         // Told of other folders meanwhile: those are looked in instead.
         let lookedIn = [movies?.path, videos?.path]
         if lookedIn != mediaFolders { return await lookAtKeptFilms() }
@@ -6012,7 +6034,8 @@ final class AppModel {
     private func letGoOfAsked() {
         turn.letGo()
         openWith.letGo()
-        (startingEpisode, findingNextEpisode) = (nil, false)
+        if startingEpisode != nil { cardClicked.letGo() }
+        findingNextEpisode = false
         playingAll.goesOn(with: episodeNow?.series.id)
     }
 
@@ -8660,6 +8683,7 @@ final class AppModel {
         guard downloadState(of: videoId, kept: kept) != .working, let connection = engine?.connection
         else { return }
         let asked = Self.asked(videoId, kept: kept)
+        let profile = profiles.currentId
         suggestAgain([videoId])
         starting.insert(asked)
         startProblems[asked] = nil
@@ -8681,6 +8705,8 @@ final class AppModel {
                     }
                 }
             } catch {
+                // Another profile's songs now: its engine was shut under this one, and that isn't theirs.
+                guard profiles.currentId == profile else { return }
                 startProblems[asked] = error.localizedDescription
                 if saysWhy { notice = error.localizedDescription }
                 // What went wrong in full, never which song (2026-12-21: six tries left

@@ -96,6 +96,12 @@ final class ImportPage {
     private(set) var lastAsked: ImportRequest?
     /// Goes up with each new playlist read: an older one's answers are dropped.
     @ObservationIgnored private var run = 0
+    /// The last asking of each place for its playlists: an earlier one's answer isn't wanted, nor one that comes
+    /// once another profile is in use, or another account signed in (2026-12-30: it was shown as theirs).
+    @ObservationIgnored private var listAsked = 0
+    @ObservationIgnored private var lastListAsked: [PlaylistLister: Int] = [:]
+    /// The folder's own, as `run` is the playlist's: the two go on side by side.
+    @ObservationIgnored private var folderRun = 0
     @ObservationIgnored private var chunkStart = 0
     /// The lines being looked for now.
     @ObservationIgnored private var chunk: [Int] = []
@@ -132,12 +138,15 @@ final class ImportPage {
         (playlists, listProblems, lastAsked) = ([:], [:], nil)
         // The engine is started again for the other library, and a folder's job ends with it.
         (folder, folderName, folderPath, putAway) = (.idle, "", nil, nil)
+        folderRun += 1
+        (listingFrom, lastListAsked) = ([], [:])
     }
 
     /// The engine stopped (it's being started again, or it ended by itself): a folder it
     /// was reading won't say it has finished, so the page says so and can be asked again.
     func engineStopped() {
         guard folderIsWorking else { return }
+        folderRun += 1
         folder = .failed(
             "Bear Media's engine was started again before the folder was finished. Choose the "
                 + "folder again: it carries on where it stopped.")
@@ -148,11 +157,17 @@ final class ImportPage {
         guard !listingFrom.contains(place), let list else { return }
         listingFrom.insert(place)
         listProblems[place] = nil
+        listAsked += 1
+        let mine = listAsked
+        lastListAsked[place] = mine
         Task {
-            defer { listingFrom.remove(place) }
+            defer { if lastListAsked[place] == mine { listingFrom.remove(place) } }
             do {
-                playlists[place] = try await list(place)
+                let listed = try await list(place)
+                guard lastListAsked[place] == mine else { return }
+                playlists[place] = listed
             } catch {
+                guard lastListAsked[place] == mine else { return }
                 playlists[place] = []
                 listProblems[place] = error.localizedDescription
             }
@@ -164,7 +179,8 @@ final class ImportPage {
 
     /// Signed out, or signed in as someone else: the old list isn't theirs.
     func forgetPlaylists(of place: PlaylistLister) {
-        (playlists[place], listProblems[place]) = (nil, nil)
+        (playlists[place], listProblems[place], lastListAsked[place]) = (nil, nil, nil)
+        listingFrom.remove(place)
     }
 
     func forgetSpotifyPlaylists() { forgetPlaylists(of: .spotify) }
@@ -306,11 +322,13 @@ final class ImportPage {
         guard !folderIsWorking, let startFolder else { return }
         (folderName, folderPath) = (URL(fileURLWithPath: path).lastPathComponent, path)
         folder = .working(IndexRebuild(message: "Starting…"))
+        folderRun += 1
+        let mine = folderRun
         Task {
             do {
                 try await startFolder(path)
             } catch {
-                if case .working = folder { folder = .failed(error.localizedDescription) }
+                if mine == folderRun, case .working = folder { folder = .failed(error.localizedDescription) }
             }
         }
     }
@@ -335,11 +353,16 @@ final class ImportPage {
     func copyFolderIn() {
         guard case .ready(let found) = folder, let copyIn else { return }
         folder = .copying(found)
+        folderRun += 1
+        let mine = folderRun
         Task {
             do {
-                folder = .copied(try await copyIn(found))
+                let copied = try await copyIn(found)
+                guard mine == folderRun else { return }  // another profile's page by now
+                folder = .copied(copied)
                 someNotIdentified = found.notIdentified > 0
             } catch {
+                guard mine == folderRun else { return }
                 folder = .failed(error.localizedDescription)
             }
         }

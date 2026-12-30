@@ -115,6 +115,8 @@ final class Player {
     @ObservationIgnored var placeLeft: ((Track) -> Double)?
     /// These were asked for as songs, not as videos played as themselves.
     @ObservationIgnored var onSongsAsked: (([Track]) -> Void)?
+    /// Songs are to play now (not only put in the queue).
+    @ObservationIgnored var onSongsPlayed: (() -> Void)?
     /// The song that's in it plays again: from its start, or after a pause.
     @ObservationIgnored var onPlayedAgain: (() -> Void)?
     /// The queue played to its end: this was its last song.
@@ -147,6 +149,8 @@ final class Player {
     /// Goes up whenever something new is started, so an answer from YouTube that arrives
     /// after the owner has moved on is dropped.
     @ObservationIgnored private var ticket = 0
+    /// The ticket of the picture's size being fetched, chosen last (`setQuality`).
+    @ObservationIgnored private var sizeTicket: Int?
     /// The same, for a video being looked for while the song already plays: starting
     /// the song's sound mustn't drop it, and a new song or "Song" must.
     @ObservationIgnored private var videoTicket = 0
@@ -248,7 +252,10 @@ final class Player {
 
     /// `asVideos`: a channel's videos, or ones found, played as themselves (`AppModel.playVideos`).
     func play(_ tracks: [Track], startAt index: Int = 0, asVideos: Bool = false) {
-        if !asVideos { onSongsAsked?(tracks) }
+        if !asVideos {
+            onSongsAsked?(tracks)
+            onSongsPlayed?()
+        }
         playsAsked += 1
         dropTrailer()
         queue.play(tracks, startAt: index)
@@ -584,8 +591,14 @@ final class Player {
             videoPreference.flatMap { try? JSONEncoder().encode($0) }, forKey: "videoPreference")
         guard let showing = video, let track = current, loaded == .video else { return }
         let wanted = showing.source.quality(for: videoPreference)
-        guard wanted != showing.quality else { return }
+        guard wanted != showing.quality else {
+            // The size on screen, chosen again while another was still being fetched: that one isn't wanted
+            // (2026-12-30: it took over all the same, against what the menu said).
+            if ticket == sizeTicket { ticket += 1 }
+            return
+        }
         let mine = nextTicket()
+        sizeTicket = mine
         Task {
             do {
                 // The size on screen plays on until the new one is ready to take over.
