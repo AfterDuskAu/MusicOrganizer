@@ -179,11 +179,17 @@ class Owned:
         self.credits: list[str] = []
         self._counts: dict[str, int] = {}
         self._by_source: dict[str, str | None] = {}
+        self.track_ids: set[str] = set()  # every song's and saved video's own id here
+        self._videos: dict[str, str] = {}  # the saved videos' own ids, by their YouTube ids
         for row in rows:
             track_id = row.get("musicorg_id") if isinstance(row.get("musicorg_id"), str) else None
+            if track_id:
+                self.track_ids.add(track_id)
             if isinstance(row.get("source_id"), str) and row["source_id"]:
                 self.ids.add(row["source_id"])
             if naming.is_video_path(row["rel_path"]):
+                if track_id and isinstance(row.get("source_id"), str) and row["source_id"]:
+                    self._videos[row["source_id"]] = track_id
                 continue  # a saved video isn't the song
             if isinstance(row.get("source_id"), str) and row["source_id"]:
                 self._by_source[row["source_id"]] = track_id
@@ -242,6 +248,12 @@ class Owned:
             return self._by_source[candidate.video_id]
         found = self._song(candidate)
         return found[2] if found else None
+
+    def only_a_video(self, candidate: Candidate) -> str | None:
+        """The saved video's own id (its `MUSICORG_ID`), when that's all of this the owner has:
+        the video, and not the song under any name."""
+        found = self._videos.get(candidate.video_id)
+        return found if found and self.track_id(candidate) is None else None
 
     def _song(self, candidate: Candidate) -> tuple[frozenset[str], str, str | None] | None:
         parsed = parse_title(candidate.title)

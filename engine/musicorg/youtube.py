@@ -920,6 +920,7 @@ class Playlist:
     playlist_id: str
     title: str
     tracks: tuple[Candidate, ...]
+    more: bool = False  # it's longer than was read (2026-12-30: that was never said)
 
 
 def playlist(playlist_id: str, *, limit: int = PLAYLIST_MOST) -> Playlist:
@@ -941,10 +942,16 @@ def playlist(playlist_id: str, *, limit: int = PLAYLIST_MOST) -> Playlist:
         ) from None
     kept = trim_tracks(raw)
     title = kept.get("title")
+    # `limit` is where the asking stops, a page further on at most; how long the whole list
+    # is, is said at its head. (Songs of it nobody can play any more are in neither.)
+    read = len(kept["tracks"])
+    whole = _int(raw.get("trackCount")) if isinstance(raw, dict) else None
+    more = read >= limit and (not whole or whole > read)
     return Playlist(
         playlist_id=playlist_id,
         title=title if isinstance(title, str) and title.strip() else "Playlist",
         tracks=tuple(_tracks(kept)),
+        more=more,
     )
 
 
@@ -2507,10 +2514,11 @@ def soundcloud_playlist_address(link: str) -> str:
 
 def soundcloud_playlist(
     link: str, *, progress: Callable[[int, int], None] | None = None
-) -> tuple[str, list[dict[str, Any]], bool]:
+) -> tuple[str, list[dict[str, Any]], bool, int]:
     """A SoundCloud playlist as an import: (its name, its tracks, whether it's longer
-    than was read). Each track carries its SoundCloud track as its `candidate`. One
-    request for the list, and one for each track (`progress` is told after each)."""
+    than was read, how many of its tracks SoundCloud wouldn't give just now). Each track
+    carries its SoundCloud track as its `candidate`. One request for the list, and one for
+    each track (`progress` is told after each)."""
     address = soundcloud_playlist_address(link)
     try:
         raw = _flat("soundcloud-playlist", address, address, SOUNDCLOUD_PLAYLIST_MOST + 1)
@@ -2533,6 +2541,7 @@ def soundcloud_playlist(
     name = " ".join(title.split()) if isinstance(title, str) and title.strip() else "Playlist"
     tracks: list[dict[str, Any]] = []
     missed: YouTubeError | DownloadError | None = None
+    unread = in_a_row = 0
     for done, number in enumerate(numbers):
         secret = listed[number]
         try:
@@ -2544,6 +2553,13 @@ def soundcloud_playlist(
             # timed out) leaves that one out, not the rest.
             log.warning("SoundCloud: track %s of a playlist couldn't be read: %s", number, exc)
             missed, found = missed or exc, None
+            unread, in_a_row = unread + 1, in_a_row + 1
+            if in_a_row >= SOUNDCLOUD_REFUSALS_TO_STOP:
+                # It's refusing them all: the rest aren't asked for, and are said to be unread.
+                unread += len(numbers) - done - 1
+                break
+        else:
+            in_a_row = 0
         if found is not None:
             # "The Royal Concept - Gimme Twice", uploaded by The Royal Concept: named as an
             # upload is, so the song is looked for by its own title.
@@ -2564,7 +2580,7 @@ def soundcloud_playlist(
             progress(done + 1, len(numbers))
     if not tracks and missed is not None:
         raise missed
-    return name, tracks, more
+    return name, tracks, more, unread
 
 
 def _secret_address(url: object) -> bool:
@@ -2575,6 +2591,7 @@ def _secret_address(url: object) -> bool:
     return host == "soundcloud.com" or host.endswith(".soundcloud.com")
 
 
+SOUNDCLOUD_REFUSALS_TO_STOP = 5  # of a playlist's tracks, one after another: the reading stops
 SOUNDCLOUD_LOCKED = "SOUNDCLOUD_DRM"  # a track SoundCloud only plays locked (DRM)
 
 

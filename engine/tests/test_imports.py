@@ -5,10 +5,12 @@ YouTube Music's answers are recordings or stand-ins, so nothing here reaches the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import sqlite3
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ from musicorg import (
     rpc,
     scan,
     tags,
+    tools,
     youtube,
 )
 from musicorg.errors import SignInError, UserError, YouTubeError, YouTubePausedError
@@ -143,6 +146,28 @@ def test_a_playlist_youtube_wont_show(monkeypatch: pytest.MonkeyPatch) -> None:
         youtube.playlist("not an id!")
 
 
+@pytest.mark.parametrize(
+    ("listed", "whole", "more"),
+    [
+        (1100, 2400, True),  # what's read of a long one: a thousand, and the page it began with
+        (1100, None, True),
+        (1100, 1100, False),  # all of it, though it's as long as is ever read
+        (40, 40, False),
+        (40, 41, False),  # one nobody can play any more: there's nothing more to read
+    ],
+)
+def test_a_playlist_longer_than_is_read_says_so(
+    monkeypatch: pytest.MonkeyPatch, listed: int, whole: int | None, more: bool
+) -> None:
+    """2026-12-30: the first songs of a long one were counted as all of it, with nothing said."""
+    monkeypatch.setattr(youtube, "_fetch", lambda kind, key, live: {
+        "title": "Everything", "trackCount": whole,
+        "tracks": [{"videoId": f"song{n:07d}", "title": f"Song {n}"} for n in range(listed)],
+    })  # fmt: skip
+    found = imports.from_youtube("https://music.youtube.com/playlist?list=PLabc_DEF-123456789")
+    assert (len(found["tracks"]), found["more"]) == (listed, more)
+
+
 # ---- finding the songs -------------------------------------------------------------------
 
 
@@ -176,6 +201,49 @@ def test_a_music_video_is_swapped_for_the_song(
     # Nothing on YouTube Music is the song: it's not found, not the video itself.
     searches.clear()
     assert find(lib, from_youtube(video)) == [{"state": "not_found"}]
+
+
+def saved_video(lib: Library, title: str, artist: str, video_id: str) -> str:
+    """One saved video in the library's index. Returns its id."""
+    with open_index(lib.paths, write=True) as index:
+        index.put_library_tracks([{
+            "rel_path": f"Music/Videos/{artist}/{title}.mp4", "musicorg_id": "v_0", "size": 0,
+            "mtime_ns": 0, "title": title, "artist": artist, "album": None, "duration_s": 251.0,
+            "source": "youtube_music", "source_id": video_id, "only_copy": 0, "origin_path": None,
+            "details_json": "{}", "match": None,
+        }])  # fmt: skip
+    return "v_0"
+
+
+def test_a_song_here_only_as_a_saved_video(
+    lib: Library, searches: dict[str, list[Candidate]]
+) -> None:
+    """2026-12-30: it said "In your library", and was left out of the playlist, with nothing
+    said: a saved video isn't the song, and had no id to put in it."""
+    video = candidate("videoAAAAAA", "Tune", ("Band",), 251, video_type=VIDEO)
+    mine = saved_video(lib, "Tune", "Band", "videoAAAAAA")
+    # The song itself is on YouTube Music: it's downloaded, as for any other video's entry.
+    searches["band tune"] = [candidate("songCCCCCCC", "Tune", ("Band",), 214)]
+    (found,) = find(lib, from_youtube(video))
+    assert (found["state"], found["candidate"]["video_id"]) == ("found", "songCCCCCCC")
+    # Only something like it is there, or nothing: the video goes in the playlist.
+    searches["band tune"] = [candidate("liveBBBBBBB", "Tune (Live)", ("Band",), 251)]
+    assert find(lib, from_youtube(video)) == [{"state": "owned", "track_id": mine}]
+    searches.clear()
+    assert find(lib, from_youtube(video)) == [{"state": "owned", "track_id": mine}]
+    # A track that is the song and was saved as a video is only ever here once.
+    song = candidate("videoAAAAAA", "Tune", ("Band",), 251)
+    assert find(lib, from_youtube(song)) == [{"state": "owned", "track_id": mine}]
+    # The owner has the song too: that's the one.
+    own(lib, ("Tune", "Band", "songCCCCCCC"))
+    (found,) = find(lib, from_youtube(video))
+    assert found == {"state": "owned", "track_id": "t_1"}
+
+
+def test_a_line_that_names_its_own_file_here_is_that_song(lib: Library) -> None:
+    mine = saved_video(lib, "Tune", "Band", "videoAAAAAA")
+    found = find(lib, named("Whatever", "Whoever", track_id=mine))
+    assert found == [{"state": "owned", "track_id": mine}]
 
 
 def test_a_song_named_by_another_service(
@@ -346,6 +414,56 @@ def test_import_over_rpc(opened: rpc.Server, out: Capture) -> None:  # noqa: F81
     assert code(opened, "import.playlist", source="spotify", link=JAZZ) == rpc.INVALID_PARAMS
     assert code(opened, "import.playlist", source="youtube", link="nonsense here") == rpc.USER_ERROR
     assert code(opened, "import.find") == rpc.INVALID_PARAMS
+
+
+def test_a_playlists_name_is_tidied_as_one_here_is(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-30: the app looks for a playlist here of the import's name, and one with two
+    spaces together was made a second time at every press."""
+    given = ["Road  Trip\u00a0", "   ", "x" * 300]
+    monkeypatch.setattr(imports, "from_youtube", lambda link: {
+        "source": "youtube", "name": given[0], "tracks": [], "more": False,
+    })  # fmt: skip
+
+    def read() -> str:
+        return result(opened, "import.playlist", source="youtube", link=JAZZ)["name"]
+
+    assert read() == "Road Trip"
+    made = result(opened, "playlist.create", name=read())["playlists"]
+    assert [p["name"] for p in made] == ["Road Trip"]  # the one the app finds next time
+    given.pop(0)
+    assert read() == "Playlist"
+    given.pop(0)
+    assert read() == "x" * listening.MAX_NAME
+
+
+def test_the_computer_is_kept_awake_while_songs_are_looked_for(
+    opened: rpc.Server,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-30: a long playlist, or a folder of songs, takes hours, and a Mac left to it
+    slept through them."""
+    kept: list[str] = []
+
+    @contextlib.contextmanager
+    def awake() -> Iterator[None]:
+        kept.append("awake")
+        yield
+        kept.append("let go")
+
+    monkeypatch.setattr(tools, "keep_awake", awake)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(imports, "find", lambda *a, **k: seen.append(list(kept)) or [])
+    result(opened, "import.find", tracks=[named("Tune", "Band")])
+    assert seen == [["awake"]] and kept == ["awake", "let go"]
+
+    # A job of its own (a folder read, a scan): for as long as it works, and no longer.
+    kept.clear()
+    opened._start_job("import", lambda progress: seen.append(list(kept)) or {})
+    wait_job(opened)
+    assert seen[-1] == ["awake"] and kept == ["awake", "let go"]
 
 
 # ---- the owner's own YouTube playlists, with their sign-in (2026-12-23) ------------------

@@ -974,7 +974,8 @@ class Server:
 
             def target() -> None:
                 try:
-                    summary = work(progress)
+                    with tools.keep_awake():  # a folder of thousands is hours (2026-12-30)
+                        summary = work(progress)
                 except Exception as exc:
                     err = error_for(exc)
                     note = {"job_id": job_id, "ok": False, "summary": None, "error": err.message}
@@ -3222,6 +3223,9 @@ class Server:
         Playlists), so a child's profile is given only the clean ones, with a sentence about
         the rest (2026-12-28: every explicit one was there, to play and to download)."""
         found = self._playlist_from(params)
+        # Named as its playlist here will be (2026-12-30: one whose name had two spaces
+        # together was made again at every press, the app finding none of that name).
+        found["name"] = listening.tidy_name(found["name"])
         if not want(params, "to_play", bool, False) or not self._kids["on"]:
             return found
         tracks = found["tracks"]
@@ -3250,7 +3254,8 @@ class Server:
         if source == "lastfm":
             return imports.from_lastfm(need(params, "list", str))
         if source == "file":
-            return imports.from_file(need(params, "path", str), want(params, "playlist", str))
+            path, playlist = need(params, "path", str), want(params, "playlist", str)
+            return imports.from_file(path, playlist, self._library())
         if source == "apple_music":
             return imports.from_apple_music(need(params, "link", str))
         if source == "music_app":
@@ -3432,7 +3437,8 @@ class Server:
             self.writer.notify("import.progress", {"token": token, "done": done, "of": total,
                                                    "found": clean(found)})  # fmt: skip
 
-        with self._index(write=True) as index:  # the index keeps YouTube Music's answers
+        # A long playlist takes an hour or more, a lot at a time (2026-12-30).
+        with tools.keep_awake(), self._index(write=True) as index:  # (it keeps the answers)
             found = imports.find(
                 self._library(), index, tracks, answered=answered, prefer_explicit=not child
             )

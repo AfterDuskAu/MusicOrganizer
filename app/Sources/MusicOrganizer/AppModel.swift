@@ -8454,9 +8454,7 @@ final class AppModel {
         guard let connection = engine?.connection else {
             throw RPCError(code: RPCError.closed, message: "The engine isn't running.")
         }
-        var playlist = listening.playlists.first {
-            $0.name.compare(name, options: .caseInsensitive) == .orderedSame
-        }
+        var playlist = Imports.playlist(named: name, in: listening.playlists)
         if playlist == nil {
             let made = try await connection.call(
                 "playlist.create", ["name": name], as: PlaylistsAnswer.self)

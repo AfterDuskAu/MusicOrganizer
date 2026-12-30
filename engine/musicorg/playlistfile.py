@@ -94,6 +94,7 @@ SPOTIFY_HISTORY = re.compile(
     r"(streaminghistory(_music)?_?\d*|streaming_history_audio.*|endsong_?\d*)\.json", re.I
 )
 HEARD_MS = 30_000  # Spotify counts a play from 30 seconds; the history keeps shorter ones too
+FILE = "file"  # where a track of an M3U is, until its own id has been looked up by it
 LIKED_SONGS = "Liked Songs"
 MOST_PLAYED = "Most Played on Spotify"
 
@@ -103,11 +104,17 @@ _last: tuple[tuple[str, int, int], dict[str, list[dict[str, Any]]]] | None = Non
 _last_lock = threading.Lock()
 
 
-def read(path: Path, playlist: str | None = None) -> dict[str, Any]:
+def read(path: Path, playlist: str | None = None, lib: Library | None = None) -> dict[str, Any]:
     """The playlist in a file: `{name, tracks, more, playlists}`. `tracks` are import
     tracks (a title, artists, and the album and length if the file has them);
     `playlists` names every playlist in a file that holds several, else it's empty, and
-    `playlist` chooses which of them (the first, if not given)."""
+    `playlist` chooses which of them (the first, if not given).
+
+    An M3U names each song's file: one that's a song or a saved video of the library `lib`
+    is that one, whatever it's called there, and has its id (`track_id`). (2026-12-30: a
+    playlist saved from Bear Media and read back in downloaded its own saved videos as
+    songs, and didn't find the owner's own unidentified rips.) Where a file is, is never in
+    the answer."""
     path = Path(path)
     kind = path.suffix.lower()
     if kind not in KINDS:
@@ -126,10 +133,35 @@ def read(path: Path, playlist: str | None = None) -> dict[str, Any]:
         raise UserError("No songs could be read from that file.")
     return {
         "name": chosen or path.stem.strip() or "Imported Playlist",
-        "tracks": tracks[:MAX_TRACKS],
+        "tracks": _with_own_ids(tracks[:MAX_TRACKS], lib),
         "more": len(tracks) > MAX_TRACKS,
         "playlists": named if len(named) > 1 else [],
     }
+
+
+def _with_own_ids(tracks: list[dict[str, Any]], lib: Library | None) -> list[dict[str, Any]]:
+    """The tracks without the files they named, and with the library's own id for each whose
+    file is one of its songs or saved videos."""
+    ids: dict[str, str] = {}
+    root = ""
+    if lib is not None and any(track.get(FILE) for track in tracks):
+        root = _composed(lib.root.as_posix()).rstrip("/") + "/"
+        with open_index(lib.paths, write=False) as index:
+            for row in index.library_tracks():
+                if row["musicorg_id"]:
+                    ids[_composed(row["rel_path"])] = row["musicorg_id"]
+    found = []
+    for track in tracks:
+        named = _composed(track.get(FILE) or "")
+        mine = ids.get(named.removeprefix(root)) if root and named.startswith(root) else None
+        kept = {key: value for key, value in track.items() if key != FILE}
+        found.append({**kept, "track_id": mine} if mine else kept)
+    return found
+
+
+def _composed(words: str) -> str:
+    """A path's letters in one form: a Mac's disk and another program may write "é" in two."""
+    return unicodedata.normalize("NFC", words)
 
 
 def _lists(path: Path, kind: str) -> dict[str, list[dict[str, Any]]]:
@@ -165,7 +197,7 @@ def _from_bytes(data: bytes, kind: str) -> dict[str, list[dict[str, Any]]]:
         return _from_spotify([("file.json", data)])
     text = _decoded(data)
     if kind in (".m3u", ".m3u8"):
-        return {"": _from_m3u(text)}
+        return {_m3u_name(text): _from_m3u(text)}
     if kind == ".txt" and not _has_header(text):
         return {"": _from_lines(text)}
     return _from_table(text, tab=kind == ".tsv")
@@ -322,6 +354,15 @@ def _from_lines(text: str) -> list[dict[str, Any]]:
     return tracks
 
 
+def _m3u_name(text: str) -> str:
+    """The playlist's own name, if its file says it (#PLAYLIST:, as `export` writes it): a
+    second copy saved as "Morning (2)" is still Morning."""
+    for line in text.splitlines():
+        if line.strip().upper().startswith("#PLAYLIST:"):
+            return " ".join(line.strip()[len("#PLAYLIST:") :].split())
+    return ""
+
+
 def _from_m3u(text: str) -> list[dict[str, Any]]:
     tracks = []
     waiting: tuple[str, int | None] | None = None  # an #EXTINF line's song, until its file's line
@@ -338,10 +379,11 @@ def _from_m3u(text: str) -> list[dict[str, Any]]:
             continue
         pure = _file_of(line)
         if waiting is not None and waiting[0]:
-            tracks.append(_named(*waiting, file=pure))
+            tracks.append({**_named(*waiting, file=pure), FILE: pure.as_posix()})
         elif pure.stem:
             # The file's own name, without its folders: "Artist - Title.mp3".
-            tracks.append(_named(pure.stem, waiting[1] if waiting else None))
+            named = _named(pure.stem, waiting[1] if waiting else None)
+            tracks.append({**named, FILE: pure.as_posix()})
         waiting = None
     return tracks
 
@@ -379,6 +421,8 @@ def _title_first(first: str, last: str, file: PurePosixPath | PureWindowsPath) -
     one, other = _name(first), _name(last)
     if not one or not other or one == other:
         return False
+    if name == other and name != one:
+        return False  # its file is named after the title, whatever its album is called (2026-12-30)
     if other in folders and one not in folders:
         return True
     return name == one and name != other

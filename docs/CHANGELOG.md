@@ -6475,3 +6475,15 @@ from breaking good answers at random.
 **A phone is told which disk is unplugged (2026-12-30, the same day).** A song asked for while the library's drive was away was answered with the Movies folder's sentence; a video in a Videos folder of its own now has its own too. And a file asked for while the list couldn't be made (an engine just started, the drive away) was 404, "The computer doesn't have that file any more", which a device may take as gone: it's 500 `unavailable`, so what a device has is kept.
 
 **What's playing pauses when the Mac is put to sleep (2026-12-30, the same day).** A film, a video or a song went on by itself the moment the Mac woke, before anybody had signed in, and a film then played on unseen (after a night, on to its end, and the next episode after it). It pauses now as the Mac goes to sleep, a film's place noted, and nothing follows it by itself until somebody presses something. Played on, a film goes on from where another device has left it since, as after any pause. The hidden copy has a step for it (`macsleeps`).
+
+2026-12-30, bringing playlists in. A second reader went through Import Playlists from the owner's side; eight things were wrong, all put right:
+
+- **A long YouTube Music playlist said nothing of its songs past the first thousand.** It says it's longer than can be read at once, as a long Spotify one does.
+- **SoundCloud's refusals were left out in silence**, and what was left was counted as all of it. The page says how many couldn't be read just now; and after five in a row the rest aren't asked for (each was a turn of the limiter, for nothing).
+- **A song here only as a saved video** was "In your library" and then left out of the playlist, with nothing said. The song is looked for, and downloaded when YouTube Music has it for certain; otherwise the video goes in the playlist.
+- **A playlist whose name has two spaces together** (or a space that isn't one) was made a second time at each press: names are tidied as they're read.
+- **A playlist saved from Bear Media and read back** didn't know its own songs: its saved videos were looked for as songs, and rips nothing else knows by name weren't found. A line that names a file of this library is that song, and the list has its own name, not its second file's.
+- **The Mac slept through a long import**: it's kept awake while songs are looked for, and while a folder is read (and through every other long job: a scan, the index made again).
+- **An import named like one of the owner's playlists** was mixed into it while the page said "Makes your playlist". The page says so before the button is pressed: "You already have a playlist called “Summer”, with 34 songs: these join it."
+- **A single in an M3U** ("Artist - Title", in a folder named after the song) was read as the title and then the artist.
+- Pressing the button with nothing that can go in a playlist did nothing; it says so.

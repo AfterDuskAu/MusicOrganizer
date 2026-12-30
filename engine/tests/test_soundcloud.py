@@ -14,7 +14,7 @@ import yt_dlp
 from conftest import AudioFixtures, require_tool
 from test_download import FakeYoutubeDL, StreamYDL, fake_ydl  # noqa: F401  (a fixture)
 
-from musicorg import fileops, tags, tools, youtube
+from musicorg import fileops, imports, tags, tools, youtube
 from musicorg.errors import (
     DownloadError,
     FormatUnavailableError,
@@ -279,8 +279,10 @@ def test_a_link_that_isnt_a_soundcloud_playlist(link: str, says: str) -> None:
 
 def test_a_soundcloud_playlist_is_read_track_by_track() -> None:
     told: list[tuple[int, int]] = []
-    name, tracks, more = youtube.soundcloud_playlist(EP, progress=lambda *at: told.append(at))
-    assert (name, more, len(tracks)) == ("The Royal Concept EP", False, 6)
+    name, tracks, more, unread = youtube.soundcloud_playlist(
+        EP, progress=lambda *at: told.append(at)
+    )
+    assert (name, more, unread, len(tracks)) == ("The Royal Concept EP", False, 0, 6)
     assert told == [(n, 6) for n in range(1, 7)]
     # An upload named "Band - Song" by the band is the song "Song", as an upload is named.
     gimme = tracks[1]
@@ -306,8 +308,25 @@ def test_one_track_soundcloud_wont_give_leaves_only_that_one_out(
         return listed(number, address)
 
     monkeypatch.setattr(youtube, "_soundcloud_listed", flaky)
-    _, tracks, _ = youtube.soundcloud_playlist(EP)
+    _, tracks, _, unread = youtube.soundcloud_playlist(EP)
     assert len(tracks) == 5 and "D-D-Dance" not in [t["title"] for t in tracks]
+    # And it's said (2026-12-30: the five were counted as all of it).
+    assert unread == 1 and imports.from_soundcloud(EP)["unread"] == 1
+
+    # Once it refuses them all, one after another, the rest aren't asked for: a turn of the
+    # limiter apiece, for nothing. They're counted as unread too.
+    asked: list[str] = []
+
+    def all_but_the_first(number: str, address: str | None = None) -> Any:
+        asked.append(number)
+        if len(asked) == 1:
+            return listed(number, address)
+        raise DownloadError("SoundCloud couldn't be reached just now.")
+
+    monkeypatch.setattr(youtube, "_soundcloud_listed", all_but_the_first)
+    monkeypatch.setattr(youtube, "SOUNDCLOUD_REFUSALS_TO_STOP", 2)
+    _, tracks, _, unread = youtube.soundcloud_playlist(EP)
+    assert (len(tracks), unread, len(asked)) == (1, 5, 3)
 
     def refused(number: str, address: str | None = None) -> Any:
         raise DownloadError("SoundCloud couldn't be reached just now.")
@@ -335,7 +354,7 @@ def test_a_private_playlists_private_track_is_read_by_its_secret_address(
         return listed(number)
 
     monkeypatch.setattr(youtube, "_soundcloud_listed", noted)
-    _, tracks, _ = youtube.soundcloud_playlist(EP)
+    _, tracks, _, _ = youtube.soundcloud_playlist(EP)
     assert asked == [tokened, None, None]  # only SoundCloud's own address is followed
     # Read by the playlist's secret part, which a download wouldn't have: looked for by name.
     assert "candidate" not in tracks[0]

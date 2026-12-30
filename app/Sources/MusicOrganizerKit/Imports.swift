@@ -64,10 +64,12 @@ public struct ImportTrack: Decodable, Hashable, Sendable {
     public let isExplicit: Bool?
     /// The YouTube track it already is, for a song from a YouTube playlist.
     public let candidate: ImportCandidate?
+    /// The library's own song or video that it is, for a line of a file that names one (2026-12-30).
+    public let trackId: String?
 
     public init(
         title: String, artists: [String] = [], album: String? = nil, durationS: Double? = nil,
-        isExplicit: Bool? = nil, candidate: ImportCandidate? = nil
+        isExplicit: Bool? = nil, candidate: ImportCandidate? = nil, trackId: String? = nil
     ) {
         self.title = title
         self.artists = artists
@@ -75,6 +77,7 @@ public struct ImportTrack: Decodable, Hashable, Sendable {
         self.durationS = durationS
         self.isExplicit = isExplicit
         self.candidate = candidate
+        self.trackId = trackId
     }
 
     public var artistName: String { artists.joined(separator: ", ") }
@@ -86,6 +89,7 @@ public struct ImportTrack: Decodable, Hashable, Sendable {
         if let durationS { found["duration_s"] = Int(durationS) }
         if let isExplicit { found["is_explicit"] = isExplicit }
         if let candidate { found["candidate"] = candidate.params }
+        if let trackId { found["track_id"] = trackId }
         return found
     }
 }
@@ -97,6 +101,8 @@ public struct ImportedPlaylist: Decodable, Sendable {
     public let tracks: [ImportTrack]
     /// The playlist is longer than was read (Spotify: more than 3,000 songs).
     public let more: Bool?
+    /// How many of its tracks couldn't be read just now, and aren't among `tracks` (SoundCloud's).
+    public let unread: Int?
     /// A file that holds several playlists names them all; `tracks` are one's.
     public let playlists: [String]?
     /// Read to be played (`toPlay`) in a child's profile: what was left out of it, in the engine's words.
@@ -627,6 +633,29 @@ public enum Imports {
             }
             return seen.insert(id).inserted ? id : nil
         }
+    }
+
+    /// Said when some of a playlist's tracks couldn't be read (SoundCloud asks for each by itself:
+    /// 2026-12-30, those it refused were left out and what was left was counted as all of it).
+    public static func unreadNote(_ count: Int) -> String? {
+        guard count > 0 else { return nil }
+        return count == 1
+            ? "One of its tracks couldn't be read just now, and isn't in this list. Read the playlist again to look for it."
+            : "\(count) of its tracks couldn't be read just now, and aren't in this list. Read the playlist again to look for them."
+    }
+
+    /// The owner's playlist that an import of this name goes into, if they have one: the same name,
+    /// in capitals or not.
+    public static func playlist(named name: String, in playlists: [Playlist]) -> Playlist? {
+        playlists.first { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }
+    }
+
+    /// Said before the button is pressed, when the import goes into a playlist that's there already
+    /// (2026-12-30: a friend's "Summer" was mixed into the owner's own, and the page said it "makes" one).
+    public static func joinsNote(_ playlist: Playlist) -> String {
+        let songs = playlist.trackIds.count
+        let has = songs == 0 ? "with nothing in it" : songs == 1 ? "with 1 song" : "with \(songs) songs"
+        return "You already have a playlist called \"\(playlist.name)\", \(has): these join it."
     }
 
     /// The owner's own copies of the playlist's songs, each once, in the playlist's

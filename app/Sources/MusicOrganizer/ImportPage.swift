@@ -54,6 +54,10 @@ final class ImportPage {
     private(set) var downloading = false
     /// The playlist is longer than was read: only its first songs are listed.
     private(set) var tooLong = false
+    /// How many of the playlist's tracks couldn't be read, and aren't among `rows`.
+    private(set) var unreadTracks = 0
+    /// Its songs have been put in the owner's playlist once: it's this import's own from then on.
+    private(set) var isInItsPlaylist = false
     /// The playlists in the file last read, when it holds several: one is chosen.
     private(set) var filePlaylists: [String] = []
     /// The not-sure songs the owner ticked to download anyway.
@@ -124,6 +128,7 @@ final class ImportPage {
         run += 1
         (phase, rows, name, ticked, note, done, problem) = (.idle, [], "", [], nil, 0, nil)
         (tooLong, downloading, filePlaylists, readDone, readOf) = (false, false, [], 0, 0)
+        (unreadTracks, isInItsPlaylist) = (0, false)
         (playlists, listProblems, lastAsked) = ([:], [:], nil)
         // The engine is started again for the other library, and a folder's job ends with it.
         (folder, folderName, folderPath, putAway) = (.idle, "", nil, nil)
@@ -173,6 +178,7 @@ final class ImportPage {
         (phase, rows, name, ticked, note, done, problem) = (.reading, [], "", [], nil, 0, nil)
         (readDone, readOf) = (0, 0)
         unreadBefore = []
+        (unreadTracks, isInItsPlaylist) = (0, false)
         let token = readingToken
         if case .file = what {} else { filePlaylists = [] }
         Task {
@@ -186,7 +192,7 @@ final class ImportPage {
                     phase = .failed("That playlist has no songs in it that can be read.")
                     return
                 }
-                tooLong = playlist.more == true
+                (tooLong, unreadTracks) = (playlist.more == true, playlist.unread ?? 0)
                 await findRest(mine)
             } catch {
                 guard mine == run else { return }
@@ -263,7 +269,10 @@ final class ImportPage {
         let songs = toDownload
         let owned = Imports.ownedIds(rows)
         let coming = Imports.onTheirWay(rows)
-        guard !songs.isEmpty || !owned.isEmpty || !coming.isEmpty else { return }
+        guard !songs.isEmpty || !owned.isEmpty || !coming.isEmpty else {
+            note = .failed("There's nothing here that can be put in a playlist.")
+            return
+        }
         downloading = true
         let mine = run
         Task {
@@ -280,7 +289,7 @@ final class ImportPage {
                         rows[index].found = ImportFound(state: .queued, candidate: candidate)
                     }
                 }
-                ticked = []
+                (ticked, isInItsPlaylist) = ([], true)
                 note = .started(words)
             } catch {
                 guard mine == run else { return }  // another profile's page by now

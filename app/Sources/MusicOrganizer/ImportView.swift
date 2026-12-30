@@ -652,6 +652,11 @@ struct ImportView: View {
     private func summary(_ page: ImportPage) -> some View {
         let counts = page.counts
         let songs = page.toDownload.count
+        // (Not while it's being sent: the playlist it's making is there a moment before its songs.)
+        let joins =
+            page.isInItsPlaylist || page.downloading
+            ? nil : Imports.playlist(named: page.name, in: model.listening.playlists)
+        let makes = joins == nil ? "Makes your playlist" : "Adds to your playlist"
         return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(page.name).font(.title3.weight(.semibold)).heading().lineLimit(1)
@@ -674,6 +679,12 @@ struct ImportView: View {
                             .font(.callout)
                             .foregroundStyle(.orange)
                     }
+                    if let unread = Imports.unreadNote(page.unreadTracks) {
+                        Text(unread).font(.callout).foregroundStyle(.orange)
+                    }
+                    if let joins {
+                        Text(Imports.joinsNote(joins)).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -694,7 +705,9 @@ struct ImportView: View {
                 ProgressView().controlSize(.small)
             }
             Button(
-                songs > 0 ? "Download Automatically (\(songs))" : "Make the Playlist",
+                songs > 0
+                    ? "Download Automatically (\(songs))"
+                    : joins == nil ? "Make the Playlist" : "Add to the Playlist",
                 systemImage: songs > 0 ? "arrow.down.circle" : "music.note.list"
             ) {
                 page.downloadAutomatically()
@@ -705,9 +718,11 @@ struct ImportView: View {
                     || (songs == 0 && counts.owned == 0 && counts.queued == 0))
             .help(
                 songs > 0
-                    ? "Makes your playlist \"\(page.name)\" and downloads these \(songs) songs into "
+                    ? "\(makes) \"\(page.name)\" and downloads these \(songs) songs into "
                         + "it, with nothing more to click. They count towards your daily limit."
-                    : "Makes your playlist \"\(page.name)\" from the songs you already have")
+                    : joins == nil
+                        ? "Makes your playlist \"\(page.name)\" from the songs you already have"
+                        : "Adds the songs you already have to your playlist \"\(page.name)\"")
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)

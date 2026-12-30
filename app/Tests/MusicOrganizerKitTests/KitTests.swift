@@ -2088,6 +2088,47 @@ final class SongVideoTests: XCTestCase {
         XCTAssertEqual(ArtistSongs.names([]), [])
     }
 
+    /// 2026-12-30: SoundCloud's refusals were left out in silence, a friend's "Summer" was mixed
+    /// into the owner's own with the page saying it "makes" one, and a line of a file that is one of
+    /// the owner's own songs lost which one it was on its way to be looked for.
+    func testWhatAnImportSaysBeforeItsButton() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func read(_ more: String) throws -> ImportedPlaylist {
+            let json = "{\"source\":\"file\",\"name\":\"P\",\"tracks\":[{\"title\":\"A\",\"artists\":[]\(more)}]"
+            return try decoder.decode(ImportedPlaylist.self, from: Data((json + (more.isEmpty ? "" : ",\"unread\":2") + "}").utf8))
+        }
+        let known = try read(",\"track_id\":\"t_1\"")
+        XCTAssertEqual(known.tracks[0].params["track_id"] as? String, "t_1")
+        XCTAssertEqual(known.unread, 2)
+        let plain = try read("")
+        XCTAssertNil(plain.tracks[0].params["track_id"])
+        XCTAssertNil(plain.unread)
+
+        XCTAssertNil(Imports.unreadNote(0))
+        XCTAssertEqual(
+            Imports.unreadNote(1),
+            "One of its tracks couldn't be read just now, and isn't in this list. Read the playlist again to look for it.")
+        XCTAssertEqual(
+            Imports.unreadNote(51),
+            "51 of its tracks couldn't be read just now, and aren't in this list. Read the playlist again to look for them.")
+
+        let mine = [
+            Playlist(id: "1", name: "Gym"), Playlist(id: "2", name: "Summer", trackIds: ["a", "b"]),
+            Playlist(id: "3", name: "Slow", trackIds: ["a"]),
+        ]
+        XCTAssertNil(Imports.playlist(named: "Summer 2", in: mine))
+        XCTAssertEqual(Imports.playlist(named: "SUMMER", in: mine)?.id, "2")
+        XCTAssertEqual(
+            Imports.joinsNote(mine[1]),
+            "You already have a playlist called \"Summer\", with 2 songs: these join it.")
+        XCTAssertEqual(
+            Imports.joinsNote(mine[2]), "You already have a playlist called \"Slow\", with 1 song: these join it.")
+        XCTAssertEqual(
+            Imports.joinsNote(mine[0]),
+            "You already have a playlist called \"Gym\", with nothing in it: these join it.")
+    }
+
     func testWhatAnImportWillDownload() {
         func song(_ id: String) -> ImportCandidate { ImportCandidate(videoId: id, title: id) }
         let rows = [

@@ -136,6 +136,7 @@ import os
 /// - `bigplayer`: a click on the player bar's cover: the big player opened, or put away
 /// - `importfolder=<path>`, `importcopy`: Import Playlists → Copy In Song Files' folder chosen, and
 ///   its Copy In button (only with a scratch library)
+/// - `importfile=<path>`: Import Playlists → A File chosen, and its songs looked for
 /// - `songplay=<title>`: that song of the library played alone, silently; `songnext=<title>`,
 ///   `songlast=<title>`: Play Next and Add to Queue in its menu; `songend`: the one playing moved to a
 ///   second before its end; `songcover=<title>@<picture>`: Edit Details' Choose Cover and Save, and

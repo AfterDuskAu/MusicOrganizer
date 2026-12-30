@@ -843,6 +843,12 @@ def _find(data: dict[str, Any], playlist_id: str) -> dict[str, Any]:
     raise NotFoundError("That playlist doesn't exist any more.")
 
 
+def tidy_name(name: str) -> str:
+    """A playlist's name from elsewhere as one here is kept: its spaces single, and never too
+    long."""
+    return " ".join(name.split())[:MAX_NAME].strip() or "Playlist"
+
+
 def _name(name: str) -> str:
     name = " ".join(name.split())
     if not name:

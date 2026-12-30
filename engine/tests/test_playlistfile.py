@@ -26,6 +26,7 @@ from test_sharing import (  # noqa: F401
 
 from musicorg import imports, listening, playlistfile, rpc
 from musicorg.errors import NotFoundError, UserError
+from musicorg.index import open_index
 from musicorg.library import Library
 
 
@@ -243,6 +244,9 @@ def test_an_m3u_that_names_the_title_first_is_told_apart_by_its_files(tmp_path: 
         # "Artist - Title" stays as it was.
         "#EXTINF:320,Daft Punk - One More Time\n"
         "C:\\Music\\Daft Punk\\Discovery\\01 One More Time.m4a\n"
+        # A single's album is named as the song is: that folder isn't its artist's (2026-12-30).
+        "#EXTINF:167,Kid Cudi feat. MGMT - Pursuit of Happiness\n"
+        "/Volumes/Rips/Kid Cudi/Pursuit of Happiness/01 Pursuit of Happiness.m4a\n"
         # Nothing to tell by: "Artist - Title", as every other player writes it.
         "#EXTINF:215,Alessia Cara - Here\n"
         "song.mp3\n",
@@ -251,6 +255,7 @@ def test_an_m3u_that_names_the_title_first_is_told_apart_by_its_files(tmp_path: 
         song("Hey Jude - Remastered 2015", "The Beatles", seconds=431),
         song("Clocks", "Coldplay", seconds=200),
         song("One More Time", "Daft Punk", seconds=320),
+        song("Pursuit of Happiness", "Kid Cudi feat. MGMT", seconds=167),
         song("Here", "Alessia Cara", seconds=215),
     ]
 
@@ -547,6 +552,29 @@ def test_a_playlists_saved_videos_are_in_the_file_too(filled: Library, tmp_path:
     assert (saved["songs"], saved["left_out"]) == (2, 0)
     lines = (tmp_path / "Both.m3u8").read_text(encoding="utf-8").splitlines()
     assert lines[3::2] == [str(filled.root.joinpath(*rel.split("/"))) for rel in (SONG, VIDEO)]
+
+
+def test_a_playlist_saved_and_read_back_is_its_own_songs(filled: Library, tmp_path: Path) -> None:  # noqa: F811
+    """2026-12-30: read back in, its saved videos were looked for as songs, to be downloaded,
+    and so was a song the owner has under a name nothing else knows it by."""
+    (mix,) = [p for p in listening.create_playlist(filled, "Both") if p["name"] == "Both"]
+    for track_id in (SONG_ID, VIDEO_ID, OTHER_ID):
+        listening.add_to_playlist(filled, mix["id"], track_id)
+    playlistfile.export(filled, mix["id"], tmp_path / "Both.m3u8")
+    second = playlistfile.export(filled, mix["id"], tmp_path / "Both.m3u8")["path"]
+    assert second.endswith("Both (2).m3u8")
+    read = imports.from_file(second, None, filled)
+    assert read["name"] == "Both"  # what the playlist is called, not its second file
+    assert [track.get("track_id") for track in read["tracks"]] == [SONG_ID, VIDEO_ID, OTHER_ID]
+    with open_index(filled.paths, write=True) as index:
+        found = imports.find(filled, index, read["tracks"])
+    assert found == [{"state": "owned", "track_id": i} for i in (SONG_ID, VIDEO_ID, OTHER_ID)]
+    # Where the files are is never in the answer; and with no library, or another's, a line is
+    # a song by its name.
+    assert str(filled.root) not in str(read)
+    for other in (playlistfile.read(Path(second)), playlistfile.read(Path(second), None, None)):
+        assert all("track_id" not in track for track in other["tracks"])
+        assert str(filled.root) not in str(other)
 
 
 def test_a_playlist_isnt_saved_where_it_mustnt_be(filled: Library, tmp_path: Path) -> None:  # noqa: F811

@@ -187,6 +187,7 @@ def from_youtube(link: str) -> dict[str, Any]:
             }
             for track in found.tracks
         ],
+        "more": found.more,
     }
 
 
@@ -253,13 +254,14 @@ def from_lastfm(list_id: str) -> dict[str, Any]:
     return {"source": "lastfm", "name": found["name"], "tracks": tracks, "more": found["more"]}
 
 
-def from_file(path: str, playlist: str | None = None) -> dict[str, Any]:
+def from_file(path: str, playlist: str | None = None, lib: Library | None = None) -> dict[str, Any]:
     """A playlist saved as a file (an export from Amazon Music, say) as an import. The
     file is only read. `playlists` names the playlists in a file that holds several;
-    `playlist` chooses one of them."""
+    `playlist` chooses one of them. A line that names a song's own file in the library
+    `lib` is that song (its `track_id`)."""
     if not path.strip() or not Path(path).is_absolute():
         raise UserError("Choose the playlist's file first.")
-    found = playlistfile.read(Path(path), playlist)
+    found = playlistfile.read(Path(path), playlist, lib)
     return {"source": "file", **found}
 
 
@@ -285,10 +287,12 @@ def from_music_app(playlist_id: str) -> dict[str, Any]:
 def from_soundcloud(link: str, *, progress: Progress | None = None) -> dict[str, Any]:
     """A SoundCloud playlist, album or EP as an import, by its link: a request for the
     list and one for each track (`progress` is told after each)."""
-    name, tracks, more = youtube.soundcloud_playlist(link, progress=progress)
+    name, tracks, more, unread = youtube.soundcloud_playlist(link, progress=progress)
     if not tracks:
         raise UserError("No tracks could be read from that SoundCloud playlist.")
-    return {"source": "soundcloud", "name": name, "tracks": tracks, "more": more}
+    return {
+        "source": "soundcloud", "name": name, "tracks": tracks, "more": more, "unread": unread,
+    }  # fmt: skip
 
 
 # ---- copying in a folder of songs (2026-12-23) ---------------------------------------------
@@ -453,7 +457,9 @@ def _track(raw: Any) -> dict[str, Any]:
             raise UserError("A candidate should be a track as the engine gave it.") from None
         if not isinstance(candidate.video_id, str) or not isinstance(candidate.title, str):
             raise UserError("A candidate should be a track as the engine gave it.")
+    track_id = raw.get("track_id")
     return {
+        "track_id": track_id if isinstance(track_id, str) and track_id else None,
         "title": raw["title"],
         "artists": tuple(name for name in artists if name),
         "duration_s": duration
@@ -471,6 +477,8 @@ def _find_one(
     index: Index,
     prefer_explicit: bool = True,
 ) -> dict[str, Any]:
+    if track["track_id"] in owned.track_ids:  # its own file here, named by the playlist's
+        return {"state": "owned", "track_id": track["track_id"]}
     given: Candidate | None = track["candidate"]
     # A SoundCloud playlist's track is itself the song: it's taken when YouTube Music has
     # no certain match (2026-12-23).
@@ -481,13 +489,19 @@ def _find_one(
     named = given or Candidate(video_id="", title=track["title"], artists=track["artists"])
     if soundcloud is not None:
         named = replace(soundcloud, title=track["title"], artists=tuple(track["artists"]))
-    if owned.has(named):
+    # Here only as a saved video, which isn't the song (2026-12-30: it said "In your library"
+    # and was left out of the playlist, with nothing said): the song is looked for, and the
+    # video stands in for one that isn't certain.
+    saved = owned.only_a_video(named)
+    if owned.has(named) and saved is None:
         return {"state": "owned", "track_id": owned.track_id(named)}
+    video_here = {"state": "owned", "track_id": saved}
     # A child's profile: the song as the playlist marks it is no use explicit, so it's
     # looked for, with the playlist's mark left out, for its clean version (2026-12-24).
     child = not prefer_explicit
     if given is not None and given.is_official_audio and not (child and given.is_explicit):
-        return _placed(given, waiting, "found")
+        # (One track is only ever here once: as its video, if that's what was saved of it.)
+        return video_here if saved else _placed(given, waiting, "found")
 
     video = given is not None and given.video_type == MUSIC_VIDEO
     # No length to go by: the video's is another cut's, or the playlist gave none.
@@ -501,11 +515,16 @@ def _find_one(
     outcome = match.match_item(rip, cache=index, prefer_explicit=prefer_explicit)
     best = outcome.top[0] if outcome.top else None
     if best is None or outcome.state == "not_found":
+        if saved:
+            return video_here
         return _placed(soundcloud, waiting, "found") if soundcloud else {"state": "not_found"}
     if owned.has(best.candidate):  # under another name than the playlist's
-        return {"state": "owned", "track_id": owned.track_id(best.candidate)}
+        mine = owned.track_id(best.candidate) or owned.only_a_video(best.candidate)
+        return {"state": "owned", "track_id": mine}
     if outcome.state == "matched_auto" or (no_length and best.same_song):
         return _placed(best.candidate, waiting, "found")
+    if saved:
+        return video_here
     if soundcloud is not None:
         return _placed(soundcloud, waiting, "found")
     answer = _placed(best.candidate, waiting, "unsure")

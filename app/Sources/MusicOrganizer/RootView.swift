@@ -1444,6 +1444,9 @@ struct MainView: View {
             } else if step.name.hasPrefix("importfolder=") {
                 // Import Playlists → Copy In Song Files: this folder chosen (a made-up one, only read).
                 model.importing.readFolder(String(step.name.dropFirst("importfolder=".count)))
+            } else if step.name.hasPrefix("importfile=") {
+                // Import Playlists → A File: this one chosen (a made-up one, only read).
+                model.importing.open(.file(path: String(step.name.dropFirst("importfile=".count)), playlist: nil))
             } else if step.name == "importcopy" {
                 // Its Copy In button. Only ever into a scratch library.
                 if let root = model.root, UnseenCopy.isScratch(root.path) { model.importing.copyFolderIn() }
